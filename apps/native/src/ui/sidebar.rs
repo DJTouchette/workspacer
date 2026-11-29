@@ -1325,7 +1325,9 @@ impl Workspace {
                                 let badge = chrome::model_badge(session, p, 11.);
                                 let context = session
                                     .context_window
-                                    .map(|tokens| format!(" · {}K context", tokens / 1000))
+                                    .map(|tokens| {
+                                        format!(" · {} context", super::launch::context_label(tokens))
+                                    })
                                     .unwrap_or_default();
                                 let details = format!(
                                     "{title}\n{}\n{model_info}{context} · {status}",

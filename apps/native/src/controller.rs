@@ -3027,13 +3027,16 @@ impl Worker {
                         "Change queued; the provider will apply it when ready".into()
                     } else {
                         match &action {
-                            Action::SetModel { model, effort, .. } => match effort {
-                                Some(effort) => format!(
-                                    "Model change accepted: {model} · {} effort",
-                                    crate::launch::effort_label(effort)
-                                ),
-                                None => format!("Model change accepted: {model}"),
-                            },
+                            Action::SetModel { model, effort, .. } => {
+                                let model = crate::model::model_display_name(model);
+                                match effort {
+                                    Some(effort) => format!(
+                                        "Model change accepted: {model} · {} effort",
+                                        crate::launch::effort_label(effort)
+                                    ),
+                                    None => format!("Model change accepted: {model}"),
+                                }
+                            }
                             Action::SetEffort(effort) => format!(
                                 "Effort change accepted: {}",
                                 crate::launch::effort_label(effort)

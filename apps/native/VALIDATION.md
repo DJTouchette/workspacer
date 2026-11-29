@@ -1,5 +1,17 @@
 # Native client validation — 2026-09-27
 
+## Stable model names (2026-11-29)
+
+Every model label goes through `model::model_display_name`, so one model reads
+the same everywhere however it is reported: `claude-opus-5-5`, Claude Code's
+status-line "Opus 5.5 (1M context)", `opus[1m]` and a Bedrock id all normalize
+to "Opus 5.5" (with " · 1M" when the window is 1M). A bare alias reads as the
+version an alias session was seen running as (`learn_alias_version`, fed by
+`Session::merge`, newest per family, never hardcoded), else the family alone.
+Routed: session badges and fleet cards (`display_model`), the Claude catalog
+rows and picker, title and Diagnose model settings, the model-change notice,
+job spawn rows and the Diagnose "answered by" line.
+
 ## Terminal typing, hub requests, Match system, document preview, Linux package (2026-11-11)
 
 **Terminal typing.** Typing in an agent's docked terminal was slow, worst in a
