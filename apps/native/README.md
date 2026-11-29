@@ -169,17 +169,23 @@ started yet, laid out like a live one rather than as a form:
   **Run on** sits beneath as one switch (This machine, each peer, Best fit)
   with **Queue if busy**; choosing a peer lists that machine's folders.
 - **Composer** (bottom): the first message (optional; an empty one starts the
-  agent idle), a chip naming the agent, the **model** menu, the non-default
-  options as chips, and **Start agent** where Send will be. The line under it
+  agent idle), three menus picked in place — **harness** (Claude, Codex,
+  Antigravity), **model** (wider, with a search field; each model's name with
+  its raw ID muted beside it) and **access** (each mode with what it allows) —
+  a **More options** button, the non-default options as chips, and **Start
+  agent** where Send will be. The menus open from the keyboard too (`Enter`
+  or an arrow opens, arrows move, `Enter` picks, `Esc` closes); a click
+  outside closes them. Picking a harness resets the model, effort and access
+  to that harness's defaults. The line under it
   reports a short failure, progress or a missing project, and the keys
   (`Ctrl/Cmd+Enter` starts, `Esc` goes back). The message box rests at three
   lines and grows with the draft, up to a third of the window (twelve lines at
   most), then scrolls. With **Send messages with Enter** on, Enter starts the
   agent and Shift+Enter adds a line, as in a chat.
 
-The page answers one question at a time. The agent chip swaps it for the
-agent's settings: Claude or Codex, **effort** (with the model list's reload),
-access mode, context window, an optional session name and Agent setup;
+The page answers one question at a time. **More options** swaps it for the
+agent's other settings: **effort** (with the model list's reload), context
+window, an optional session name and Agent setup;
 choosing **Custom model…** opens them on the exact-ID field. The project in
 the capsule swaps the page for the chooser, which is also what a draft with no
 project opens on, search focused. It lists the hub's pinned and recent

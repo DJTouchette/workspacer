@@ -768,6 +768,8 @@ pub struct Workspace {
     effort: String,
     effort_picker: Entity<SelectState<SearchableVec<PickerItem>>>,
     effort_picker_subscription: gpui::Subscription,
+    /// The New Agent composer's harness and access menus.
+    launch_menus: launch::LaunchMenus,
     /// Levels/default/selection the effort menu was last built for.
     effort_key: String,
     context_window: Option<u64>,
@@ -993,6 +995,7 @@ impl Workspace {
             }
         }));
         window.focus(&focus);
+        let launch_menus = launch::LaunchMenus::new(Appearance::default().palette(), window, cx);
         let queue = queue::QueueUi::new(window, cx);
         // Any change to the workspace redraws its main view.
         let this = cx.entity().downgrade();
@@ -1091,6 +1094,7 @@ impl Workspace {
             effort: String::new(),
             effort_picker,
             effort_picker_subscription,
+            launch_menus,
             effort_key: String::new(),
             context_window: None,
             permission: Permission::Ask,
@@ -2058,6 +2062,9 @@ impl Workspace {
         self.track_orientation(window);
         self.settle_peek(window, cx);
         self.fit_composer_rows(window, cx);
+        if self.new_session {
+            self.sync_launch_menus(window, cx);
+        }
         let portrait = self.portrait(window);
         // A tall window's conversation is about as wide as the window (the
         // sidebar is a rail), so it is narrow by the room the conversation
