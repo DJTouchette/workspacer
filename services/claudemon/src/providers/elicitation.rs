@@ -107,13 +107,80 @@ pub(crate) enum ElicitationReply {
 }
 
 impl ElicitationReply {
-    /// The MCP `ElicitResult` body, `{action, content}`.
+    /// The MCP `ElicitResult` body: `{action}`, plus `content` only when an
+    /// accepted form carries one.
+    ///
+    /// `content` is OMITTED, never `null`, when there is none. Claude Code
+    /// (2.1.332, verified against the real CLI) validates the reply and reads
+    /// `content: null` as a malformed answer: it then tells the MCP server
+    /// `cancel` — so a Decline, and a url card's Open, both reached the server
+    /// as `cancel`. Codex's app-server wants the key present; its driver adds
+    /// `content: null` itself.
     pub(crate) fn result(&self) -> Value {
         match self {
-            Self::Accept(content) => json!({ "action": "accept", "content": content }),
-            Self::Decline | Self::Invalid(_) => json!({ "action": "decline", "content": null }),
+            Self::Accept(Some(content)) => json!({ "action": "accept", "content": content }),
+            Self::Accept(None) => json!({ "action": "accept" }),
+            Self::Decline | Self::Invalid(_) => json!({ "action": "decline" }),
         }
     }
+
+    /// The same answer as a Claude Code `Elicitation` hook's output: the CLI
+    /// sends it to the MCP server instead of opening its own dialog.
+    pub(crate) fn hook_output(&self) -> Value {
+        let mut output = self.result();
+        output["hookEventName"] = json!("Elicitation");
+        json!({ "hookSpecificOutput": output })
+    }
+}
+
+/// A Claude Code elicitation as both of its carriers spell it — the stream
+/// `control_request {subtype:"elicitation"}` and the PTY `Elicitation` hook
+/// share the field names (`mcp_server_name`, `message`, `mode`, `url`,
+/// `requested_schema`, `property_order`; the control request may add
+/// `display_name`) — mapped onto the question card.
+///
+/// Returns the server name to show (never empty) beside the card, or the
+/// reason it cannot be shown.
+pub(crate) fn claude_card(
+    request: &Value,
+) -> (
+    String,
+    Result<(ElicitationForm, Vec<PendingQuestion>), FormError>,
+) {
+    let server = request
+        .get("display_name")
+        .or_else(|| request.get("mcp_server_name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("an MCP server")
+        .to_owned();
+    let message = request.get("message").and_then(Value::as_str).unwrap_or("");
+    let card = match request.get("mode").and_then(Value::as_str) {
+        Some("url") => url_card(
+            &server,
+            message,
+            request.get("url").and_then(Value::as_str).unwrap_or(""),
+        ),
+        None | Some("form") => {
+            // The stream request names the server's field order; the PTY hook
+            // payload does not, and this crate's JSON maps sort their keys.
+            // There, the required fields lead (in the server's `required`
+            // order — an array keeps it), then the rest.
+            let order: Option<Vec<String>> = request
+                .get("property_order")
+                .or_else(|| request.pointer("/requested_schema/required"))
+                .and_then(|o| serde_json::from_value(o.clone()).ok());
+            form_card(
+                &server,
+                message,
+                request.get("requested_schema").unwrap_or(&Value::Null),
+                order.as_deref(),
+            )
+        }
+        Some(other) => Err(FormError::Unsupported(format!("mode `{other}`"))),
+    };
+    (server, card)
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -731,7 +798,7 @@ mod tests {
     fn invalid_answers_never_send_content() {
         assert_eq!(
             reply(&form(), &with_consent(&["x", "1"], "Decline")).result(),
-            json!({ "action": "decline", "content": null })
+            json!({ "action": "decline" })
         );
         for bad in [
             with_consent(&["x", "many"], "1"),
@@ -851,7 +918,7 @@ mod tests {
         assert_eq!(reply(&form, &option(1)), ElicitationReply::Accept(None));
         assert_eq!(
             reply(&form, &answers(&["open"])).result(),
-            json!({ "action": "accept", "content": null })
+            json!({ "action": "accept" })
         );
         for bad in [
             option(2),

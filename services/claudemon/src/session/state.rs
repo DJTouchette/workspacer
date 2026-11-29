@@ -56,6 +56,10 @@ pub enum HookEventKind {
     PreCompact,
     PostCompact,
     PermissionRequest,
+    /// An MCP server asked the user for input (`elicitation/create`). The
+    /// hook router answers it for a Workspacer PTY session (see
+    /// `daemon::hook`); the state machine itself does nothing with it.
+    Elicitation,
 }
 
 impl HookEventKind {
@@ -76,6 +80,7 @@ impl HookEventKind {
             Self::PreCompact => "PreCompact",
             Self::PostCompact => "PostCompact",
             Self::PermissionRequest => "PermissionRequest",
+            Self::Elicitation => "Elicitation",
         }
     }
 
@@ -110,6 +115,7 @@ impl HookEventKind {
         Self::SubagentStop,
         Self::PreCompact,
         Self::PostCompact,
+        Self::Elicitation,
     ];
 }
 
@@ -1190,6 +1196,18 @@ impl SessionState {
         self.displaced_pending = None;
     }
 
+    /// A hook moving a PTY session on (a prompt submitted, a tool finished):
+    /// release the hooks' own card and take `mode` — but leave a card another
+    /// feed raised. A PTY session's MCP elicitation is parked by the hook
+    /// router as an [`PendingOwner::Ask`] card while its `Elicitation` hook
+    /// is held open (`daemon::hook::answer_elicitation`), and the terminal
+    /// keeps firing hooks meanwhile: a queued prompt's `UserPromptSubmit`, a
+    /// parallel tool's `PostToolUse`. Wiping the slot then took the card off
+    /// screen while the CLI still waited on its answer.
+    fn release_hook_pending(&mut self, mode: SessionMode) {
+        let _ = self.write_pending(mode, PendingWrite::Resolve(PendingOwner::Primary));
+    }
+
     /// Park a request from the session's own feed (hooks, or a driver) — the
     /// [`PendingOwner::Primary`] spelling of [`PendingWrite::Park`]. Public
     /// because it is also the only honest way to build a parked fixture: with
@@ -1416,9 +1434,8 @@ impl SessionState {
             }
 
             HookEventKind::UserPromptSubmit => {
-                self.mode = SessionMode::Responding;
                 self.user_prompts = self.user_prompts.saturating_add(1);
-                self.clear_pending();
+                self.release_hook_pending(SessionMode::Responding);
                 // A fresh user turn supersedes any prior turn's background work.
                 self.live_subagents = 0;
                 self.background_tasks = 0;
@@ -1449,8 +1466,7 @@ impl SessionState {
                 }
             }
             HookEventKind::PostToolUse | HookEventKind::PostToolUseFailure => {
-                self.mode = SessionMode::Responding;
-                self.clear_pending();
+                self.release_hook_pending(SessionMode::Responding);
             }
 
             HookEventKind::PermissionRequest => {
@@ -1530,7 +1546,9 @@ impl SessionState {
                 self.compaction_count = self.compaction_count.saturating_add(1);
             }
 
-            HookEventKind::Notification => {}
+            // The hook router parks and answers the card (`daemon::hook`);
+            // the mode follows from that park, not from the event.
+            HookEventKind::Notification | HookEventKind::Elicitation => {}
         }
     }
 }
@@ -2413,6 +2431,7 @@ mod tests {
             (HookEventKind::SubagentStart, "\"SubagentStart\""),
             (HookEventKind::SubagentStop, "\"SubagentStop\""),
             (HookEventKind::PermissionRequest, "\"PermissionRequest\""),
+            (HookEventKind::Elicitation, "\"Elicitation\""),
         ];
         for (variant, expected_json) in cases {
             let serialized = serde_json::to_string(variant).unwrap();
@@ -2440,6 +2459,7 @@ mod tests {
             HookEventKind::SubagentStart,
             HookEventKind::SubagentStop,
             HookEventKind::PermissionRequest,
+            HookEventKind::Elicitation,
         ];
         for variant in all {
             let serde_str = serde_json::to_string(&variant).unwrap();

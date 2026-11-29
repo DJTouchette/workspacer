@@ -160,7 +160,7 @@ fn ask_user_question_tool() -> Value {
 /// (Self::finish) which restores once and defuses the drop arm. Without this,
 /// an aborted ask would wedge the session in `Question` with a picker no one
 /// can satisfy.
-struct QuestionGuard {
+pub(crate) struct QuestionGuard {
     store: SessionStore,
     session_id: String,
     tx: mpsc::UnboundedSender<ManagedAnswer>,
@@ -168,9 +168,40 @@ struct QuestionGuard {
 }
 
 impl QuestionGuard {
+    /// Park `card` as an [`PendingOwner::Ask`] question on `session_id` and
+    /// return the guard that releases it plus the channel `/answer` feeds.
+    /// The answer channel is registered first so an instant `/answer`
+    /// (racing the mode broadcast) can't miss it, then the mode flips — the
+    /// broadcast is what makes the GUI render the picker.
+    ///
+    /// Also used by the hook router for a PTY Claude session's MCP
+    /// elicitation (`daemon::hook`), which is the same shape of thing: a
+    /// question raised beside the session's own feed, answered through
+    /// `/answer`, over when its caller stops waiting.
+    pub(crate) fn park(
+        store: &SessionStore,
+        session_id: &str,
+        card: Pending,
+    ) -> (Self, mpsc::UnboundedReceiver<ManagedAnswer>) {
+        let (tx, rx) = mpsc::unbounded_channel::<ManagedAnswer>();
+        store.register_ask_answer(session_id, tx.clone());
+        let guard = QuestionGuard {
+            store: store.clone(),
+            session_id: session_id.to_string(),
+            tx,
+            defused: false,
+        };
+        store.set_managed_mode(
+            session_id,
+            SessionMode::Question,
+            PendingWrite::Park(PendingOwner::Ask, card),
+        );
+        (guard, rx)
+    }
+
     /// Restore `Responding`/no-pending and drop our answer channel (only if
     /// it's still ours — see `unregister_ask_answer_if`), then defuse.
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         if self.defused {
             return;
         }
@@ -237,27 +268,14 @@ async fn tools_call(store: &SessionStore, session_id: &str, id: Value, req: &Val
         );
     }
 
-    // Park the question: register the structural answer channel first so an
-    // instant `/answer` (racing the mode broadcast) can't miss it, then flip
-    // the mode — the broadcast is what makes the GUI render the picker.
-    let (tx, mut rx) = mpsc::unbounded_channel::<ManagedAnswer>();
-    store.register_ask_answer(session_id, tx.clone());
-    let mut guard = QuestionGuard {
-        store: store.clone(),
-        session_id: session_id.to_string(),
-        tx,
-        defused: false,
-    };
-    store.set_managed_mode(
+    // Park the question (see `QuestionGuard::park` for the ordering).
+    let (mut guard, mut rx) = QuestionGuard::park(
+        store,
         session_id,
-        SessionMode::Question,
-        PendingWrite::Park(
-            PendingOwner::Ask,
-            Pending::Question {
-                questions: questions.clone(),
-                raw: arguments,
-            },
-        ),
+        Pending::Question {
+            questions: questions.clone(),
+            raw: arguments,
+        },
     );
 
     match tokio::time::timeout(ANSWER_TIMEOUT, rx.recv()).await {

@@ -669,9 +669,15 @@ fn mcp_forms_need_only_required_fields_and_an_explicit_submit(cx: &mut TestAppCo
         visual.debug_bounds("question-2-answer").is_none(),
         "consent is chosen, never typed"
     );
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.unanswered_required(cx), 2, "repository and consent")
+    });
     tap(&mut visual, "question-2-option-0");
     workspace.read_with(&visual, |this, cx| {
-        assert!(!this.answers_ready(cx), "the required field is still blank")
+        assert!(!this.answers_ready(cx), "the required field is still blank");
+        // The hint ("Answer N more…") counts only what blocks sending: the
+        // optional note is not one of them.
+        assert_eq!(this.unanswered_required(cx), 1);
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
