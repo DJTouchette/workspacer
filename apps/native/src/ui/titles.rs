@@ -149,11 +149,21 @@ impl Workspace {
         };
         let selected = self.title_model();
         let items = title_model_items(&key.provider, models, &selected);
+        // Names count too: "Default · Haiku" becomes "Default · Haiku 5" once
+        // the alias's version is known.
         let signature = format!(
             "{}|{}|{}",
             key.provider,
             selected,
-            items.iter().map(|i| i.id()).collect::<Vec<_>>().join(",")
+            items
+                .iter()
+                .map(|i| format!(
+                    "{}={}",
+                    i.id(),
+                    gpui_component::select::SelectItem::title(i)
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
         );
         if signature == self.extras.title_picker_key {
             return;

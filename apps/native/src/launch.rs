@@ -203,6 +203,21 @@ pub fn uncertain_outcome(error: &str) -> bool {
     .any(|phrase| error.contains(phrase))
 }
 
+/// Rename a parsed Claude catalog's aliases after what they mean changed
+/// (see [`crate::model::alias_versions_generation`]). True when any name
+/// changed.
+pub fn relabel_claude_models(models: &mut [ModelChoice]) -> bool {
+    let mut changed = false;
+    for model in models {
+        let label = crate::model::model_display_name(&model.id);
+        if model.label != label {
+            model.label = label;
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub fn parse_models(provider: &str, value: Value) -> Result<Vec<ModelChoice>> {
     let rows = if provider == "claude" {
         value.get("aliases")
@@ -211,6 +226,17 @@ pub fn parse_models(provider: &str, value: Value) -> Result<Vec<ModelChoice>> {
     }
     .and_then(Value::as_array)
     .ok_or_else(|| anyhow::anyhow!("Hub returned an invalid model catalog"))?;
+    // The hub's Claude labels guess each alias's version from the newest
+    // model it has seen run ("Opus 5.5"). That seeds every alias name until a
+    // session reports its own, so a fresh launch shows versions too.
+    if provider == "claude" {
+        for row in rows.iter().take(500) {
+            let alias = row["model"].as_str().or_else(|| row["value"].as_str());
+            if let (Some(alias), Some(label)) = (alias, row["label"].as_str()) {
+                crate::model::guess_alias_version(alias, label);
+            }
+        }
+    }
     let mut models: Vec<ModelChoice> = Vec::new();
     for row in rows.iter().take(500) {
         let raw = if provider == "claude" {
@@ -242,9 +268,8 @@ pub fn parse_models(provider: &str, value: Value) -> Result<Vec<ModelChoice>> {
             }
             continue;
         }
-        // The hub's Claude labels infer versions from historical transcripts;
-        // name the alias the way every other label does instead, with the
-        // version a live session showed it resolving to.
+        // Named the way every other label names the alias: the newer of the
+        // hub's guess and what a session showed it resolving to.
         let label = if provider == "claude" {
             crate::model::model_display_name(id)
         } else {
@@ -305,12 +330,12 @@ mod tests {
     }
 
     #[test]
-    fn claude_families_group_windows_without_inventing_versions_from_history() {
+    fn claude_families_group_windows() {
         let models = parse_models(
             "claude",
             json!({"aliases": [
-            {"model":"opus","label":"Opus 4.99","contextWindow":200000},
-            {"model":"opus","label":"Opus 4.99","contextWindow":1000000},
+            {"model":"opus","contextWindow":200000},
+            {"model":"opus","contextWindow":1000000},
             {"value":"sonnet[1m]","label":"Sonnet"},
             {"model":"opus","contextWindow":1000000},
             {"model":"<synthetic>"}
@@ -345,6 +370,48 @@ mod tests {
         // The alias adds nothing to its own pretty name.
         assert_eq!(models[0].picker_label(), "Opus 5.5");
         assert_eq!(models[1].picker_label(), "Haiku");
+    }
+
+    #[test]
+    fn the_hub_catalog_seeds_alias_versions_until_a_session_reports_newer() {
+        let generation = crate::model::alias_versions_generation();
+        // The hub's guess from transcripts names the aliases at startup; a
+        // family it has no version for stays the family.
+        let mut models = parse_models(
+            "claude",
+            json!({"aliases": [
+                {"model":"opus","label":"Opus 5.5"},
+                {"model":"opus[1m]","label":"Opus 5.5","contextWindow":1000000},
+                {"model":"haiku","label":"Haiku"},
+                // A label that names another family teaches nothing.
+                {"model":"sonnet","label":"Opus 9"}
+            ]}),
+        )
+        .unwrap();
+        let labels =
+            |models: &[ModelChoice]| models.iter().map(|m| m.label.clone()).collect::<Vec<_>>();
+        assert_eq!(labels(&models), ["Opus 5.5", "Haiku", "Sonnet"]);
+        assert!(crate::model::alias_versions_generation() > generation);
+        assert_eq!(
+            crate::model::model_display_name("opus[1m]"),
+            "Opus 5.5 · 1M"
+        );
+        assert!(!relabel_claude_models(&mut models));
+        // An older live report does not undo the guess.
+        crate::model::learn_alias_version("opus", "claude-opus-5-1");
+        assert!(!relabel_claude_models(&mut models));
+        // A newer one renames every cached alias row.
+        crate::model::learn_alias_version("haiku", "claude-haiku-5");
+        crate::model::learn_alias_version("opus", "Opus 5.6");
+        assert!(relabel_claude_models(&mut models));
+        assert_eq!(labels(&models), ["Opus 5.6", "Haiku 5", "Sonnet"]);
+        // And a later, older guess does not downgrade it either.
+        parse_models(
+            "claude",
+            json!({"aliases": [{"model":"opus","label":"Opus 5.5"}]}),
+        )
+        .unwrap();
+        assert!(!relabel_claude_models(&mut models));
     }
 
     #[test]

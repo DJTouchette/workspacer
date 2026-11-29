@@ -939,6 +939,62 @@ fn open_model_dropdown_renders_arriving_catalog(cx: &mut TestAppContext) {
     workspace.read_with(&visual, |this, _| assert_eq!(this.model_choice, "opus"));
 }
 
+/// The connect-time seed renames a catalog the menu already shows ("Opus" →
+/// "Opus 5.5"): the open dropdown's rows are rebuilt, so the new name is what
+/// its search matches.
+#[gpui::test]
+fn open_model_dropdown_takes_a_renamed_alias(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(700.)));
+    let with_label = |label: &str| {
+        let mut loaded = state("a");
+        loaded.catalog = wks_native::launch::Catalog {
+            key: CatalogKey {
+                provider: "claude".into(),
+                cwd: String::new(),
+            },
+            models: vec![ModelChoice {
+                id: "opus".into(),
+                label: label.into(),
+                windows: vec![200000],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        Arc::new(loaded)
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(with_label("Opus"), window, cx);
+            this.show_new_session(window, cx);
+            this.launch_details_open = true;
+            this.model_picker
+                .update(cx, |picker, cx| picker.focus(window, cx));
+        });
+    });
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("model-option-opus").is_some());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(with_label("Opus 7.25"), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    // The rename alone (same ids, same windows) is a new catalog: the menu
+    // took the rows `model_items` builds from it, and stayed open.
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.catalog_models[0].label, "Opus 7.25");
+        let items = model_items(&this.catalog_models);
+        assert_eq!(
+            gpui_component::select::SelectItem::title(&items[1]).as_ref(),
+            "Opus 7.25 opus"
+        );
+    });
+    assert!(visual.debug_bounds("model-option-opus").is_some());
+}
+
 #[gpui::test]
 fn model_picker_keyboard_selection_and_provider_reset(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);

@@ -1616,53 +1616,202 @@ pub fn model_provider(id: &str) -> Option<&'static str> {
 /// newest version.
 const CLAUDE_FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
-type VersionTable = std::collections::BTreeMap<&'static str, Vec<u64>>;
+/// Newest version per Claude family: `opus` → [5, 5].
+pub type VersionTable = std::collections::BTreeMap<&'static str, Vec<u64>>;
 
-/// Versions the Claude aliases were seen to resolve to, newest per family.
-/// Learned from sessions ([`learn_alias_version`]), never hardcoded, so a new
-/// release shows its version as soon as one session reports it. Per thread
-/// under test so parallel tests cannot see each other's sessions.
+/// Versions the Claude aliases resolve to, newest per family, never
+/// hardcoded, so a new release shows its version as soon as anything says so.
+/// Two sources, and an alias reads as the newer of the two:
+/// - `seen`: live sessions' own reports ([`learn_alias_version`]), the
+///   strongest signal. Saved ([`remember_alias_versions`]) so the next launch
+///   shows them from its first frame.
+/// - `guessed`: the hub catalog's guess from the newest model it has seen run
+///   ([`guess_alias_version`]). Kept for this run only: it is asked again at
+///   every connect, and a wrong guess must not outlive the hub that made it.
+struct AliasVersions {
+    seen: VersionTable,
+    guessed: VersionTable,
+    /// Bumped whenever what an alias reads as changes; see
+    /// [`alias_versions_generation`].
+    generation: u64,
+    /// Where `seen` is saved; set once at startup, never under test.
+    store: Option<std::path::PathBuf>,
+}
+
+impl AliasVersions {
+    const fn new() -> Self {
+        Self {
+            seen: std::collections::BTreeMap::new(),
+            guessed: std::collections::BTreeMap::new(),
+            generation: 0,
+            store: None,
+        }
+    }
+
+    fn version(&self, family: &str) -> Option<Vec<u64>> {
+        self.seen
+            .get(family)
+            .into_iter()
+            .chain(self.guessed.get(family))
+            .max()
+            .cloned()
+    }
+
+    /// Keep `version` in its table when it is newer than what that table
+    /// holds. True when the table changed.
+    fn offer(&mut self, live: bool, family: &'static str, version: Vec<u64>) -> bool {
+        let before = self.version(family);
+        let table = if live {
+            &mut self.seen
+        } else {
+            &mut self.guessed
+        };
+        if table.get(family).is_some_and(|current| version <= *current) {
+            return false;
+        }
+        table.insert(family, version);
+        if self.version(family) != before {
+            self.generation += 1;
+        }
+        true
+    }
+}
+
+/// Per thread under test so parallel tests cannot see each other's sessions.
 #[cfg(not(test))]
-static ALIAS_VERSIONS: std::sync::RwLock<VersionTable> =
-    std::sync::RwLock::new(std::collections::BTreeMap::new());
+static ALIAS_VERSIONS: std::sync::RwLock<AliasVersions> =
+    std::sync::RwLock::new(AliasVersions::new());
 #[cfg(test)]
 thread_local! {
-    static ALIAS_VERSIONS: std::cell::RefCell<VersionTable> =
-        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static ALIAS_VERSIONS: std::cell::RefCell<AliasVersions> =
+        const { std::cell::RefCell::new(AliasVersions::new()) };
+}
+
+fn read_aliases<R>(read: impl FnOnce(&AliasVersions) -> R) -> R {
+    #[cfg(not(test))]
+    return read(&ALIAS_VERSIONS.read().unwrap_or_else(|e| e.into_inner()));
+    #[cfg(test)]
+    return ALIAS_VERSIONS.with(|v| read(&v.borrow()));
+}
+
+fn write_aliases<R>(write: impl FnOnce(&mut AliasVersions) -> R) -> R {
+    #[cfg(not(test))]
+    return write(&mut ALIAS_VERSIONS.write().unwrap_or_else(|e| e.into_inner()));
+    #[cfg(test)]
+    return ALIAS_VERSIONS.with(|v| write(&mut v.borrow_mut()));
 }
 
 fn alias_version(family: &str) -> Option<Vec<u64>> {
-    #[cfg(not(test))]
-    return ALIAS_VERSIONS.read().ok()?.get(family).cloned();
-    #[cfg(test)]
-    return ALIAS_VERSIONS.with(|v| v.borrow().get(family).cloned());
+    read_aliases(|v| v.version(family))
+}
+
+/// Changes whenever an alias's name changes ("Opus" → "Opus 5.5"), so a
+/// list that cached names (the model menus) knows to rebuild them.
+pub fn alias_versions_generation() -> u64 {
+    read_aliases(|v| v.generation)
+}
+
+/// A bare alias's family and a versioned name's version when they agree:
+/// (`opus[1m]`, `claude-opus-5-5`) → (`opus`, [5, 5]).
+fn alias_resolution(alias: &str, resolved: &str) -> Option<(&'static str, Vec<u64>)> {
+    let (family, alias_version) = claude_parts(&split_window(alias).0)?;
+    let (resolved_family, version) = claude_parts(&split_window(resolved).0)?;
+    (alias_version.is_empty() && !version.is_empty() && family == resolved_family)
+        .then_some((family, version))
 }
 
 /// Record that `alias` (a bare family such as `opus` or `opus[1m]`) ran as
 /// `resolved` (`claude-opus-5-5`, or the status line's "Opus 5.5 (1M
-/// context)"). Keeps the newest version per family; anything that is not a
-/// bare alias resolving to a versioned model of the same family is ignored.
+/// context)"). Keeps the newest version per family and saves it for the next
+/// launch; anything that is not a bare alias resolving to a versioned model
+/// of the same family is ignored.
 pub fn learn_alias_version(alias: &str, resolved: &str) {
-    let Some((family, alias_version)) = claude_parts(&split_window(alias).0) else {
+    let Some((family, version)) = alias_resolution(alias, resolved) else {
         return;
     };
-    let Some((resolved_family, version)) = claude_parts(&split_window(resolved).0) else {
-        return;
-    };
-    if !alias_version.is_empty() || version.is_empty() || family != resolved_family {
-        return;
-    }
-    let keep_newest = |table: &mut VersionTable| {
-        if table.get(family).is_none_or(|current| version > *current) {
-            table.insert(family, version);
+    let save = write_aliases(|v| {
+        if !v.offer(true, family, version) {
+            return None;
         }
-    };
-    #[cfg(not(test))]
-    if let Ok(mut table) = ALIAS_VERSIONS.write() {
-        keep_newest(&mut table);
+        Some((v.store.clone()?, v.seen.clone()))
+    });
+    if let Some((path, seen)) = save
+        && let Err(error) = save_version_table(&path, &seen)
+    {
+        eprintln!("Could not save model versions: {error}");
     }
-    #[cfg(test)]
-    ALIAS_VERSIONS.with(|table| keep_newest(&mut table.borrow_mut()));
+}
+
+/// Record the hub catalog's guess that `alias` means `label` ("Opus 5.5",
+/// from the newest Opus the hub has seen run). A newer guess beats an older
+/// report and the other way round; a guess is never saved.
+pub fn guess_alias_version(alias: &str, label: &str) {
+    if let Some((family, version)) = alias_resolution(alias, label) {
+        write_aliases(|v| v.offer(false, family, version));
+    }
+}
+
+/// The saved table, `{"opus": "5.5"}`; unknown families and malformed
+/// versions are skipped. A missing file is an empty table.
+pub fn load_version_table(path: &std::path::Path) -> anyhow::Result<VersionTable> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(VersionTable::new()),
+        Err(e) => return Err(e.into()),
+    };
+    anyhow::ensure!(bytes.len() <= 64 * 1024, "Model versions file is too large");
+    let raw: std::collections::BTreeMap<String, String> = serde_json::from_slice(&bytes)?;
+    Ok(raw
+        .iter()
+        .filter_map(|(family, version)| {
+            let family = CLAUDE_FAMILIES.iter().find(|f| **f == family.as_str())?;
+            let version = version_number(version.trim())?;
+            Some((*family, version))
+        })
+        .collect())
+}
+
+/// Write the table, replacing the file whole so a crash never leaves half
+/// of one.
+pub fn save_version_table(path: &std::path::Path, table: &VersionTable) -> anyhow::Result<()> {
+    let raw: std::collections::BTreeMap<&str, String> = table
+        .iter()
+        .map(|(family, version)| (*family, join_version(version)))
+        .collect();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&temp, serde_json::to_vec_pretty(&raw)?)?;
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// At startup: read the versions earlier runs saw from `path`, and save each
+/// newer one there from now on. Newest still wins: a version this run already
+/// learned is kept, and written back when the file was behind.
+pub fn remember_alias_versions(path: std::path::PathBuf) -> anyhow::Result<()> {
+    let loaded = load_version_table(&path);
+    let behind = write_aliases(|v| {
+        v.store = Some(path.clone());
+        let table = loaded.as_ref().ok()?;
+        for (family, version) in table {
+            v.offer(true, family, version.clone());
+        }
+        (v.seen != *table).then(|| v.seen.clone())
+    });
+    if let Some(seen) = behind {
+        save_version_table(&path, &seen)?;
+    }
+    loaded.map(|_| ())
+}
+
+/// Where the saved versions live: beside `native-settings.json`.
+pub fn alias_versions_path() -> Option<std::path::PathBuf> {
+    Some(crate::appearance::preference_path()?.with_file_name("native-model-versions.json"))
 }
 
 /// `200K`, `1M`: a context window as model names and pickers show it.
@@ -2724,6 +2873,80 @@ mod tests {
         let mut fresh = Session::default();
         fresh.merge(&json!({"requestedSelection":{"model":"sonnet"}}));
         assert_eq!(fresh.display_model(), "Sonnet 5.5");
+    }
+
+    fn version_file(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wks-model-versions-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("workspacer/native-model-versions.json")
+    }
+
+    #[test]
+    fn saved_alias_versions_round_trip_and_skip_what_they_do_not_know() {
+        let path = version_file("round-trip");
+        assert!(load_version_table(&path).unwrap().is_empty());
+        let table: VersionTable = [("opus", vec![5, 5]), ("haiku", vec![5])].into();
+        save_version_table(&path, &table).unwrap();
+        assert_eq!(load_version_table(&path).unwrap(), table);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""opus": "5.5""#), "{text}");
+        std::fs::write(
+            &path,
+            r#"{"opus":"5.5","gpt":"5","sonnet":"latest","fable":"","haiku":"4.10"}"#,
+        )
+        .unwrap();
+        let table = load_version_table(&path).unwrap();
+        assert_eq!(table, [("opus", vec![5, 5]), ("haiku", vec![4, 10])].into());
+        std::fs::write(&path, "not json").unwrap();
+        assert!(load_version_table(&path).is_err());
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn aliases_read_as_the_saved_version_from_startup_and_only_move_forward() {
+        let path = version_file("startup");
+        save_version_table(
+            &path,
+            &[("opus", vec![5, 1]), ("sonnet", vec![5, 5])].into(),
+        )
+        .unwrap();
+        assert_eq!(model_display_name("opus"), "Opus");
+        let generation = alias_versions_generation();
+        remember_alias_versions(path.clone()).unwrap();
+        // Before any session has reported: the versions an earlier run saw.
+        assert_eq!(model_display_name("opus"), "Opus 5.1");
+        assert_eq!(model_display_name("sonnet[1m]"), "Sonnet 5.5 · 1M");
+        assert_eq!(model_display_name("haiku"), "Haiku");
+        assert!(alias_versions_generation() > generation);
+        // A live report newer than the saved one wins, and is saved.
+        let mut session = Session::default();
+        session.merge(&json!({"requestedSelection":{"model":"opus"},
+            "statusLine":{"modelDisplay":"Opus 5.5"}}));
+        assert_eq!(model_display_name("opus"), "Opus 5.5");
+        let saved = load_version_table(&path).unwrap();
+        assert_eq!(saved.get("opus"), Some(&vec![5, 5]));
+        assert_eq!(saved.get("sonnet"), Some(&vec![5, 5]));
+        // A stale report of an older version does not downgrade either.
+        let generation = alias_versions_generation();
+        learn_alias_version("opus", "claude-opus-4-8");
+        learn_alias_version("sonnet", "claude-sonnet-5-1");
+        assert_eq!(model_display_name("opus"), "Opus 5.5");
+        assert_eq!(model_display_name("sonnet"), "Sonnet 5.5");
+        assert_eq!(alias_versions_generation(), generation);
+        assert_eq!(load_version_table(&path).unwrap(), saved);
+        // A hub guess is shown when newer but never saved.
+        guess_alias_version("haiku", "Haiku 5");
+        assert_eq!(model_display_name("haiku"), "Haiku 5");
+        assert_eq!(load_version_table(&path).unwrap(), saved);
+        // A file that fell behind what this run already knew is caught up.
+        save_version_table(&path, &[("opus", vec![4, 8])].into()).unwrap();
+        remember_alias_versions(path.clone()).unwrap();
+        assert_eq!(load_version_table(&path).unwrap(), saved);
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
 
     #[test]
