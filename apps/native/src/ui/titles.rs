@@ -35,7 +35,10 @@ pub(super) fn title_model_items(
     // Claude's title default is Haiku on the hub and desktop, not the CLI's
     // chat default the catalog marks; other harnesses use their CLI's own.
     let default = if harness == "claude" {
-        "Default · Haiku".to_owned()
+        format!(
+            "Default · {}",
+            wks_native::model::model_display_name("haiku")
+        )
     } else {
         models
             .iter()

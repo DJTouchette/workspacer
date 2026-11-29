@@ -1661,11 +1661,7 @@ const ACCESS_MENU: f32 = 430.;
 
 /// `200K`, `1M`.
 pub(super) fn context_label(tokens: u64) -> String {
-    if tokens >= 1_000_000 && tokens.is_multiple_of(1_000_000) {
-        format!("{}M", tokens / 1_000_000)
-    } else {
-        format!("{}K", tokens / 1000)
-    }
+    wks_native::model::context_window_label(tokens)
 }
 
 impl Workspace {

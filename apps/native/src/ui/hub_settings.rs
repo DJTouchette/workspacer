@@ -556,10 +556,11 @@ impl Workspace {
 
     fn diagnose_claude_label(id: &str) -> String {
         match id {
-            "" => "Sonnet (default)".into(),
-            "haiku" => "Haiku".into(),
-            "opus" => "Opus".into(),
-            id => id.to_owned(),
+            "" => format!(
+                "{} (default)",
+                wks_native::model::model_display_name("sonnet")
+            ),
+            id => wks_native::model::model_display_name(id),
         }
     }
 

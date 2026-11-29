@@ -157,7 +157,9 @@ pub struct Diagnosis {
 /// plain reason there is none.
 pub fn read_reply(value: &Value) -> Result<Diagnosis, String> {
     let by = match (value["provider"].as_str(), value["model"].as_str()) {
-        (Some(provider), Some(model)) => format!("{provider} · {model}"),
+        (Some(provider), Some(model)) => {
+            format!("{provider} · {}", crate::model::model_display_name(model))
+        }
         (Some(provider), None) => provider.to_owned(),
         _ => String::new(),
     };
@@ -333,7 +335,7 @@ mod tests {
         let ok = read_reply(&json!({"ok":true,"provider":"claude","model":"sonnet",
             "text":"## What happened\nx","workspacerBug":true,"issueTitle":"Blank log"}))
         .unwrap();
-        assert_eq!(ok.by, "claude · sonnet");
+        assert_eq!(ok.by, "claude · Sonnet");
         assert!(ok.workspacer_bug);
         assert_eq!(ok.issue_title.as_deref(), Some("Blank log"));
         assert_eq!(

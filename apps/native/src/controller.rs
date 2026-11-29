@@ -1241,6 +1241,9 @@ impl Worker {
                 | "session-snooze"
                 | "session-undo"
                 | "session-forget"
+                | "harness-update-claude"
+                | "harness-update-codex"
+                | "harness-update-antigravity"
         ) && self.view.requests.get(key).is_some_and(|s| {
             // A rewind PREVIEW changes nothing: a newer one (another message,
             // or a retry) supersedes it. Only a real rewind is never recalled.
@@ -3024,13 +3027,16 @@ impl Worker {
                         "Change queued; the provider will apply it when ready".into()
                     } else {
                         match &action {
-                            Action::SetModel { model, effort, .. } => match effort {
-                                Some(effort) => format!(
-                                    "Model change accepted: {model} · {} effort",
-                                    crate::launch::effort_label(effort)
-                                ),
-                                None => format!("Model change accepted: {model}"),
-                            },
+                            Action::SetModel { model, effort, .. } => {
+                                let model = crate::model::model_display_name(model);
+                                match effort {
+                                    Some(effort) => format!(
+                                        "Model change accepted: {model} · {} effort",
+                                        crate::launch::effort_label(effort)
+                                    ),
+                                    None => format!("Model change accepted: {model}"),
+                                }
+                            }
                             Action::SetEffort(effort) => format!(
                                 "Effort change accepted: {}",
                                 crate::launch::effort_label(effort)
