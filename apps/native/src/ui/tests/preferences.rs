@@ -1296,10 +1296,10 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
          "versionError":null,"update":{"runnable":true,"display":"/usr/bin/claude update","command":true,"method":"native installer"}},
         {"provider":"codex","customBin":"/opt/codex/bin/codex","local":true,"autoPath":null,
          "resolvedPath":"/opt/codex/bin/codex","source":"override","error":null,"version":"0.46.0",
-         "versionError":null,"update":{"runnable":false,"display":"npm install -g @openai/codex@latest","command":true,"method":"unrecognised install"}},
+         "versionError":null,"update":{"runnable":false,"display":"npm install -g @openai/codex@latest","command":true,"method":"an unrecognised method"}},
         {"provider":"antigravity","customBin":"","local":true,"autoPath":null,"resolvedPath":null,
          "source":"missing","error":null,"version":null,"versionError":null,
-         "update":{"runnable":false,"display":"Install the latest Antigravity CLI from https://antigravity.google","command":false,"method":"unrecognised install"}}
+         "update":{"runnable":false,"display":"Install the latest Antigravity CLI from https://antigravity.google","command":false,"method":"an unrecognised method"}}
     ]);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

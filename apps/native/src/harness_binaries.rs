@@ -351,16 +351,16 @@ impl UpdatePlan {
 
 fn manual(provider: &str) -> UpdatePlan {
     match provider {
-        "claude" => UpdatePlan::copy("claude update", "unrecognised install"),
+        "claude" => UpdatePlan::copy("claude update", "an unrecognised method"),
         "codex" => UpdatePlan::copy(
             "npm install -g @openai/codex@latest",
-            "unrecognised install",
+            "an unrecognised method",
         ),
         _ => UpdatePlan {
             argv: None,
             display: "Install the latest Antigravity CLI from https://antigravity.google".into(),
             command: false,
-            method: "unrecognised install",
+            method: "an unrecognised method",
         },
     }
 }
