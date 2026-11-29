@@ -2828,6 +2828,40 @@ async fn guarded_save_on_an_old_hub_never_falls_back_to_an_unconditional_write()
     assert!(hub.frames.try_recv().is_err(), "no plain fs.write fallback");
 }
 
+/// A loopback hub is this machine only when it reads back the secret file
+/// this process just wrote. A forwarded port to a same-layout box (its
+/// config file exists here too) answers with something else, or an error.
+#[tokio::test]
+async fn a_loopback_hub_is_local_only_when_it_reads_back_this_machines_secret() {
+    use wks_native::backend::Backend;
+    let mut hub = Hub::new().await;
+    let (backend, events) = Backend::connect(hub.config.clone());
+    connected(&events).await;
+    for (honest, error) in [(true, false), (false, false), (false, true)] {
+        let asking = backend.clone();
+        let local = tokio::spawn(async move { asking.on_this_machine().await });
+        let frame = hub.frame("call", None).await;
+        assert_eq!(frame.value["method"], "fs.read", "never config.getPath");
+        let path = std::path::PathBuf::from(frame.value["params"]["path"].as_str().unwrap());
+        let secret = std::fs::read_to_string(&path).unwrap();
+        assert!(secret.len() >= 32, "an unguessable secret");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "only this user can read it");
+        }
+        let reply = match (honest, error) {
+            (true, _) => json!({"path":path,"contents":secret}),
+            (false, false) => json!({"path":path,"contents":"a same-layout machine's file"}),
+            (false, true) => json!({"ok":false,"error":"ENOENT"}),
+        };
+        frame.result(reply).await;
+        assert_eq!(timeout(DEADLINE, local).await.unwrap().unwrap(), honest);
+        assert!(!path.exists(), "the secret is removed after asking");
+    }
+}
+
 /// Serve the fake hub until `done` says the expected calls arrived, answering
 /// each call with `answer`. Returns every frame seen, for "never sent" checks.
 async fn serve_until(

@@ -1316,15 +1316,17 @@ pub struct ProviderModelsQuery {
 
 /// Resolve a managed provider's launcher server-side, by the one rule every
 /// harness launch follows ([`crate::harness_bin`]): the hub owner's
-/// `agents.binaries.<provider>` override, then (Claude only) `WKS_CLAUDE_BIN`,
-/// then a fresh `PATH` probe, then the bare executable name.
+/// `agents.binaries.<provider>` override, then `WKS_<PROVIDER>_BIN` from this
+/// process's environment, then a fresh `PATH` probe, then the bare executable
+/// name.
 ///
 /// The override reaches the daemon through the host's trusted in-process hook,
 /// [`EmbeddedClient::set_provider_binaries`](super::embedded::EmbeddedClient::set_provider_binaries).
 /// The hub installs one that reads its own config through the same reader its
 /// spawns use, on every call, so a Settings edit applies to the next probe and
 /// clearing it goes straight back to `PATH`. A standalone daemon with no host
-/// has no override tier.
+/// has no override tier: the deprecated Electron app passes the same config key
+/// as `WKS_<PROVIDER>_BIN` instead.
 ///
 /// What this must NEVER consult is the caller. `/providers/:provider/models` is
 /// a plain `GET` — the one shape a browser can send cross-origin with no
@@ -1867,6 +1869,24 @@ mod tests {
         assert_eq!(unhosted, crate::harness_bin::resolve("codex", None));
         assert_eq!(resolve_provider_bin_with("codex", Some(&blank)), unhosted);
         assert_eq!(resolve_provider_bin_with("codex", Some(&cleared)), unhosted);
+    }
+
+    /// A standalone daemon (no host override) still runs the launcher the
+    /// Electron app exports as `WKS_<PROVIDER>_BIN`; a host override wins.
+    #[test]
+    fn a_standalone_daemon_honours_the_provider_environment_variable() {
+        // A provider name no other test or environment uses, so setting its
+        // variable cannot leak into another resolution.
+        let provider = "wksenvtierfixture";
+        std::env::set_var(crate::harness_bin::env_var(provider), " /opt/env/cli ");
+        assert_eq!(resolve_provider_bin_with(provider, None), "/opt/env/cli");
+        let configured = host(&[(provider, "/opt/host/cli")]);
+        assert_eq!(
+            resolve_provider_bin_with(provider, Some(&configured)),
+            "/opt/host/cli"
+        );
+        std::env::remove_var(crate::harness_bin::env_var(provider));
+        assert_eq!(resolve_provider_bin_with(provider, None), provider);
     }
 
     #[test]

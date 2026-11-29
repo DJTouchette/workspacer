@@ -42,17 +42,13 @@ pub async fn run(
     }
     Ok(stdout)
 }
+/// The file a one-shot runs: the launcher every spawn resolves
+/// (`claudemon::harness_bin`: override with `~/` expanded,
+/// `WKS_<PROVIDER>_BIN`, `PATH`), when it exists.
 pub fn binary(provider: &str, config: &Value) -> Option<PathBuf> {
-    let default_bin = match provider {
-        "antigravity" => "agy",
-        other => other,
-    };
-    let requested = config["agents"]["binaries"][provider]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(default_bin);
-    tools::on_path(requested)
+    tools::on_path(&crate::services::models::resolve_spawn_binary(
+        provider, config,
+    ))
 }
 /// How long a one-shot may run and how much of its answer is kept.
 #[derive(Clone, Copy, Debug)]

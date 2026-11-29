@@ -68,7 +68,8 @@ pub static HOOK_LAUNCH: std::sync::RwLock<Option<(u16, PathBuf)>> = std::sync::R
 /// Answers "which launcher did the hub owner configure for `<provider>`?" for
 /// the probes the daemon runs on its own (model lists, account usage). `None`
 /// (or a blank answer) means no override: [`spawn::resolve_provider_bin`]
-/// falls through to `WKS_<PROVIDER>_BIN`, then `PATH`.
+/// falls through to `WKS_<PROVIDER>_BIN`, then `PATH`, then the bare name, by
+/// the shared rule in [`crate::harness_bin`].
 ///
 /// This is a TRUSTED, in-process channel. Only the code that owns the running
 /// daemon can install one ([`embedded::EmbeddedClient::set_provider_binaries`]);
