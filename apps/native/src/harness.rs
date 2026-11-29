@@ -1229,6 +1229,12 @@ fn rich_snapshot(index: usize, mut snapshot: Value) -> Value {
             snapshot["slashCommands"] = json!([
                 {"name":"compact","insert":"/compact","description":"Clear history but keep a summary in context","kind":"command"},
                 {"name":"review","insert":"/review","description":"Review a pull request","kind":"command"},
+                {"name":"context","insert":"/context","description":"Show what fills the context window","kind":"command"},
+                {"name":"cost","insert":"/cost","description":"Show the session's cost and duration","kind":"command"},
+                {"name":"init","insert":"/init","description":"Write a CLAUDE.md for this codebase","kind":"command"},
+                {"name":"pr-comments","insert":"/pr-comments","description":"Read a pull request's comments","kind":"command"},
+                {"name":"release-notes","insert":"/release-notes","description":"Show the release notes","kind":"command"},
+                {"name":"security-review","insert":"/security-review","description":"Review pending changes for security issues","kind":"command"},
                 {"name":"code-review","insert":"/code-review","description":"Review the current diff for correctness bugs","kind":"skill"},
                 {"name":"mcp__demo__greet","insert":"/mcp__demo__greet","description":"Greet someone by name","kind":"command"},
                 {"name":"mcp__github__review-pr","insert":"/mcp__github__review-pr","kind":"command"}

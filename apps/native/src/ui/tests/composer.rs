@@ -1071,6 +1071,7 @@ fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppCo
         name: name.into(),
         insert: insert.into(),
         description: format!("{name} help"),
+        ..Default::default()
     };
     let mut next = state("a");
     {
@@ -1165,4 +1166,208 @@ fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppCo
         matches!(&sent[..], [Action::Send(text)] if text == "/compact"),
         "{sent:?}"
     );
+}
+
+/// A session with more `/` entries than the menu shows at once: built-ins,
+/// two skills and two MCP servers' prompts, listed last by the catalog.
+fn slash_catalog_view() -> View {
+    use wks_native::model::SlashCommand;
+    let entry = |name: &str, kind: &str, description: &str| SlashCommand {
+        name: name.into(),
+        insert: format!("/{name}"),
+        description: description.into(),
+        kind: kind.into(),
+    };
+    let mut commands: Vec<SlashCommand> = [
+        "add-dir", "agents", "clear", "compact", "config", "context", "cost", "doctor", "help",
+        "init", "memory", "model", "review", "status",
+    ]
+    .iter()
+    .map(|name| entry(name, "command", "A built-in command"))
+    .collect();
+    commands.push(entry("code-review", "skill", "Review the current diff"));
+    commands.push(entry("dataviz", "skill", "Charts"));
+    commands.push(entry(
+        "mcp__demo__greet",
+        "command",
+        "Greet someone by name",
+    ));
+    commands.push(entry("mcp__github__review-pr", "command", ""));
+    let mut view = state("a");
+    Arc::make_mut(&mut view.sessions)[0].slash_commands = commands;
+    view
+}
+
+fn slash_highlighted(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) -> usize {
+    workspace.read_with(visual, |this, cx| {
+        let rows = this.slash_menu(cx).len();
+        this.slash_highlight(rows, cx)
+    })
+}
+
+fn inside(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pixels>) -> bool {
+    inner.top() >= outer.top() - px(0.5) && inner.bottom() <= outer.bottom() + px(0.5)
+}
+
+/// A bare `/` lists every entry by section and scrolls past eight rows:
+/// arrows keep the highlighted row in view (wrapping included), MCP
+/// servers below the first screen get a jump link, and picking a prompt
+/// still inserts its invocable name.
+#[gpui::test]
+fn slash_menu_scrolls_to_the_highlight_and_jumps_to_mcp_prompts(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(slash_catalog_view()), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    composer_draft(&workspace, &mut visual, "");
+    visual.simulate_input("/");
+    visual.run_until_parked();
+    let rows = workspace.read_with(&visual, |this, cx| this.slash_menu(cx));
+    assert_eq!(rows.len(), 18, "nothing is cut off");
+    assert_eq!(rows[16].insert, "/mcp__demo__greet");
+    assert!(visual.debug_bounds("slash-section-0").is_some());
+    assert!(visual.debug_bounds("slash-section-14").is_some(), "Skills");
+    assert!(
+        visual.debug_bounds("slash-section-16").is_some(),
+        "MCP: demo"
+    );
+    let list = visual.debug_bounds("slash-menu-list").unwrap();
+    assert!(
+        list.size.height <= px(8. * 28.) + px(0.5),
+        "eight rows, then it scrolls: {list:?}"
+    );
+    let last = visual.debug_bounds("slash-item-17").unwrap();
+    assert!(last.top() >= list.bottom(), "below the fold at first");
+    assert!(visual.debug_bounds("slash-mcp-jumps").is_some());
+    // Down to the last row: the list follows it.
+    for _ in 0..17 {
+        visual.simulate_keystrokes("down");
+    }
+    visual.run_until_parked();
+    assert_eq!(slash_highlighted(&workspace, &mut visual), 17);
+    let list = visual.debug_bounds("slash-menu-list").unwrap();
+    assert!(inside(visual.debug_bounds("slash-item-17").unwrap(), list));
+    // Wrapping back to the top brings the first row back.
+    visual.simulate_keystrokes("down");
+    visual.run_until_parked();
+    assert_eq!(slash_highlighted(&workspace, &mut visual), 0);
+    assert!(inside(visual.debug_bounds("slash-item-0").unwrap(), list));
+    // And up from the top wraps to the bottom again.
+    visual.simulate_keystrokes("up");
+    visual.run_until_parked();
+    assert!(inside(visual.debug_bounds("slash-item-17").unwrap(), list));
+    // The jump link highlights the server's first prompt and shows it.
+    let jump = visual.debug_bounds("slash-jump-demo").unwrap();
+    visual.simulate_click(jump.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(slash_highlighted(&workspace, &mut visual), 16);
+    assert!(inside(visual.debug_bounds("slash-item-16").unwrap(), list));
+    // The row reads `demo: greet`; Tab inserts what the CLI invokes.
+    visual.simulate_keystrokes("tab");
+    visual.run_until_parked();
+    assert_eq!(
+        composer_value(&workspace, &mut visual),
+        "/mcp__demo__greet "
+    );
+    // A new draft starts at the top of its own (ranked, unsectioned) list.
+    composer_draft(&workspace, &mut visual, "");
+    visual.simulate_input("/gre");
+    visual.run_until_parked();
+    let rows = workspace.read_with(&visual, |this, cx| this.slash_menu(cx));
+    assert_eq!(rows[0].insert, "/mcp__demo__greet");
+    assert_eq!(rows[0].label(), "demo: greet");
+    let offset = workspace.read_with(&visual, |this, _| this.extras.slash_scroll.offset());
+    assert_eq!(offset.y, px(0.));
+    composer_draft(&workspace, &mut visual, "");
+    visual.simulate_input("/demo");
+    visual.run_until_parked();
+    let rows = workspace.read_with(&visual, |this, cx| this.slash_menu(cx));
+    assert_eq!(rows.len(), 1);
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert_eq!(
+        composer_value(&workspace, &mut visual),
+        "/mcp__demo__greet "
+    );
+}
+
+/// Opening the `/` menu never takes room from the dock's cards: the
+/// approval card keeps its height and its actions stay whole, above the
+/// composer, while the menu caps (and scrolls) its own list instead.
+#[gpui::test]
+fn slash_menu_never_squeezes_the_approval_cards_actions(cx: &mut TestAppContext) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            set_zoom(1.);
+        }
+    }
+    let _reset = Reset;
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = slash_catalog_view();
+    Arc::make_mut(&mut view.sessions)[0].approval = Some(serde_json::json!({
+        "toolName": "Bash", "toolInput": {"command": "cargo test"}
+    }));
+    let view = Arc::new(view);
+    let mut whole = 0;
+    for zoom_steps in [0, 2] {
+        for _ in 0..zoom_steps {
+            visual.simulate_keystrokes("ctrl-=");
+        }
+        for (width, height) in [(1000., 700.), (860., 560.), (720., 480.), (1600., 900.)] {
+            visual.simulate_resize(size(px(width), px(height)));
+            visual.update(|window, cx| {
+                workspace.update(cx, |this, cx| this.update_view(view.clone(), window, cx))
+            });
+            composer_draft(&workspace, &mut visual, "");
+            let case = format!("{width}x{height} zoom+{zoom_steps}");
+            let measure = |visual: &mut VisualTestContext| {
+                let cards = visual.debug_bounds("conversation-dock-cards").unwrap();
+                let buttons = ["approve", "deny"].map(|b| visual.debug_bounds(b).unwrap());
+                let fits = buttons.iter().all(|b| inside(*b, cards));
+                (cards, buttons, fits)
+            };
+            let (shut, _, fit_shut) = measure(&mut visual);
+            visual.simulate_input("/");
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("slash-menu").is_some(), "{case}");
+            let (open, buttons, fit_open) = measure(&mut visual);
+            assert!(
+                (open.size.height - shut.size.height).abs() <= px(1.5),
+                "{case}: the menu took the cards' room: {shut:?} -> {open:?}"
+            );
+            assert_eq!(fit_open, fit_shut, "{case}: {buttons:?} in {open:?}");
+            let composer = visual.debug_bounds("chat-composer").unwrap();
+            let list = visual.debug_bounds("slash-menu-list").unwrap();
+            assert!(
+                !fit_open || buttons.iter().all(|b| b.bottom() <= composer.top()),
+                "{case}: the menu covers the actions"
+            );
+            assert!(
+                list.top() >= open.bottom(),
+                "{case}: {list:?} under {open:?}"
+            );
+            assert!(
+                list.size.height >= px(2. * 28.) - px(0.5),
+                "{case}: the menu keeps two rows: {list:?}"
+            );
+            if fit_open {
+                whole += 1;
+                // The approval stays whole however far the menu scrolls.
+                for _ in 0..12 {
+                    visual.simulate_keystrokes("down");
+                }
+                visual.run_until_parked();
+                let (_, buttons, fits) = measure(&mut visual);
+                assert!(fits, "{case}: {buttons:?}");
+            }
+            composer_draft(&workspace, &mut visual, "");
+        }
+        visual.simulate_keystrokes("ctrl-0");
+    }
+    assert!(whole >= 4, "the actions fit in most windows: {whole}");
 }
