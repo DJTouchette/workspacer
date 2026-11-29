@@ -205,8 +205,11 @@ where
     D: gpui_component::select::SelectDelegate + 'static,
 {
     use gpui_component::Sizable;
+    // Rounded like the pill around it, so the Select's own focus border
+    // follows the pill instead of drawing a square box.
     let select = Select::new(state)
         .small()
+        .rounded_full()
         .appearance(false)
         .menu_width(px(menu))
         .disabled(!enabled);
