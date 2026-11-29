@@ -99,39 +99,14 @@ pub fn catalog(config: &Value, live: &[String]) -> Value {
     json!({"defaultModel":selection.as_ref().map(|s|s.model.as_str()).unwrap_or(""),"contextWindow":selection.as_ref().and_then(|s|s.context_window),
         "skipPermissionsDefault":config["skipPermissionsDefault"].as_bool().unwrap_or(false),"defaultPermissionMode":config["defaultPermissionMode"].as_str().unwrap_or(""),"aliases":aliases,"seen":seen})
 }
-fn binary_name(provider: &str) -> &str {
-    match provider {
-        "antigravity" => "agy",
-        other => other,
-    }
-}
+// Which binary a harness launch runs is ONE rule, shared with the engine's own
+// probes and cross-checked by the native Settings tab: `claudemon::harness_bin`.
 fn find_binary_on_path(
     provider: &str,
     search_path: &std::ffi::OsStr,
     windows: bool,
 ) -> Option<PathBuf> {
-    let binary = binary_name(provider);
-    for directory in std::env::split_paths(search_path) {
-        if directory.as_os_str().is_empty() {
-            continue;
-        }
-        let names = if windows {
-            vec![
-                format!("{binary}.cmd"),
-                format!("{binary}.exe"),
-                binary.into(),
-            ]
-        } else {
-            vec![binary.into()]
-        };
-        for name in names {
-            let path = directory.join(name);
-            if path.is_file() {
-                return Some(path);
-            }
-        }
-    }
-    None
+    claudemon::harness_bin::find_on_path(provider, search_path, windows)
 }
 fn find_binary(provider: &str) -> Option<PathBuf> {
     find_binary_on_path(
@@ -140,32 +115,22 @@ fn find_binary(provider: &str) -> Option<PathBuf> {
         cfg!(windows),
     )
 }
+/// `agents.binaries.<provider>`, then `PATH`, then the bare name: detection,
+/// without the legacy Claude environment hatch.
 pub fn resolve_binary(provider: &str, config: &Value) -> String {
-    let custom = config["agents"]["binaries"][provider]
-        .as_str()
-        .unwrap_or("")
-        .trim();
-    if !custom.is_empty() {
-        return custom.into();
-    }
-    find_binary(provider)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| binary_name(provider).into())
+    let configured = claudemon::harness_bin::configured(config, provider);
+    claudemon::harness_bin::resolve_in(
+        provider,
+        configured.as_deref(),
+        None,
+        &std::env::var_os("PATH").unwrap_or_default(),
+        cfg!(windows),
+    )
 }
 /// The legacy Claude escape hatch affects spawning, not provider detection.
 pub fn resolve_spawn_binary(provider: &str, config: &Value) -> String {
-    let custom = config["agents"]["binaries"][provider]
-        .as_str()
-        .unwrap_or("")
-        .trim();
-    if custom.is_empty()
-        && provider == "claude"
-        && let Ok(binary) = std::env::var("WKS_CLAUDE_BIN")
-        && !binary.trim().is_empty()
-    {
-        return binary.trim().into();
-    }
-    resolve_binary(provider, config)
+    let configured = claudemon::harness_bin::configured(config, provider);
+    claudemon::harness_bin::resolve(provider, configured.as_deref())
 }
 
 fn provider_request(

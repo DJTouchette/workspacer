@@ -33,7 +33,7 @@ fn provider_detection_and_spawn_override_are_isolated_from_parent_environment() 
     if std::env::var("WKS_PROVIDER_PARITY_CHILD").as_deref() == Ok("1") {
         let root = std::path::PathBuf::from(std::env::var_os("WKS_PROVIDER_PARITY_ROOT").unwrap());
         let rows = check_all(&json!({}));
-        assert_eq!(rows.as_array().unwrap().len(), 5);
+        assert_eq!(rows.as_array().unwrap().len(), 6);
         for row in rows.as_array().unwrap() {
             if row["provider"] == "codex" {
                 assert_eq!(row["found"], true);
@@ -49,10 +49,13 @@ fn provider_detection_and_spawn_override_are_isolated_from_parent_environment() 
         let config = json!({"agents":{"binaries":{"claude":" configured claude ","pi":root.join("codex"),"opencode":root}}});
         assert_eq!(resolve_spawn_binary("claude", &config), "configured claude");
         let rows = check_all(&config);
-        assert_eq!(rows[4]["found"], true);
-        assert_eq!(rows[4]["resolvedPath"], json!(root.join("codex")));
-        assert_eq!(rows[3]["found"], false);
-        assert!(rows[3]["resolvedPath"].is_null());
+        // Rows: claude, codex, antigravity, copilot, opencode, pi.
+        assert_eq!(rows[5]["provider"], "pi");
+        assert_eq!(rows[5]["found"], true);
+        assert_eq!(rows[5]["resolvedPath"], json!(root.join("codex")));
+        assert_eq!(rows[4]["provider"], "opencode");
+        assert_eq!(rows[4]["found"], false);
+        assert!(rows[4]["resolvedPath"].is_null());
         let plan = workspacer_hub::services::spawn_plan::resolve(
             &json!({"provider":"claude","transport":"pty","cwd":root}),
             &json!({}),

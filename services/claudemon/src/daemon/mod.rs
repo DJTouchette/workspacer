@@ -65,6 +65,23 @@ impl CallbackBase {
 /// its per-launch `--settings` files live. Set while a daemon runs.
 pub static HOOK_LAUNCH: std::sync::RwLock<Option<(u16, PathBuf)>> = std::sync::RwLock::new(None);
 
+/// Answers "which launcher did the hub owner configure for `<provider>`?" for
+/// the probes the daemon runs on its own (model lists, account usage). `None`
+/// (or a blank answer) means no override: [`spawn::resolve_provider_bin`]
+/// falls through to `WKS_<PROVIDER>_BIN`, then `PATH`.
+///
+/// This is a TRUSTED, in-process channel. Only the code that owns the running
+/// daemon can install one ([`embedded::EmbeddedClient::set_provider_binaries`]);
+/// no HTTP route, query param or request body can reach it. That is what keeps
+/// a caller-supplied binary from ever being executed while still honouring the
+/// owner's `agents.binaries.<provider>` setting.
+pub type ProviderBinaryResolver = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// The active daemon's [`ProviderBinaryResolver`]. Lives exactly as long as the
+/// daemon lease, like [`API_BASE`] and [`HOOK_LAUNCH`].
+pub(crate) static PROVIDER_BINARIES: std::sync::RwLock<Option<ProviderBinaryResolver>> =
+    std::sync::RwLock::new(None);
+
 static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 struct DaemonLease;
 impl DaemonLease {
@@ -80,6 +97,7 @@ impl Drop for DaemonLease {
     fn drop(&mut self) {
         *API_BASE.0.write().unwrap() = None;
         *HOOK_LAUNCH.write().unwrap() = None;
+        *PROVIDER_BINARIES.write().unwrap() = None;
         RUNNING.store(false, std::sync::atomic::Ordering::Release);
     }
 }

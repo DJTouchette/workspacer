@@ -17,6 +17,7 @@ pub mod filewatch;
 pub mod fleet_messages;
 pub mod fleet_review;
 pub mod git;
+pub mod harness_binaries;
 pub(crate) mod host_chores;
 pub mod host_resources;
 pub mod host_status;
@@ -349,6 +350,9 @@ pub(crate) fn install_config(
         }
     });
     options = models::install(options, config.clone());
+    if let Some(engine) = &options.engine {
+        harness_binaries::share_with_engine(engine, config.clone());
+    }
     for method in [
         "config.get",
         "config.reload",
