@@ -2156,3 +2156,31 @@ reads "Sonnet 5.5" and the model menu lists Sonnet 5.5, Opus 5.5 and Haiku.
 Checks: `cargo test --features ui-tests -- --test-threads=1` (342 library,
 370 GPUI with 1 ignored, 59 protocol, all other suites passed) and strict
 Clippy (`--all-targets --features ui-tests`) clean. Linux only.
+
+## Composer menus open upward, no default model named, Binary path width (2026-11-29)
+
+Follows the open items of the visual pass above. The New Agent harness,
+model and access menus open above their pill with a 6px gap and line up with
+its left edge, through a new opt-in `Select::menu_above` in the vendored
+gpui-component (see its `WORKSPACER-PATCHES.md`); the model menu's search
+field stays at the menu's top. The model pill and first row read just
+"Provider default" for every harness, and no catalog row is marked as the
+default; the Settings title-model menu matches ("Default" for Claude, whose
+title default is Haiku). The 180 px pill now fits its usual labels and was
+kept. The Binary path field fills its row, with Save and Auto-detect beside
+it.
+
+GPUI tests: `composer_menus_open_above_their_pill`,
+`model_menus_do_not_show_which_model_is_the_default`,
+`binary_path_field_fills_its_row_and_wraps_when_narrow` (the test platform
+did not reproduce the 220 px field; the real window did, before the fix).
+Real windows: private Xvfb, Openbox, lavapipe, debug build, against
+`native-harness serve --sessions 3 --turns 0 --catalog`: each menu open at
+1400 × 850 (dark), Codex chosen with its closed pill and its model menu, and
+Settings → Agents → Claude's Binary path at 1400 and 1000 wide. The README
+model-menu capture was refreshed. Not changed: the effort menu's "Default ·
+High" and Diagnose's "Sonnet 5.5 (default)" note, which are separate helpers.
+
+Checks: `cargo test --features ui-tests -- --test-threads=1` (343 library,
+373 GPUI with 1 ignored, 59 protocol, all other suites passed) and strict
+Clippy (`--all-targets --features ui-tests`) clean. Linux only.

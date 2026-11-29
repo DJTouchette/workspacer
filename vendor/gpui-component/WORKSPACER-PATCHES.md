@@ -225,3 +225,20 @@ Pictures the application has loaded are drawn inline:
   scrollable list holds. The list is sized by the first render after a parse,
   so a scroll requested between the two would be dropped; the viewer waits
   for it before scrolling to a heading another document linked to.
+
+Select menus can open upward:
+
+- `src/select.rs`: `Select::menu_above(bool)` (`SelectOptions::menu_above`,
+  default `false`, so upstream behavior is unchanged). When set, the menu's
+  `anchored()` takes `Corner::BottomLeft` at the input's top-left (its
+  recorded window `bounds`) and its 6px spacing moves from `mt_1p5` to
+  `mb_1p5`, so the menu ends just above the input. The canvas that records
+  those bounds is now pinned with `top_0().left_0()`: unpinned, the
+  absolute canvas sat after the input's padding, so its origin was ~9px
+  right of the input's edge (its size, used for `Length::Auto` menu width,
+  is unchanged). Upstream always laid the
+  menu out below and `snap_to_window_with_margin` then pushed a menu near the
+  bottom of the window back up over its own input. Keyboard navigation,
+  Escape and the outside-click close are untouched. Native `chrome::dropdown`
+  (New Agent's harness, model and access menus, at the bottom of the window)
+  sets it. Regression test: native `composer_menus_open_above_their_pill`.

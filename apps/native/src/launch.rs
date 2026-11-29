@@ -146,20 +146,18 @@ pub fn effort_label(id: &str) -> String {
 }
 
 impl ModelChoice {
+    /// The label with the raw ID beside it when that says more. Which model
+    /// is the provider's default is not marked; menus offer "Provider
+    /// default" as its own row instead.
     pub fn picker_label(&self) -> String {
         // The id adds nothing when the label is just its pretty name.
         let same = self.label.eq_ignore_ascii_case(&self.id)
             || crate::model::model_display_name(&self.label)
                 == crate::model::model_display_name(&self.id);
-        let label = if same {
+        if same {
             self.label.clone()
         } else {
             format!("{} · {}", self.label, self.id)
-        };
-        if self.is_default {
-            format!("{label} (default)")
-        } else {
-            label
         }
     }
 }
@@ -428,7 +426,7 @@ mod tests {
         .unwrap();
         assert_eq!(models.len(), 2);
         assert_eq!(models[0].label, "Model A");
-        assert_eq!(models[0].picker_label(), "Model A · model-a (default)");
+        assert_eq!(models[0].picker_label(), "Model A · model-a");
         assert_eq!(models[1].id, "model-b[1m]");
         assert!(parse_models("codex", json!({"error":"no catalog"})).is_err());
     }
@@ -443,7 +441,7 @@ mod tests {
             ]),
         )
         .unwrap();
-        assert_eq!(models[0].picker_label(), "GPT-6.1-Sol (default)");
+        assert_eq!(models[0].picker_label(), "GPT-6.1-Sol");
         assert_eq!(models[1].picker_label(), "GPT-6-Astra · account-special");
         assert!(models[0].is_default);
         let request = crate::controller::NewSession {

@@ -32,19 +32,13 @@ pub(super) fn title_model_items(
     models: &[ModelChoice],
     configured: &str,
 ) -> Vec<PickerItem> {
-    // Claude's title default is Haiku on the hub and desktop, not the CLI's
-    // chat default the catalog marks; other harnesses use their CLI's own.
+    // Like the New Agent model menu, the first row does not name the model
+    // it resolves to. Claude's title default is Haiku on the hub and desktop,
+    // not the CLI's own default, so it is just "Default" there.
     let default = if harness == "claude" {
-        format!(
-            "Default · {}",
-            wks_native::model::model_display_name("haiku")
-        )
+        "Default"
     } else {
-        models
-            .iter()
-            .find(|m| m.is_default)
-            .map(|m| format!("Provider default · {}", m.label))
-            .unwrap_or_else(|| "Provider default".into())
+        "Provider default"
     };
     let mut items = vec![PickerItem::new("", default, "title-model-option")];
     items.extend(
@@ -149,8 +143,8 @@ impl Workspace {
         };
         let selected = self.title_model();
         let items = title_model_items(&key.provider, models, &selected);
-        // Names count too: "Default · Haiku" becomes "Default · Haiku 5" once
-        // the alias's version is known.
+        // Names count too: a catalog row's label can change once the alias's
+        // version is known.
         let signature = format!(
             "{}|{}|{}",
             key.provider,

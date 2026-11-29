@@ -252,7 +252,11 @@ impl Workspace {
                                 .debug_selector(move || format!("binary-path-input-{provider}"))
                                 .flex_1()
                                 .min_w(px(220.))
-                                .child(Input::new(&input).disabled(!writable)),
+                                // A flex row the input grows along: its own
+                                // `size_full` resolved against this min width
+                                // in a real window and stayed 220px wide.
+                                .flex()
+                                .child(Input::new(&input).flex_1().disabled(!writable)),
                         )
                     })
                     .child(
