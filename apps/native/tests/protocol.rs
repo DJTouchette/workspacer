@@ -1043,6 +1043,8 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                         "queue.targets" => {
                             json!({"ok":false,"error":"no provider for queue.targets"})
                         }
+                        // Read on connect for the aliases' versions.
+                        "claude.listModels" => json!({"aliases":[]}),
                         other => panic!("unexpected live harness method {other}"),
                     };
                     if ws
@@ -1267,6 +1269,17 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
         .result(json!([]))
         .await;
     view(&controller, |v| v.connected).await;
+    // Every connect reads the Claude catalog once for its alias versions;
+    // that read fills nothing the view shows.
+    hub.frame("call", Some("claude.listModels"))
+        .await
+        .result(json!({"aliases":[{"model":"haiku","label":"Haiku 5"}]}))
+        .await;
+    let seeded = view(&controller, |_| {
+        wks_native::model::model_display_name("haiku") == "Haiku 5"
+    })
+    .await;
+    assert!(seeded.catalog.models.is_empty());
     let claude = CatalogKey {
         provider: "claude".into(),
         cwd: String::new(),
@@ -1331,6 +1344,47 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
     .await;
     assert_eq!(recovered.catalog.models[0].id, "sonnet");
     assert!(recovered.catalog.error.is_none());
+}
+
+#[tokio::test]
+async fn the_connect_seed_renames_a_claude_catalog_already_on_screen() {
+    use wks_native::launch::CatalogKey;
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([]))
+        .await;
+    view(&controller, |v| v.connected).await;
+    // The connect-time read is slow; the New Agent menu's own read, which
+    // carries no versions, lands first. Fable: the alias table is
+    // process-wide here, and no other test in this binary names Fable.
+    let seed = hub.frame("call", Some("claude.listModels")).await;
+    controller
+        .command(Command::LoadModels {
+            key: CatalogKey {
+                provider: "claude".into(),
+                cwd: String::new(),
+            },
+            refresh: false,
+        })
+        .unwrap();
+    hub.frame("call", Some("claude.listModels"))
+        .await
+        .result(json!({"aliases":[{"model":"fable"},{"model":"fable[1m]"}]}))
+        .await;
+    let loaded = view(&controller, |v| !v.catalog.models.is_empty()).await;
+    assert_eq!(loaded.catalog.models[0].label, "Fable");
+    seed.result(json!({"aliases":[{"model":"fable","label":"Fable 9.1"}]}))
+        .await;
+    let renamed = view(&controller, |v| {
+        v.catalog
+            .models
+            .first()
+            .is_some_and(|m| m.label == "Fable 9.1")
+    })
+    .await;
+    assert_eq!(renamed.catalog.models[0].windows, vec![1000000]);
 }
 
 #[tokio::test]

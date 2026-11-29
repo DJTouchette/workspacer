@@ -2136,3 +2136,23 @@ clean; claudemon `cargo test` 1215 passed, 2 failed (the known
 `task_output_reads_only_the_named_tasks_own_log` and
 `scans_parent_and_child_transcripts_for_subagents_and_background_tasks`),
 4 ignored. Linux only.
+
+## Alias versions from startup (2026-11-29)
+
+A bare alias (`opus`, `sonnet[1m]`) now reads with its version ("Opus 5.5")
+from the first frame instead of only after a live session reports. Live
+reports are saved to `native-model-versions.json` beside
+`native-settings.json` and loaded at startup (not in `--demo`); at every
+connect the controller reads `claude.listModels` once and takes the hub's
+transcript-derived labels as an in-memory guess (never saved). Newest wins
+across both, so neither a stale report nor an older guess downgrades a name.
+With nothing known the family alone is shown. A generation counter renames
+the cached Claude catalogs, so the New Agent and title-model menus rebuild.
+
+Real window: private Xvfb, Openbox, lavapipe, debug build, against
+`native-harness serve --sessions 3 --turns 0` (its catalog now carries
+hub-style labels; no session reports a model). Right after launch the sidebar
+reads "Sonnet 5.5" and the model menu lists Sonnet 5.5, Opus 5.5 and Haiku.
+Checks: `cargo test --features ui-tests -- --test-threads=1` (342 library,
+370 GPUI with 1 ignored, 59 protocol, all other suites passed) and strict
+Clippy (`--all-targets --features ui-tests`) clean. Linux only.

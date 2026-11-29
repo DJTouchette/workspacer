@@ -747,6 +747,8 @@ enum Completion {
     Older(u64, u64, u64, Result<Value>),
     Request(u64, u64, crate::features::Request, Result<Value>),
     Models(u64, u64, Result<Vec<crate::launch::ModelChoice>>),
+    /// The Claude catalog read at connect for its alias versions.
+    ModelSeed(u64, Result<Vec<crate::launch::ModelChoice>>),
     Spawn(u64, NewSession, Option<HandoffSpawn>, Result<Value>),
     HandoffBrief(u64, crate::handoff::Request, Result<Value>),
     Fleet(u64, Result<Value>),
@@ -852,6 +854,9 @@ struct Worker {
     /// a fresh list. The engine's list does not depend on the project, so one
     /// per provider is reused for any.
     catalogs: BTreeMap<String, Catalog>,
+    /// [`crate::model::alias_versions_generation`] the Claude catalogs were
+    /// last named at.
+    alias_generation: u64,
     request_aborts: BTreeMap<&'static str, AbortHandle>,
     created_row: Option<Value>,
     last_fleet: Instant,
@@ -912,6 +917,7 @@ impl Worker {
             catalog_number: 0,
             catalog_abort: None,
             catalogs: BTreeMap::new(),
+            alias_generation: crate::model::alias_versions_generation(),
             request_aborts: BTreeMap::new(),
             created_row: None,
             last_fleet: Instant::now(),
@@ -1122,8 +1128,46 @@ impl Worker {
             self.fleet_dirty = false;
         }
         self.reconcile_messages();
+        self.rename_aliases();
         updates.send_replace(Arc::new(self.view.clone()));
         self.dirty = false;
+    }
+
+    /// A seed or a session just said what an alias means ("Opus" → "Opus
+    /// 5.5"): rename the cached Claude catalogs so the model menus rebuild.
+    /// Everything else names models as it draws.
+    fn rename_aliases(&mut self) {
+        let generation = crate::model::alias_versions_generation();
+        if generation == self.alias_generation {
+            return;
+        }
+        self.alias_generation = generation;
+        let claude = |catalog: &&mut Catalog| catalog.key.provider == "claude";
+        for catalog in self.catalogs.values_mut().filter(claude) {
+            crate::launch::relabel_claude_models(&mut catalog.models);
+        }
+        if self.view.catalog.key.provider == "claude" {
+            crate::launch::relabel_claude_models(&mut self.view.catalog.models);
+        }
+    }
+
+    /// Read the Claude catalog once per connect, whatever screen is open:
+    /// its labels carry the hub's guess at each alias's version, so names
+    /// read "Opus 5.5" from the start instead of after the first report.
+    fn fetch_model_seed(&mut self) {
+        let backend = self.backend.clone();
+        let epoch = self.epoch;
+        self.push_job(Box::pin(async move {
+            let key = CatalogKey {
+                provider: "claude".into(),
+                cwd: String::new(),
+            };
+            let result = backend
+                .models(&key)
+                .await
+                .and_then(|value| parse_models(&key.provider, value));
+            Completion::ModelSeed(epoch, result)
+        }));
     }
 
     /// Once a second: slow fleet and usage reads, terminal keepalives, and
@@ -1885,6 +1929,7 @@ impl Worker {
                 self.fetch_fleet();
                 self.fetch_usage(false);
                 self.fetch_installed();
+                self.fetch_model_seed();
                 // Re-read the shared archive on every connect: changes made by
                 // another client while this one was away have no replay.
                 self.request(crate::features::Request::Archive);
@@ -2543,6 +2588,13 @@ impl Worker {
                     }
                     Ok(_) => self.view.catalog.error = Some("No models returned. Use the provider default, enter a custom model, or retry.".into()),
                     Err(error) => self.view.catalog.error = Some(format!("Could not load models: {error}")),
+                }
+            }
+            // Parsing seeded the alias versions; publishing renames what the
+            // view caches. The list itself is the New Agent menu's to load.
+            Completion::ModelSeed(epoch, result) => {
+                if epoch == self.epoch && result.is_ok() {
+                    self.dirty = true;
                 }
             }
             Completion::HandoffBrief(number, request, result) => {

@@ -417,12 +417,16 @@ impl Fixture {
                 ],
             }),
             "agents.spawn" => self.spawn(socket, params).await?,
+            // Labelled like the hub's catalog: each alias with the version of
+            // the newest model of its family the hub has seen run, the family
+            // alone when none. The app names aliases from these at connect,
+            // before any session reports.
             "claude.listModels" => json!({"aliases": [
-                {"model": "sonnet"},
-                {"model": "sonnet[1m]"},
-                {"model": "opus"},
-                {"model": "opus[1m]"},
-                {"model": "haiku"},
+                {"model": "sonnet", "label": "Sonnet 5.5"},
+                {"model": "sonnet[1m]", "label": "Sonnet 5.5"},
+                {"model": "opus", "label": "Opus 5.5"},
+                {"model": "opus[1m]", "label": "Opus 5.5"},
+                {"model": "haiku", "label": "Haiku"},
             ]}),
             "providers.listModels" => json!([
                 {
