@@ -168,6 +168,32 @@ fn thinking_starts_collapsed_and_compaction_reads_as_a_divider(cx: &mut TestAppC
     assert!(visual.debug_bounds("thinking-body").is_some());
 }
 
+/// A sent MCP prompt reads as `demo: greet Bob` like the `/` menu showed
+/// it; the row keeps the raw invocation for Copy, and a built-in command
+/// keeps its plain text.
+#[gpui::test]
+fn sent_mcp_prompts_read_by_server_and_prompt_and_keep_the_raw_command(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    let view = chat(
+        "claude",
+        "stream",
+        json!([
+            {"kind":"slash_command","name":"compact"},
+            {"kind":"slash_command","name":"mcp__demo__greet","args":"Bob"}
+        ]),
+        json!({}),
+    );
+    show(&workspace, &mut visual, view);
+    assert!(visual.debug_bounds("mcp-command").is_some());
+    workspace.read_with(&visual, |this, _| {
+        let rows = &this.view.transcript.rows;
+        assert_eq!(rows[0].text, "/compact");
+        assert_eq!(rows[1].role, "Command");
+        assert_eq!(rows[1].copy_text(), "/mcp__demo__greet Bob");
+    });
+}
+
 #[gpui::test]
 fn rewind_files_previews_first_and_only_then_restores(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);

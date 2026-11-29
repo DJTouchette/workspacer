@@ -550,9 +550,13 @@ impl Workspace {
         } else {
             px(24.)
         };
-        (dock_share - self.composer_layer_height)
+        // The `/` menu does not count: it is the one that yields, capping
+        // its own list (it scrolls) to what the cards leave, so an approval
+        // card's actions never shrink behind it.
+        let composer = (self.composer_layer_height - self.slash_menu_footprint(window)).max(px(0.));
+        (dock_share - composer)
             .max(px(DOCK_CARDS_FLOOR))
-            .min((height - px(104.) - gpui::px(24.) - self.composer_layer_height).max(readable))
+            .min((height - px(104.) - gpui::px(24.) - composer).max(readable))
     }
 
     fn render_approval_card(
@@ -1133,6 +1137,12 @@ impl Workspace {
             "Attach a file (or paste an image)"
         };
         let slash_rows = self.slash_menu(cx);
+        let slash_menu = if slash_rows.is_empty() {
+            self.extras.slash_menu_height = gpui::Pixels::ZERO;
+            None
+        } else {
+            Some(self.render_slash_menu(slash_rows, window, cx))
+        };
         let edge: gpui::Hsla = if focused {
             rgb(p.accent).into()
         } else {
@@ -1145,7 +1155,7 @@ impl Workspace {
         let composer = div()
             .id("floating-composer")
             .debug_selector(|| "chat-composer".into())
-            .key_context(match (self.settings.enter_sends, slash_rows.is_empty()) {
+            .key_context(match (self.settings.enter_sends, slash_menu.is_none()) {
                 (true, true) => "Composer ComposerEnter",
                 (false, true) => "Composer",
                 (true, false) => "Composer ComposerEnter SlashMenu",
@@ -1184,9 +1194,7 @@ impl Workspace {
                         .child(self.render_draft_attachments(draft_files, &draft_cwd, cx)),
                 )
             })
-            .when(!slash_rows.is_empty(), |d| {
-                d.child(self.render_slash_menu(slash_rows, cx))
-            })
+            .children(slash_menu)
             .child(
                 Input::new(&self.composer)
                     .appearance(false)

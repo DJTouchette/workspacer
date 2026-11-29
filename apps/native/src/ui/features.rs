@@ -127,6 +127,12 @@ pub(super) struct Extras {
     /// each keyed by (session, draft).
     pub slash_cursor: Option<(String, String, usize)>,
     pub slash_dismissed: Option<(String, String)>,
+    /// The menu's list scroll, the (session, draft) it was last reset for
+    /// (a new draft starts at the top), and the menu's measured height,
+    /// which the dock's cards do not give up room for (the menu yields).
+    pub slash_scroll: gpui::ScrollHandle,
+    pub slash_scrolled_for: Option<(String, String)>,
+    pub slash_menu_height: gpui::Pixels,
     pub sent_drafts: HashMap<String, String>,
     pub answer_watches: Vec<gpui::Subscription>,
     pub sent_attachments: HashMap<String, Vec<(String, String)>>,
@@ -333,6 +339,9 @@ impl Extras {
             attachment_sizes: HashMap::new(),
             slash_cursor: None,
             slash_dismissed: None,
+            slash_scroll: gpui::ScrollHandle::new(),
+            slash_scrolled_for: None,
+            slash_menu_height: gpui::Pixels::ZERO,
             sent_drafts: HashMap::new(),
             answer_watches: Vec::new(),
             sent_attachments: HashMap::new(),
