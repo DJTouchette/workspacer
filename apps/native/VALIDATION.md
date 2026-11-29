@@ -2104,3 +2104,35 @@ clean, and rustfmt was clean on every touched file. New GPUI tests cover:
 History row click versus Hide, the Hidden empty state's "Show all", a failed
 Jobs load with Try again, linking a pasted PR URL on Enter, a failed Scratch
 read with Try again, and the pin-folder form staying hidden until `i`.
+
+## Visual pass: model names, composer menus, MCP prompts, harness binaries (2026-11-29)
+
+Real windows: private Xvfb `:147`, Openbox, lavapipe, debug build, against
+`native-harness serve --sessions 6 --turns 0 --rich-transcript` (and
+`--sessions 3 --catalog` for the README captures); Settings → Agents was also
+captured against an embedded `--rust-local-dir` backend so Version/Update run
+on this machine. The fixture now carries MCP prompts in the first session's
+`slashCommands`, a third session reporting "Opus 5.5 (1M context)", and
+round-trips `agents.binaries` through `providers.checkAll`.
+
+Fine as built: the New Agent composer row at 1400 and 1000 (it wraps onto two
+rows at 800), each menu, the model search ("son" leaves Sonnet), Codex's access
+menu offering only Ask/Full access, "Opus 5.5 · 1M" in the sidebar and title
+badge, MCP rows reading "demo MCP · Greet someone by name" / "github MCP
+prompt", and the Binary path group with a refused path ("Nothing exists at
+that path."). Fixed: the Select's focus border was square around the round
+pill after a pick, and the version line read "installed via unrecognised
+install". README New Agent captures were refreshed (the old ones showed the
+pre-dropdown composer).
+
+Open: a menu opened from the bottom composer is snapped up over its own
+trigger (the vendored Select anchors below and snaps to the window; opening
+above needs a small `gpui-component` patch). The 180 px model pill truncates
+"Provider default · GPT-6 Astra"; widening it wraps the row at 1000.
+
+Checks: `cargo test --features ui-tests -- --test-threads=1` **784 passed,
+1 ignored, 0 failed**; strict Clippy (`--features ui-tests --all-targets`)
+clean; claudemon `cargo test` 1215 passed, 2 failed (the known
+`task_output_reads_only_the_named_tasks_own_log` and
+`scans_parent_and_child_transcripts_for_subagents_and_background_tasks`),
+4 ignored. Linux only.
