@@ -206,11 +206,15 @@ where
 {
     use gpui_component::Sizable;
     // Rounded like the pill around it, so the Select's own focus border
-    // follows the pill instead of drawing a square box.
+    // follows the pill instead of drawing a square box. The composer's
+    // menus sit at the bottom of the window, so they open upward (a
+    // vendored Select option): opening below snapped the menu back up over
+    // its own pill.
     let select = Select::new(state)
         .small()
         .rounded_full()
         .appearance(false)
+        .menu_above(true)
         .menu_width(px(menu))
         .disabled(!enabled);
     div()

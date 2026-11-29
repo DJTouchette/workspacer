@@ -340,6 +340,81 @@ fn composer_menus_are_keyboard_driven_and_close_on_escape_or_outside(cx: &mut Te
     workspace.read_with(&visual, |this, _| assert_eq!(this.provider, "codex"));
 }
 
+/// The composer sits at the bottom of the window, so each of its menus
+/// opens above its pill with a small gap: the open menu never covers the
+/// pill it came from, and stays inside the window. Upstream Select opened
+/// below and snapped back up over the pill.
+#[gpui::test]
+fn composer_menus_open_above_their_pill(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/api", window, cx);
+        });
+    });
+    visual.run_until_parked();
+    type Menu = fn(&Workspace) -> Entity<SelectState<SearchableVec<PickerItem>>>;
+    let menus: [(&'static str, &'static str, &'static str, Menu); 3] = [
+        (
+            "launch-harness",
+            "harness-option-claude",
+            "harness-option-antigravity",
+            |this| this.launch_menus.harness.clone(),
+        ),
+        (
+            "launch-model-picker",
+            "model-option-",
+            "model-option-__custom",
+            |this| this.model_picker.clone(),
+        ),
+        (
+            "launch-access-menu",
+            "access-option-Ask to approve",
+            "access-option-Full access",
+            |this| this.launch_menus.access.clone(),
+        ),
+    ];
+    for (pill, first, last, menu) in menus {
+        let pill_bounds = visual.debug_bounds(pill).unwrap();
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                menu(this).update(cx, |menu, cx| menu.focus(window, cx))
+            })
+        });
+        visual.run_until_parked();
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        let first_row = visual
+            .debug_bounds(first)
+            .unwrap_or_else(|| panic!("{pill}: {first} is not on screen"));
+        let last_row = visual
+            .debug_bounds(last)
+            .unwrap_or_else(|| panic!("{pill}: {last} is not on screen"));
+        assert!(first_row.top() >= px(0.), "{pill}: menu runs off the top");
+        // A gap between the menu's last row and the pill: the menu's padding
+        // and border plus the Select's own spacing.
+        let gap = pill_bounds.top() - last_row.bottom();
+        assert!(
+            gap >= px(6.) && gap <= px(24.),
+            "{pill}: the menu should end just above the pill, gap {gap:?}"
+        );
+        assert!(
+            // The row sits inside the menu's border, 4px padding and its own inset.
+            first_row.left() >= pill_bounds.left()
+                && first_row.left() - pill_bounds.left() <= px(20.),
+            "{pill}: the menu should line up with its pill: {first_row:?} over {pill_bounds:?}"
+        );
+        // Closing (Escape, outside click) is covered by
+        // `composer_menus_are_keyboard_driven_and_close_on_escape_or_outside`.
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+    }
+}
+
 /// The hub's outcome-unknown launch failure at the smallest supported
 /// window: the recovery step is a whole, unclipped line above a visible
 /// Start action, and every word of the hub's text can be scrolled to.

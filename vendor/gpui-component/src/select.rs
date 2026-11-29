@@ -1,9 +1,9 @@
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, DismissEvent, Edges, ElementId,
-    Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
-    Length, ParentElement, Pixels, Render, RenderOnce, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Subscription, Task, WeakEntity, Window, anchored, canvas, deferred,
-    div, prelude::FluentBuilder, px, rems,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Corner, DismissEvent, Edges,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyBinding, Length, ParentElement, Pixels, Render, RenderOnce, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, WeakEntity, Window,
+    anchored, canvas, deferred, div, prelude::FluentBuilder, px, rems,
 };
 use rust_i18n::t;
 
@@ -318,6 +318,8 @@ struct SelectOptions {
     menu_width: Length,
     disabled: bool,
     appearance: bool,
+    /// Open the menu above the input instead of below it (Workspacer patch).
+    menu_above: bool,
 }
 
 impl Default for SelectOptions {
@@ -334,6 +336,7 @@ impl Default for SelectOptions {
             disabled: false,
             appearance: true,
             search_placeholder: None,
+            menu_above: false,
         }
     }
 }
@@ -788,6 +791,7 @@ where
         let allow_open = !(self.open || self.options.disabled);
         let outline_visible = self.open || is_focused && !self.options.disabled;
         let popup_radius = cx.theme().radius.min(px(8.));
+        let menu_above = self.options.menu_above;
 
         self.list
             .update(cx, |list, cx| list.set_searchable(searchable, cx));
@@ -871,45 +875,63 @@ where
                             |_, _, _, _| {},
                         )
                         .absolute()
+                        // Pinned to the padding box's corner (Workspacer
+                        // patch): unpinned it sat after the padding, and
+                        // `menu_above` anchors at this origin.
+                        .top_0()
+                        .left_0()
                         .size_full(),
                     ),
             )
             .when(self.open, |this| {
                 this.child(
                     deferred(
-                        anchored().snap_to_window_with_margin(px(8.)).child(
-                            div()
-                                .occlude()
-                                .map(|this| match self.options.menu_width {
-                                    Length::Auto => this.w(bounds.size.width + px(2.)),
-                                    Length::Definite(w) => this.w(w),
-                                })
-                                .child(
-                                    v_flex()
-                                        .occlude()
-                                        .mt_1p5()
-                                        .bg(cx.theme().background)
-                                        .border_1()
-                                        .border_color(cx.theme().border)
-                                        .rounded(popup_radius)
-                                        .shadow_md()
-                                        .child(
-                                            List::new(&self.list)
-                                                .when_some(
-                                                    self.options.search_placeholder.clone(),
-                                                    |this, placeholder| {
-                                                        this.search_placeholder(placeholder)
-                                                    },
-                                                )
-                                                .with_size(self.options.size)
-                                                .max_h(rems(20.))
-                                                .paddings(Edges::all(px(4.))),
-                                        ),
-                                )
-                                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                                    this.escape(&Cancel, window, cx);
-                                })),
-                        ),
+                        anchored()
+                            .snap_to_window_with_margin(px(8.))
+                            // Above: the menu's bottom-left corner sits on the
+                            // input's top-left, so the open menu never covers it.
+                            .when(menu_above, |this| {
+                                this.anchor(Corner::BottomLeft).position(bounds.origin)
+                            })
+                            .child(
+                                div()
+                                    .occlude()
+                                    .map(|this| match self.options.menu_width {
+                                        Length::Auto => this.w(bounds.size.width + px(2.)),
+                                        Length::Definite(w) => this.w(w),
+                                    })
+                                    .child(
+                                        v_flex()
+                                            .occlude()
+                                            .map(|this| {
+                                                if menu_above {
+                                                    this.mb_1p5()
+                                                } else {
+                                                    this.mt_1p5()
+                                                }
+                                            })
+                                            .bg(cx.theme().background)
+                                            .border_1()
+                                            .border_color(cx.theme().border)
+                                            .rounded(popup_radius)
+                                            .shadow_md()
+                                            .child(
+                                                List::new(&self.list)
+                                                    .when_some(
+                                                        self.options.search_placeholder.clone(),
+                                                        |this, placeholder| {
+                                                            this.search_placeholder(placeholder)
+                                                        },
+                                                    )
+                                                    .with_size(self.options.size)
+                                                    .max_h(rems(20.))
+                                                    .paddings(Edges::all(px(4.))),
+                                            ),
+                                    )
+                                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                                        this.escape(&Cancel, window, cx);
+                                    })),
+                            ),
                     )
                     .with_priority(1),
                 )
@@ -932,6 +954,14 @@ where
     /// Set the width of the dropdown menu, default: Length::Auto
     pub fn menu_width(mut self, width: impl Into<Length>) -> Self {
         self.options.menu_width = width.into();
+        self
+    }
+
+    /// Open the menu above the input, with the same gap as below, instead of
+    /// below it; default `false`. For a Select near the bottom of the window,
+    /// where opening below would snap the menu up over its own input.
+    pub fn menu_above(mut self, above: bool) -> Self {
+        self.options.menu_above = above;
         self
     }
 
