@@ -56,8 +56,16 @@ vt100 = "0.15"
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 x11rb = "0.13"
 
+# The effective-uid check before a harness update (src/harness_binaries.rs);
+# already in the tree.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data"] }
+# Token elevation before a harness update (src/harness_binaries.rs); the
+# version claudemon already links.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 
 [[bin]]
 name = "wks-native"

@@ -10044,6 +10044,7 @@ dependencies = [
  "gpui-component-assets",
  "html5ever",
  "image",
+ "libc",
  "markup5ever_rcdom",
  "notify-rust",
  "qrcodegen",
@@ -10060,6 +10061,7 @@ dependencies = [
  "unicode-general-category",
  "url",
  "vt100",
+ "windows-sys 0.61.2",
  "workspacer-hub",
  "x11rb",
 ]
