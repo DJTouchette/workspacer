@@ -71,15 +71,140 @@ fn push(
     });
 }
 
-/// Claude: the init frame's command names, then any skill it did not list
-/// (a skill is invoked by the same `/name`). Descriptions come from the
-/// skill inventory's frontmatter when a name matches.
-pub fn from_claude_inventory(inventory: Option<&ContextInventory>) -> Vec<SlashCommand> {
-    let Some(inventory) = inventory else {
+/// One row of the Claude CLI's own command catalog: the `commands` list of
+/// its `initialize` control response and of the `system/commands_changed`
+/// frame it sends whenever that list changes, notably once an MCP server
+/// finishes connecting and its prompts become commands (observed live on CLI
+/// 2.1.332). `name` is the invocable name (`compact`, `mcp__srv__prompt`):
+/// the catalog spells an MCP prompt by its display name `srv:prompt (MCP)`,
+/// which [`claude_catalog`] maps back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogEntry {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// The suffix Claude Code puts on an MCP prompt's display name.
+const MCP_SUFFIX: &str = " (MCP)";
+
+/// Claude Code's server-name normalization in its `mcp__<server>__<x>`
+/// names: anything outside `[A-Za-z0-9_-]` becomes `_`, and a `claude.ai `
+/// connector also collapses and trims the underscores.
+fn mcp_server_segment(server: &str) -> String {
+    let out: String = server
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if !server.starts_with("claude.ai ") {
+        return out;
+    }
+    let mut collapsed = String::with_capacity(out.len());
+    for c in out.chars() {
+        if !(c == '_' && collapsed.ends_with('_')) {
+            collapsed.push(c);
+        }
+    }
+    collapsed.trim_matches('_').to_owned()
+}
+
+/// The invocable `mcp__<server>__<prompt>` name behind an MCP prompt's
+/// display name (`<server>:<prompt> (MCP)`, with or without the leading
+/// `/`): every reading of it, first colon first, since a server name may
+/// itself hold a `:`. Empty for a name that is not an MCP prompt's.
+pub fn mcp_prompt_names(display: &str) -> Vec<String> {
+    let Some(core) = display
+        .trim()
+        .trim_start_matches('/')
+        .strip_suffix(MCP_SUFFIX)
+    else {
         return Vec::new();
     };
-    let skill = |name: &str| inventory.skills.iter().find(|s| s.name == name);
+    core.match_indices(':')
+        .map(|(ix, _)| (&core[..ix], &core[ix + 1..]))
+        .filter(|(server, prompt)| !server.is_empty() && !prompt.is_empty())
+        .map(|(server, prompt)| format!("mcp__{}__{prompt}", mcp_server_segment(server)))
+        .collect()
+}
+
+/// A command name as Claude invokes it, without the leading `/`: an MCP
+/// prompt's display name (`srv:prompt (MCP)`, which the CLI writes into the
+/// transcript echo when the prompt fails) becomes its `mcp__srv__prompt`
+/// name; anything else is unchanged.
+pub fn claude_command_name(name: &str) -> String {
+    mcp_prompt_names(name)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| name.trim().trim_start_matches('/').to_owned())
+}
+
+/// Parse a Claude command catalog (`[{name, description, argumentHint, …}]`).
+/// `known` is the latest init frame's command names, when one has arrived:
+/// an MCP display name maps to the reading of it that list contains.
+pub fn claude_catalog(commands: &Value, known: &[String]) -> Vec<CatalogEntry> {
+    let mut out: Vec<CatalogEntry> = Vec::new();
+    for row in commands.as_array().into_iter().flatten() {
+        let Some(display) = row.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let readings = mcp_prompt_names(display);
+        let name = match readings.iter().find(|r| known.contains(r)) {
+            Some(known) => known.clone(),
+            None => readings
+                .first()
+                .cloned()
+                .unwrap_or_else(|| display.trim().to_owned()),
+        };
+        if out.len() >= MAX_COMMANDS || out.iter().any(|c| c.name == name) {
+            continue;
+        }
+        out.push(CatalogEntry {
+            name,
+            description: row
+                .get("description")
+                .and_then(Value::as_str)
+                .map(|d| clip(d, MAX_DESCRIPTION))
+                .filter(|d| !d.is_empty()),
+        });
+    }
+    out
+}
+
+/// Claude: the init frame's command names, then any skill it did not list
+/// (a skill is invoked by the same `/name`). Descriptions come from the
+/// CLI's command catalog, else the skill inventory's frontmatter, when a
+/// name matches. The CLI sends an init frame at the start of each turn, so
+/// none exists before the first message: until then the catalog alone is
+/// the menu.
+pub fn from_claude_inventory(
+    inventory: Option<&ContextInventory>,
+    catalog: &[CatalogEntry],
+) -> Vec<SlashCommand> {
+    let described = |name: &str| {
+        catalog
+            .iter()
+            .find(|c| c.name == name)
+            .and_then(|c| c.description.as_deref())
+    };
     let mut out = Vec::new();
+    let Some(inventory) = inventory else {
+        for entry in catalog {
+            push(
+                &mut out,
+                &entry.name,
+                '/',
+                "command",
+                entry.description.as_deref(),
+            );
+        }
+        return out;
+    };
+    let skill = |name: &str| inventory.skills.iter().find(|s| s.name == name);
     for name in &inventory.slash_commands {
         let found = skill(name);
         push(
@@ -87,7 +212,7 @@ pub fn from_claude_inventory(inventory: Option<&ContextInventory>) -> Vec<SlashC
             name,
             '/',
             if found.is_some() { "skill" } else { "command" },
-            found.and_then(|s| s.description.as_deref()),
+            described(name).or_else(|| found.and_then(|s| s.description.as_deref())),
         );
     }
     for item in &inventory.skills {
@@ -199,7 +324,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let got = from_claude_inventory(Some(&inventory));
+        let got = from_claude_inventory(Some(&inventory), &[]);
         assert_eq!(
             serde_json::to_value(&got).unwrap(),
             json!([
@@ -209,7 +334,92 @@ mod tests {
                 { "name": "dataviz", "insert": "/dataviz", "kind": "skill" }
             ])
         );
-        assert!(from_claude_inventory(None).is_empty());
+        assert!(from_claude_inventory(None, &[]).is_empty());
+    }
+
+    /// The catalog frame as CLI 2.1.332 sent it for a stdio server named
+    /// `demo` exposing three prompts (captured live; trimmed).
+    fn demo_catalog() -> Value {
+        json!([
+            { "name": "compact", "description": "Free up context by summarizing the conversation so far",
+              "argumentHint": "<optional custom summarization instructions>", "builtin": true },
+            { "name": "demo:greet (MCP)", "description": "Greet someone by name", "argumentHint": "" },
+            { "name": "demo:review-pr (MCP)", "description": "Review a pull request", "argumentHint": "" },
+            { "name": "demo:Code Review (MCP)", "description": "spaced name", "argumentHint": "" }
+        ])
+    }
+
+    #[test]
+    fn mcp_prompt_display_names_map_to_their_invocable_names() {
+        assert_eq!(mcp_prompt_names("demo:greet (MCP)"), ["mcp__demo__greet"]);
+        assert_eq!(
+            mcp_prompt_names("/demo:review-pr (MCP)"),
+            ["mcp__demo__review-pr"]
+        );
+        assert_eq!(
+            mcp_prompt_names("my server.v2:run (MCP)"),
+            ["mcp__my_server_v2__run"]
+        );
+        assert_eq!(
+            mcp_prompt_names("claude.ai Linear:triage (MCP)"),
+            ["mcp__claude_ai_Linear__triage"]
+        );
+        // A server name with a colon reads two ways, first colon first.
+        assert_eq!(
+            mcp_prompt_names("a:b:c (MCP)"),
+            ["mcp__a__b:c", "mcp__a_b__c"]
+        );
+        assert!(mcp_prompt_names("compact").is_empty());
+        assert!(mcp_prompt_names("plugin:skill").is_empty());
+        assert_eq!(claude_command_name("/demo:greet (MCP)"), "mcp__demo__greet");
+        assert_eq!(claude_command_name("/compact"), "compact");
+        assert_eq!(claude_command_name("mcp__demo__greet"), "mcp__demo__greet");
+    }
+
+    #[test]
+    fn catalog_describes_mcp_prompts_and_fills_the_menu_before_init() {
+        let catalog = claude_catalog(&demo_catalog(), &[]);
+        assert_eq!(catalog[1].name, "mcp__demo__greet");
+        assert_eq!(
+            catalog[1].description.as_deref(),
+            Some("Greet someone by name")
+        );
+        // Before the first init frame: the catalog is the menu, minus names
+        // no composer can insert (the CLI cannot parse a spaced name either).
+        let early = from_claude_inventory(None, &catalog);
+        assert_eq!(
+            early.iter().map(|c| c.insert.as_str()).collect::<Vec<_>>(),
+            ["/compact", "/mcp__demo__greet", "/mcp__demo__review-pr"]
+        );
+        // Init names the same prompts (as CLI 2.1.332 does); the catalog
+        // still supplies their descriptions.
+        let inventory = ContextInventory {
+            slash_commands: vec![
+                "compact".into(),
+                "mcp__demo__greet".into(),
+                "mcp__demo__review-pr".into(),
+                "mcp__demo__Code Review".into(),
+            ],
+            ..Default::default()
+        };
+        let got = from_claude_inventory(Some(&inventory), &catalog);
+        assert_eq!(
+            serde_json::to_value(&got).unwrap(),
+            json!([
+                { "name": "compact", "insert": "/compact",
+                  "description": "Free up context by summarizing the conversation so far",
+                  "kind": "command" },
+                { "name": "mcp__demo__greet", "insert": "/mcp__demo__greet",
+                  "description": "Greet someone by name", "kind": "command" },
+                { "name": "mcp__demo__review-pr", "insert": "/mcp__demo__review-pr",
+                  "description": "Review a pull request", "kind": "command" }
+            ])
+        );
+        // The init list decides between two readings of a colon server name.
+        let known = vec!["mcp__a_b__c".to_string()];
+        let odd = claude_catalog(&json!([{ "name": "a:b:c (MCP)" }]), &known);
+        assert_eq!(odd[0].name, "mcp__a_b__c");
+        assert!(claude_catalog(&json!({}), &[]).is_empty());
     }
 
     #[test]

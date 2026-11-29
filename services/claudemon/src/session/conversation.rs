@@ -1239,7 +1239,10 @@ fn strip_ansi(s: &str) -> String {
 fn command_items_from_text(text: &str, ts: &Option<String>) -> Vec<ConversationItem> {
     let mut out = Vec::new();
     if let Some(name) = tag_content(text, "command-name") {
-        let name = name.trim().trim_start_matches('/').to_string();
+        // A failed MCP prompt is echoed under its display name
+        // (`/srv:prompt (MCP)`, CLI 2.1.332), a successful one under the
+        // name it was invoked by: both read as `mcp__srv__prompt`.
+        let name = super::slash_commands::claude_command_name(name);
         if !name.is_empty() {
             let args = tag_content(text, "command-args")
                 .map(str::trim)
@@ -2357,6 +2360,51 @@ pub(crate) mod tests {
             }
             other => panic!("expected SlashCommand, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn mcp_prompt_echoes_read_as_one_command_name_and_hide_the_expansion() {
+        // Transcript rows CLI 2.1.332 wrote for an MCP server `demo` (captured
+        // live). Success: the echo names the invoked name, then the expanded
+        // prompt body follows as an `isMeta` row.
+        let ok = [
+            json!({ "type": "user", "timestamp": "2026-11-29T03:30:27Z", "message": { "role": "user", "content":
+                "<command-message>mcp__demo__greet</command-message>\n<command-name>/mcp__demo__greet</command-name>\n<command-args>Bob cheerful</command-args>" } }),
+            json!({ "type": "user", "isMeta": true, "message": { "role": "user", "content":
+                [{ "type": "text", "text": "PROMPT BODY for greet args={\"who\":\"Bob\",\"tone\":\"cheerful\"}" }] } }),
+        ];
+        let items: Vec<_> = ok
+            .iter()
+            .flat_map(|r| items_from_row(r, ApiErrorMarking::Tailer))
+            .collect();
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(matches!(
+            &items[0],
+            ConversationItem::SlashCommand { name, args, .. }
+                if name == "mcp__demo__greet" && args.as_deref() == Some("Bob cheerful")
+        ));
+        // Failure: the echo names the prompt's DISPLAY name, and the error
+        // rides a `local_command` row.
+        let failed = [
+            json!({ "type": "user", "message": { "role": "user", "content":
+                "<command-name>/demo:review-pr (MCP)</command-name>\n            <command-message>demo:review-pr (MCP)</command-message>\n            <command-args></command-args>" } }),
+            json!({ "type": "system", "subtype": "local_command", "isMeta": false, "content":
+                "<local-command-stderr>ProtocolError: Missing required argument: pr</local-command-stderr>" }),
+        ];
+        let items: Vec<_> = failed
+            .iter()
+            .flat_map(|r| items_from_row(r, ApiErrorMarking::Tailer))
+            .collect();
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert!(matches!(
+            &items[0],
+            ConversationItem::SlashCommand { name, args: None, .. } if name == "mcp__demo__review-pr"
+        ));
+        assert!(matches!(
+            &items[1],
+            ConversationItem::CommandOutput { output, is_error: true, .. }
+                if output == "ProtocolError: Missing required argument: pr"
+        ));
     }
 
     #[test]
