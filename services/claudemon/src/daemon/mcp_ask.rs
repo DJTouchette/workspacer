@@ -30,12 +30,9 @@
 //! the displayed card. Sharing one last-writer-wins slot used to let this
 //! shim's unregister strip the driver's channel for the rest of the session.
 //!
-//! Known limit, same feed rather than across feeds: two *concurrent* asks on
-//! one session still collapse onto one answer channel
-//! (`register_ask_answer` is last-writer-wins), so the earlier ask waits
-//! out its timeout. Parallel `AskUserQuestion` calls are not something the
-//! supported agents emit today, and fixing it needs a per-ask channel rather
-//! than an ownership rule.
+//! Concurrent asks on one session take turns: each waits for the session's
+//! Ask turn before parking and gives it back once its card is released (see
+//! [`QuestionGuard`]), so the one channel and the one card are never shared.
 //!
 //! Transport notes: this is the "streamable HTTP" MCP transport in its
 //! simplest legal form — one JSON-RPC request per POST, one JSON response, no
@@ -151,78 +148,154 @@ fn ask_user_question_tool() -> Value {
     })
 }
 
-/// Restores the session out of `Question` when the ask ends for *any* reason.
+/// Why a parked question ended without an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unanswered {
+    /// The answer channel closed: the session ended or restarted under the
+    /// question (`SessionStore::wake_held_asks`), or was torn down.
+    Closed,
+    /// Nobody answered before the caller's deadline (which also covers time
+    /// spent queued behind an earlier question on the same session).
+    TimedOut,
+}
+
+/// One [`PendingOwner::Ask`] question on the session's card, from park to
+/// release, and the session's Ask turn for that whole span.
 ///
-/// The await below can end four ways: answered, timed out, channel closed, or
-/// the HTTP request dropped mid-flight (agent killed, connection reset). The
-/// first three run code we control, but the fourth just drops the future — so
-/// the restore lives in `Drop`, and the completed paths call [`finish`]
-/// (Self::finish) which restores once and defuses the drop arm. Without this,
-/// an aborted ask would wedge the session in `Question` with a picker no one
-/// can satisfy.
+/// The await on the answer can end four ways: answered, timed out, channel
+/// closed, or the HTTP request dropped mid-flight (agent killed, connection
+/// reset). The first three run code we control, but the fourth just drops the
+/// future — so the release lives in `Drop`, and the completed paths call
+/// [`finish`](Self::finish) which releases once and defuses the drop arm.
+/// Without this, an aborted ask would wedge the session in `Question` with a
+/// picker no one can satisfy.
+///
+/// Concurrency: the Ask feed has one card and one answer channel per session,
+/// so its callers take turns (`SessionStore::ask_turn`, FIFO). Two MCP tools
+/// eliciting in parallel on one PTY session used to clobber each other: the
+/// second park dropped the first card and replaced its channel, the first
+/// caller then waited out its hold with no card and no route, and its late
+/// release cleared whatever Ask card was up by then. Now the second waits for
+/// the first to be released, and a release names its own card
+/// ([`PendingWrite::Release`]), so it can never clear another — nor revive a
+/// session that ended under it.
 pub(crate) struct QuestionGuard {
     store: SessionStore,
     session_id: String,
-    tx: mpsc::UnboundedSender<ManagedAnswer>,
+    /// This card's `raw.pending_id`.
+    card_id: String,
+    /// Weak, so the store's registration is the channel's only strong
+    /// sender and removing it wakes [`Self::answer`] with `Closed`.
+    tx: mpsc::WeakUnboundedSender<ManagedAnswer>,
+    rx: mpsc::UnboundedReceiver<ManagedAnswer>,
     defused: bool,
+    /// Held until this guard is dropped — after `finish` has released the
+    /// card (fields drop after `Drop::drop` runs).
+    _turn: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl QuestionGuard {
-    /// Park `card` as an [`PendingOwner::Ask`] question on `session_id` and
-    /// return the guard that releases it plus the channel `/answer` feeds.
-    /// The answer channel is registered first so an instant `/answer`
-    /// (racing the mode broadcast) can't miss it, then the mode flips — the
-    /// broadcast is what makes the GUI render the picker.
+    /// Wait for the session's Ask turn (until `deadline`), then park `card`
+    /// as an [`PendingOwner::Ask`] question and return the guard that
+    /// releases it. The answer channel is registered first so an instant
+    /// `/answer` (racing the mode broadcast) can't miss it, then the mode
+    /// flips — the broadcast is what makes the GUI render the picker.
+    ///
+    /// A card without a `raw.pending_id` is given one, so `/answer` can bind
+    /// to it and the release can name it.
     ///
     /// Also used by the hook router for a PTY Claude session's MCP
     /// elicitation (`daemon::hook`), which is the same shape of thing: a
     /// question raised beside the session's own feed, answered through
     /// `/answer`, over when its caller stops waiting.
-    pub(crate) fn park(
+    pub(crate) async fn park(
         store: &SessionStore,
         session_id: &str,
-        card: Pending,
-    ) -> (Self, mpsc::UnboundedReceiver<ManagedAnswer>) {
+        mut card: Pending,
+        deadline: tokio::time::Instant,
+    ) -> Result<Self, Unanswered> {
+        let turn = store.ask_turn(session_id);
+        let Ok(turn) = tokio::time::timeout_at(deadline, turn.lock_owned()).await else {
+            return Err(Unanswered::TimedOut);
+        };
+        // The session may have ended while this caller waited its turn.
+        if store
+            .get(session_id)
+            .is_none_or(|s| s.mode == SessionMode::Stopped)
+        {
+            return Err(Unanswered::Closed);
+        }
+        let card_id = stamp_card_id(&mut card);
         let (tx, rx) = mpsc::unbounded_channel::<ManagedAnswer>();
-        store.register_ask_answer(session_id, tx.clone());
+        let weak = tx.downgrade();
+        store.register_ask_answer(session_id, tx);
         let guard = QuestionGuard {
             store: store.clone(),
             session_id: session_id.to_string(),
-            tx,
+            card_id,
+            tx: weak,
+            rx,
             defused: false,
+            _turn: turn,
         };
         store.set_managed_mode(
             session_id,
             SessionMode::Question,
             PendingWrite::Park(PendingOwner::Ask, card),
         );
-        (guard, rx)
+        Ok(guard)
     }
 
-    /// Restore `Responding`/no-pending and drop our answer channel (only if
-    /// it's still ours — see `unregister_ask_answer_if`), then defuse.
+    /// Wait for the user's answer to this card until `deadline`. An answer
+    /// naming another card (`requestId`) is not this one's and is skipped —
+    /// `/answer` without a `requestId` is bound to the card on screen, the
+    /// same rule the stream driver applies to its head.
+    pub(crate) async fn answer(
+        &mut self,
+        deadline: tokio::time::Instant,
+    ) -> Result<ManagedAnswer, Unanswered> {
+        loop {
+            match tokio::time::timeout_at(deadline, self.rx.recv()).await {
+                Err(_) => return Err(Unanswered::TimedOut),
+                Ok(None) => return Err(Unanswered::Closed),
+                Ok(Some(answer))
+                    if answer
+                        .request_id
+                        .as_deref()
+                        .is_some_and(|id| id != self.card_id) =>
+                {
+                    tracing::debug!(session = %self.session_id, card = %self.card_id, "ask: answer for another card — skipped");
+                }
+                Ok(Some(answer)) => return Ok(answer),
+            }
+        }
+    }
+
+    /// Release this card (only this card — see [`PendingWrite::Release`]) and
+    /// drop our answer channel if it is still ours, then defuse.
     pub(crate) fn finish(&mut self) {
         if self.defused {
             return;
         }
         self.defused = true;
-        // `Resolve(Ask)`: this guard owns the *question* — it parked it, and it
+        // `Release(Ask, id)`: this guard owns ONE card — it parked it, and it
         // is the one thing that knows the question is over (answered, or timed
         // out with the tool call already returning an error to the agent). It
-        // owns nothing else. Naming the feed is what keeps this from clearing
-        // a driver's approval card that the question merely displaced (or that
-        // arrived while the question was up): the store restores that card
-        // instead of dropping it, and `Responding` is only adopted when
-        // nothing else is still blocking the user.
+        // owns nothing else. Naming the feed keeps this from clearing a
+        // driver's approval card that the question merely displaced (the store
+        // restores that card instead); naming the card keeps it from clearing
+        // a later Ask card, or adopting `Responding` on a session whose slot
+        // a session end already wiped.
         self.store.set_managed_mode(
             &self.session_id,
             SessionMode::Responding,
-            PendingWrite::Resolve(PendingOwner::Ask),
+            PendingWrite::Release(PendingOwner::Ask, self.card_id.clone()),
         );
         // Unregister only AFTER the card is released: until then an answer is
         // routed to this (Ask) feed by the card's owner, and must find it.
-        self.store
-            .unregister_ask_answer_if(&self.session_id, &self.tx);
+        if let Some(tx) = self.tx.upgrade() {
+            self.store.unregister_ask_answer_if(&self.session_id, &tx);
+        }
     }
 }
 
@@ -230,6 +303,24 @@ impl Drop for QuestionGuard {
     fn drop(&mut self) {
         self.finish();
     }
+}
+
+/// The card's `raw.pending_id`, minting one (`ask-<uuid>`) when it has none.
+fn stamp_card_id(card: &mut Pending) -> String {
+    let raw = match card {
+        Pending::Approval { raw, .. } | Pending::Question { raw, .. } => raw,
+    };
+    if let Some(id) = raw.get("pending_id").and_then(Value::as_str) {
+        return id.to_owned();
+    }
+    let id = format!("ask-{}", uuid::Uuid::new_v4());
+    if !raw.is_object() {
+        *raw = json!({ "value": raw.take() });
+    }
+    if let Some(obj) = raw.as_object_mut() {
+        obj.insert("pending_id".into(), json!(id));
+    }
+    id
 }
 
 /// `tools/call` — parse the questions, park the session in `Question`, block
@@ -268,38 +359,43 @@ async fn tools_call(store: &SessionStore, session_id: &str, id: Value, req: &Val
         );
     }
 
-    // Park the question (see `QuestionGuard::park` for the ordering).
-    let (mut guard, mut rx) = QuestionGuard::park(
+    // Park the question (see `QuestionGuard::park` for the ordering), after
+    // any earlier question on this session has been released.
+    let deadline = tokio::time::Instant::now() + ANSWER_TIMEOUT;
+    let answer = match QuestionGuard::park(
         store,
         session_id,
         Pending::Question {
             questions: questions.clone(),
             raw: arguments,
         },
-    );
-
-    match tokio::time::timeout(ANSWER_TIMEOUT, rx.recv()).await {
-        Ok(Some(answer)) => {
+        deadline,
+    )
+    .await
+    {
+        Ok(mut guard) => {
+            let answer = guard.answer(deadline).await;
             guard.finish();
-            rpc_result(
-                id,
-                json!({
-                    "content": [{ "type": "text", "text": summarize(&questions, &answer) }],
-                    "isError": false,
-                }),
-            )
+            answer
         }
+        Err(why) => Err(why),
+    };
+
+    match answer {
+        Ok(answer) => rpc_result(
+            id,
+            json!({
+                "content": [{ "type": "text", "text": summarize(&questions, &answer) }],
+                "isError": false,
+            }),
+        ),
         // Channel closed (session torn down mid-question) or nobody answered
         // in time. Tool-level failures are MCP *results* with isError, not
         // JSON-RPC errors — the agent should read and react, not crash.
-        Ok(None) => {
-            guard.finish();
+        Err(Unanswered::Closed) => {
             tool_error(id, "the session was closed before the user answered")
         }
-        Err(_) => {
-            guard.finish();
-            tool_error(id, "timed out waiting for the user to answer")
-        }
+        Err(Unanswered::TimedOut) => tool_error(id, "timed out waiting for the user to answer"),
     }
 }
 
