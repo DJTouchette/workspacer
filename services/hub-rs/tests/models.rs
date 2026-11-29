@@ -10,21 +10,34 @@ fn claude_model_catalog_matches_shared_contract() {
     .unwrap();
     let mut tally = sweepguard::Tally::default();
     for case in fixture["cases"].as_array().unwrap() {
-        let live: Vec<_> = case["live"]
+        let mut live: Vec<_> = case["live"]
             .as_array()
             .unwrap()
             .iter()
             .map(|v| v.as_str().unwrap().to_owned())
             .collect();
+        // Alias runs are live sessions too: each adds its model to `live`.
+        let runs: Vec<(String, String)> = case["aliasRuns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|run| {
+                (
+                    run["alias"].as_str().unwrap().to_owned(),
+                    run["model"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        live.extend(runs.iter().map(|(_, model)| model.clone()));
         tally.ran("other");
         assert_eq!(
-            catalog(&case["config"], &live),
+            catalog(&case["config"], &live, &runs),
             case["expected"],
             "{}",
             case["name"]
         );
     }
-    tally.require_every("Claude model catalog", 7).unwrap();
+    tally.require_every("Claude model catalog", 8).unwrap();
 }
 
 #[test]

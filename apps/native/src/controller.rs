@@ -642,6 +642,32 @@ mod republish_tests {
             .await;
         assert!(worker.dirty && worker.view.terminals["a"].error.is_none());
     }
+
+    /// A hub's alias-version guess lasts as long as that hub's connection:
+    /// leaving it or reconnecting forgets it, and a late seed from a hub
+    /// already left teaches nothing.
+    #[tokio::test]
+    async fn a_hubs_alias_guesses_end_with_its_connection() {
+        let name = || crate::model::model_display_name("haiku");
+        let seed =
+            |epoch| Completion::ModelSeed(epoch, Ok(vec![("haiku".into(), "Haiku 7.3".into())]));
+        let mut worker = worker();
+        let left = worker.epoch;
+        worker.complete(seed(left)).await;
+        assert_eq!(name(), "Haiku 7.3");
+        worker.disconnected("gone".into(), false);
+        assert_eq!(name(), "Haiku");
+        worker.complete(seed(left)).await;
+        assert_eq!(name(), "Haiku", "a late seed from the hub that was left");
+        worker.event(Event::Connected).await;
+        worker.complete(seed(left)).await;
+        assert_eq!(name(), "Haiku", "a late seed after the next connect");
+        worker.complete(seed(worker.epoch)).await;
+        assert_eq!(name(), "Haiku 7.3");
+        // A reconnect without a disconnect first forgets it as well.
+        worker.event(Event::Connected).await;
+        assert_eq!(name(), "Haiku");
+    }
 }
 
 #[cfg(test)]
@@ -747,8 +773,8 @@ enum Completion {
     Older(u64, u64, u64, Result<Value>),
     Request(u64, u64, crate::features::Request, Result<Value>),
     Models(u64, u64, Result<Vec<crate::launch::ModelChoice>>),
-    /// The Claude catalog read at connect for its alias versions.
-    ModelSeed(u64, Result<Vec<crate::launch::ModelChoice>>),
+    /// The Claude catalog read at connect: its (alias, label) version guesses.
+    ModelSeed(u64, Result<Vec<(String, String)>>),
     Spawn(u64, NewSession, Option<HandoffSpawn>, Result<Value>),
     HandoffBrief(u64, crate::handoff::Request, Result<Value>),
     Fleet(u64, Result<Value>),
@@ -1165,7 +1191,7 @@ impl Worker {
             let result = backend
                 .models(&key)
                 .await
-                .and_then(|value| parse_models(&key.provider, value));
+                .and_then(|value| crate::launch::claude_alias_guesses(&value));
             Completion::ModelSeed(epoch, result)
         }));
     }
@@ -1876,6 +1902,8 @@ impl Worker {
 
     fn disconnected(&mut self, reason: String, power_paused: bool) {
         self.epoch += 1;
+        // The hub that guessed the alias versions is gone; its guesses go too.
+        crate::model::forget_alias_guesses();
         self.view.connected = false;
         self.view.ui_requests.clear();
         for state in self.view.requests.values_mut() {
@@ -1913,6 +1941,8 @@ impl Worker {
         match event {
             Event::Connected => {
                 self.epoch += 1;
+                // Only this hub's own seed (fetched below) names the aliases.
+                crate::model::forget_alias_guesses();
                 self.connected_at = Instant::now();
                 self.first_replies.clear();
                 self.archive_resync = true;
@@ -2590,10 +2620,15 @@ impl Worker {
                     Err(error) => self.view.catalog.error = Some(format!("Could not load models: {error}")),
                 }
             }
-            // Parsing seeded the alias versions; publishing renames what the
-            // view caches. The list itself is the New Agent menu's to load.
+            // Only the hub still connected seeds the alias versions; a late
+            // answer from one this client has left is dropped. Publishing
+            // renames what the view caches. The list itself is the New Agent
+            // menu's to load.
             Completion::ModelSeed(epoch, result) => {
-                if epoch == self.epoch && result.is_ok() {
+                if epoch == self.epoch
+                    && let Ok(guesses) = result
+                {
+                    crate::launch::apply_alias_guesses(&guesses);
                     self.dirty = true;
                 }
             }

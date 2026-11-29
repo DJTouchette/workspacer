@@ -216,6 +216,34 @@ pub fn relabel_claude_models(models: &mut [ModelChoice]) -> bool {
     changed
 }
 
+/// The hub Claude catalog's guess at each alias's version, as (alias, label)
+/// pairs: its labels name the newest model it has seen an alias session run
+/// ("Opus 5.5"). Read here, applied by whoever knows the catalog is still the
+/// current hub's ([`apply_alias_guesses`]), so a late answer from a hub this
+/// client has since left teaches nothing.
+pub fn claude_alias_guesses(value: &Value) -> Result<Vec<(String, String)>> {
+    let rows = value
+        .get("aliases")
+        .and_then(Value::as_array)
+        .ok_or_else(|| anyhow::anyhow!("Hub returned an invalid model catalog"))?;
+    Ok(rows
+        .iter()
+        .take(500)
+        .filter_map(|row| {
+            let alias = row["model"].as_str().or_else(|| row["value"].as_str())?;
+            Some((alias.to_owned(), row["label"].as_str()?.to_owned()))
+        })
+        .collect())
+}
+
+/// Seed every alias name from the connected hub's guesses until a session
+/// reports its own, so a fresh launch shows versions too.
+pub fn apply_alias_guesses(guesses: &[(String, String)]) {
+    for (alias, label) in guesses {
+        crate::model::guess_alias_version(alias, label);
+    }
+}
+
 pub fn parse_models(provider: &str, value: Value) -> Result<Vec<ModelChoice>> {
     let rows = if provider == "claude" {
         value.get("aliases")
@@ -224,17 +252,6 @@ pub fn parse_models(provider: &str, value: Value) -> Result<Vec<ModelChoice>> {
     }
     .and_then(Value::as_array)
     .ok_or_else(|| anyhow::anyhow!("Hub returned an invalid model catalog"))?;
-    // The hub's Claude labels guess each alias's version from the newest
-    // model it has seen run ("Opus 5.5"). That seeds every alias name until a
-    // session reports its own, so a fresh launch shows versions too.
-    if provider == "claude" {
-        for row in rows.iter().take(500) {
-            let alias = row["model"].as_str().or_else(|| row["value"].as_str());
-            if let (Some(alias), Some(label)) = (alias, row["label"].as_str()) {
-                crate::model::guess_alias_version(alias, label);
-            }
-        }
-    }
     let mut models: Vec<ModelChoice> = Vec::new();
     for row in rows.iter().take(500) {
         let raw = if provider == "claude" {
@@ -375,19 +392,22 @@ mod tests {
         let generation = crate::model::alias_versions_generation();
         // The hub's guess from transcripts names the aliases at startup; a
         // family it has no version for stays the family.
-        let mut models = parse_models(
-            "claude",
-            json!({"aliases": [
-                {"model":"opus","label":"Opus 5.5"},
-                {"model":"opus[1m]","label":"Opus 5.5","contextWindow":1000000},
-                {"model":"haiku","label":"Haiku"},
-                // A label that names another family teaches nothing.
-                {"model":"sonnet","label":"Opus 9"}
-            ]}),
-        )
-        .unwrap();
+        let catalog = json!({"aliases": [
+            {"model":"opus","label":"Opus 5.5"},
+            {"model":"opus[1m]","label":"Opus 5.5","contextWindow":1000000},
+            {"model":"haiku","label":"Haiku"},
+            // A label that names another family teaches nothing.
+            {"model":"sonnet","label":"Opus 9"}
+        ]});
+        // Parsing alone applies nothing: only the controller, once it knows
+        // the answer is the connected hub's, applies the guesses.
+        let mut models = parse_models("claude", catalog.clone()).unwrap();
         let labels =
             |models: &[ModelChoice]| models.iter().map(|m| m.label.clone()).collect::<Vec<_>>();
+        assert_eq!(labels(&models), ["Opus", "Haiku", "Sonnet"]);
+        assert_eq!(crate::model::alias_versions_generation(), generation);
+        apply_alias_guesses(&claude_alias_guesses(&catalog).unwrap());
+        assert!(relabel_claude_models(&mut models));
         assert_eq!(labels(&models), ["Opus 5.5", "Haiku", "Sonnet"]);
         assert!(crate::model::alias_versions_generation() > generation);
         assert_eq!(
@@ -404,12 +424,16 @@ mod tests {
         assert!(relabel_claude_models(&mut models));
         assert_eq!(labels(&models), ["Opus 5.6", "Haiku 5", "Sonnet"]);
         // And a later, older guess does not downgrade it either.
-        parse_models(
-            "claude",
-            json!({"aliases": [{"model":"opus","label":"Opus 5.5"}]}),
-        )
-        .unwrap();
+        apply_alias_guesses(
+            &claude_alias_guesses(&json!({"aliases": [{"model":"opus","label":"Opus 5.5"}]}))
+                .unwrap(),
+        );
         assert!(!relabel_claude_models(&mut models));
+        // Forgetting the guesses (a new hub connection) keeps what sessions
+        // reported themselves.
+        crate::model::forget_alias_guesses();
+        assert!(!relabel_claude_models(&mut models));
+        assert!(claude_alias_guesses(&json!([])).is_err());
     }
 
     #[test]
