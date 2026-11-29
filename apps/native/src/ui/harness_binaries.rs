@@ -66,12 +66,13 @@ impl Workspace {
         let local = self
             .harness_row(provider)
             .is_some_and(|r| r["local"] == true);
-        if local && !typed.is_empty() {
-            if let Err(error) = bins::validate(&typed, bins::home_dir().as_deref()) {
-                self.extras.binary_error = Some((provider.to_owned(), error));
-                cx.notify();
-                return;
-            }
+        if local
+            && !typed.is_empty()
+            && let Err(error) = bins::validate(&typed, bins::home_dir().as_deref())
+        {
+            self.extras.binary_error = Some((provider.to_owned(), error));
+            cx.notify();
+            return;
         }
         let saved = self
             .harness_row(provider)

@@ -62,9 +62,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 # test-util enables tokio's paused clock (`#[tokio::test(start_paused = true)]`)
 # so the delayed pending-message flush is testable without real sleeps.
 tokio = { version = "1", features = ["full", "test-util"] }
-
-[target.'cfg(windows)'.dev-dependencies]
-# Real job/ConPTY fixtures own temporary marker directories on Windows.
+# Unix transcript/task fixtures and the Windows job/ConPTY fixtures own
+# temporary directories.
 tempfile = "3"
 
 # Windows version resource (FileDescription etc.) — what Task Manager shows.

@@ -4535,7 +4535,9 @@ mod tests {
             "commands": [{ "name": "demo:greet (MCP)", "description": "Greet someone by name", "argumentHint": "" }],
             "session_id": "s", "uuid": "u" });
         let updates = t(frame);
-        assert!(matches!(&updates[..], [AgentUpdate::CommandCatalog(c)] if c.as_array().is_some_and(|c| c.len() == 1)));
+        assert!(
+            matches!(&updates[..], [AgentUpdate::CommandCatalog(c)] if c.as_array().is_some_and(|c| c.len() == 1))
+        );
         assert!(t(json!({ "type": "system", "subtype": "commands_changed" })).is_empty());
 
         let mut acc = UsageAcc::default();
