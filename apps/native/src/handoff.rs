@@ -377,7 +377,8 @@ mod tests {
         assert_eq!(carry_permission("claude", "ask"), Permission::Ask);
         assert_eq!(carry_permission("claude", ""), Permission::Ask);
         assert_eq!(carry_permission("claude", "dontAsk"), Permission::Ask);
-        assert_eq!(carry_permission("claude", "auto"), Permission::Ask);
+        assert_eq!(carry_permission("claude", "auto"), Permission::Auto);
+        assert_eq!(carry_permission("codex", "auto"), Permission::Ask);
         // Codex plan mode is its collaboration mode, beside ask/yolo.
         let mut codex = Session::default();
         codex.merge(

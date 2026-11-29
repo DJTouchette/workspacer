@@ -202,3 +202,30 @@ fn a_failed_resume_keeps_the_draft_and_says_why(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn resuming_a_paused_claude_auto_session_keeps_auto_mode(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut paused = session("a", "stopped");
+            paused.permission_mode = "auto".into();
+            this.update_view(Arc::new(fleet(vec![paused], "a")), window, cx);
+            this.composer
+                .update(cx, |input, cx| input.set_value("carry on", window, cx));
+        })
+    });
+    visual.run_until_parked();
+    visual
+        .update(|window, cx| workspace.update(cx, |this, cx| this.send(&SendMessage, window, cx)));
+    visual.run_until_parked();
+    let request = std::iter::from_fn(|| commands.try_recv().ok())
+        .find_map(|c| match c {
+            Command::Create(request) => Some(request),
+            _ => None,
+        })
+        .expect("send resumes the session");
+    assert_eq!(request.provider, "claude");
+    assert_eq!(request.permission, wks_native::launch::Permission::Auto);
+    assert_eq!(request.params().unwrap()["permissionMode"], "auto");
+}

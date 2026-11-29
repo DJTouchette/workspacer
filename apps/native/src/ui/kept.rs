@@ -92,7 +92,9 @@ impl Workspace {
             "acceptEdits" | "accept-edits" if matches!(provider, "claude" | "antigravity") => {
                 wks_native::launch::Permission::AcceptEdits
             }
-            "auto" if provider == "antigravity" => wks_native::launch::Permission::Auto,
+            "auto" if matches!(provider, "claude" | "antigravity") => {
+                wks_native::launch::Permission::Auto
+            }
             "plan" if matches!(provider, "claude" | "antigravity") => {
                 wks_native::launch::Permission::Plan
             }

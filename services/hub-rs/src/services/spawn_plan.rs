@@ -600,4 +600,55 @@ mod codex_experimental_tests {
         assert_eq!(plan.request["resume"], "prev-1");
         assert_eq!(plan.metadata["settings"]["permissionMode"], "auto");
     }
+
+    #[test]
+    fn claude_spawn_plan_passes_auto_permission_mode_without_bypass() {
+        let root = tempfile::tempdir().unwrap();
+        let stream = resolve(
+            &json!({
+                "provider": "claude",
+                "transport": "stream",
+                "cwd": root.path(),
+                "skipPermissions": false,
+                "permissionMode": "auto"
+            }),
+            &json!({}),
+            None,
+            root.path(),
+            "new-stream",
+            false,
+        )
+        .unwrap();
+        assert_eq!(stream.endpoint, "/sessions/spawn-managed");
+        assert_eq!(stream.request["permission_mode"], "auto");
+        assert_eq!(stream.request["yolo"], false);
+        assert_eq!(stream.metadata["settings"]["permissionMode"], "auto");
+        assert!(!stream.full_access);
+
+        let pty = resolve(
+            &json!({
+                "provider": "claude",
+                "transport": "pty",
+                "cwd": root.path(),
+                "skipPermissions": false,
+                "permissionMode": "auto"
+            }),
+            &json!({}),
+            None,
+            root.path(),
+            "new-pty",
+            false,
+        )
+        .unwrap();
+        let argv: Vec<&str> = pty.request["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(argv.windows(2).any(|w| w == ["--permission-mode", "auto"]));
+        assert!(!argv.contains(&"--dangerously-skip-permissions"));
+        assert_eq!(pty.metadata["settings"]["permissionMode"], "auto");
+        assert!(!pty.full_access);
+    }
 }

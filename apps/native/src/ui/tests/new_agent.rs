@@ -1369,6 +1369,10 @@ fn model_page_switches_a_running_sessions_access_live(cx: &mut TestAppContext) {
         }
         other => panic!("expected one access switch, got {} commands", other.len()),
     }
+    click(&mut visual, "live-access-Auto");
+    assert!(matches!(effects(&mut commands).as_slice(),
+        [Command::Act { action: Action::SetPermission { mode, label }, .. }]
+        if mode == "auto" && label == "Auto"));
     // Codex offers its own two modes, on its own wire ids.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -1478,6 +1482,42 @@ fn antigravity_launch_selects_provider_model_effort_and_auto_mode(cx: &mut TestA
     assert_eq!(req.permission, Permission::Auto);
     let params = req.params().unwrap();
     assert_eq!(params["provider"], "antigravity");
+    assert_eq!(params["permissionMode"], "auto");
+    assert_eq!(params["skipPermissions"], false);
+}
+
+#[gpui::test]
+fn claude_launch_selects_auto_mode(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(900.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/api", window, cx);
+            this.launch_details_open = true;
+            cx.notify();
+        });
+    });
+    visual.run_until_parked();
+
+    click(&mut visual, "launch-provider-claude");
+    visual.run_until_parked();
+    click(&mut visual, "access-Auto");
+    visual.run_until_parked();
+    click(&mut visual, "launch-start");
+    visual.run_until_parked();
+
+    let created = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+        Command::Create(req) => Some(req),
+        _ => None,
+    });
+    let req = created.expect("expected Claude create command");
+    assert_eq!(req.provider, "claude");
+    assert_eq!(req.permission, Permission::Auto);
+    let params = req.params().unwrap();
+    assert_eq!(params["provider"], "claude");
     assert_eq!(params["permissionMode"], "auto");
     assert_eq!(params["skipPermissions"], false);
 }

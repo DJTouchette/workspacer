@@ -16,8 +16,7 @@ pub enum Permission {
 impl Permission {
     pub fn choices(provider: &str) -> &'static [Self] {
         match provider {
-            "claude" => &[Self::Ask, Self::AcceptEdits, Self::Plan, Self::FullAccess],
-            "antigravity" => &[
+            "claude" | "antigravity" => &[
                 Self::Ask,
                 Self::AcceptEdits,
                 Self::Auto,
@@ -398,7 +397,11 @@ mod tests {
         }
         assert!(Permission::Plan.wire("codex").is_err());
         assert!(Permission::AcceptEdits.wire("claude").is_ok());
-        assert!(Permission::Auto.wire("claude").is_err());
+        assert_eq!(Permission::Auto.wire("claude").unwrap(), "auto");
+        assert_eq!(
+            Permission::from_wire("claude", "auto"),
+            Some(Permission::Auto)
+        );
         assert!(Permission::Auto.wire("codex").is_err());
         assert_eq!(Permission::Ask.wire("antigravity").unwrap(), "default");
         assert_eq!(
