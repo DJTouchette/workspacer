@@ -185,13 +185,39 @@ fn sent_mcp_prompts_read_by_server_and_prompt_and_keep_the_raw_command(cx: &mut 
         json!({}),
     );
     show(&workspace, &mut visual, view);
-    assert!(visual.debug_bounds("mcp-command").is_some());
+    let line = visual.debug_bounds("mcp-command").unwrap();
     workspace.read_with(&visual, |this, _| {
         let rows = &this.view.transcript.rows;
         assert_eq!(rows[0].text, "/compact");
         assert_eq!(rows[1].role, "Command");
         assert_eq!(rows[1].copy_text(), "/mcp__demo__greet Bob");
     });
+    // Like any command row, the line selects and offers Quote.
+    let y = line.center().y;
+    let from = gpui::point(line.left() + px(1.), y);
+    let to = gpui::point(line.right() - px(1.), y);
+    visual.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::default());
+    visual.simulate_mouse_move(
+        to,
+        Some(gpui::MouseButton::Left),
+        gpui::Modifiers::default(),
+    );
+    visual.run_until_parked();
+    visual.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::default());
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        let pick = this
+            .extras
+            .quote_pick
+            .as_ref()
+            .expect("the MCP line selects");
+        assert!(
+            pick.text.starts_with("demo: greet"),
+            "it quotes what it reads: {:?}",
+            pick.text
+        );
+    });
+    assert!(visual.debug_bounds("quote-selection").is_some());
 }
 
 #[gpui::test]

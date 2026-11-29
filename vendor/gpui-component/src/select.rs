@@ -236,7 +236,7 @@ where
 
             _ = state.update(cx, |this, cx| {
                 this.open = false;
-                this.focus(window, cx);
+                this.focus_after_menu(window, cx);
             });
         });
     }
@@ -254,7 +254,7 @@ where
                 this.final_selected_index = selected_index;
                 this.selected_value = selected_value;
                 this.open = false;
-                this.focus(window, cx);
+                this.focus_after_menu(window, cx);
             });
         });
     }
@@ -320,6 +320,9 @@ struct SelectOptions {
     appearance: bool,
     /// Open the menu above the input instead of below it (Workspacer patch).
     menu_above: bool,
+    /// Where focus goes once a pick or Escape closes the menu, instead of
+    /// the Select itself (Workspacer patch).
+    return_focus: Option<FocusHandle>,
 }
 
 impl Default for SelectOptions {
@@ -337,6 +340,7 @@ impl Default for SelectOptions {
             appearance: true,
             search_placeholder: None,
             menu_above: false,
+            return_focus: None,
         }
     }
 }
@@ -351,6 +355,9 @@ pub struct SelectState<D: SelectDelegate + 'static> {
     /// Store the bounds of the input
     bounds: Bounds<Pixels>,
     open: bool,
+    /// The open menu's measured height, for `menu_above`'s flip-down
+    /// fallback (Workspacer patch); zero until it has been drawn.
+    menu_height: Pixels,
     selected_value: Option<<D::Item as SelectItem>::Value>,
     final_selected_index: Option<IndexPath>,
     _subscriptions: Vec<Subscription>,
@@ -577,6 +584,7 @@ where
             list,
             selected_value: None,
             open: false,
+            menu_height: Pixels::ZERO,
             bounds: Bounds::default(),
             empty: None,
             final_selected_index: None,
@@ -651,6 +659,33 @@ where
         self.focus_handle.focus(window);
     }
 
+    /// Whether the menu is open (Workspacer patch).
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// After a pick or Escape: the `return_focus` handle when one is set,
+    /// otherwise the Select itself (Workspacer patch).
+    fn focus_after_menu(&self, window: &mut Window, cx: &mut App) {
+        match &self.options.return_focus {
+            Some(handle) => handle.focus(window),
+            None => self.focus(window, cx),
+        }
+    }
+
+    /// Close the menu without a pick, putting back the highlighted row the
+    /// arrows moved (as a blur does).
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let final_selected_index = self.final_selected_index;
+        if final_selected_index != self.selected_index(cx) {
+            self.list.update(cx, |list, cx| {
+                list.set_selected_index(final_selected_index, window, cx);
+            });
+        }
+        self.open = false;
+        cx.notify();
+    }
+
     fn update_selected_value(&mut self, _: &Window, cx: &App) {
         self.selected_value = self
             .selected_index(cx)
@@ -664,17 +699,7 @@ where
             return;
         }
 
-        // If the selected index is not the final selected index, we need to restore it.
-        let final_selected_index = self.final_selected_index;
-        let selected_index = self.selected_index(cx);
-        if final_selected_index != selected_index {
-            self.list.update(cx, |list, cx| {
-                list.set_selected_index(self.final_selected_index, window, cx);
-            });
-        }
-
-        self.open = false;
-        cx.notify();
+        self.dismiss(window, cx);
     }
 
     fn up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
@@ -791,7 +816,13 @@ where
         let allow_open = !(self.open || self.options.disabled);
         let outline_visible = self.open || is_focused && !self.options.disabled;
         let popup_radius = cx.theme().radius.min(px(8.));
-        let menu_above = self.options.menu_above;
+        // Above unless the menu is known not to fit there and below has
+        // more room (Workspacer patch): then upstream's placement below.
+        let menu_above = self.options.menu_above && {
+            let above = bounds.top() - px(8.);
+            let below = window.viewport_size().height - bounds.bottom() - px(8.);
+            self.menu_height <= above || above >= below
+        };
 
         self.list
             .update(cx, |list, cx| list.set_searchable(searchable, cx));
@@ -930,7 +961,28 @@ where
                                     )
                                     .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                                         this.escape(&Cancel, window, cx);
-                                    })),
+                                    }))
+                                    .child(
+                                        canvas(
+                                            {
+                                                let state = cx.entity();
+                                                move |bounds, _, cx| {
+                                                    state.update(cx, |this, cx| {
+                                                        let height = bounds.size.height;
+                                                        if this.menu_height != height {
+                                                            this.menu_height = height;
+                                                            cx.notify();
+                                                        }
+                                                    })
+                                                }
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full(),
+                                    ),
                             ),
                     )
                     .with_priority(1),
@@ -962,6 +1014,14 @@ where
     /// where opening below would snap the menu up over its own input.
     pub fn menu_above(mut self, above: bool) -> Self {
         self.options.menu_above = above;
+        self
+    }
+
+    /// Hand focus to `handle` once a pick or Escape closes the menu,
+    /// instead of keeping it on the Select (Workspacer patch): a Select
+    /// beside a text field gives the typing back to that field.
+    pub fn return_focus(mut self, handle: FocusHandle) -> Self {
+        self.options.return_focus = Some(handle);
         self
     }
 
@@ -1060,8 +1120,13 @@ where
         let disabled = self.options.disabled;
         let focus_handle = self.state.focus_handle(cx);
         // If the size has change, set size to self.list, to change the QueryInput size.
-        self.state.update(cx, |this, _| {
+        self.state.update(cx, |this, cx| {
             this.options = self.options;
+            // A Select disabled while its menu is open (Workspacer patch):
+            // the menu closes too, so it takes no pick it would refuse.
+            if disabled && this.open {
+                this.dismiss(window, cx);
+            }
         });
 
         div()

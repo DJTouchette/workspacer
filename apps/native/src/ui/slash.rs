@@ -15,6 +15,60 @@ use wks_native::model::{SLASH_MENU_ROWS, SlashCommand, SlashGroup, slash_matches
 const ROW_HEIGHT: f32 = 26.;
 /// The gap between rows.
 const ROW_GAP: f32 = 2.;
+/// A section label's height above the row that starts the section; the
+/// first one has no gap to close above it.
+const LABEL_HEIGHT: f32 = 26.;
+const FIRST_LABEL_HEIGHT: f32 = 20.;
+/// Rows drawn past each edge of the visible list, so a wheel flick never
+/// shows a gap before the next frame fills it.
+const OVERSCAN_ROWS: f32 = 4.;
+
+/// Where each row sits in the menu's list. Every height is fixed (rows,
+/// their gaps and section labels), so the list can draw only the rows near
+/// its scroll position and still scroll a row into view by arithmetic: a
+/// bare `/` lists up to `MAX_SLASH_COMMANDS` rows.
+pub(super) struct SlashLayout {
+    /// Each row's top (its section label, when it starts one, first) and
+    /// the label's height above it.
+    children: Vec<(gpui::Pixels, gpui::Pixels)>,
+    /// The whole list's height.
+    total: gpui::Pixels,
+}
+
+impl SlashLayout {
+    pub(super) fn new(rows: usize, sections: &[(usize, String)]) -> Self {
+        let mut children = Vec::with_capacity(rows);
+        let mut top = gpui::Pixels::ZERO;
+        for ix in 0..rows {
+            let label = match sections.iter().any(|(row, _)| *row == ix) {
+                false => gpui::Pixels::ZERO,
+                true if ix == 0 => px(FIRST_LABEL_HEIGHT),
+                true => px(LABEL_HEIGHT),
+            };
+            children.push((top, label));
+            top += label + px(ROW_HEIGHT);
+            if ix + 1 < rows {
+                top += px(ROW_GAP);
+            }
+        }
+        Self {
+            children,
+            total: top,
+        }
+    }
+
+    /// Row `ix`'s span: from its section label (if any) to its bottom.
+    fn span(&self, ix: usize) -> Option<(gpui::Pixels, gpui::Pixels)> {
+        let (top, label) = *self.children.get(ix)?;
+        Some((top, top + label + px(ROW_HEIGHT)))
+    }
+
+    /// Whether row `ix` is wholly visible at the top of a list `height` tall.
+    pub(super) fn on_first_screen(&self, ix: usize, height: gpui::Pixels) -> bool {
+        self.span(ix)
+            .is_some_and(|(_, bottom)| bottom <= height + gpui::px(0.5))
+    }
+}
 
 impl Workspace {
     /// The rows the menu shows for the current draft; empty = shut.
@@ -75,13 +129,31 @@ impl Workspace {
         self.slash_select(next, cx);
     }
 
-    /// Highlight a row and scroll the list just enough to show it (one
-    /// child per row, its section label riding inside it).
+    /// Highlight a row and scroll the list just enough to show it, with
+    /// its section label when it starts one.
     fn slash_select(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.extras.slash_cursor = self
             .slash_owner(cx)
             .map(|(session, draft, _)| (session, draft, ix));
-        self.extras.slash_scroll.scroll_to_item(ix);
+        let rows = self.slash_menu(cx);
+        let draft = self.composer.read(cx).value().to_string();
+        let layout = SlashLayout::new(rows.len(), &slash_sections(&rows, &draft));
+        let height = self.extras.slash_list_height;
+        if let Some((top, bottom)) = layout.span(ix)
+            && height > gpui::Pixels::ZERO
+        {
+            let view = -self.extras.slash_scroll.offset().y;
+            let view = if top < view {
+                top
+            } else if bottom > view + height {
+                bottom - height
+            } else {
+                view
+            };
+            self.extras
+                .slash_scroll
+                .set_offset(gpui::point(gpui::Pixels::ZERO, -view));
+        }
         cx.notify();
     }
 
@@ -168,10 +240,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What the open menu adds to the composer's measured height: itself
-    /// and the composer's `gap_2` (0.5rem) above the input.
+    /// What the open menu added to the composer layer's last measured
+    /// height: itself and the composer's `gap_2` (0.5rem) above the input.
+    /// The menu height measured in that same frame, not its latest, so the
+    /// two never disagree while the menu opens or closes.
     pub(super) fn slash_menu_footprint(&self, window: &Window) -> gpui::Pixels {
-        match self.extras.slash_menu_height {
+        match self.composer_layer_menu {
             height if height > gpui::Pixels::ZERO => height + window.rem_size() * 0.5,
             _ => gpui::Pixels::ZERO,
         }
@@ -198,57 +272,115 @@ impl Workspace {
             self.extras.slash_scrolled_for = owner;
         }
         let sections = slash_sections(&rows, &draft);
-        let section_at = |ix: usize| {
-            sections
-                .iter()
-                .find(|(row, _)| *row == ix)
-                .map(|(_, label)| label.clone())
-        };
-        // While browsing, MCP servers whose prompts start below the first
-        // screen get a jump link, so `/` alone shows that they exist.
-        let jumps: Vec<(usize, String)> = sections
-            .iter()
-            .enumerate()
-            .filter_map(|(labels_before, (row, _))| {
-                let SlashGroup::Mcp(server) = rows[*row].group() else {
-                    return None;
-                };
-                (row + labels_before >= SLASH_MENU_ROWS).then(|| (*row, server.to_owned()))
-            })
-            .collect();
-        let footer = !jumps.is_empty();
+        let layout = SlashLayout::new(rows.len(), &sections);
         // The menu takes what the window has left once the cards and the
         // rest of the composer have theirs (the same top reserve as
-        // `dock_cards_budget`), up to its row cap, never under two rows.
+        // `dock_cards_budget`), up to its row cap. It yields when the room
+        // is short: below the room it keeps at most one row, and that only
+        // out of the strip of transcript the reserve keeps readable, never
+        // the title's rows above it (a tall question card can leave the
+        // menu almost nothing).
         let viewport = window.viewport_size().height;
         let others = self.composer_dock_bounds.size.height - self.slash_menu_footprint(window);
-        let overhead = px(8.) + if footer { px(ROW_HEIGHT) } else { px(0.) };
-        let room = viewport - px(104.) - gpui::px(24.) - others - overhead;
+        // The menu's own frame (`pb_1`, its border) and the composer's
+        // `gap_2` above the input come out of the room too.
+        let frame = window.rem_size() * 0.75 + gpui::px(1.);
+        let room = viewport - px(104.) - gpui::px(24.) - others - frame;
         let cap = px(SLASH_MENU_ROWS as f32 * (ROW_HEIGHT + ROW_GAP));
         let floor = px(2. * (ROW_HEIGHT + ROW_GAP));
-        let list_height = room.min(cap).max(floor);
+        let least = (room + gpui::px(24.))
+            .min(px(ROW_HEIGHT + ROW_GAP))
+            .max(gpui::Pixels::ZERO);
+        let fit = |room: gpui::Pixels| room.min(cap).max(least).min(layout.total);
+        // While browsing, MCP servers whose first prompt is not wholly on
+        // the list's first screen get a jump link, so `/` alone shows that
+        // they exist.
+        let hidden = |height: gpui::Pixels| -> Vec<(usize, String)> {
+            sections
+                .iter()
+                .filter_map(|(row, _)| match rows[*row].group() {
+                    SlashGroup::Mcp(server) if !layout.on_first_screen(*row, height) => {
+                        Some((*row, server.to_owned()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut list_height = fit(room);
+        let mut jumps = hidden(list_height);
+        if !jumps.is_empty() {
+            // The links' line comes out of the list, and only while the
+            // list keeps its two rows; tighter, the rows win.
+            let with_footer = room - px(ROW_HEIGHT);
+            if with_footer >= floor {
+                list_height = fit(with_footer);
+                jumps = hidden(list_height);
+            } else {
+                jumps.clear();
+            }
+        }
+        let footer = !jumps.is_empty();
+        self.extras.slash_list_height = list_height;
+        // Only the rows near the scroll position are drawn; spacers stand
+        // in for the rest, so the scroll range is the whole list's.
+        let view = (-self.extras.slash_scroll.offset().y)
+            .min((layout.total - list_height).max(gpui::Pixels::ZERO))
+            .max(gpui::Pixels::ZERO);
+        let overscan = px(OVERSCAN_ROWS * (ROW_HEIGHT + ROW_GAP));
+        let first = (0..rows.len())
+            .find(|ix| {
+                layout
+                    .span(*ix)
+                    .is_some_and(|(_, bottom)| bottom >= view - overscan)
+            })
+            .unwrap_or(rows.len());
+        let end = (first..rows.len())
+            .find(|ix| layout.children[*ix].0 > view + list_height + overscan)
+            .unwrap_or(rows.len());
+        let before = layout
+            .children
+            .get(first)
+            .map_or(layout.total, |(top, _)| *top);
+        // What follows the last drawn row, its gap included.
+        let after = layout
+            .children
+            .get(end)
+            .map_or(gpui::Pixels::ZERO, |(top, _)| {
+                layout.total - *top + px(ROW_GAP)
+            });
+        let count = rows.len();
         let children: Vec<Div> = rows
             .into_iter()
             .enumerate()
+            .skip(first)
+            .take(end - first)
             .map(|(ix, command)| {
+                let label_height = layout.children[ix].1;
                 let row = self.render_slash_row(ix, command, ix == highlight, cx);
-                match section_at(ix) {
-                    Some(label) => div()
-                        .flex()
-                        .flex_col()
-                        .child(
+                let label = sections
+                    .iter()
+                    .find(|(row, _)| *row == ix)
+                    .map(|(_, label)| label.clone());
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .when(ix + 1 < count && ix + 1 < end, |d| d.pb(px(ROW_GAP)))
+                    .when_some(label, |d, label| {
+                        d.child(
                             div()
                                 .debug_selector(move || format!("slash-section-{ix}"))
+                                .h(label_height)
                                 .px_2()
-                                .pt(px(if ix == 0 { 0. } else { 6. }))
                                 .pb(px(2.))
+                                .flex()
+                                .items_end()
                                 .text_size(px(scale::CAPTION))
                                 .text_color(rgb(p.muted))
                                 .child(label),
                         )
-                        .child(row),
-                    None => div().child(row),
-                }
+                    })
+                    .child(row)
             })
             .collect();
         div()
@@ -273,11 +405,12 @@ impl Workspace {
                     .debug_selector(|| "slash-menu-list".into())
                     .track_scroll(&self.extras.slash_scroll)
                     .overflow_y_scroll()
-                    .max_h(list_height)
+                    .h(list_height)
                     .flex()
                     .flex_col()
-                    .gap(px(ROW_GAP))
-                    .children(children),
+                    .child(div().flex_shrink_0().h(before))
+                    .children(children)
+                    .child(div().flex_shrink_0().h(after)),
             )
             .when(footer, |d| {
                 d.child(

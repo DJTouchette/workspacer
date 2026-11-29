@@ -473,17 +473,27 @@ impl Workspace {
                 |d| d.pt(px(notch_height(compact) - if compact { 4. } else { 8. })),
             )
             .pb(px(if compact { 8. } else { 16. }))
-            .child(chrome::measure(
-                cx.entity().downgrade(),
-                |this: &mut Self, bounds, _| {
-                    let changed = this.composer_layer_height != bounds.size.height;
-                    this.composer_layer_height = bounds.size.height;
-                    changed
-                },
-            ))
             .when(composer_docked, |d| {
                 d.child(self.render_composer(layout, window, cx))
-            });
+            })
+            // After the composer, so this frame's `/` menu measure (inside
+            // it) has landed when this one runs: the layer height and the
+            // menu height it includes always come from the same frame.
+            .child(chrome::measure(
+                cx.entity().downgrade(),
+                move |this: &mut Self, bounds, _| {
+                    let menu = if composer_docked {
+                        this.extras.slash_menu_height
+                    } else {
+                        gpui::Pixels::ZERO
+                    };
+                    let changed = this.composer_layer_height != bounds.size.height
+                        || this.composer_layer_menu != menu;
+                    this.composer_layer_height = bounds.size.height;
+                    this.composer_layer_menu = menu;
+                    changed
+                },
+            ));
         let dock_height = f32::from(self.composer_dock_bounds.size.height);
         let opaque_until = 1. - DOCK_FADE / (dock_height + DOCK_FADE).max(DOCK_FADE * 2.);
         div()
