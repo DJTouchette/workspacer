@@ -730,6 +730,10 @@ pub struct UsageAcc {
     /// Claude's command catalog (see `AgentUpdate::CommandCatalog`): what
     /// describes the composer's commands, and lists them before init.
     command_catalog: Vec<crate::session::slash_commands::CatalogEntry>,
+    /// The raw catalog `command_catalog` was parsed from, kept so a later
+    /// init frame can re-resolve its MCP display names against the names
+    /// init actually lists.
+    command_catalog_raw: Option<serde_json::Value>,
     /// Provider-confirmed reasoning effort (see `AgentUpdate::Effort`).
     effort: Option<String>,
     /// Estimate cost from the pricing table when no native cost arrives.
@@ -1249,6 +1253,16 @@ fn apply_updates_current(
                 },
             ),
             AgentUpdate::Capabilities(caps) => {
+                // The catalog may have arrived first and guessed between the
+                // readings of a colon-holding MCP name; init's list decides.
+                if let (Some(raw), Some(inventory)) =
+                    (acc.command_catalog_raw.as_ref(), caps.inventory.as_ref())
+                {
+                    acc.command_catalog = crate::session::slash_commands::claude_catalog(
+                        raw,
+                        &inventory.slash_commands,
+                    );
+                }
                 store.set_slash_commands(
                     session_id,
                     crate::session::slash_commands::from_claude_inventory(
@@ -1264,6 +1278,7 @@ fn apply_updates_current(
                 let known = inventory.map_or(&[][..], |i| i.slash_commands.as_slice());
                 acc.command_catalog =
                     crate::session::slash_commands::claude_catalog(commands, known);
+                acc.command_catalog_raw = Some(commands.clone());
                 store.set_slash_commands(
                     session_id,
                     crate::session::slash_commands::from_claude_inventory(
@@ -2389,6 +2404,66 @@ mod tests {
             menu(&store)[1],
             serde_json::json!({ "name": "mcp__demo__greet", "insert": "/mcp__demo__greet",
               "description": "Greet someone by name", "kind": "command" })
+        );
+    }
+
+    /// A catalog that arrives before init has to guess between the readings
+    /// of a colon-holding MCP name (last colon first). When init later names
+    /// the other reading, the stored catalog is re-resolved against it, so
+    /// the command init lists keeps its description.
+    #[test]
+    fn a_later_init_re_resolves_the_catalog_s_mcp_names() {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        store.register_managed("s-colon", "/tmp/proj", "claude");
+        let mut acc = UsageAcc::new();
+        let mut mode = SessionMode::Input;
+        let menu = |store: &SessionStore| {
+            serde_json::to_value(store.get("s-colon").unwrap()).unwrap()["slash_commands"].clone()
+        };
+        apply_updates(
+            &store,
+            &conv,
+            "s-colon",
+            vec![AgentUpdate::CommandCatalog(serde_json::json!([
+                { "name": "plugin:p:srv:greet (MCP)", "description": "Plugin greet" },
+                { "name": "a:b:c (MCP)", "description": "Odd prompt" }
+            ]))],
+            &mut mode,
+            &mut acc,
+        );
+        assert_eq!(
+            menu(&store),
+            serde_json::json!([
+                { "name": "mcp__plugin_p_srv__greet", "insert": "/mcp__plugin_p_srv__greet",
+                  "description": "Plugin greet", "kind": "command" },
+                { "name": "mcp__a_b__c", "insert": "/mcp__a_b__c",
+                  "description": "Odd prompt", "kind": "command" }
+            ])
+        );
+        let caps = Capabilities {
+            inventory: Some(crate::session::state::ContextInventory {
+                slash_commands: vec!["mcp__plugin_p_srv__greet".into(), "mcp__a__b:c".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        apply_updates(
+            &store,
+            &conv,
+            "s-colon",
+            vec![AgentUpdate::Capabilities(caps)],
+            &mut mode,
+            &mut acc,
+        );
+        assert_eq!(
+            menu(&store),
+            serde_json::json!([
+                { "name": "mcp__plugin_p_srv__greet", "insert": "/mcp__plugin_p_srv__greet",
+                  "description": "Plugin greet", "kind": "command" },
+                { "name": "mcp__a__b:c", "insert": "/mcp__a__b:c",
+                  "description": "Odd prompt", "kind": "command" }
+            ])
         );
     }
 
