@@ -22,13 +22,21 @@ fn concrete(model: &str) -> Option<(String, Vec<u64>)> {
             .collect(),
     ))
 }
+/// The bare Claude Code aliases that move with each release.
+const ALIAS_FAMILIES: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
 fn newer(a: &[u64], b: &[u64]) -> bool {
     (0..a.len().max(b.len()))
         .map(|i| a.get(i).unwrap_or(&0).cmp(b.get(i).unwrap_or(&0)))
         .find(|o| !o.is_eq())
         .is_some_and(|o| o.is_gt())
 }
-pub fn catalog(config: &Value, live: &[String]) -> Value {
+/// The Claude catalog. `live` is every model id live sessions report
+/// running; `alias_runs` pairs what an alias session asked for (`opus`,
+/// `opus[1m]`) with the model it reports running. Only those pairs name an
+/// alias's version ("Opus 5.5"): a session pinned to `claude-opus-4-1`, or a
+/// persisted `seenModels` id (which never recorded what was asked for), says
+/// nothing about what `opus` means now.
+pub fn catalog(config: &Value, live: &[String], alias_runs: &[(String, String)]) -> Value {
     let persisted = config["seenModels"]
         .as_array()
         .map(|v| {
@@ -44,9 +52,14 @@ pub fn catalog(config: &Value, live: &[String]) -> Value {
         .filter_map(|s| normalize_model_selection(s, None).ok().map(|s| s.model))
         .filter(|s| !s.starts_with('<'))
         .collect();
+    let canonical = |id: &str| normalize_model_selection(id, None).ok().map(|s| s.model);
     let mut newest = BTreeMap::<String, Vec<u64>>::new();
-    for id in &seen {
-        if let Some((family, version)) = concrete(id)
+    for (alias, resolved) in alias_runs {
+        let Some(alias) = canonical(alias).filter(|a| ALIAS_FAMILIES.contains(&a.as_str())) else {
+            continue;
+        };
+        if let Some((family, version)) = canonical(resolved).as_deref().and_then(concrete)
+            && family == alias
             && newest
                 .get(&family)
                 .is_none_or(|current| newer(&version, current))
@@ -232,17 +245,25 @@ pub(crate) fn install(mut options: Options, config: Arc<Config>) -> Options {
         async move {
             let current = cfg.get();
             let mut live = Vec::new();
+            let mut alias_runs = Vec::new();
             if let Some(engine) = engine
                 && let Ok(rows) = engine.request(Command::Sessions).await
                 && let Some(rows) = rows.as_array()
             {
                 for row in rows {
                     if let Some(model) = row["usage"]["model"].as_str() {
-                        live.push(model.into());
+                        live.push(model.to_owned());
+                        // What the session asked for, when it says.
+                        if let Some(requested) = row["requested_selection"]["model"]
+                            .as_str()
+                            .or_else(|| row["requested_model"].as_str())
+                        {
+                            alias_runs.push((requested.to_owned(), model.to_owned()));
+                        }
                     }
                 }
             }
-            let result = catalog(&current["claude"], &live);
+            let result = catalog(&current["claude"], &live, &alias_runs);
             if let Some(routing) = routing {
                 let mut models: Vec<_> = result["aliases"]
                     .as_array()

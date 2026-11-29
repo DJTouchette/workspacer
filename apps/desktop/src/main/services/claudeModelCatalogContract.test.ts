@@ -25,13 +25,14 @@ interface Case {
     seenModels: string[];
   };
   live: string[];
+  aliasRuns?: { alias: string; model: string }[];
   expected: unknown;
   why: string;
 }
 
 const state = vi.hoisted(() => ({
   cfg: {} as Record<string, unknown>,
-  snapshots: [] as { usage?: { model?: string } }[],
+  snapshots: [] as { usage?: { model?: string }; requestedSelection?: { model: string } }[],
 }));
 vi.mock('./configService', () => ({ configService: { getConfig: () => state.cfg } }));
 vi.mock('./claudeSessionStore', () => ({
@@ -57,11 +58,18 @@ describe('contracts/claude-model-catalog-cases.json', () => {
     it(c.name, () => {
       tally.ran('other');
       state.cfg = { claude: { ...c.config } };
-      state.snapshots = c.live.map((model) => ({ usage: { model } }));
+      // Alias runs are live sessions too, ones that say what they asked for.
+      state.snapshots = [
+        ...c.live.map((model) => ({ usage: { model } })),
+        ...(c.aliasRuns ?? []).map((run) => ({
+          usage: { model: run.model },
+          requestedSelection: { model: run.alias },
+        })),
+      ];
       // Compared as JSON so field ORDER is pinned too — the Go twin marshals its
       // struct and a reordered reply is a different wire answer.
       expect(JSON.parse(JSON.stringify(listClaudeModels())), c.why).toEqual(c.expected);
     });
   }
-  itSweptTheWholeCorpus(tally, 'the claude-model-catalog corpus', 7, { allow: 0, deny: 0 });
+  itSweptTheWholeCorpus(tally, 'the claude-model-catalog corpus', 8, { allow: 0, deny: 0 });
 });

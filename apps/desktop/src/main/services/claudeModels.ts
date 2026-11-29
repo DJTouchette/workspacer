@@ -51,6 +51,9 @@ function parseConcreteId(id: string): { family: string; version: string } | null
   return { family: m[1], version: m[2].replace(/-/g, '.') };
 }
 
+/** The bare Claude Code aliases that move with each release. */
+const ALIAS_FAMILIES = new Set(['fable', 'opus', 'sonnet', 'haiku']);
+
 function newerVersion(a: string, b: string): boolean {
   const pa = a.split('.').map(Number);
   const pb = b.split('.').map(Number);
@@ -64,13 +67,12 @@ function newerVersion(a: string, b: string): boolean {
 export function listClaudeModels(): ListModelsResult {
   const cfg = configService.getConfig() as any;
   const persisted: string[] = Array.isArray(cfg.claude?.seenModels) ? cfg.claude.seenModels : [];
-  const live = claudeSessionStore
+  const liveSnapshots = claudeSessionStore
     .getAllSnapshots()
     // Federation: remote sessions run on another machine's account/install —
     // their model ids don't belong in the local picker's "seen" list.
-    .filter((s) => !s.hub)
-    .map((s) => s.usage?.model)
-    .filter((m): m is string => !!m);
+    .filter((s) => !s.hub);
+  const live = liveSnapshots.map((s) => s.usage?.model).filter((m): m is string => !!m);
   // `<synthetic>` is Claude Code's placeholder model id on synthetic transcript
   // messages — telemetry noise, not a launchable model.
   const seenAll = Array.from(
@@ -87,12 +89,28 @@ export function listClaudeModels(): ListModelsResult {
     .filter((id) => !id.startsWith('<'))
     .sort();
 
-  // Newest concrete version observed per family (opus → '4.8'), used to
-  // version-label the alias rows below.
+  // Newest version an ALIAS session reported running, per family (opus →
+  // '4.8'), used to version-label the alias rows below. A session pinned to a
+  // concrete id, or a persisted seen id (which never recorded what was asked
+  // for), says nothing about which version the alias means now.
   const newest = new Map<string, string>();
-  for (const id of seenAll) {
-    const p = parseConcreteId(id);
-    if (p && (!newest.has(p.family) || newerVersion(p.version, newest.get(p.family)!)))
+  for (const s of liveSnapshots) {
+    const model = s.usage?.model;
+    const requested = s.requestedSelection?.model;
+    if (!model || !requested) continue;
+    let alias: string;
+    try {
+      alias = normalizeModelSelection(requested).model;
+    } catch {
+      continue;
+    }
+    if (!ALIAS_FAMILIES.has(alias)) continue;
+    const p = parseConcreteId(model);
+    if (
+      p &&
+      p.family === alias &&
+      (!newest.has(p.family) || newerVersion(p.version, newest.get(p.family)!))
+    )
       newest.set(p.family, p.version);
   }
 
