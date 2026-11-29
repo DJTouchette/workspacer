@@ -457,41 +457,33 @@ impl Workspace {
             )
     }
 
-    pub(super) fn render_fleet_access(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn fleet_access_parts(&self, cx: &mut Context<Self>) -> (Div, Option<Div>) {
         let on = self.hub_bool("/fleetFullAccess") == Some(true);
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .debug_selector(|| "fleet-access-switch".into())
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(self.hub_switch(
-                        "settings-fleet-access",
-                        "/fleetFullAccess",
-                        "/agents/fleetFullAccess",
-                        "Fleet workers start with full access",
-                        cx,
-                    )),
-            )
-            .children(self.hub_note(
-                &["/agents/fleetFullAccess"],
-                Some(if on {
-                    (
-                        "On: the Fleet Manager and its workers skip provider approval prompts."
-                            .into(),
-                        chrome::Tone::Warning,
-                    )
-                } else {
-                    (
-                        "Off: Fleet workers follow Child agents start with full access.".into(),
-                        chrome::Tone::Info,
-                    )
-                }),
-            ))
+        let switch = div()
+            .debug_selector(|| "fleet-access-switch".into())
+            .flex_shrink_0()
+            .child(self.hub_switch(
+                "settings-fleet-access",
+                "/fleetFullAccess",
+                "/agents/fleetFullAccess",
+                "Fleet workers start with full access",
+                cx,
+            ));
+        let note = self.hub_note(
+            &["/agents/fleetFullAccess"],
+            Some(if on {
+                (
+                    "On: the Fleet Manager and its workers skip provider approval prompts.".into(),
+                    chrome::Tone::Warning,
+                )
+            } else {
+                (
+                    "Off: Fleet workers follow Child agents start with full access.".into(),
+                    chrome::Tone::Info,
+                )
+            }),
+        );
+        (switch, note)
     }
 
     pub(super) fn render_manager_provider(&self, cx: &mut Context<Self>) -> Div {
@@ -522,48 +514,62 @@ impl Workspace {
             .children(self.hub_note(&["/agents/managerProvider"], None))
     }
 
-    /// Which harness and Claude model explain errors (`agents.diagnose`).
-    /// A configured value the presets do not list is shown too, so it is
-    /// never silently replaced.
-    pub(super) fn render_diagnose_settings(&self, cx: &mut Context<Self>) -> Div {
-        let read = |key: &str| {
-            self.hub_value()
-                .and_then(|v| v["diagnose"][key].as_str())
-                .unwrap_or("")
-                .to_owned()
-        };
-        let (provider, model) = (read("provider"), read("claudeModel"));
-        let writable = self.hub_writable();
-        let control = |id: &'static str,
-                       pointer: &'static str,
-                       presets: &[&'static str],
-                       current: String,
-                       label: fn(&str) -> String,
-                       cx: &mut Context<Self>| {
-            let mut ids: Vec<String> = presets.iter().map(|p| (*p).to_owned()).collect();
-            if !ids.contains(&current) {
-                ids.push(current.clone());
-            }
-            let selected = ids.iter().position(|i| *i == current).unwrap_or(0);
-            let options = ids
-                .iter()
-                .enumerate()
-                .map(|(ix, id)| (ix, label(id)))
-                .collect();
-            self.segmented_enabled(
-                id,
-                options,
-                selected,
-                writable,
-                move |this, ix: usize, _, cx| {
-                    if let Some(value) = ids.get(ix) {
-                        this.change_hub(HubChange::new(pointer, value.clone()), cx)
-                    }
-                },
-                cx,
-            )
-        };
-        let harness = control(
+    fn diagnose_value(&self, key: &str) -> String {
+        self.hub_value()
+            .and_then(|v| v["diagnose"][key].as_str())
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    fn diagnose_segmented(
+        &self,
+        id: &'static str,
+        pointer: &'static str,
+        presets: &[&'static str],
+        current: String,
+        label: fn(&str) -> String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut ids: Vec<String> = presets.iter().map(|p| (*p).to_owned()).collect();
+        if !ids.contains(&current) {
+            ids.push(current.clone());
+        }
+        let selected = ids.iter().position(|i| *i == current).unwrap_or(0);
+        let options = ids
+            .iter()
+            .enumerate()
+            .map(|(ix, id)| (ix, label(id)))
+            .collect();
+        self.segmented_enabled(
+            id,
+            options,
+            selected,
+            self.hub_writable(),
+            move |this, ix: usize, _, cx| {
+                if let Some(value) = ids.get(ix) {
+                    this.change_hub(HubChange::new(pointer, value.clone()), cx)
+                }
+            },
+            cx,
+        )
+    }
+
+    fn diagnose_claude_label(id: &str) -> String {
+        match id {
+            "" => "Sonnet (default)".into(),
+            "haiku" => "Haiku".into(),
+            "opus" => "Opus".into(),
+            id => id.to_owned(),
+        }
+    }
+
+    /// General tab: which harness diagnoses errors, with a hint pointing to
+    /// the Claude tab for Claude's diagnose model.
+    pub(super) fn render_diagnose_harness(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let provider = self.diagnose_value("provider");
+        let claude_model = Self::diagnose_claude_label(&self.diagnose_value("claudeModel"));
+        let harness = self.diagnose_segmented(
             "diagnose-provider",
             "/agents/diagnose/provider",
             &DIAGNOSE_PROVIDERS,
@@ -574,17 +580,60 @@ impl Workspace {
             },
             cx,
         );
-        let claude = control(
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(harness)
+            .child(
+                div()
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child(format!(
+                        "Claude diagnoses use {claude_model} (change in the Claude tab)."
+                    )),
+            )
+            .children(self.hub_note(&["/agents/diagnose"], None))
+    }
+
+    /// Claude tab: which Claude model explains errors (`agents.diagnose.models.claude`).
+    pub(super) fn render_diagnose_claude_model(&self, cx: &mut Context<Self>) -> Div {
+        let claude = self.diagnose_segmented(
             "diagnose-claude-model",
             "/agents/diagnose/models/claude",
             &DIAGNOSE_CLAUDE_MODELS,
-            model,
+            self.diagnose_value("claudeModel"),
+            Self::diagnose_claude_label,
+            cx,
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(claude)
+            .children(self.hub_note(&["/agents/diagnose/models/claude"], None))
+    }
+
+    /// Which harness and Claude model explain errors (`agents.diagnose`).
+    /// Used in Settings search so both controls remain reachable together.
+    pub(super) fn render_diagnose_settings(&self, cx: &mut Context<Self>) -> Div {
+        let harness = self.diagnose_segmented(
+            "diagnose-provider",
+            "/agents/diagnose/provider",
+            &DIAGNOSE_PROVIDERS,
+            self.diagnose_value("provider"),
             |id| match id {
-                "" => "Sonnet (default)".into(),
-                "haiku" => "Haiku".into(),
-                "opus" => "Opus".into(),
-                id => id.to_owned(),
+                "" => "Same as the error".into(),
+                id => provider_label(id).into(),
             },
+            cx,
+        );
+        let claude = self.diagnose_segmented(
+            "diagnose-claude-model",
+            "/agents/diagnose/models/claude",
+            &DIAGNOSE_CLAUDE_MODELS,
+            self.diagnose_value("claudeModel"),
+            Self::diagnose_claude_label,
             cx,
         );
         div()

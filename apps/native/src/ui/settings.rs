@@ -2,9 +2,59 @@
 //! filters every preference across categories by title, description and
 //! keywords.
 use super::*;
+use chrome::ControlTextStyle;
 use gpui::AnyElement;
 use gpui_component::{Disableable, switch::Switch};
 use wks_native::features::Request;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum AgentsTab {
+    #[default]
+    General,
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+impl AgentsTab {
+    pub(super) const ALL: [Self; 4] = [Self::General, Self::Claude, Self::Codex, Self::Antigravity];
+
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Claude => "Claude",
+            Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+
+    pub(super) fn provider(self) -> Option<Provider> {
+        match self {
+            Self::General => None,
+            Self::Claude => Some(Provider::Claude),
+            Self::Codex => Some(Provider::Codex),
+            Self::Antigravity => Some(Provider::Antigravity),
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            Self::General => "",
+            Self::Claude => "Anthropic Claude Code CLI · Defaults for new Claude sessions.",
+            Self::Codex => "OpenAI Codex CLI · Defaults for new Codex sessions.",
+            Self::Antigravity => "Antigravity CLI · Defaults for new Antigravity sessions.",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum SettingsSection {
@@ -57,7 +107,9 @@ impl SettingsSection {
             Self::Typography => "Fonts and reading size. Saved on this device.",
             Self::Workspace => "How the app fits into your day.",
             Self::Remote => "Reach this machine from your phone over Tailscale.",
-            Self::Agents => "Defaults for new sessions. Existing sessions keep theirs.",
+            Self::Agents => {
+                "Defaults for new sessions, per-harness options, and shared hub policy."
+            }
             Self::Background => "What the hub does on its own. Saved in the hub's shared settings.",
             Self::Chat => "How conversations and tool calls read.",
             Self::Keyboard => "Move around your workspace at your own pace.",
@@ -94,6 +146,8 @@ pub(super) fn settings_match(query: &str, haystacks: &[&str]) -> bool {
 enum Layout {
     /// Title and description left, control right.
     Row,
+    /// Title and description left, control right, with a status line below.
+    RowWithFooter(AnyElement),
     /// Title and description above a full-width control.
     Block,
 }
@@ -208,7 +262,7 @@ impl Workspace {
             }))
     }
 
-    fn settings_entries(&self, cx: &mut Context<Self>) -> Vec<Entry> {
+    fn settings_entries(&self, include_agents: bool, cx: &mut Context<Self>) -> Vec<Entry> {
         use SettingsSection as S;
         let p = self.palette();
         let mut entries = Vec::new();
@@ -636,167 +690,9 @@ impl Workspace {
             self.render_paired_devices(cx),
         ));
 
-        entries.push(Entry::new(
-            S::Agents,
-            "default-agent",
-            "Default agent",
-            "Provider for new sessions. Press a in Normal mode to switch.",
-            "provider claude codex antigravity agy new session",
-            Layout::Row,
-            self.segmented(
-                "default-agent",
-                vec![
-                    (Provider::Claude, "Claude".into()),
-                    (Provider::Codex, "Codex".into()),
-                    (Provider::Antigravity, "Antigravity".into()),
-                ],
-                self.settings.default_provider,
-                |this, provider, _, cx| {
-                    this.settings.default_provider = provider;
-                    this.save_settings(cx);
-                },
-                cx,
-            ),
-        ));
-        for (provider, title, description, id) in [
-            (
-                "claude",
-                "Claude access mode",
-                "Used when starting a Claude agent. Override it per session.",
-                "claude-access",
-            ),
-            (
-                "codex",
-                "Codex access mode",
-                "Used when starting a Codex agent. Override it per session.",
-                "codex-access",
-            ),
-            (
-                "antigravity",
-                "Antigravity access mode",
-                "Used when starting an Antigravity agent. Override it per session.",
-                "antigravity-access",
-            ),
-        ] {
-            let selected = self.settings.default_access(provider);
-            entries.push(Entry::new(
-                S::Agents,
-                id,
-                title,
-                description,
-                "permission approval access bypass full yolo ask auto plan antigravity agy",
-                Layout::Block,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        self.segmented(
-                            id,
-                            Permission::choices(provider)
-                                .iter()
-                                .copied()
-                                .map(|access| (access, access.label().to_owned()))
-                                .collect(),
-                            selected,
-                            move |this, access, _, cx| {
-                                match provider {
-                                    "claude" => this.settings.default_claude_access = access,
-                                    "antigravity" => {
-                                        this.settings.default_antigravity_access = access
-                                    }
-                                    _ => this.settings.default_codex_access = access,
-                                }
-                                this.save_settings(cx);
-                            },
-                            cx,
-                        ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(scale::META))
-                            .text_color(rgb(if selected == Permission::FullAccess {
-                                p.warning
-                            } else {
-                                p.muted
-                            }))
-                            .child(selected.description()),
-                    ),
-            ));
+        if include_agents {
+            entries.extend(self.agents_search_entries(cx));
         }
-
-        entries.push(Entry::new(
-            S::Agents,
-            "auto-title",
-            "Name sessions automatically",
-            "After a session's first answer, the hub names it from what you asked. A name you type is never replaced. Saved in the hub's shared settings.",
-            "title name rename automatic auto session label haiku",
-            Layout::Row,
-            self.render_titles_switch(cx),
-        ));
-        entries.push(Entry::new(
-            S::Agents,
-            "title-model",
-            "Title model",
-            "Which provider and model write those names. Keep it cheap: a title is a few words.",
-            "title name automatic provider model haiku mini cheap claude codex",
-            Layout::Block,
-            self.render_title_model(cx),
-        ));
-        entries.push(Entry::new(
-            S::Agents,
-            "child-access",
-            "Child agents start with full access",
-            "Agents your sessions start (through the spawn skill or Workspacer tools) skip the provider's own approval prompts: Claude runs in bypass-permissions mode, Codex with full access. Saved in the hub's shared settings, so every client of this hub sees it. Workspacer's own approval gate, tool access and your existing sessions are unchanged; a resumed session keeps its mode.",
-            "child subagent spawn worker full access bypass permissions yolo approvals prompts",
-            Layout::Block,
-            self.render_child_access(cx),
-        ));
-        entries.push(Entry::new(
-            S::Agents,
-            "job-access",
-            "Jobs start agents with full access",
-            "Agents a job launches when it fires skip the provider's own approval prompts: Claude runs in bypass-permissions mode, Codex with full access. A job's own permission mode is ignored while this is on. Saved in the hub's shared settings, so every client of this hub sees it; it applies from the next run.",
-            "jobs scheduled cron trigger spawn full access bypass permissions yolo approvals prompts",
-            Layout::Block,
-            self.render_job_access(cx),
-        ));
-        entries.push(Entry::new(
-            S::Agents,
-            "external-mcp",
-            "Skip external MCP servers",
-            "New Claude sessions ignore the MCP servers in a project's .mcp.json and in your Claude project and user settings, so a server that fails to start no longer shows as MCP failed. The workspacer tools and servers picked from the MCP library still load. Saved in the hub's shared settings, so every client of this hub sees it; running sessions keep the servers they started with.",
-            "mcp servers failed disable ignore skip strict .mcp.json external tools",
-            Layout::Block,
-            self.render_external_mcp(cx),
-        ));
-        entries.push(Entry::new(
-            S::Agents,
-            "fleet-access",
-            "Fleet workers start with full access",
-            "The Fleet Manager and the workers it dispatches skip the provider's own approval prompts, whatever Child agents start with full access says. Saved in the hub's shared settings; it applies to the next launch.",
-            "fleet manager worker dispatch full access bypass permissions yolo approvals prompts",
-            Layout::Block,
-            self.render_fleet_access(cx),
-        ));
-        entries.push(Entry::new(
-            S::Agents,
-            "manager-provider",
-            "Fleet Manager provider",
-            "Which agent a new Fleet Manager runs on. Saved in the hub's shared settings.",
-            "fleet manager provider claude codex copilot opencode harness",
-            Layout::Block,
-            self.render_manager_provider(cx),
-        ));
-        entries.push(Entry::new(
-            S::Agents,
-            "diagnose",
-            "Diagnose errors",
-            "Diagnose, on an error or a background task's log, sends what the screen shows to one disposable turn with no tools, after credentials are masked. By default it uses the harness the error came from, with Sonnet on Claude. When the answer says the fault is Workspacer's own, you can open a pre-filled GitHub issue to review and submit. Saved in the hub's shared settings.",
-            "diagnose diagnosis error explain debug troubleshoot ai model harness sonnet haiku opus codex issue bug report github",
-            Layout::Block,
-            self.render_diagnose_settings(cx),
-        ));
 
         entries.push(Entry::new(
             S::Background,
@@ -1057,7 +953,7 @@ impl Workspace {
             )
     }
 
-    fn render_child_access(&self, cx: &mut Context<Self>) -> Div {
+    fn child_access_parts(&self, cx: &mut Context<Self>) -> (Div, Div) {
         let p = self.palette();
         let state = self.view.requests.get("child-access");
         let pending = state.is_some_and(|s| s.loading);
@@ -1089,35 +985,27 @@ impl Workspace {
                 chrome::Tone::Info,
             ),
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
+        let switch = div()
+            .debug_selector(|| "child-access-switch".into())
+            .flex_shrink_0()
             .child(
-                div()
-                    .debug_selector(|| "child-access-switch".into())
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        Switch::new("settings-child-access")
-                            .checked(current.is_some_and(|(on, _)| on))
-                            .disabled(!can_write || current.is_none())
-                            .tooltip("Child agents start with full access")
-                            .on_click(cx.listener(|this, checked, _, cx| {
-                                this.request(
-                                    Request::ChildAccess {
-                                        set: Some(*checked),
-                                    },
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-            .child(chrome::notice_line(status, tone, p))
+                Switch::new("settings-child-access")
+                    .checked(current.is_some_and(|(on, _)| on))
+                    .disabled(!can_write || current.is_none())
+                    .tooltip("Child agents start with full access")
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.request(
+                            Request::ChildAccess {
+                                set: Some(*checked),
+                            },
+                            cx,
+                        );
+                    })),
+            );
+        (switch, chrome::notice_line(status, tone, p))
     }
 
-    fn render_job_access(&self, cx: &mut Context<Self>) -> Div {
+    fn job_access_parts(&self, cx: &mut Context<Self>) -> (Div, Div) {
         let p = self.palette();
         let state = self.view.requests.get("job-access");
         let pending = state.is_some_and(|s| s.loading);
@@ -1147,37 +1035,27 @@ impl Workspace {
                 chrome::Tone::Info,
             ),
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
+        let switch = div()
+            .debug_selector(|| "job-access-switch".into())
+            .flex_shrink_0()
             .child(
-                div()
-                    .debug_selector(|| "job-access-switch".into())
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        Switch::new("settings-job-access")
-                            .checked(current == Some(true))
-                            .disabled(!can_write || current.is_none())
-                            .tooltip("Jobs start agents with full access")
-                            .on_click(cx.listener(|this, checked, _, cx| {
-                                this.request(
-                                    Request::JobAccess {
-                                        set: Some(*checked),
-                                    },
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-            .child(chrome::notice_line(status, tone, p))
+                Switch::new("settings-job-access")
+                    .checked(current == Some(true))
+                    .disabled(!can_write || current.is_none())
+                    .tooltip("Jobs start agents with full access")
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.request(
+                            Request::JobAccess {
+                                set: Some(*checked),
+                            },
+                            cx,
+                        );
+                    })),
+            );
+        (switch, chrome::notice_line(status, tone, p))
     }
 
-    /// The `agents.ignoreExternalMcp` switch and its status line; also shown
-    /// on the Session page's MCP card.
-    pub(super) fn render_external_mcp(&self, cx: &mut Context<Self>) -> Div {
+    fn external_mcp_parts(&self, cx: &mut Context<Self>) -> (Div, Div) {
         let p = self.palette();
         let state = self.view.requests.get("external-mcp");
         let pending = state.is_some_and(|s| s.loading);
@@ -1207,37 +1085,575 @@ impl Workspace {
                 chrome::Tone::Info,
             ),
         };
+        let switch = div()
+            .debug_selector(|| "external-mcp-switch".into())
+            .flex_shrink_0()
+            .child(
+                Switch::new("settings-external-mcp")
+                    .checked(current == Some(true))
+                    .disabled(!can_write || current.is_none())
+                    .tooltip("Skip external MCP servers in new sessions")
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.request(
+                            Request::ExternalMcp {
+                                set: Some(*checked),
+                            },
+                            cx,
+                        );
+                    })),
+            );
+        (switch, chrome::notice_line(status, tone, p))
+    }
+
+    /// The `agents.ignoreExternalMcp` switch and its status line; shown on the
+    /// Session page's MCP card where there is no settings row heading above it.
+    pub(super) fn render_external_mcp(&self, cx: &mut Context<Self>) -> Div {
+        let (switch, notice) = self.external_mcp_parts(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div().flex().items_center().gap_3().child(switch).child(
+                    div()
+                        .text_size(px(scale::META))
+                        .child("Skip external MCP servers in new sessions"),
+                ),
+            )
+            .child(notice)
+    }
+
+    fn select_agents_tab(&mut self, tab: AgentsTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_agents_tab == tab {
+            return;
+        }
+        self.settings_agents_tab = tab;
+        if let Some(provider) = tab.provider() {
+            self.extras.title_harness = provider.id();
+            self.sync_title_picker(window, cx);
+            self.load_title_models(false, cx);
+        } else {
+            self.sync_title_picker(window, cx);
+        }
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    fn render_access_control(
+        &self,
+        provider: &'static str,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let selected = self.settings.default_access(provider);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                self.segmented(
+                    id,
+                    Permission::choices(provider)
+                        .iter()
+                        .copied()
+                        .map(|access| (access, access.label().to_owned()))
+                        .collect(),
+                    selected,
+                    move |this, access, _, cx| {
+                        match provider {
+                            "claude" => this.settings.default_claude_access = access,
+                            "antigravity" => this.settings.default_antigravity_access = access,
+                            _ => this.settings.default_codex_access = access,
+                        }
+                        this.save_settings(cx);
+                    },
+                    cx,
+                ),
+            )
+            .child(
+                div()
+                    .text_size(px(scale::META))
+                    .text_color(rgb(if selected == Permission::FullAccess {
+                        p.warning
+                    } else {
+                        p.muted
+                    }))
+                    .child(selected.description()),
+            )
+    }
+
+    fn default_agent_entry(&self, cx: &mut Context<Self>) -> Entry {
+        Entry::new(
+            SettingsSection::Agents,
+            "default-agent",
+            "Default agent",
+            "Provider for new sessions. Press a in Normal mode to switch.",
+            "provider claude codex antigravity agy new session",
+            Layout::Row,
+            self.segmented(
+                "default-agent",
+                vec![
+                    (Provider::Claude, "Claude".into()),
+                    (Provider::Codex, "Codex".into()),
+                    (Provider::Antigravity, "Antigravity".into()),
+                ],
+                self.settings.default_provider,
+                |this, provider, _, cx| {
+                    this.settings.default_provider = provider;
+                    this.save_settings(cx);
+                },
+                cx,
+            ),
+        )
+    }
+
+    fn child_access_entry(&self, cx: &mut Context<Self>) -> Entry {
+        let (switch, notice) = self.child_access_parts(cx);
+        Entry::new(
+            SettingsSection::Agents,
+            "child-access",
+            "Child agents start with full access",
+            "Sessions started by your agents (via the spawn skill or tools) skip provider approval prompts. Workspacer's approval gate and existing sessions are unchanged.",
+            "child subagent spawn worker full access bypass permissions yolo approvals prompts",
+            Layout::RowWithFooter(notice.into_any_element()),
+            switch,
+        )
+    }
+
+    fn job_access_entry(&self, cx: &mut Context<Self>) -> Entry {
+        let (switch, notice) = self.job_access_parts(cx);
+        Entry::new(
+            SettingsSection::Agents,
+            "job-access",
+            "Jobs start agents with full access",
+            "Agents launched by scheduled jobs skip provider approval prompts, overriding each job's own permission mode from the next run.",
+            "jobs scheduled cron trigger spawn full access bypass permissions yolo approvals prompts",
+            Layout::RowWithFooter(notice.into_any_element()),
+            switch,
+        )
+    }
+
+    fn fleet_access_entry(&self, cx: &mut Context<Self>) -> Entry {
+        let (switch, note) = self.fleet_access_parts(cx);
+        Entry::new(
+            SettingsSection::Agents,
+            "fleet-access",
+            "Fleet workers start with full access",
+            "The Fleet Manager and the workers it dispatches skip provider approval prompts, regardless of the child-agent setting. Applies to the next launch.",
+            "fleet manager worker dispatch full access bypass permissions yolo approvals prompts",
+            match note {
+                Some(note) => Layout::RowWithFooter(note.into_any_element()),
+                None => Layout::Row,
+            },
+            switch,
+        )
+    }
+
+    fn external_mcp_entry(&self, cx: &mut Context<Self>) -> Entry {
+        let (switch, notice) = self.external_mcp_parts(cx);
+        Entry::new(
+            SettingsSection::Agents,
+            "external-mcp",
+            "Skip external MCP servers",
+            "New Claude sessions ignore MCP servers from .mcp.json and Claude project/user settings, loading only workspacer and MCP library servers.",
+            "mcp servers failed disable ignore skip strict .mcp.json external tools claude",
+            Layout::RowWithFooter(notice.into_any_element()),
+            switch,
+        )
+    }
+
+    /// Flat list of every Agents preference used only during Settings search
+    /// so entries from every tab remain discoverable and counted in the rail.
+    fn agents_search_entries(&self, cx: &mut Context<Self>) -> Vec<Entry> {
+        use SettingsSection as S;
+        let mut entries = vec![self.default_agent_entry(cx)];
+        for (provider, title, description, id) in [
+            (
+                "claude",
+                "Claude access mode",
+                "Default permission mode for new Claude sessions. Override per session.",
+                "claude-access",
+            ),
+            (
+                "codex",
+                "Codex access mode",
+                "Default permission mode for new Codex sessions. Override per session.",
+                "codex-access",
+            ),
+            (
+                "antigravity",
+                "Antigravity access mode",
+                "Default permission mode for new Antigravity sessions. Override per session.",
+                "antigravity-access",
+            ),
+        ] {
+            entries.push(Entry::new(
+                S::Agents,
+                id,
+                title,
+                description,
+                "permission approval access bypass full yolo ask auto plan claude codex antigravity agy",
+                Layout::Block,
+                self.render_access_control(provider, id, cx),
+            ));
+        }
+        entries.push(Entry::new(
+            S::Agents,
+            "auto-title",
+            "Name sessions automatically",
+            "After a session's first answer, the hub names it from what you asked. Names you type are never replaced.",
+            "title name rename automatic auto session label haiku",
+            Layout::Row,
+            self.render_titles_switch(cx),
+        ));
+        entries.push(Entry::new(
+            S::Agents,
+            "title-model",
+            "Title model",
+            "Which provider and model write automatic session titles. Keep it cheap: a title is a few words.",
+            "title name automatic provider model haiku mini cheap claude codex antigravity",
+            Layout::Block,
+            self.render_title_model(cx),
+        ));
+        entries.push(self.child_access_entry(cx));
+        entries.push(self.job_access_entry(cx));
+        entries.push(self.external_mcp_entry(cx));
+        entries.push(self.fleet_access_entry(cx));
+        entries.push(Entry::new(
+            S::Agents,
+            "manager-provider",
+            "Fleet Manager provider",
+            "Which agent a new Fleet Manager runs on.",
+            "fleet manager provider claude codex antigravity copilot opencode harness",
+            Layout::Block,
+            self.render_manager_provider(cx),
+        ));
+        entries.push(Entry::new(
+            S::Agents,
+            "diagnose",
+            "Diagnose errors",
+            "Sends a masked view of an error or task log to one disposable turn with no tools. When Workspacer is at fault, you can open a pre-filled GitHub issue.",
+            "diagnose diagnosis error explain debug troubleshoot ai model harness sonnet haiku opus claude codex issue bug report github",
+            Layout::Block,
+            self.render_diagnose_settings(cx),
+        ));
+        entries
+    }
+
+    fn settings_group(
+        &self,
+        heading: &'static str,
+        scope: Option<&'static str>,
+        entries: Vec<Entry>,
+    ) -> Div {
+        let p = self.palette();
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(
                 div()
-                    .debug_selector(|| "external-mcp-switch".into())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_1()
+                    .child(overline(heading, p))
+                    .when_some(scope, |d, scope| {
+                        d.child(
+                            div()
+                                .text_size(px(scale::CAPTION))
+                                .text_color(rgb(p.muted))
+                                .child(scope),
+                        )
+                    }),
+            )
+            .child(self.settings_card(entries))
+    }
+
+    fn render_agents_tab_bar(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        div().debug_selector(|| "agents-tabs".into()).flex().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .p(px(3.))
+                .rounded(px(radius::SEGMENTED_GROUP))
+                .bg(rgb(p.base))
+                .border_1()
+                .border_color(rgb(p.border))
+                .children(AgentsTab::ALL.into_iter().enumerate().map(|(ix, tab)| {
+                    let active = self.settings_agents_tab == tab;
+                    let is_default = tab.provider() == Some(self.settings.default_provider);
+                    let icon = match tab.provider() {
+                        Some(provider) => chrome::provider_glyph(provider.id(), icon_size::LG, p),
+                        None => Icon::new(IconName::Settings2)
+                            .size(px(icon_size::MD))
+                            .text_color(rgb(if active { p.accent } else { p.muted }))
+                            .into_any_element(),
+                    };
+                    chrome::interactive_control(div().id(("agents-tab", ix)), p, true)
+                        .debug_selector(move || format!("agents-tab-{}", tab.id()))
+                        .h(px(control::HEIGHT))
+                        .px_3()
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(scale::BODY))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(rgb(if active { p.text } else { p.muted }))
+                        .when(active, |d| d.bg(rgb(p.selected)))
+                        .hover_text_style(move |s| s.text_color(rgb(p.text)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_agents_tab(tab, window, cx);
+                        }))
+                        .child(icon)
+                        .child(tab.label())
+                        .when(is_default, |d| {
+                            d.child(
+                                div()
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded_full()
+                                    .bg(chrome::tonal(p, alpha::SUBTLE))
+                                    .text_size(px(scale::OVERLINE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.accent))
+                                    .child("Default"),
+                            )
+                        })
+                })),
+        )
+    }
+
+    fn render_harness_header(
+        &self,
+        tab: AgentsTab,
+        provider: Provider,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let is_default = self.settings.default_provider == provider;
+        let id = provider.id();
+        chrome::card(p)
+            .debug_selector(move || format!("agents-harness-header-{id}"))
+            .px_4()
+            .py_3()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(
-                        Switch::new("settings-external-mcp")
-                            .checked(current == Some(true))
-                            .disabled(!can_write || current.is_none())
-                            .tooltip("Skip external MCP servers in new sessions")
-                            .on_click(cx.listener(|this, checked, _, cx| {
-                                this.request(
-                                    Request::ExternalMcp {
-                                        set: Some(*checked),
-                                    },
-                                    cx,
-                                );
-                            })),
-                    )
+                    .min_w_0()
+                    .child(chrome::provider_mark(id, 36., p))
                     .child(
                         div()
-                            .text_size(px(scale::META))
-                            .child("Skip external MCP servers in new sessions"),
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(scale::HEADING))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(tab.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(scale::META))
+                                    .text_color(rgb(p.muted))
+                                    .child(tab.subtitle()),
+                            ),
                     ),
             )
-            .child(chrome::notice_line(status, tone, p))
+            .child(if is_default {
+                div()
+                    .debug_selector(move || format!("agents-default-badge-{id}"))
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_1()
+                    .rounded_full()
+                    .bg(chrome::tonal(p, alpha::SUBTLE))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(px(scale::META))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.accent))
+                    .child(
+                        Icon::new(IconName::Check)
+                            .size(px(icon_size::SM))
+                            .text_color(rgb(p.accent)),
+                    )
+                    .child("Default agent")
+                    .into_any_element()
+            } else {
+                self.button(
+                    SharedString::from(format!("set-default-{id}")),
+                    "Set as default",
+                    true,
+                )
+                .debug_selector(move || format!("set-default-{id}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings.default_provider = provider;
+                    this.save_settings(cx);
+                    cx.notify();
+                }))
+                .into_any_element()
+            })
+    }
+
+    fn render_agents_section(&self, cx: &mut Context<Self>) -> Div {
+        use SettingsSection as S;
+        let tab = self.settings_agents_tab;
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(self.render_agents_tab_bar(cx));
+        match tab {
+            AgentsTab::General => {
+                body = body
+                    .child(self.settings_group(
+                        "DEFAULTS",
+                        Some("This device"),
+                        vec![self.default_agent_entry(cx)],
+                    ))
+                    .child(self.settings_group(
+                        "SESSION NAMING & DIAGNOSTICS",
+                        Some("Hub settings"),
+                        vec![
+                            Entry::new(
+                                S::Agents,
+                                "auto-title",
+                                "Name sessions automatically",
+                                "After a session's first answer, the hub names it from what you asked. Names you type are never replaced.",
+                                "title name rename automatic auto session label haiku",
+                                Layout::Row,
+                                self.render_titles_switch(cx),
+                            ),
+                            Entry::new(
+                                S::Agents,
+                                "title-model",
+                                "Title harness",
+                                "Which harness writes automatic session names. Pick each harness's model in its tab above.",
+                                "title name automatic provider model haiku mini cheap claude codex antigravity",
+                                Layout::Block,
+                                self.render_general_title_harness(cx),
+                            ),
+                            Entry::new(
+                                S::Agents,
+                                "diagnose",
+                                "Diagnose errors",
+                                "Sends a masked view of an error or task log to one disposable turn with no tools. When Workspacer is at fault, you can open a pre-filled GitHub issue.",
+                                "diagnose diagnosis error explain debug troubleshoot ai model harness sonnet haiku opus claude codex issue bug report github",
+                                Layout::Block,
+                                self.render_diagnose_harness(cx),
+                            ),
+                        ],
+                    ))
+                    .child(self.settings_group(
+                        "AUTOMATION & FLEET",
+                        Some("Hub settings"),
+                        vec![
+                            self.child_access_entry(cx),
+                            self.job_access_entry(cx),
+                            self.fleet_access_entry(cx),
+                            Entry::new(
+                                S::Agents,
+                                "manager-provider",
+                                "Fleet Manager provider",
+                                "Which agent a new Fleet Manager runs on.",
+                                "fleet manager provider claude codex antigravity copilot opencode harness",
+                                Layout::Block,
+                                self.render_manager_provider(cx),
+                            ),
+                        ],
+                    ));
+            }
+            AgentsTab::Claude | AgentsTab::Codex | AgentsTab::Antigravity => {
+                let provider = tab.provider().unwrap();
+                let (access_id, title_id, access_desc, title_desc) = match tab {
+                    AgentsTab::Claude => (
+                        "claude-access",
+                        "claude-title-model",
+                        "Default permission mode for new Claude sessions. Override per session when launching. (This device)",
+                        "Claude model used when naming sessions automatically. Keep it cheap — a title is a few words. (Hub setting)",
+                    ),
+                    AgentsTab::Codex => (
+                        "codex-access",
+                        "codex-title-model",
+                        "Default permission mode for new Codex sessions. Override per session when launching. (This device)",
+                        "Codex model used when naming sessions automatically. Keep it cheap — a title is a few words. (Hub setting)",
+                    ),
+                    AgentsTab::Antigravity => (
+                        "antigravity-access",
+                        "antigravity-title-model",
+                        "Default permission mode for new Antigravity sessions. Override per session when launching. (This device)",
+                        "Antigravity model used when naming sessions automatically. Keep it cheap — a title is a few words. (Hub setting)",
+                    ),
+                    AgentsTab::General => unreachable!(),
+                };
+                body = body
+                    .child(self.render_harness_header(tab, provider, cx))
+                    .child(self.settings_group(
+                        "SESSIONS",
+                        None,
+                        vec![
+                            Entry::new(
+                                S::Agents,
+                                access_id,
+                                "Default access mode",
+                                access_desc,
+                                "permission approval access bypass full yolo ask auto plan",
+                                Layout::Block,
+                                self.render_access_control(provider.id(), access_id, cx),
+                            ),
+                            Entry::new(
+                                S::Agents,
+                                title_id,
+                                "Title model",
+                                title_desc,
+                                "title name automatic provider model haiku mini cheap",
+                                Layout::Block,
+                                self.render_harness_title_model(provider.id()),
+                            ),
+                        ],
+                    ));
+                if tab == AgentsTab::Claude {
+                    body = body.child(self.settings_group(
+                        "CLAUDE OPTIONS",
+                        Some("Hub settings"),
+                        vec![
+                            self.external_mcp_entry(cx),
+                            Entry::new(
+                                S::Agents,
+                                "diagnose-claude-model",
+                                "Diagnose model",
+                                "Claude model used when Diagnose explains an error.",
+                                "diagnose diagnosis error model sonnet haiku opus claude",
+                                Layout::Block,
+                                self.render_diagnose_claude_model(cx),
+                            ),
+                        ],
+                    ));
+                }
+            }
+        }
+        body
     }
 
     fn render_entry(&self, entry: Entry, first: bool) -> Div {
@@ -1273,6 +1689,19 @@ impl Workspace {
                     .gap_4()
                     .child(text)
                     .child(entry.control),
+                Layout::RowWithFooter(footer) => d
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(text)
+                            .child(entry.control),
+                    )
+                    .child(footer),
                 Layout::Block => d.flex().flex_col().gap_3().child(text).child(entry.control),
             })
     }
@@ -1307,7 +1736,7 @@ impl Workspace {
         let tight = viewport - sidebar < 820.;
         let query = self.settings_search.read(cx).value().trim().to_owned();
         let searching = !query.is_empty();
-        let entries = self.settings_entries(cx);
+        let entries = self.settings_entries(searching, cx);
         let counts: Vec<usize> = SettingsSection::ALL
             .iter()
             .map(|section| {
@@ -1485,14 +1914,16 @@ impl Workspace {
                                 .child(section.description()),
                         ),
                 )
-                .child(
+                .child(if section == SettingsSection::Agents {
+                    self.render_agents_section(cx)
+                } else {
                     self.settings_card(
                         entries
                             .into_iter()
                             .filter(|e| e.section == section)
                             .collect(),
-                    ),
-                );
+                    )
+                });
         }
         let title = div()
             .flex_shrink_0()

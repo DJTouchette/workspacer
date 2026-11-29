@@ -64,9 +64,13 @@ impl Workspace {
         self.extras.titles.as_ref()
     }
 
-    /// The harness whose title model the picker edits: the pinned one, or the
-    /// row chosen under "Model for" while titles follow each agent.
+    /// The harness whose title model the picker edits: the open harness tab
+    /// when viewing one, otherwise the pinned harness or the row chosen under
+    /// "Model for" while titles follow each agent.
     pub(super) fn title_harness(&self) -> String {
+        if let Some(provider) = self.settings_agents_tab.provider() {
+            return provider.id().to_owned();
+        }
         match self
             .title_value()
             .and_then(|v| v["provider"].as_str())
@@ -102,7 +106,7 @@ impl Workspace {
         self.load_title_models(false, cx);
     }
 
-    fn load_title_models(&mut self, refresh: bool, cx: &mut Context<Self>) {
+    pub(super) fn load_title_models(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let key = self.title_catalog_key();
         if self.demo || !self.view.connected || !HARNESSES.iter().any(|(id, _)| *id == key.provider)
         {
@@ -216,6 +220,186 @@ impl Workspace {
             )
     }
 
+    fn title_catalog_note(&self) -> Option<(String, chrome::Tone)> {
+        let catalog = &self.view.catalog;
+        let current = catalog.key == self.title_catalog_key();
+        if current && catalog.loading {
+            Some(("Loading models…".to_owned(), chrome::Tone::Loading))
+        } else if current && catalog.error.is_some() {
+            Some((
+                catalog.error.clone().unwrap_or_default(),
+                chrome::Tone::Warning,
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn render_title_picker_select(&self, writable: bool) -> Div {
+        div()
+            .debug_selector(|| "title-model-picker".into())
+            .flex_1()
+            .min_w(px(180.))
+            .max_w(px(320.))
+            .child(
+                Select::new(&self.extras.title_picker)
+                    .disabled(!writable)
+                    .search_placeholder("Find a model…"),
+            )
+    }
+
+    /// General tab control: choose whether each session uses its own harness
+    /// or pins every session's titles to one harness. When pinned, its model
+    /// picker sits right underneath; when per-agent, each harness tab owns its
+    /// own model picker.
+    pub(super) fn render_general_title_harness(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let writable = self.titles_writable();
+        let pinned = self
+            .title_value()
+            .and_then(|v| v["provider"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        let mut providers: Vec<(&'static str, String)> = vec![("", "Agent's own".into())];
+        providers.extend(
+            HARNESSES
+                .iter()
+                .map(|(id, label)| (*id, (*label).to_owned())),
+        );
+        let pinned_choice = providers
+            .iter()
+            .map(|(id, _)| *id)
+            .find(|id| *id == pinned)
+            .unwrap_or("");
+        let mut controls =
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(self.segmented_enabled(
+                    "title-provider",
+                    providers,
+                    pinned_choice,
+                    writable,
+                    |this, provider, window, cx| {
+                        this.settings_agents_tab = settings::AgentsTab::General;
+                        if !provider.is_empty() {
+                            this.extras.title_harness = provider;
+                        }
+                        this.change_titles(TitleChange::Provider(provider.into()), cx);
+                        this.sync_title_picker(window, cx);
+                        this.load_title_models(false, cx);
+                    },
+                    cx,
+                ));
+        if !pinned.is_empty() && pinned_choice.is_empty() {
+            controls = controls.child(
+                div()
+                    .text_size(px(scale::META))
+                    .text_color(rgb(p.muted))
+                    .child(format!("Pinned to {} on this hub", harness_label(&pinned))),
+            );
+        }
+        let explain = if pinned.is_empty() {
+            "Each session is titled by its own harness. Choose each harness's title model in its tab above."
+                .to_owned()
+        } else {
+            format!(
+                "Every session is titled by {}. A model it rejects is not swapped: the session keeps the first line of your request.",
+                harness_label(&pinned)
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(controls)
+            .when(!pinned.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(scale::META))
+                                .text_color(rgb(p.muted))
+                                .child("Model"),
+                        )
+                        .child(self.render_title_picker_select(writable)),
+                )
+            })
+            .child(
+                div()
+                    .debug_selector(|| "title-model-note".into())
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child(explain),
+            )
+            .children(
+                self.title_catalog_note()
+                    .or_else(|| self.titles_status())
+                    .map(|(text, tone)| {
+                        div()
+                            .debug_selector(|| "title-status".into())
+                            .child(chrome::notice_line(text, tone, p))
+                    }),
+            )
+    }
+
+    /// Per-harness tab control: picks this harness's title model directly
+    /// without a nested harness switcher.
+    pub(super) fn render_harness_title_model(&self, harness: &'static str) -> Div {
+        let p = self.palette();
+        let writable = self.titles_writable();
+        let enabled = self.title_value().is_none_or(|v| v["enabled"] != false);
+        let pinned = self
+            .title_value()
+            .and_then(|v| v["provider"].as_str())
+            .unwrap_or("");
+        let label = harness_label(harness);
+        let explain = if !enabled {
+            "Automatic session naming is turned off (enable it in General).".to_owned()
+        } else if pinned.is_empty() {
+            format!("Used when {label} names its own sessions.")
+        } else if pinned == harness {
+            format!("Used for all sessions ({label} is pinned in General).")
+        } else {
+            format!(
+                "Saved for {label}, but all sessions are currently titled by {} (change in General).",
+                harness_label(pinned)
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(self.render_title_picker_select(writable)),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "title-model-note".into())
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child(explain),
+            )
+            .children(
+                self.title_catalog_note()
+                    .or_else(|| self.titles_status())
+                    .map(|(text, tone)| {
+                        div()
+                            .debug_selector(|| "title-status".into())
+                            .child(chrome::notice_line(text, tone, p))
+                    }),
+            )
+    }
+
     pub(super) fn render_title_model(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let writable = self.titles_writable();
@@ -247,11 +431,13 @@ impl Workspace {
                     providers,
                     pinned_choice,
                     writable,
-                    |this, provider, _, cx| {
+                    |this, provider, window, cx| {
+                        this.settings_agents_tab = settings::AgentsTab::General;
                         if !provider.is_empty() {
                             this.extras.title_harness = provider;
                         }
                         this.change_titles(TitleChange::Provider(provider.into()), cx);
+                        this.sync_title_picker(window, cx);
                         this.load_title_models(false, cx);
                     },
                     cx,
@@ -266,18 +452,6 @@ impl Workspace {
                     .child(format!("Pinned to {} on this hub", harness_label(&pinned))),
             );
         }
-        let catalog = &self.view.catalog;
-        let current = catalog.key == self.title_catalog_key();
-        let catalog_note = if current && catalog.loading {
-            Some(("Loading models…".to_owned(), chrome::Tone::Loading))
-        } else if current && catalog.error.is_some() {
-            Some((
-                catalog.error.clone().unwrap_or_default(),
-                chrome::Tone::Warning,
-            ))
-        } else {
-            None
-        };
         let model_row = div()
             .flex()
             .flex_wrap()
@@ -300,6 +474,7 @@ impl Workspace {
                         self.extras.title_harness,
                         writable,
                         |this, harness, window, cx| {
+                            this.settings_agents_tab = settings::AgentsTab::General;
                             this.extras.title_harness = harness;
                             this.sync_title_picker(window, cx);
                             this.load_title_models(false, cx);
@@ -309,18 +484,7 @@ impl Workspace {
                     ),
                 )
             })
-            .child(
-                div()
-                    .debug_selector(|| "title-model-picker".into())
-                    .flex_1()
-                    .min_w(px(180.))
-                    .max_w(px(320.))
-                    .child(
-                        Select::new(&self.extras.title_picker)
-                            .disabled(!writable)
-                            .search_placeholder("Find a model…"),
-                    ),
-            );
+            .child(self.render_title_picker_select(writable));
         let explain = if pinned.is_empty() {
             format!(
                 "Each session is titled by its own provider; this edits the {} title model.",
@@ -346,7 +510,7 @@ impl Workspace {
                     .child(explain),
             )
             .children(
-                catalog_note
+                self.title_catalog_note()
                     .or_else(|| self.titles_status())
                     .map(|(text, tone)| {
                         div()

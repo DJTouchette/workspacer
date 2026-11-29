@@ -161,6 +161,11 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
     assert!(read, "opening Settings reads the hub's setting");
     visual.simulate_resize(size(px(1000.), px(2000.)));
     visual.run_until_parked();
+    // Skip external MCP servers is Claude-only, so it lives on the Claude tab.
+    assert!(visual.debug_bounds("setting-external-mcp").is_none());
+    let claude_tab = visual.debug_bounds("agents-tab-claude").unwrap();
+    visual.simulate_click(claude_tab.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
     assert!(visual.debug_bounds("setting-external-mcp").is_some());
     let mut next = state("a");
     next.requests.insert(
@@ -388,7 +393,11 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
     visual.run_until_parked();
     let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
     assert!(sent.iter().any(|c| matches!(c, Command::Request(Request::Titles { set: Some(TitleChange::Provider(p)) }) if p == "codex")));
-    // Choose the catalog model from the dropdown.
+    // Switch to the Codex tab to pick Codex's title model from its live catalog.
+    let codex_tab = visual.debug_bounds("agents-tab-codex").unwrap();
+    visual.simulate_click(codex_tab.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("setting-codex-title-model").is_some());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.extras
@@ -411,6 +420,10 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
             model: "gpt-5.4-mini".into()
         })
     );
+    // Return to General for the shared on/off switch.
+    let general_tab = visual.debug_bounds("agents-tab-general").unwrap();
+    visual.simulate_click(general_tab.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
     // The switch turns titles off on the hub.
     let switch = visual.debug_bounds("auto-title-switch").unwrap();
     visual.simulate_click(
@@ -1103,4 +1116,143 @@ fn settings_written_before_match_system_load_with_it_off() {
     .unwrap();
     assert_eq!(saved["system_dark"], "tokyo-night");
     assert_eq!(saved["system_light"], "light");
+}
+
+/// Settings → Agents splits general/hub policy from per-harness tabs (Claude,
+/// Codex, Antigravity), syncs each harness tab's title catalog even when
+/// titles are pinned elsewhere, lets a harness be set as default from its tab,
+/// and keeps Settings search finding entries from every tab.
+#[gpui::test]
+fn agents_settings_tabs_group_per_harness_options_and_keep_search_working(cx: &mut TestAppContext) {
+    use wks_native::features::{Request, RequestState};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(1200.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let mut next = state("a");
+            next.requests.insert(
+                "titles",
+                RequestState {
+                    number: 1,
+                    request: Request::Titles { set: None },
+                    loading: false,
+                    value: Arc::new(serde_json::json!({
+                        "enabled": true,
+                        "provider": "claude",
+                        "models": {
+                            "claude": "claude-haiku-4-5",
+                            "codex": "gpt-5.4-mini",
+                            "antigravity": "gemini-flash"
+                        }
+                    })),
+                    error: None,
+                },
+            );
+            this.update_view(Arc::new(next), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.settings_section = settings::SettingsSection::Agents;
+        })
+    });
+    visual.run_until_parked();
+    let _ = effects(&mut commands);
+
+    // Starts on General with the tab bar and shared hub settings.
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.settings_agents_tab, settings::AgentsTab::General);
+    });
+    assert!(visual.debug_bounds("agents-tabs").is_some());
+    assert!(visual.debug_bounds("setting-default-agent").is_some());
+    assert!(visual.debug_bounds("setting-child-access").is_some());
+    assert!(visual.debug_bounds("setting-diagnose").is_some());
+
+    // Claude tab holds Claude access, Claude title model, external MCP and Claude diagnose model.
+    click(&mut visual, "agents-tab-claude");
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.settings_agents_tab, settings::AgentsTab::Claude);
+        assert_eq!(this.title_harness(), "claude");
+    });
+    assert!(
+        visual
+            .debug_bounds("agents-harness-header-claude")
+            .is_some()
+    );
+    assert!(visual.debug_bounds("agents-default-badge-claude").is_some());
+    assert!(visual.debug_bounds("setting-claude-access").is_some());
+    assert!(visual.debug_bounds("setting-claude-title-model").is_some());
+    assert!(visual.debug_bounds("setting-external-mcp").is_some());
+    assert!(
+        visual
+            .debug_bounds("setting-diagnose-claude-model")
+            .is_some()
+    );
+
+    // Codex tab loads Codex's catalog and lets Codex be promoted to default.
+    let _ = effects(&mut commands);
+    click(&mut visual, "agents-tab-codex");
+    visual.run_until_parked();
+    let codex_loaded = effects(&mut commands)
+        .iter()
+        .any(|c| matches!(c, Command::LoadModels { key, .. } if key.provider == "codex"));
+    assert!(codex_loaded, "switching to Codex tab loads Codex's catalog");
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.settings_agents_tab, settings::AgentsTab::Codex);
+        assert_eq!(this.title_harness(), "codex");
+        assert_eq!(
+            this.extras
+                .title_picker
+                .read(cx)
+                .selected_value()
+                .map(String::as_str),
+            Some("gpt-5.4-mini")
+        );
+    });
+    assert!(visual.debug_bounds("agents-harness-header-codex").is_some());
+    assert!(visual.debug_bounds("setting-codex-access").is_some());
+    assert!(visual.debug_bounds("setting-codex-title-model").is_some());
+    click(&mut visual, "set-default-codex");
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.settings.default_provider, Provider::Codex);
+    });
+    assert!(visual.debug_bounds("agents-default-badge-codex").is_some());
+
+    // Antigravity tab edits Antigravity's model even while titles are pinned to Claude.
+    let _ = effects(&mut commands);
+    click(&mut visual, "agents-tab-antigravity");
+    visual.run_until_parked();
+    let agy_loaded = effects(&mut commands)
+        .iter()
+        .any(|c| matches!(c, Command::LoadModels { key, .. } if key.provider == "antigravity"));
+    assert!(agy_loaded, "switching to Antigravity tab loads its catalog");
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.settings_agents_tab, settings::AgentsTab::Antigravity);
+        assert_eq!(this.title_harness(), "antigravity");
+        assert_eq!(
+            this.extras
+                .title_picker
+                .read(cx)
+                .selected_value()
+                .map(String::as_str),
+            Some("gemini-flash")
+        );
+    });
+    assert!(visual.debug_bounds("setting-antigravity-access").is_some());
+    assert!(
+        visual
+            .debug_bounds("setting-antigravity-title-model")
+            .is_some()
+    );
+
+    // Settings search still finds Claude-only entries even while on the Antigravity tab.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.settings_search
+                .update(cx, |input, cx| input.set_value("mcp", window, cx));
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("setting-external-mcp").is_some());
 }
