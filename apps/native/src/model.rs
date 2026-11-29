@@ -32,6 +32,10 @@ pub struct Session {
     /// Resolved model the runtime reports (`claude-opus-5-5`); never cleared
     /// by snapshots that omit it, unlike the selection alias in `model`.
     pub runtime_model: String,
+    /// The report `runtime_model` held when the selection last changed. A
+    /// snapshot that repeats it still describes the old selection (the status
+    /// line has not caught up), so it is neither shown nor learned from.
+    pub stale_runtime_model: String,
     pub context_window: Option<u64>,
     /// Reasoning effort the hub recorded for this session (launch or live
     /// switch); empty when it never named one (the provider default).
@@ -567,6 +571,7 @@ impl Session {
         } else if value.get("mode").is_some() || value.get("ambientState").is_some() {
             self.starting_flag = false;
         }
+        let selected_before = self.model.clone();
         if let Some(model) = value
             .pointer("/requestedSelection/model")
             .and_then(Value::as_str)
@@ -588,6 +593,13 @@ impl Session {
         {
             self.model = model.to_owned();
         }
+        // A new selection makes the last runtime report describe the old one.
+        if self.model != selected_before {
+            let stale = std::mem::take(&mut self.runtime_model);
+            if !stale.is_empty() {
+                self.stale_runtime_model = stale;
+            }
+        }
         if let Some(effort) = value
             .pointer("/settings/effort")
             .or_else(|| value.get("effort"))
@@ -604,12 +616,17 @@ impl Session {
         .find_map(|path| value.pointer(path).and_then(Value::as_str))
         .map(str::trim)
         .filter(|m| !m.is_empty())
+        .map(|m| crate::transcript::head(m, 128))
+        .filter(|m| *m != self.stale_runtime_model)
         {
-            self.runtime_model = crate::transcript::head(model, 128);
+            self.stale_runtime_model.clear();
+            self.runtime_model = model;
+            // An alias session that reports its running model in this update
+            // says which version that alias means now, for every label that
+            // only knows the alias. A report kept from an earlier update
+            // (perhaps of another selection) teaches nothing.
+            learn_alias_version(&self.model, &self.runtime_model);
         }
-        // An alias session that reports its running model says which version
-        // that alias means now, for every label that only knows the alias.
-        learn_alias_version(&self.model, &self.runtime_model);
         if let Some(commands) = value.get("slashCommands") {
             self.slash_commands = SlashCommand::parse(commands);
         }
@@ -1711,9 +1728,11 @@ fn truncate(text: &mut String, limit: usize) -> bool {
 /// The provider whose brand a model id belongs to, when the id says so.
 pub fn model_provider(id: &str) -> Option<&'static str> {
     let lower = id.trim().to_ascii_lowercase();
+    let base = split_window(&lower).0;
     if lower.starts_with("claude")
         || lower.contains("anthropic")
-        || claude_parts(&split_window(&lower).0).is_some()
+        || claude_parts(&base).is_some()
+        || opus_plan_version(&base).is_some()
     {
         return Some("claude");
     }
@@ -1741,8 +1760,9 @@ pub type VersionTable = std::collections::BTreeMap<&'static str, Vec<u64>>;
 ///   strongest signal. Saved ([`remember_alias_versions`]) so the next launch
 ///   shows them from its first frame.
 /// - `guessed`: the hub catalog's guess from the newest model it has seen run
-///   ([`guess_alias_version`]). Kept for this run only: it is asked again at
-///   every connect, and a wrong guess must not outlive the hub that made it.
+///   ([`guess_alias_version`]). Kept for this connection only: forgotten
+///   ([`forget_alias_guesses`]) whenever the hub connection starts over, so a
+///   wrong guess never outlives the hub that made it.
 struct AliasVersions {
     seen: VersionTable,
     guessed: VersionTable,
@@ -1789,6 +1809,21 @@ impl AliasVersions {
             self.generation += 1;
         }
         true
+    }
+
+    /// Drop every hub guess, bumping the generation when what an alias
+    /// reads as changed.
+    fn forget_guesses(&mut self) {
+        let families: Vec<_> = self.guessed.keys().copied().collect();
+        let before: Vec<_> = families.iter().map(|f| self.version(f)).collect();
+        self.guessed.clear();
+        if families
+            .iter()
+            .zip(before)
+            .any(|(family, before)| self.version(family) != before)
+        {
+            self.generation += 1;
+        }
     }
 }
 
@@ -1844,25 +1879,58 @@ pub fn learn_alias_version(alias: &str, resolved: &str) {
     let Some((family, version)) = alias_resolution(alias, resolved) else {
         return;
     };
-    let save = write_aliases(|v| {
+    // Every merge of an alias session lands here and most repeat what is
+    // known, so those only read.
+    if read_aliases(|v| v.seen.get(family).is_some_and(|c| version <= *c)) {
+        return;
+    }
+    let store = write_aliases(|v| {
         if !v.offer(true, family, version) {
             return None;
         }
-        Some((v.store.clone()?, v.seen.clone()))
+        v.store.clone()
     });
-    if let Some((path, seen)) = save
-        && let Err(error) = save_version_table(&path, &seen)
+    if let Some(path) = store
+        && let Err(error) = persist_seen(&path)
     {
         eprintln!("Could not save model versions: {error}");
     }
 }
 
+/// Serializes saves within this process, so two writers never interleave
+/// their read-merge-write of the file.
+static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Save what this run has seen, merged with whatever the file holds now:
+/// another app instance may have saved newer versions, which this run then
+/// shows too. A snapshot taken before another save finished is harmless:
+/// the merge keeps the newest version either way.
+fn persist_seen(path: &std::path::Path) -> anyhow::Result<()> {
+    let seen = read_aliases(|v| v.seen.clone());
+    let merged = save_version_table(path, &seen)?;
+    write_aliases(|v| {
+        for (family, version) in merged {
+            v.offer(true, family, version);
+        }
+    });
+    Ok(())
+}
+
 /// Record the hub catalog's guess that `alias` means `label` ("Opus 5.5",
-/// from the newest Opus the hub has seen run). A newer guess beats an older
-/// report and the other way round; a guess is never saved.
+/// from the newest Opus the hub has seen an alias session run). A newer guess
+/// beats an older report and the other way round; a guess is never saved.
 pub fn guess_alias_version(alias: &str, label: &str) {
     if let Some((family, version)) = alias_resolution(alias, label) {
         write_aliases(|v| v.offer(false, family, version));
+    }
+}
+
+/// Forget every hub guess. Called whenever the hub connection starts over,
+/// so only the hub now connected names the aliases; bumps
+/// [`alias_versions_generation`] when a name changes.
+pub fn forget_alias_guesses() {
+    if read_aliases(|v| !v.guessed.is_empty()) {
+        write_aliases(AliasVersions::forget_guesses);
     }
 }
 
@@ -1880,48 +1948,129 @@ pub fn load_version_table(path: &std::path::Path) -> anyhow::Result<VersionTable
         .iter()
         .filter_map(|(family, version)| {
             let family = CLAUDE_FAMILIES.iter().find(|f| **f == family.as_str())?;
-            let version = version_number(version.trim())?;
+            let version = trim_version(version_number(version.trim())?);
             Some((*family, version))
         })
         .collect())
 }
 
-/// Write the table, replacing the file whole so a crash never leaves half
-/// of one.
-pub fn save_version_table(path: &std::path::Path, table: &VersionTable) -> anyhow::Result<()> {
-    let raw: std::collections::BTreeMap<&str, String> = table
+/// Whether a load failed because the file could not be read at all, rather
+/// than because it holds something this build cannot parse.
+fn unreadable(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some()
+}
+
+/// Move a file this build cannot parse (corrupt, or a newer format) aside as
+/// `<name>.corrupt-<unix seconds>` instead of overwriting it.
+fn set_aside(path: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".corrupt-{stamp}"));
+    let aside = path.with_file_name(name);
+    std::fs::rename(path, &aside)?;
+    Ok(aside)
+}
+
+/// Merge `table` into the file, newest version per family, and return what
+/// the file now holds. A version another app instance saved is never lowered.
+/// The file is replaced whole (a temp file unique to this writer, synced
+/// before the rename), so a crash or a concurrent writer never leaves half of
+/// one. A file that does not parse is set aside first, never overwritten.
+pub fn save_version_table(
+    path: &std::path::Path,
+    table: &VersionTable,
+) -> anyhow::Result<VersionTable> {
+    use std::io::Write as _;
+    static TEMP_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut merged = match load_version_table(path) {
+        Ok(on_disk) => on_disk,
+        Err(error) if unreadable(&error) => return Err(error),
+        Err(error) => {
+            let aside = set_aside(path)?;
+            eprintln!(
+                "Model versions file was unreadable ({error}); kept it as {}",
+                aside.display()
+            );
+            VersionTable::new()
+        }
+    };
+    for (family, version) in table {
+        let slot = merged.entry(family).or_default();
+        if version > slot {
+            slot.clone_from(version);
+        }
+    }
+    let raw: std::collections::BTreeMap<&str, String> = merged
         .iter()
         .map(|(family, version)| (*family, join_version(version)))
         .collect();
-    if let Some(parent) = path.parent() {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
         std::fs::create_dir_all(parent)?;
     }
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temp, serde_json::to_vec_pretty(&raw)?)?;
-    if let Err(error) = std::fs::rename(&temp, path) {
+    let serial = TEMP_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}-{serial}.tmp", std::process::id()));
+    let temp = path.with_file_name(name);
+    let written = (|| {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(&serde_json::to_vec_pretty(&raw)?)?;
+        file.sync_all()?;
+        std::fs::rename(&temp, path)?;
+        anyhow::Ok(())
+    })();
+    if let Err(error) = written {
         let _ = std::fs::remove_file(&temp);
-        return Err(error.into());
+        return Err(error);
     }
-    Ok(())
+    // Make the rename itself durable, where a directory can be synced.
+    #[cfg(unix)]
+    if let Some(parent) = parent
+        && let Ok(dir) = std::fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(merged)
 }
 
 /// At startup: read the versions earlier runs saw from `path`, and save each
 /// newer one there from now on. Newest still wins: a version this run already
-/// learned is kept, and written back when the file was behind.
+/// learned is kept, and written back when the file was behind. A file this
+/// build cannot parse is set aside (and reported) before anything is saved;
+/// one that cannot be read at all is left alone, and nothing is saved there.
 pub fn remember_alias_versions(path: std::path::PathBuf) -> anyhow::Result<()> {
-    let loaded = load_version_table(&path);
+    let (loaded, problem) = match load_version_table(&path) {
+        Ok(table) => (table, None),
+        Err(error) if unreadable(&error) => return Err(error),
+        Err(error) => {
+            let aside = set_aside(&path).map_err(|e| {
+                anyhow::anyhow!(
+                    "{} is unreadable ({error}) and could not be moved aside: {e}",
+                    path.display()
+                )
+            })?;
+            let problem = anyhow::anyhow!(
+                "{} was unreadable ({error}); kept it as {} and started a new one",
+                path.display(),
+                aside.display()
+            );
+            (VersionTable::new(), Some(problem))
+        }
+    };
     let behind = write_aliases(|v| {
         v.store = Some(path.clone());
-        let table = loaded.as_ref().ok()?;
-        for (family, version) in table {
+        for (family, version) in &loaded {
             v.offer(true, family, version.clone());
         }
-        (v.seen != *table).then(|| v.seen.clone())
+        v.seen != loaded
     });
-    if let Some(seen) = behind {
-        save_version_table(&path, &seen)?;
+    if behind {
+        persist_seen(&path)?;
     }
-    loaded.map(|_| ())
+    problem.map_or(Ok(()), Err)
 }
 
 /// Where the saved versions live: beside `native-settings.json`.
@@ -1993,6 +2142,15 @@ fn model_words(id: &str) -> Vec<String> {
         .collect()
 }
 
+/// Trailing zeros name the same version (`5.0` is `5`), as the hub's
+/// comparison treats them.
+fn trim_version(mut version: Vec<u64>) -> Vec<u64> {
+    while version.len() > 1 && version.last() == Some(&0) {
+        version.pop();
+    }
+    version
+}
+
 /// `5`, `4.8` → its numbers; anything else → `None`.
 fn version_number(word: &str) -> Option<Vec<u64>> {
     word.split('.')
@@ -2008,18 +2166,64 @@ fn version_number(word: &str) -> Option<Vec<u64>> {
 
 /// A Claude id's family and version (empty for an alias): `claude-opus-5-5`
 /// → (`opus`, [5, 5]), `claude-3-5-sonnet-20241022` → (`sonnet`, [3, 5]),
-/// "Claude 3.5 Haiku" → (`haiku`, [3, 5]), `opus` → (`opus`, []).
+/// "Claude 3.5 Haiku" → (`haiku`, [3, 5]), "Opus 4.8" → (`opus`, [4, 8]),
+/// `opus` → (`opus`, []). Only a real Claude id (`claude-…`, also behind a
+/// Bedrock, Vertex or provider prefix) or a family name followed by nothing
+/// but a version counts: `my-sonnet-finetune` is not Claude.
 fn claude_parts(id: &str) -> Option<(&'static str, Vec<u64>)> {
     let words = model_words(id);
-    let family = CLAUDE_FAMILIES
-        .iter()
-        .find(|f| words.iter().any(|w| w == *f))?;
+    let family_of = |w: &str| CLAUDE_FAMILIES.iter().find(|f| **f == w).copied();
+    let family = match words.first().map(String::as_str) {
+        Some("claude") => words.iter().find_map(|w| family_of(w))?,
+        Some(first) => {
+            let family = family_of(first)?;
+            words[1..]
+                .iter()
+                .all(|w| version_number(w).is_some())
+                .then_some(family)?
+        }
+        None => return None,
+    };
     let version = words
         .iter()
         .filter_map(|w| version_number(w))
         .flatten()
         .collect();
-    Some((family, version))
+    Some((family, trim_version(version)))
+}
+
+/// Claude Code's `opusplan` alias (Opus while planning, Sonnet after), as
+/// the id or its display name ("Opus Plan 5.5"): its Opus version, empty for
+/// the bare alias.
+fn opus_plan_version(base: &str) -> Option<Vec<u64>> {
+    let words = model_words(base);
+    let rest = match words.as_slice() {
+        [first, rest @ ..] if first == "opusplan" => rest,
+        [first, second, rest @ ..] if first == "opus" && second == "plan" => rest,
+        _ => return None,
+    };
+    let version: Option<Vec<Vec<u64>>> = rest.iter().map(|w| version_number(w)).collect();
+    Some(trim_version(version?.concat()))
+}
+
+/// The words before a trailing date stamp: `… 2024 08 06` (YYYY-MM-DD) or
+/// `… 05 20` (MM-DD) is dropped. The first word is always kept.
+fn without_date_stamp<S: AsRef<str>>(words: &[S]) -> &[S] {
+    let number = |w: &S, len: usize, max: u32| {
+        let w = w.as_ref();
+        w.len() == len
+            && w.bytes().all(|b| b.is_ascii_digit())
+            && w.parse::<u32>().is_ok_and(|n| (1..=max).contains(&n))
+    };
+    let month_day = |at: usize| number(&words[at], 2, 12) && number(&words[at + 1], 2, 31);
+    let n = words.len();
+    if n >= 4 && number(&words[n - 3], 4, 9999) && month_day(n - 2) {
+        &words[..n - 3]
+    } else if n >= 3 && month_day(n - 2) {
+        &words[..n - 2]
+    } else {
+        words
+    }
 }
 
 fn join_version(version: &[u64]) -> String {
@@ -2061,14 +2265,11 @@ fn capitalize(word: &str) -> String {
 /// The pretty name without a window, or `None` for an id this does not know.
 fn base_display_name(base: &str) -> Option<String> {
     let words = model_words(base);
-    // Claude Code's `opusplan` alias (Opus while planning, Sonnet after).
-    let plan = words.iter().any(|w| w == "opusplan")
-        || words.iter().any(|w| w == "opus") && words.iter().any(|w| w == "plan");
-    let parts = if plan {
-        let version = words.iter().filter_map(|w| version_number(w)).flatten();
-        Some(("opus", version.collect::<Vec<_>>()))
-    } else {
-        claude_parts(base)
+    let plan_version = opus_plan_version(base);
+    let plan = plan_version.is_some();
+    let parts = match plan_version {
+        Some(version) => Some(("opus", version)),
+        None => claude_parts(base),
     };
     if let Some((family, mut version)) = parts {
         if version.is_empty() {
@@ -2085,7 +2286,8 @@ fn base_display_name(base: &str) -> Option<String> {
     let lower = base.trim().to_ascii_lowercase();
     let lower = lower.rsplit('/').next().unwrap_or(&lower);
     if let Some(rest) = lower.strip_prefix("gpt-") {
-        let mut words = rest.split(['-', ' ']).filter(|w| !w.is_empty());
+        let words: Vec<&str> = rest.split(['-', ' ']).filter(|w| !w.is_empty()).collect();
+        let mut words = without_date_stamp(&words).iter();
         let mut name = format!("GPT-{}", words.next()?);
         for word in words {
             name.push(' ');
@@ -2094,7 +2296,10 @@ fn base_display_name(base: &str) -> Option<String> {
         return Some(name);
     }
     if lower.starts_with("gemini") {
-        let words: Vec<String> = words.iter().map(|w| capitalize(w)).collect();
+        let words: Vec<String> = without_date_stamp(&words)
+            .iter()
+            .map(|w| capitalize(w))
+            .collect();
         return Some(words.join(" "));
     }
     None
@@ -3154,9 +3359,187 @@ mod tests {
         assert_eq!(model_display_name("haiku"), "Haiku 5");
         assert_eq!(load_version_table(&path).unwrap(), saved);
         // A file that fell behind what this run already knew is caught up.
-        save_version_table(&path, &[("opus", vec![4, 8])].into()).unwrap();
+        std::fs::write(&path, r#"{"opus":"4.8"}"#).unwrap();
         remember_alias_versions(path.clone()).unwrap();
         assert_eq!(load_version_table(&path).unwrap(), saved);
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn saving_merges_with_the_file_and_never_lowers_another_writers_version() {
+        let path = version_file("merge");
+        remember_alias_versions(path.clone()).unwrap();
+        learn_alias_version("opus", "claude-opus-5-5");
+        // Another app instance saves a newer Sonnet and a newer Opus.
+        std::fs::write(&path, r#"{"opus":"6.1","sonnet":"6"}"#).unwrap();
+        // This run's next save keeps both, and this run shows them too.
+        learn_alias_version("haiku", "claude-haiku-5-2");
+        assert_eq!(
+            load_version_table(&path).unwrap(),
+            [
+                ("opus", vec![6, 1]),
+                ("sonnet", vec![6]),
+                ("haiku", vec![5, 2])
+            ]
+            .into()
+        );
+        assert_eq!(model_display_name("opus"), "Opus 6.1");
+        assert_eq!(model_display_name("sonnet"), "Sonnet 6");
+        // Writers in this process never lose each other's families, and no
+        // temp file is left behind.
+        let families = ["opus", "sonnet", "haiku", "fable"];
+        std::thread::scope(|scope| {
+            for (n, family) in families.iter().enumerate() {
+                let path = &path;
+                scope.spawn(move || {
+                    let table: VersionTable = [(*family, vec![9, n as u64 + 1])].into();
+                    save_version_table(path, &table).unwrap();
+                });
+            }
+        });
+        let table = load_version_table(&path).unwrap();
+        for (n, family) in families.iter().enumerate() {
+            assert_eq!(table.get(family), Some(&vec![9, n as u64 + 1]), "{family}");
+        }
+        let dir = path.parent().unwrap();
+        let names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["native-model-versions.json"]);
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_unparsable_versions_file_is_kept_aside_not_overwritten() {
+        for (name, content) in [
+            ("corrupt", "not json"),
+            // A newer format this build does not understand.
+            ("newer", r#"{"opus":{"version":[5,5],"seen":"2026-11-01"}}"#),
+        ] {
+            let path = version_file(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
+            let error = remember_alias_versions(path.clone())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("kept it as"), "{error}");
+            let dir = path.parent().unwrap();
+            let aside: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.to_string_lossy().contains(".corrupt-"))
+                .collect();
+            assert_eq!(aside.len(), 1, "{name}");
+            assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), content);
+            // Saving starts a fresh file beside the kept one.
+            learn_alias_version("fable", "claude-fable-5");
+            assert_eq!(
+                load_version_table(&path).unwrap(),
+                [("fable", vec![5])].into()
+            );
+            assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), content);
+            std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_versions_file_that_cannot_be_read_is_never_written() {
+        let path = version_file("unreadable");
+        // A directory where the file should be: reading fails outright.
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(remember_alias_versions(path.clone()).is_err());
+        learn_alias_version("opus", "claude-opus-5-5");
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+        std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_kept_runtime_report_does_not_teach_a_new_alias_selection() {
+        let mut s = Session::default();
+        s.merge(&json!({"requestedSelection":{"model":"claude-opus-4-1"},
+            "statusLine":{"modelDisplay":"Opus 4.1"}}));
+        assert_eq!(model_display_name("opus"), "Opus");
+        // Switched to the alias: the hub repeats the old status line until
+        // Claude reports again, so the alias learns nothing from it and the
+        // session does not show the old pinned version.
+        for _ in 0..2 {
+            s.merge(&json!({"requestedSelection":{"model":"opus"},
+                "statusLine":{"modelDisplay":"Opus 4.1"}}));
+            assert_eq!(model_display_name("opus"), "Opus");
+            assert_eq!(s.display_model(), "Opus");
+        }
+        // An update that carries no report teaches nothing either.
+        s.merge(&json!({"label":"renamed"}));
+        assert_eq!(model_display_name("opus"), "Opus");
+        // The new report is learned.
+        s.merge(&json!({"statusLine":{"modelDisplay":"Opus 5.5"}}));
+        assert_eq!(model_display_name("opus"), "Opus 5.5");
+        assert_eq!(s.display_model(), "Opus 5.5");
+        // Switching back: the pinned model's own report shows again, and a
+        // pinned report never teaches the alias.
+        s.merge(&json!({"requestedSelection":{"model":"claude-opus-4-1"}}));
+        s.merge(&json!({"statusLine":{"modelDisplay":"Opus 4.1"}}));
+        assert_eq!(s.display_model(), "Opus 4.1");
+        assert_eq!(model_display_name("opus"), "Opus 5.5");
+    }
+
+    #[test]
+    fn only_real_claude_ids_and_aliases_read_as_claude() {
+        for (id, name, provider) in [
+            ("my-sonnet-finetune", "my-sonnet-finetune", None),
+            ("sonnet-finetune", "sonnet-finetune", None),
+            ("org/opus-distilled-7b", "org/opus-distilled-7b", None),
+            ("opusplan", "Opus Plan", Some("claude")),
+            ("opusplan[1m]", "Opus Plan · 1M", Some("claude")),
+            ("haiku[1m]", "Haiku · 1M", Some("claude")),
+            ("claude-opus-4-1@20250805", "Opus 4.1", Some("claude")),
+            (
+                "us.anthropic.claude-opus-4-1-20250805-v1:0",
+                "Opus 4.1",
+                Some("claude"),
+            ),
+            ("Claude 3.5 Haiku", "Haiku 3.5", Some("claude")),
+            ("Opus 4.8 (1M context)", "Opus 4.8 · 1M", Some("claude")),
+            (
+                "gemini-2.5-flash-preview-05-20",
+                "Gemini 2.5 Flash Preview",
+                Some("antigravity"),
+            ),
+            ("gpt-4o-2024-08-06", "GPT-4o", Some("codex")),
+            ("gpt-4o-mini-2024-07-18", "GPT-4o Mini", Some("codex")),
+        ] {
+            assert_eq!(model_display_name(id), name, "{id}");
+            assert_eq!(model_display_name(name), name, "{name}");
+            assert_eq!(model_provider(id), provider, "{id}");
+            assert_eq!(model_provider(name), provider, "{name}");
+        }
+        assert_eq!(model_family("my-sonnet-finetune"), "my-sonnet-finetune");
+        assert_ne!(model_family("my-sonnet-finetune"), model_family("sonnet"));
+        // Not an alias, so it never learns or is shown as one.
+        learn_alias_version("my-sonnet-finetune", "claude-sonnet-5-5");
+        learn_alias_version("sonnet", "my-sonnet-5-finetune");
+        assert_eq!(model_display_name("sonnet"), "Sonnet");
+    }
+
+    #[test]
+    fn trailing_zero_versions_are_the_same_version() {
+        assert_eq!(model_display_name("Sonnet 6.0"), "Sonnet 6");
+        assert_eq!(model_display_name("claude-sonnet-6-0"), "Sonnet 6");
+        learn_alias_version("sonnet", "Sonnet 6.0");
+        assert_eq!(model_display_name("sonnet"), "Sonnet 6");
+        let generation = alias_versions_generation();
+        learn_alias_version("sonnet", "claude-sonnet-6");
+        guess_alias_version("sonnet", "Sonnet 6.0.0");
+        assert_eq!(alias_versions_generation(), generation);
+        let path = version_file("zeros");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"opus":"5.0"}"#).unwrap();
+        assert_eq!(
+            load_version_table(&path).unwrap(),
+            [("opus", vec![5])].into()
+        );
         std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
     }
 
