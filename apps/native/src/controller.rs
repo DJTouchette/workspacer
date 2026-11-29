@@ -1241,6 +1241,9 @@ impl Worker {
                 | "session-snooze"
                 | "session-undo"
                 | "session-forget"
+                | "harness-update-claude"
+                | "harness-update-codex"
+                | "harness-update-antigravity"
         ) && self.view.requests.get(key).is_some_and(|s| {
             // A rewind PREVIEW changes nothing: a newer one (another message,
             // or a retry) supersedes it. Only a real rewind is never recalled.
