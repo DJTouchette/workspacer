@@ -1393,7 +1393,13 @@ fn resolve_question(
         ParkedKind::Question { wire, .. } => (user_input_response(&wire, answer), None),
         ParkedKind::Form { form, .. } => {
             let reply = elicitation::reply(&form, answer);
+            // Codex's `McpServerElicitationRequestResponse` spells every
+            // field out: `content: null` when there is none (Claude reads a
+            // null as malformed, so the shared body omits it).
             let mut result = reply.result();
+            if result.get("content").is_none() {
+                result["content"] = Value::Null;
+            }
             result["_meta"] = Value::Null;
             let invalid = match reply {
                 ElicitationReply::Invalid(why) => Some(why),

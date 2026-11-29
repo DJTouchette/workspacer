@@ -1196,7 +1196,21 @@ impl Sessions {
                     bail!("claude.answer requires one of {{ option, text, answers }}");
                 }
                 let row = self.request("GET", root.clone(), None).await?;
-                if row["transport"] == "stream" {
+                // An MCP server's question on a PTY session is parked by the
+                // engine itself (it holds the CLI's `Elicitation` hook open
+                // and answers through it), so it is answered structurally
+                // like a stream card. Typing the answers into the terminal
+                // instead submitted them as prompts and left the MCP server
+                // waiting. Only the engine sets the per-question mark.
+                let elicitation = row["pending"]["questions"]
+                    .as_array()
+                    .is_some_and(|questions| {
+                        !questions.is_empty()
+                            && questions
+                                .iter()
+                                .all(|q| q["elicitation"].as_str().is_some_and(|s| !s.is_empty()))
+                    });
+                if row["transport"] == "stream" || elicitation {
                     let mut payload = params.clone();
                     payload.as_object_mut().unwrap().remove("sessionId");
                     self.request("POST", format!("{root}/answer"), Some(payload))

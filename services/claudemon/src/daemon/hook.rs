@@ -145,6 +145,15 @@ async fn process(store: &SessionStore, event: HookEvent) -> axum::response::Resp
     // route back to this parked hook (it goes to the driver's decision channel
     // instead) — so the gate applies to PTY sessions only.
     let driver_owned = state.transport == Transport::Stream || store.is_managed(&session_id);
+    // An MCP server asking a PTY session's user for input. A stream session's
+    // driver gets the same request as a control request and answers it
+    // there; here only a Workspacer-launched terminal (one with a wrapper,
+    // so a client is showing it) is answered from the app.
+    if event_kind == "Elicitation" && !driver_owned && store.wrapper(&session_id).is_some() {
+        let payload = Value::Object(payload_snapshot);
+        return Json(answer_elicitation(store, &session_id, &payload, ELICITATION_HOLD).await)
+            .into_response();
+    }
     if event_kind == "PreToolUse"
         && !driver_owned
         && store.gate_enabled(&session_id)
@@ -168,6 +177,73 @@ async fn process(store: &SessionStore, event: HookEvent) -> axum::response::Resp
     }
 
     (StatusCode::OK, Json(json!({}))).into_response()
+}
+
+/// How long the router holds a PTY session's `Elicitation` hook waiting for
+/// the card's answer. Past it the hook returns no answer and Claude Code
+/// opens its own dialog in the terminal instead. The hook's `timeout` in the
+/// launch settings is set just above this (`init::ELICITATION_HOOK_TIMEOUT_SECS`).
+pub(crate) const ELICITATION_HOLD: Duration = Duration::from_secs(9 * 60);
+
+/// Answer an MCP elicitation a PTY Claude session reported through its
+/// `Elicitation` hook (`{mcp_server_name, message, mode, url?,
+/// elicitation_id?, requested_schema?}`, CLI 2.1.332).
+///
+/// Without this the CLI only drew its own dialog inside the terminal and
+/// fired a `Notification {notification_type:"elicitation_dialog"}`, which
+/// the state machine ignores — the session sat in "working" and the app
+/// showed nothing. Now the request becomes the same question card a stream
+/// session shows (`providers::elicitation`), parked as an `Ask` question so
+/// `/answer` reaches it, and the answer goes back as the hook's
+/// `hookSpecificOutput` — the CLI then sends it to the MCP server and never
+/// opens its dialog. A form the card cannot express, no answer within
+/// `hold`, or the session closing returns `{}`: the CLI falls back to its
+/// own dialog, so the user can still answer in the terminal.
+pub(crate) async fn answer_elicitation(
+    store: &SessionStore,
+    session_id: &str,
+    payload: &Value,
+    hold: Duration,
+) -> Value {
+    use crate::providers::elicitation::{self, ElicitationReply};
+    use crate::session::state::Pending;
+    let (server, card) = elicitation::claude_card(payload);
+    let (form, questions) = match card {
+        Ok(card) => card,
+        Err(elicitation::FormError::Unsupported(why)) => {
+            tracing::info!(session = %session_id, server = %server, why = %why, "PTY elicitation left to the terminal dialog");
+            return json!({});
+        }
+    };
+    let mut raw = payload.clone();
+    if let Some(obj) = raw.as_object_mut() {
+        // Never echo the hook's own bookkeeping into the card.
+        obj.remove("transcript_path");
+        obj.insert(
+            "pending_id".into(),
+            json!(format!("elicitation-{}", uuid::Uuid::new_v4())),
+        );
+    }
+    let (mut guard, mut rx) = crate::daemon::mcp_ask::QuestionGuard::park(
+        store,
+        session_id,
+        Pending::Question { questions, raw },
+    );
+    let answer = tokio::time::timeout(hold, rx.recv()).await;
+    guard.finish();
+    match answer {
+        Ok(Some(answer)) => {
+            let reply = elicitation::reply(&form, &answer);
+            if let ElicitationReply::Invalid(why) = &reply {
+                tracing::warn!(session = %session_id, server = %server, why = %why, "PTY elicitation answer did not fit its schema — declined");
+            }
+            reply.hook_output()
+        }
+        Ok(None) | Err(_) => {
+            tracing::info!(session = %session_id, server = %server, "PTY elicitation unanswered — left to the terminal dialog");
+            json!({})
+        }
+    }
 }
 
 /// Map a v2-spec hook subroute slug to the Claude Code event name it stands
@@ -279,5 +355,178 @@ mod tests {
     fn unknown_subroute_is_none() {
         assert_eq!(subroute_to_event("not_a_hook"), None);
         assert_eq!(subroute_to_event(""), None);
+    }
+
+    /// The `Elicitation` hook payload the real `claude` 2.1.332 TUI posted
+    /// (in a PTY) when a stdio MCP server sent a form `elicitation/create`.
+    /// Verbatim except the session id and paths.
+    const REAL_PTY_FORM_HOOK: &str = r#"{"session_id":"pty-1","transcript_path":"/home/u/.claude/projects/p/pty-1.jsonl","cwd":"/w","prompt_id":"2d3f47c4","hook_event_name":"Elicitation","mcp_server_name":"demo","message":"Pick deployment settings","mode":"form","requested_schema":{"type":"object","properties":{"env":{"type":"string","title":"Environment","enum":["staging","prod"]},"replicas":{"type":"integer","title":"Replicas","minimum":1,"maximum":9},"dry_run":{"type":"boolean","title":"Dry run"},"note":{"type":"string","title":"Note"}},"required":["env","replicas"]}}"#;
+
+    fn hook_post(body: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/hook")
+            .header(header::HOST, "127.0.0.1:7890")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    /// A Workspacer-launched PTY session: one with a wrapper attached. The
+    /// receiver is returned so the wrapper stays live for the test.
+    fn pty_session(
+        store: &SessionStore,
+        id: &str,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<crate::protocol::WrapperMessage> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        store
+            .register_wrapper(id, "/w", crate::session::store::WrapperHandle { tx })
+            .expect("wrapper registers");
+        rx
+    }
+
+    /// A PTY Claude session's MCP question used to reach claudemon only as a
+    /// `Notification {notification_type:"elicitation_dialog"}` the state
+    /// machine ignored: no card, the session stayed "working", and the app
+    /// showed nothing. Now the `Elicitation` hook parks the same marked card a
+    /// stream session shows, `/answer` resolves it, and the answer goes back
+    /// as the hook output the CLI forwards to the MCP server.
+    #[tokio::test]
+    async fn a_pty_elicitation_hook_parks_the_card_and_returns_the_answer() {
+        let store = SessionStore::new();
+        let _wrapper = pty_session(&store, "pty-1");
+        let app = router(store.clone());
+        let call = tokio::spawn(app.oneshot(hook_post(REAL_PTY_FORM_HOOK)));
+        let state = loop {
+            let state = store.get("pty-1").unwrap();
+            if state.mode == crate::session::SessionMode::Question {
+                break state;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let Some(crate::session::state::Pending::Question { questions, raw }) = state.pending()
+        else {
+            panic!("expected a question card, got {:?}", state.pending());
+        };
+        assert_eq!(questions.len(), 5, "four fields, then consent");
+        assert!(
+            questions
+                .iter()
+                .all(|q| q.elicitation.as_deref() == Some("demo")),
+            "marked, so clients show it as the MCP server's request"
+        );
+        // The hook carries no `property_order`: required fields lead, in the
+        // server's `required` order, then the rest.
+        let headers: Vec<_> = questions
+            .iter()
+            .filter_map(|q| q.header.as_deref())
+            .collect();
+        assert_eq!(
+            headers,
+            ["Environment", "Replicas", "Dry run", "Note", "demo asks"]
+        );
+        assert!(raw.get("transcript_path").is_none());
+        let card = raw["pending_id"].as_str().unwrap().to_owned();
+        // The terminal keeps firing hooks while this one is held (seen live:
+        // a queued prompt's `UserPromptSubmit` landed mid-question and wiped
+        // the card, so the answer was refused). They leave the card alone.
+        for event in ["UserPromptSubmit", "PostToolUse", "PreToolUse"] {
+            store.ingest(
+                serde_json::from_value(json!({
+                    "hook_event_name": event, "session_id": "pty-1", "cwd": "/w",
+                    "tool_name": "Bash", "prompt": "queued"
+                }))
+                .unwrap(),
+            );
+            let now = store.get("pty-1").unwrap();
+            assert_eq!(now.mode, crate::session::SessionMode::Question, "{event}");
+            assert!(now.pending().is_some(), "{event} kept the card");
+        }
+        assert!(store.submit_managed_answer(
+            "pty-1",
+            crate::session::ManagedAnswer {
+                answers: Some(vec![
+                    "prod".into(),
+                    "3".into(),
+                    "Yes".into(),
+                    String::new(),
+                    "Submit".into(),
+                ]),
+                request_id: Some(card),
+                ..Default::default()
+            },
+        ));
+        let resp = call.await.unwrap().unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let out: Value = serde_json::from_slice(&body).unwrap();
+        // The exact shape the CLI forwards (verified: a hook answering this
+        // way reached the MCP server as this accept, and no dialog opened).
+        assert_eq!(
+            out,
+            json!({ "hookSpecificOutput": { "hookEventName": "Elicitation", "action": "accept",
+                "content": { "env": "prod", "replicas": 3, "dry_run": true } } })
+        );
+        let after = store.get("pty-1").unwrap();
+        assert!(after.pending().is_none(), "the card is released");
+        assert_ne!(after.mode, crate::session::SessionMode::Question);
+    }
+
+    /// No answer in time, a form the card cannot express, or a terminal
+    /// Workspacer does not show (no wrapper: the user's own `claude`): the
+    /// hook returns no answer, and the CLI opens its own dialog instead.
+    #[tokio::test]
+    async fn a_pty_elicitation_falls_back_to_the_terminal_dialog() {
+        let store = SessionStore::new();
+        let _wrapper = pty_session(&store, "pty-1");
+        let payload: Value = serde_json::from_str(REAL_PTY_FORM_HOOK).unwrap();
+        let out = answer_elicitation(&store, "pty-1", &payload, Duration::from_millis(20)).await;
+        assert_eq!(out, json!({}));
+        assert!(store.get("pty-1").unwrap().pending().is_none());
+
+        let mut nested = payload.clone();
+        nested["requested_schema"]["properties"]["who"] = json!({ "type": "object" });
+        let out = answer_elicitation(&store, "pty-1", &nested, Duration::from_secs(5)).await;
+        assert_eq!(out, json!({}));
+        assert!(store.get("pty-1").unwrap().pending().is_none());
+
+        // A declined url card answers `decline` with no `content` key.
+        let url = json!({ "session_id": "pty-1", "hook_event_name": "Elicitation",
+            "mcp_server_name": "demo", "message": "Sign in to Demo", "mode": "url",
+            "url": "https://example.com/login", "elicitation_id": "el-42" });
+        let waiting = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                answer_elicitation(&store, "pty-1", &url, Duration::from_secs(5)).await
+            })
+        };
+        while store.get("pty-1").unwrap().pending().is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(store.submit_managed_answer(
+            "pty-1",
+            crate::session::ManagedAnswer {
+                option: Some(2),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(
+            waiting.await.unwrap(),
+            json!({ "hookSpecificOutput": { "hookEventName": "Elicitation", "action": "decline" } })
+        );
+
+        // No wrapper: a terminal Workspacer does not show is never held.
+        let bare = SessionStore::new();
+        let resp = router(bare.clone())
+            .oneshot(hook_post(REAL_PTY_FORM_HOOK))
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({}));
+        assert!(bare.get("pty-1").is_none_or(|s| s.pending().is_none()));
     }
 }

@@ -2843,32 +2843,8 @@ fn park_elicitation(
     request_id: Value,
     request: &Value,
 ) {
-    let server = request
-        .get("display_name")
-        .or_else(|| request.get("mcp_server_name"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("an MCP server");
+    let (server, card) = elicitation::claude_card(request);
     let message = request.get("message").and_then(Value::as_str).unwrap_or("");
-    let card = match request.get("mode").and_then(Value::as_str) {
-        Some("url") => elicitation::url_card(
-            server,
-            message,
-            request.get("url").and_then(Value::as_str).unwrap_or(""),
-        ),
-        None | Some("form") => {
-            let order: Option<Vec<String>> = request
-                .get("property_order")
-                .and_then(|o| serde_json::from_value(o.clone()).ok());
-            elicitation::form_card(
-                server,
-                message,
-                request.get("requested_schema").unwrap_or(&Value::Null),
-                order.as_deref(),
-            )
-        }
-        Some(other) => Err(FormError::Unsupported(format!("mode `{other}`"))),
-    };
     let (form, questions) = match card {
         Ok(card) => card,
         Err(FormError::Unsupported(why)) => {
@@ -5132,6 +5108,91 @@ mod tests {
         }
     }
 
+    /// `control_request` frames captured from the real `claude` 2.1.332 in
+    /// stream-json mode (claudemon's argv) when a stdio MCP server sent
+    /// `elicitation/create`. Verbatim except the request ids.
+    const REAL_FORM_FRAME: &str = r#"{"type":"control_request","request_id":"e69ad6ac-form","request":{"subtype":"elicitation","mcp_server_name":"demo","message":"Pick deployment settings","mode":"form","requested_schema":{"type":"object","properties":{"env":{"type":"string","title":"Environment","enum":["staging","prod"]},"replicas":{"type":"integer","title":"Replicas","minimum":1,"maximum":9},"dry_run":{"type":"boolean","title":"Dry run"},"note":{"type":"string","title":"Note"}},"required":["env","replicas"]},"property_order":["env","replicas","dry_run","note"]}}"#;
+    const REAL_URL_FRAME: &str = r#"{"type":"control_request","request_id":"6253c245-url","request":{"subtype":"elicitation","mcp_server_name":"demo","message":"Sign in to Demo","mode":"url","url":"https://example.com/login","elicitation_id":"el-42"}}"#;
+
+    /// The replies must be in the exact shape the real CLI forwards to the
+    /// MCP server. Observed against claude 2.1.332: `{"action":"decline"}`
+    /// reached the server as `decline`, but `{"action":"decline",
+    /// "content":null}` and `{"action":"accept","content":null}` both reached
+    /// it as `cancel` — the CLI reads a null `content` as a malformed answer.
+    /// So a Decline, and a url card's Open, used to tell the server the user
+    /// had dismissed the dialog.
+    #[test]
+    fn real_cli_elicitation_frames_are_answered_in_the_shape_the_cli_forwards() {
+        let mut l = Line::new(false);
+        l.feed(serde_json::from_str(REAL_FORM_FRAME).unwrap());
+        assert_eq!(l.cur_mode, SessionMode::Question);
+        assert_eq!(l.shown_id().as_deref(), Some("e69ad6ac-form"));
+        let Some(Pending::Question { questions, .. }) = l.pending() else {
+            panic!("expected a question card, got {:?}", l.pending());
+        };
+        assert_eq!(questions.len(), 5, "four fields, then consent");
+        assert!(questions
+            .iter()
+            .all(|q| q.elicitation.as_deref() == Some("demo")));
+        // What the native card sends: labels and typed text, kinds tagged,
+        // the optional fields left blank.
+        assert!(l.answer(ManagedAnswer {
+            answers: Some(vec![
+                "prod".into(),
+                "3".into(),
+                String::new(),
+                String::new(),
+                "Submit".into(),
+            ]),
+            answer_kinds: Some(vec![
+                "option".into(),
+                "text".into(),
+                "text".into(),
+                "text".into(),
+                "option".into(),
+            ]),
+            request_id: Some("e69ad6ac-form".into()),
+            ..Default::default()
+        }));
+        let sent = l.sent();
+        assert_eq!(sent[0]["response"]["request_id"], "e69ad6ac-form");
+        // Typed per the schema: the integer is a number, not "3".
+        assert_eq!(
+            sent[0]["response"]["response"],
+            json!({ "action": "accept", "content": { "env": "prod", "replicas": 3 } })
+        );
+
+        for (choice, reply) in [
+            (1, json!({ "action": "accept" })),
+            (2, json!({ "action": "decline" })),
+        ] {
+            l.feed(serde_json::from_str(REAL_URL_FRAME).unwrap());
+            assert!(l.answer(option(choice)));
+            let response = l.sent()[0]["response"]["response"].clone();
+            assert_eq!(response, reply);
+            assert!(
+                response.get("content").is_none(),
+                "no `content` key at all: the CLI reads null as malformed → cancel"
+            );
+        }
+        // A form declined at the consent question: no content either.
+        l.feed(serde_json::from_str(REAL_FORM_FRAME).unwrap());
+        assert!(l.answer(ManagedAnswer {
+            answers: Some(vec![
+                "prod".into(),
+                "3".into(),
+                "".into(),
+                "".into(),
+                "Decline".into()
+            ]),
+            ..Default::default()
+        }));
+        assert_eq!(
+            l.sent()[0]["response"]["response"],
+            json!({ "action": "decline" })
+        );
+    }
+
     #[test]
     fn a_form_elicitation_parks_as_questions_even_under_yolo() {
         let mut l = Line::new(true);
@@ -5236,7 +5297,7 @@ mod tests {
         assert_eq!(sent[0]["response"]["request_id"], "cli-e3");
         assert_eq!(
             sent[0]["response"]["response"],
-            json!({ "action": "accept", "content": null })
+            json!({ "action": "accept" })
         );
         assert_eq!(l.shown_id().as_deref(), Some("cli-q"));
         assert!(l.answer(option(1)));
@@ -5297,7 +5358,7 @@ mod tests {
         assert!(l.answer(option(2)));
         assert_eq!(
             l.sent()[0]["response"]["response"],
-            json!({ "action": "decline", "content": null })
+            json!({ "action": "decline" })
         );
         assert!(l.pending().is_none());
     }
