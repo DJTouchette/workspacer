@@ -151,7 +151,11 @@ pub(super) fn model_items(models: &[ModelChoice]) -> Vec<PickerItem> {
     ))
     .chain(models.iter().map(|m| {
         let name = model_name(m);
-        let id = (!name.eq_ignore_ascii_case(&m.id)).then(|| m.id.clone());
+        // The ID adds nothing when the name is just its pretty name (the
+        // same rule as `ModelChoice::picker_label`).
+        let pretty = wks_native::model::model_display_name;
+        let same = name.eq_ignore_ascii_case(&m.id) || pretty(&name) == pretty(&m.id);
+        let id = (!same).then(|| m.id.clone());
         let detail = match (id, m.is_default) {
             (Some(id), true) => format!("{id} · default"),
             (Some(id), false) => id,

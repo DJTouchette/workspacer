@@ -1676,12 +1676,9 @@ fn model_rows_name_the_model_and_keep_the_raw_id() {
     assert_eq!(row("opus").title().as_ref(), "Opus 4.6 opus · default");
     let sonnet = wks_native::model::model_display_name("claude-sonnet-4-6");
     assert_eq!(launch::model_name(&models[1]), sonnet);
-    if !sonnet.eq_ignore_ascii_case("claude-sonnet-4-6") {
-        assert_eq!(
-            row("claude-sonnet-4-6").title().as_ref(),
-            format!("{sonnet} claude-sonnet-4-6")
-        );
-    }
+    // Its own pretty name: the ID is not repeated beside it, and search by
+    // the raw ID still finds it.
+    assert_eq!(row("claude-sonnet-4-6").title().as_ref(), sonnet);
     assert!(row("claude-sonnet-4-6").matches("sonnet-4-6"));
     assert!(row("opus").matches("OPUS"));
     // No better name than the ID: shown once, not repeated as the detail.
