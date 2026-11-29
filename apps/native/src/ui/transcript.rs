@@ -983,6 +983,36 @@ impl Workspace {
                     ))
             }));
         }
+        // A sent MCP prompt reads like the `/` menu showed it (`demo: greet`);
+        // the raw `/mcp__demo__greet …` stays on hover and in Copy.
+        if !continued
+            && row.role == "Command"
+            && let Some((server, prompt, args)) =
+                wks_native::model::mcp_prompt_invocation(&row.text)
+        {
+            let raw = SharedString::from(row.text.trim().to_owned());
+            return body.child(
+                div()
+                    .id(SharedString::from(format!("{key}-mcp-command")))
+                    .debug_selector(|| "mcp-command".into())
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .child(div().text_color(rgb(p.muted)).child(format!("{server}: ")))
+                            .child(div().text_color(rgb(p.text)).child(prompt.to_owned())),
+                    )
+                    .when(!args.is_empty(), |d| {
+                        d.child(div().text_color(rgb(p.prose)).child(args.to_owned()))
+                    })
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(raw.clone()).build(window, cx)
+                    }),
+            );
+        }
         if continued || !matches!(row.role.as_str(), "You" | "Assistant") {
             return body.child(
                 literal(key, &row.text, window, cx).on_selection(self.quote_selection_events(cx)),
