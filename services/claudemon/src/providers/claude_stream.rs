@@ -393,6 +393,15 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                 totals.protocol.observe_init(value);
                 out.push(AgentUpdate::Capabilities(capabilities_from_init(value)));
             }
+            // The CLI's command list changed: sent after `initialize` and
+            // again as MCP servers connect, carrying their prompts (as
+            // `srv:prompt (MCP)`) with descriptions. Init names commands only
+            // once a turn starts; this is what fills the menu before that.
+            "commands_changed" => {
+                if let Some(commands) = value.get("commands").filter(|c| c.is_array()) {
+                    out.push(AgentUpdate::CommandCatalog(commands.clone()));
+                }
+            }
             // The CLI is calling the API — the turn is running.
             "status" if value.get("status").and_then(Value::as_str) == Some("requesting") => {
                 out.push(AgentUpdate::Busy);
@@ -1791,8 +1800,9 @@ fn resolve_question(
 /// (`/name [args…]`), build the `SlashCommand` conversation item — the same
 /// one the transcript tailer emits for the CLI's echo row (clients dedup the
 /// pair). Text naming no known command is literal prose to the CLI, so it
-/// stays a plain user message. Before init reports capabilities we can't
-/// tell, and conservatively treat everything as prose.
+/// stays a plain user message. Before init reports capabilities the CLI's
+/// command catalog decides; with neither we can't tell, and conservatively
+/// treat everything as prose.
 fn slash_command_send_item(text: &str, acc: &UsageAcc) -> Option<ConversationItem> {
     let rest = text.trim().strip_prefix('/')?;
     let (name, args) = match rest.split_once(char::is_whitespace) {
@@ -1802,14 +1812,15 @@ fn slash_command_send_item(text: &str, acc: &UsageAcc) -> Option<ConversationIte
     if name.is_empty() {
         return None;
     }
-    let known = acc
-        .capabilities
-        .as_ref()?
-        .inventory
-        .as_ref()?
-        .slash_commands
-        .iter()
-        .any(|c| c.trim_start_matches('/') == name);
+    // The init frame's names, else (before the first turn's init) the
+    // command catalog's.
+    let known = match acc.capabilities.as_ref().and_then(|c| c.inventory.as_ref()) {
+        Some(inventory) => inventory
+            .slash_commands
+            .iter()
+            .any(|c| c.trim_start_matches('/') == name),
+        None => acc.command_catalog.iter().any(|c| c.name == name),
+    };
     known.then(|| ConversationItem::SlashCommand {
         name: name.to_string(),
         args: (!args.is_empty()).then(|| args.to_string()),
@@ -2945,6 +2956,20 @@ fn handle_line(
                 (PendingControl::Initialize(started), None) => {
                     tracing::info!(session = %session_id, provider = "claude", stage = "provider_initialized",
                         elapsed_ms = started.elapsed().as_millis() as u64, outcome = "ok", "spawn-timing");
+                    // The same catalog `commands_changed` carries (see translate).
+                    if let Some(commands) = response
+                        .pointer("/response/commands")
+                        .filter(|c| c.is_array())
+                    {
+                        apply_updates(
+                            store,
+                            conv,
+                            session_id,
+                            vec![AgentUpdate::CommandCatalog(commands.clone())],
+                            cur_mode,
+                            acc,
+                        );
+                    }
                 }
                 (PendingControl::Initialize(started), Some(err)) => {
                     tracing::info!(session = %session_id, provider = "claude", stage = "provider_initialized",
@@ -4499,6 +4524,33 @@ mod tests {
         assert!(slash_command_send_item("/notacommand hi", &acc).is_none());
         assert!(slash_command_send_item("deploy /context please", &acc).is_none());
         assert!(slash_command_send_item("/", &acc).is_none());
+    }
+
+    #[test]
+    fn mcp_prompt_sent_before_the_first_init_echoes_as_a_command() {
+        // CLI 2.1.332 sends `commands_changed` (MCP prompts included) after
+        // `initialize`, but its first init frame only once a message arrives:
+        // the catalog is what knows `/mcp__demo__greet` is a command then.
+        let frame = json!({ "type": "system", "subtype": "commands_changed",
+            "commands": [{ "name": "demo:greet (MCP)", "description": "Greet someone by name", "argumentHint": "" }],
+            "session_id": "s", "uuid": "u" });
+        let updates = t(frame);
+        assert!(matches!(&updates[..], [AgentUpdate::CommandCatalog(c)] if c.as_array().is_some_and(|c| c.len() == 1)));
+        assert!(t(json!({ "type": "system", "subtype": "commands_changed" })).is_empty());
+
+        let mut acc = UsageAcc::default();
+        let AgentUpdate::CommandCatalog(commands) = &updates[0] else {
+            unreachable!()
+        };
+        acc.command_catalog = crate::session::slash_commands::claude_catalog(commands, &[]);
+        match slash_command_send_item("/mcp__demo__greet Bob cheerful", &acc) {
+            Some(ConversationItem::SlashCommand { name, args, .. }) => {
+                assert_eq!(name, "mcp__demo__greet");
+                assert_eq!(args.as_deref(), Some("Bob cheerful"));
+            }
+            other => panic!("expected SlashCommand, got {other:?}"),
+        }
+        assert!(slash_command_send_item("/mcp__demo__other", &acc).is_none());
     }
 
     #[test]

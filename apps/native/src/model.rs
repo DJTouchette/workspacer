@@ -137,6 +137,12 @@ pub fn slash_matches<'a>(commands: &'a [SlashCommand], draft: &str) -> Vec<&'a S
     out
 }
 
+/// The server of a Claude MCP prompt's command name (`mcp__<server>__<prompt>`).
+fn mcp_prompt_server(name: &str) -> Option<&str> {
+    let (server, prompt) = name.strip_prefix("mcp__")?.split_once("__")?;
+    (!server.is_empty() && !prompt.is_empty()).then_some(server)
+}
+
 impl SlashCommand {
     fn parse(value: &Value) -> Vec<Self> {
         value
@@ -153,13 +159,18 @@ impl SlashCommand {
                 let token = |t: &str| {
                     !t.is_empty() && t.len() <= 129 && !t.chars().any(char::is_whitespace)
                 };
+                let description = row.get("description").and_then(Value::as_str).unwrap_or("");
+                // A Claude MCP prompt (`mcp__<server>__<prompt>`) says whose
+                // it is, so it reads apart from the built-ins and skills.
+                let description = match mcp_prompt_server(name) {
+                    Some(server) if description.is_empty() => format!("{server} MCP prompt"),
+                    Some(server) => format!("{server} MCP · {description}"),
+                    None => description.to_owned(),
+                };
                 (token(name) && token(&insert) && insert.starts_with(['/', '$'])).then(|| Self {
                     name: name.to_owned(),
                     insert,
-                    description: crate::transcript::head(
-                        row.get("description").and_then(Value::as_str).unwrap_or(""),
-                        200,
-                    ),
+                    description: crate::transcript::head(&description, 200),
                 })
             })
             .take(MAX_SLASH_COMMANDS)
@@ -1030,10 +1041,13 @@ impl Item {
                 },
                 self.content,
             ),
-            "slash_command" => (
-                "Command",
-                format!("/{} {}", self.name, self.args.unwrap_or_default()),
-            ),
+            "slash_command" => ("Command", {
+                let args = self.args.unwrap_or_default();
+                match args.trim() {
+                    "" => format!("/{}", self.name),
+                    args => format!("/{} {args}", self.name),
+                }
+            }),
             "command_output" => (
                 if self.is_error {
                     "Command error"
@@ -1932,6 +1946,44 @@ mod tests {
         assert_eq!(session.slash_commands.len(), 4);
         session.merge(&serde_json::json!({"slashCommands": []}));
         assert!(session.slash_commands.is_empty());
+    }
+
+    #[test]
+    fn mcp_prompts_name_their_server_in_the_menu_and_read_as_a_command_row() {
+        let mut session = Session::default();
+        session.merge(&serde_json::json!({"slashCommands": [
+            {"name": "mcp__demo__greet", "insert": "/mcp__demo__greet", "description": "Greet someone by name", "kind": "command"},
+            {"name": "mcp__demo__review-pr", "insert": "/mcp__demo__review-pr", "kind": "command"},
+            {"name": "mcp__", "insert": "/mcp__", "kind": "command"}
+        ]}));
+        let rows: Vec<_> = slash_matches(&session.slash_commands, "/greet")
+            .into_iter()
+            .chain(slash_matches(&session.slash_commands, "/review"))
+            .map(|c| (c.insert.as_str(), c.description.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("/mcp__demo__greet", "demo MCP · Greet someone by name"),
+                ("/mcp__demo__review-pr", "demo MCP prompt"),
+            ]
+        );
+        assert_eq!(session.slash_commands[2].description, "");
+
+        let item = |args: Option<&str>| Item {
+            kind: "slash_command".into(),
+            name: "mcp__demo__greet".into(),
+            args: args.map(str::to_owned),
+            ..Default::default()
+        };
+        assert_eq!(
+            item(Some("Bob cheerful")).display(),
+            Some(("Command", "/mcp__demo__greet Bob cheerful".to_string()))
+        );
+        assert_eq!(
+            item(None).display(),
+            Some(("Command", "/mcp__demo__greet".to_string()))
+        );
     }
     use serde_json::json;
 
