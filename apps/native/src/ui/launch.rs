@@ -249,15 +249,28 @@ pub(super) fn access_for(provider: &str, value: &str) -> Option<Permission> {
 }
 
 impl Workspace {
+    /// A launch is on its way (starting, or submitted to the queue): the
+    /// composer's menus and fields take no changes until it lands. The
+    /// render and every menu's pick handler ask this one question.
+    pub(super) fn launch_busy(&self) -> bool {
+        self.spawn_pending || self.view.creating || self.extras.queue_sent
+    }
+
     pub(super) fn on_model_pick(
         &mut self,
-        _: &Entity<SelectState<SearchableVec<PickerItem>>>,
+        picker: &Entity<SelectState<SearchableVec<PickerItem>>>,
         event: &SelectEvent<SearchableVec<PickerItem>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let SelectEvent::Confirm(value) = event;
-        if self.spawn_pending || self.view.creating {
+        if self.launch_busy() {
+            // The Select already shows the refused row: put the model the
+            // draft keeps back.
+            let choice = self.model_choice.clone();
+            picker.update(cx, |picker, cx| {
+                picker.set_selected_value(&choice, window, cx)
+            });
             return;
         }
         self.model_choice = value.clone().unwrap_or_default();
@@ -283,13 +296,17 @@ impl Workspace {
 
     pub(super) fn on_effort_pick(
         &mut self,
-        _: &Entity<SelectState<SearchableVec<PickerItem>>>,
+        picker: &Entity<SelectState<SearchableVec<PickerItem>>>,
         event: &SelectEvent<SearchableVec<PickerItem>>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let SelectEvent::Confirm(value) = event;
-        if self.spawn_pending || self.view.creating {
+        if self.launch_busy() {
+            let choice = self.effort.clone();
+            picker.update(cx, |picker, cx| {
+                picker.set_selected_value(&choice, window, cx)
+            });
             return;
         }
         self.effort = value.clone().unwrap_or_default();
@@ -306,16 +323,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let SelectEvent::Confirm(value) = event;
-        let busy = self.spawn_pending || self.view.creating;
         let provider = HARNESSES
             .iter()
             .map(|(id, _)| *id)
             .find(|id| Some(*id) == value.as_deref());
-        if let (false, Some(provider)) = (busy, provider) {
-            self.choose_provider(provider, window, cx);
-            self.load_models(false, cx);
+        match (self.launch_busy(), provider) {
+            (false, Some(provider)) => {
+                self.choose_provider(provider, window, cx);
+                self.load_models(false, cx);
+            }
+            // A refused or empty pick: the Select already shows the row
+            // clicked, so forget what the menus last showed and the sync
+            // below puts the draft's harness back.
+            _ => self.launch_menus.key.clear(),
         }
-        // A refused or empty pick shows the harness actually chosen again.
         self.sync_launch_menus(window, cx);
         cx.notify();
     }
@@ -328,14 +349,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let SelectEvent::Confirm(value) = event;
-        let busy = self.spawn_pending || self.view.creating;
-        if let (false, Some(mode)) = (
-            busy,
-            value
-                .as_deref()
-                .and_then(|value| access_for(self.provider, value)),
-        ) {
-            self.permission = mode;
+        let mode = value
+            .as_deref()
+            .and_then(|value| access_for(self.provider, value));
+        match (self.launch_busy(), mode) {
+            (false, Some(mode)) => self.permission = mode,
+            // As for the harness: the sync restores the draft's mode.
+            _ => self.launch_menus.key.clear(),
         }
         self.sync_launch_menus(window, cx);
         cx.notify();
@@ -445,7 +465,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette();
-        let busy = self.spawn_pending || self.view.creating || self.extras.queue_sent;
+        let busy = self.launch_busy();
         let can_create = self.view.connected && !busy && !self.demo;
         let resume = self.extras.resume.is_some();
         // Short windows give the page, not its margins, the height.
@@ -1004,6 +1024,9 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let open = self.launch_details_open;
+        // A pick or Escape in the composer's menus gives the typing back to
+        // the draft ("Custom model…" then moves it to its own field).
+        let draft = self.prompt.read(cx).focus_handle(cx);
         let uncertain = wks_native::launch::uncertain_outcome(&self.spawn_error);
         let detailed = uncertain || self.spawn_error.chars().count() > 72;
         let queued = self.queued_launch().is_some();
@@ -1106,6 +1129,7 @@ impl Workspace {
                                 HARNESS_MENU,
                                 None,
                                 !busy,
+                                draft.clone(),
                                 p,
                             ))
                             .child(chrome::dropdown(
@@ -1115,6 +1139,7 @@ impl Workspace {
                                 MODEL_MENU,
                                 Some("Find a model…"),
                                 !busy,
+                                draft.clone(),
                                 p,
                             ))
                             .child(
@@ -1125,6 +1150,7 @@ impl Workspace {
                                     ACCESS_MENU,
                                     None,
                                     !busy,
+                                    draft,
                                     p,
                                 )
                                 // Full access reads as the warning it is.
