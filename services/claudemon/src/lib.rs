@@ -15,6 +15,7 @@ pub mod child_job;
 pub mod cli;
 pub mod daemon;
 pub mod execution;
+pub mod harness_bin;
 pub mod protocol;
 pub mod provider_group;
 pub mod providers;

@@ -2,8 +2,11 @@
 //!
 //! The location override is the hub's shared `agents.binaries.<provider>`
 //! (the same key `config.yaml` and the desktop app's Settings write). The hub
-//! reads it for every spawn, keep-warm launch and one-shot completion
-//! (`services/hub-rs/src/services/models.rs` `resolve_binary`), so this module
+//! reads it for every spawn, keep-warm launch and one-shot completion, and
+//! hands it to the engine for its own probes (the model picker's
+//! `providers.listModels`, account usage), all by one rule
+//! (`services/claudemon/src/harness_bin.rs`, which a test here cross-checks
+//! against this module's detection), so this module
 //! never decides what the hub runs: it validates a path before it is saved,
 //! explains what auto-detection would find, and probes and updates the binary
 //! when the hub runs on this machine.
@@ -813,6 +816,52 @@ mod tests {
             Some(dir.path().join("agy"))
         );
         assert_eq!(find_on_path("codex", &search, false), None);
+    }
+
+    /// Settings explains what the hub and engine will run, so its detection
+    /// and override precedence must agree with the one launch rule they share
+    /// (`claudemon::harness_bin`), on the same inputs, for every harness tab.
+    #[cfg(feature = "rust-hub")]
+    #[test]
+    fn detection_and_precedence_agree_with_the_shared_launch_rule() {
+        use claudemon::harness_bin;
+        let first = Scratch::new();
+        let second = Scratch::new();
+        script(first.path(), "agy", "");
+        script(second.path(), "codex", "");
+        script(second.path(), "codex.cmd", "");
+        script(second.path(), "claude.exe", "");
+        let search = std::env::join_paths([Path::new(""), first.path(), second.path()]).unwrap();
+        let override_path = script(second.path(), "custom-cli", "");
+        for provider in HARNESSES {
+            assert_eq!(binary_name(provider), harness_bin::binary_name(provider));
+            for windows in [false, true] {
+                let detected = find_on_path(provider, &search, windows);
+                assert_eq!(
+                    detected,
+                    harness_bin::find_on_path(provider, &search, windows),
+                    "{provider} windows={windows}"
+                );
+                // No override: what Settings shows is what a launch runs.
+                let shown = resolve("", detected.clone(), None).path;
+                let runs = harness_bin::resolve_in(provider, None, None, &search, windows);
+                assert_eq!(
+                    shown.map(|p| p.to_string_lossy().into_owned()),
+                    detected.is_some().then(|| runs.clone()),
+                    "{provider} windows={windows}"
+                );
+                // An override beats detection on both sides.
+                let saved = override_path.to_string_lossy();
+                assert_eq!(
+                    resolve(&saved, detected, None).path,
+                    Some(override_path.clone())
+                );
+                assert_eq!(
+                    harness_bin::resolve_in(provider, Some(&saved), None, &search, windows),
+                    saved
+                );
+            }
+        }
     }
 
     #[test]

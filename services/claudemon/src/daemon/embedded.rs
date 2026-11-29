@@ -132,6 +132,26 @@ pub struct EmbeddedClient {
     conversations: std::sync::Arc<std::sync::Mutex<Option<crate::session::ConversationStore>>>,
 }
 impl EmbeddedClient {
+    /// Install the host's trusted harness-launcher lookup (the hub owner's
+    /// `agents.binaries.<provider>`), consulted by every probe the daemon runs
+    /// on its own: `/providers/:provider/models`, account usage. The resolver
+    /// is called on every probe, so a host that reads its live config makes an
+    /// edited override take effect without a restart. Pass `None` to remove it.
+    ///
+    /// Host-only by construction: this is a Rust call on the owner's client,
+    /// never reachable from the daemon's HTTP API or a hub bus request. It is
+    /// cleared when this daemon stops.
+    pub fn set_provider_binaries(
+        &self,
+        resolver: Option<super::ProviderBinaryResolver>,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            matches!(*self.status.borrow(), Status::Ready(_)),
+            "embedded daemon is not ready"
+        );
+        *super::PROVIDER_BINARIES.write().unwrap() = resolver;
+        Ok(())
+    }
     /// Subscribe before seeding snapshots so state changes during the seed are
     /// retained. Lagged receivers must re-read authoritative session state.
     pub fn subscribe(
