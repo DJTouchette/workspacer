@@ -481,6 +481,9 @@ impl Session {
         {
             self.runtime_model = crate::transcript::head(model, 128);
         }
+        // An alias session that reports its running model says which version
+        // that alias means now, for every label that only knows the alias.
+        learn_alias_version(&self.model, &self.runtime_model);
         if let Some(commands) = value.get("slashCommands") {
             self.slash_commands = SlashCommand::parse(commands);
         }
@@ -753,28 +756,56 @@ impl Session {
         self.pending_request_id.clone()
     }
 
-    /// Human model name for display: the running model when it matches the
-    /// selection (so `opus` reads "Opus 5.5"), otherwise the fresher selection.
-    pub fn display_model(&self) -> String {
-        let selected = self.model.split('[').next().unwrap_or("").trim();
-        let observed = if self.runtime_model.is_empty() {
+    /// The model the runtime reports running, when it has said.
+    fn observed_model(&self) -> &str {
+        if self.runtime_model.is_empty() {
             self.telemetry.observed_model.trim()
         } else {
             self.runtime_model.trim()
-        };
-        let id = if selected.chars().any(|c| c.is_ascii_digit()) {
+        }
+    }
+
+    /// Human model name for display (see [`model_display_name`]): a pinned
+    /// selection as chosen; otherwise the running model when it is the same
+    /// line as the selection (so `opus` reads "Opus 5.5"), else the fresher
+    /// selection. A 1M window, chosen or reported, reads "Opus 5.5 · 1M".
+    pub fn display_model(&self) -> String {
+        let selected = self.model.trim();
+        let observed = self.observed_model();
+        let id = if model_is_pinned(selected) {
             selected
         } else if !observed.is_empty()
-            && (selected.is_empty()
-                || observed
-                    .to_ascii_lowercase()
-                    .contains(&selected.to_ascii_lowercase()))
+            && (selected.is_empty() || model_family(observed) == model_family(selected))
         {
             observed
         } else {
             selected
         };
-        model_display_name(id)
+        let name = model_display_name(id);
+        let windowed = |id: &str| model_display_name(id).contains(" · ");
+        let wide = self
+            .context_window
+            .filter(|w| *w >= 1_000_000)
+            .map(context_window_label)
+            .or_else(|| {
+                // A window the id itself does not carry, but the selection or
+                // the report does.
+                [selected, observed]
+                    .into_iter()
+                    .filter(|other| model_family(other) == model_family(id))
+                    .find(|other| windowed(other))
+                    .and_then(|other| {
+                        model_display_name(other)
+                            .rsplit_once(" · ")
+                            .map(|(_, w)| w.to_owned())
+                    })
+            });
+        match wide {
+            Some(window) if !name.is_empty() && !name.contains(" · ") => {
+                format!("{name} · {window}")
+            }
+            _ => name,
+        }
     }
 
     pub fn title(&self) -> &str {
@@ -1548,20 +1579,17 @@ fn truncate(text: &mut String, limit: usize) -> bool {
     true
 }
 
-/// Friendly model name: `claude-opus-5-5` → "Opus 5.5", `opus[1m]` → "Opus",
-/// `claude-3-5-sonnet-20241022` → "Sonnet 3.5", `gpt-5.6-sol` → "GPT-5.6 Sol".
-/// Unrecognized ids are returned unchanged.
 /// The provider whose brand a model id belongs to, when the id says so.
 pub fn model_provider(id: &str) -> Option<&'static str> {
     let lower = id.trim().to_ascii_lowercase();
-    let lower = lower.rsplit('/').next().unwrap_or(&lower);
     if lower.starts_with("claude")
-        || ["opus", "sonnet", "haiku", "fable"]
-            .iter()
-            .any(|f| lower.split('-').any(|w| w == *f))
+        || lower.contains("anthropic")
+        || claude_parts(&split_window(&lower).0).is_some()
     {
-        Some("claude")
-    } else if lower.starts_with("gpt") || lower.contains("codex") {
+        return Some("claude");
+    }
+    let lower = lower.rsplit('/').next().unwrap_or(&lower);
+    if lower.starts_with("gpt") || lower.contains("codex") {
         Some("codex")
     } else if lower.starts_with("gemini") {
         Some("antigravity")
@@ -1570,47 +1598,248 @@ pub fn model_provider(id: &str) -> Option<&'static str> {
     }
 }
 
-pub fn model_display_name(id: &str) -> String {
-    let id = id.trim();
-    let id = id.rsplit('/').next().unwrap_or(id);
-    let id = id.split('[').next().unwrap_or(id);
-    let lower = id.to_ascii_lowercase();
-    let capitalize = |word: &str| {
-        let mut chars = word.chars();
-        chars
-            .next()
-            .map(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
-            .unwrap_or_default()
+/// Claude model families; a bare family name is Claude Code's alias for its
+/// newest version.
+const CLAUDE_FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+
+type VersionTable = std::collections::BTreeMap<&'static str, Vec<u64>>;
+
+/// Versions the Claude aliases were seen to resolve to, newest per family.
+/// Learned from sessions ([`learn_alias_version`]), never hardcoded, so a new
+/// release shows its version as soon as one session reports it. Per thread
+/// under test so parallel tests cannot see each other's sessions.
+#[cfg(not(test))]
+static ALIAS_VERSIONS: std::sync::RwLock<VersionTable> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+#[cfg(test)]
+thread_local! {
+    static ALIAS_VERSIONS: std::cell::RefCell<VersionTable> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+fn alias_version(family: &str) -> Option<Vec<u64>> {
+    #[cfg(not(test))]
+    return ALIAS_VERSIONS.read().ok()?.get(family).cloned();
+    #[cfg(test)]
+    return ALIAS_VERSIONS.with(|v| v.borrow().get(family).cloned());
+}
+
+/// Record that `alias` (a bare family such as `opus` or `opus[1m]`) ran as
+/// `resolved` (`claude-opus-5-5`, or the status line's "Opus 5.5 (1M
+/// context)"). Keeps the newest version per family; anything that is not a
+/// bare alias resolving to a versioned model of the same family is ignored.
+pub fn learn_alias_version(alias: &str, resolved: &str) {
+    let Some((family, alias_version)) = claude_parts(&split_window(alias).0) else {
+        return;
     };
-    let parts: Vec<&str> = lower
-        .strip_prefix("claude-")
-        .unwrap_or(&lower)
-        .split('-')
-        .filter(|p| !(p.len() >= 6 && p.chars().all(|c| c.is_ascii_digit())))
-        .collect();
-    const FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
-    if let Some(family) = parts.iter().find(|p| FAMILIES.contains(p)) {
-        let version = parts
-            .iter()
-            .filter(|p| p.chars().all(|c| c.is_ascii_digit()))
-            .copied()
-            .collect::<Vec<_>>()
-            .join(".");
-        return format!("{} {version}", capitalize(family))
-            .trim()
-            .to_owned();
+    let Some((resolved_family, version)) = claude_parts(&split_window(resolved).0) else {
+        return;
+    };
+    if !alias_version.is_empty() || version.is_empty() || family != resolved_family {
+        return;
     }
+    let keep_newest = |table: &mut VersionTable| {
+        if table.get(family).is_none_or(|current| version > *current) {
+            table.insert(family, version);
+        }
+    };
+    #[cfg(not(test))]
+    if let Ok(mut table) = ALIAS_VERSIONS.write() {
+        keep_newest(&mut table);
+    }
+    #[cfg(test)]
+    ALIAS_VERSIONS.with(|table| keep_newest(&mut table.borrow_mut()));
+}
+
+/// `200K`, `1M`: a context window as model names and pickers show it.
+pub fn context_window_label(tokens: u64) -> String {
+    if tokens >= 1_000_000 && tokens.is_multiple_of(1_000_000) {
+        format!("{}M", tokens / 1_000_000)
+    } else {
+        format!("{}K", tokens / 1000)
+    }
+}
+
+/// Split a context-window marker off a model id: `opus[1m]` → (`opus`,
+/// `1M`), "Opus 4.8 (1M context)" → ("Opus 4.8", `1M`), "Opus 5.5 · 1M" →
+/// ("Opus 5.5", `1M`). The window is empty when the id names none.
+fn split_window(id: &str) -> (String, String) {
+    let id = id.trim();
+    let label = |w: &str| {
+        let upper = w.trim().to_ascii_uppercase();
+        let upper = upper.trim_end_matches("CONTEXT").trim();
+        let valid = upper.len() > 1
+            && upper.ends_with(['K', 'M'])
+            && upper[..upper.len() - 1].bytes().all(|b| b.is_ascii_digit());
+        valid.then(|| upper.to_owned())
+    };
+    if let Some((base, rest)) = id.split_once('[')
+        && let Some(inner) = rest.strip_suffix(']')
+        && let Some(window) = label(inner)
+    {
+        return (base.trim().to_owned(), window);
+    }
+    if let Some((base, rest)) = id.rsplit_once(" (")
+        && let Some(inner) = rest.strip_suffix(')')
+        && inner.to_ascii_lowercase().ends_with("context")
+        && let Some(window) = label(inner)
+    {
+        return (base.trim().to_owned(), window);
+    }
+    if let Some((base, rest)) = id.rsplit_once(" · ")
+        && let Some(window) = label(rest)
+    {
+        return (base.trim().to_owned(), window);
+    }
+    (id.to_owned(), String::new())
+}
+
+/// Words of an id, without a provider prefix or a date/build stamp:
+/// `us.anthropic.claude-opus-4-1-20250805-v1:0` → `claude opus 4 1`.
+fn model_words(id: &str) -> Vec<String> {
+    let lower = id.trim().to_ascii_lowercase();
+    let lower = lower.rsplit('/').next().unwrap_or(&lower);
+    let lower = lower
+        .rsplit_once("anthropic.")
+        .map_or(lower, |(_, rest)| rest);
+    // Bedrock's `:0` revision is not part of the version.
+    let lower = lower.split(':').next().unwrap_or(lower);
+    lower
+        .split(['-', ' ', '_', '@'])
+        .filter(|w| !w.is_empty())
+        .filter(|w| !(w.len() >= 6 && w.bytes().all(|b| b.is_ascii_digit())))
+        .filter(|w| {
+            !(w.len() >= 2 && w.starts_with('v') && w[1..].bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `5`, `4.8` → its numbers; anything else → `None`.
+fn version_number(word: &str) -> Option<Vec<u64>> {
+    word.split('.')
+        .map(|n| {
+            if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) {
+                n.parse().ok()
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// A Claude id's family and version (empty for an alias): `claude-opus-5-5`
+/// → (`opus`, [5, 5]), `claude-3-5-sonnet-20241022` → (`sonnet`, [3, 5]),
+/// "Claude 3.5 Haiku" → (`haiku`, [3, 5]), `opus` → (`opus`, []).
+fn claude_parts(id: &str) -> Option<(&'static str, Vec<u64>)> {
+    let words = model_words(id);
+    let family = CLAUDE_FAMILIES
+        .iter()
+        .find(|f| words.iter().any(|w| w == *f))?;
+    let version = words
+        .iter()
+        .filter_map(|w| version_number(w))
+        .flatten()
+        .collect();
+    Some((family, version))
+}
+
+fn join_version(version: &[u64]) -> String {
+    version
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// The model line an id belongs to, for telling whether two reports name the
+/// same model: `opus`, `opus[1m]`, `claude-opus-5-5` and "Opus 4.8 (1M
+/// context)" are all `opus`; any other id compares as its lowercased base.
+pub fn model_family(id: &str) -> String {
+    let (base, _) = split_window(id);
+    match claude_parts(&base) {
+        Some((family, _)) => family.to_owned(),
+        None => base.to_ascii_lowercase(),
+    }
+}
+
+/// Whether an id names a concrete version rather than an alias that moves.
+pub fn model_is_pinned(id: &str) -> bool {
+    let (base, _) = split_window(id);
+    match claude_parts(&base) {
+        Some((_, version)) => !version.is_empty(),
+        None => base.chars().any(|c| c.is_ascii_digit()),
+    }
+}
+
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
+}
+
+/// The pretty name without a window, or `None` for an id this does not know.
+fn base_display_name(base: &str) -> Option<String> {
+    let words = model_words(base);
+    // Claude Code's `opusplan` alias (Opus while planning, Sonnet after).
+    let plan = words.iter().any(|w| w == "opusplan")
+        || words.iter().any(|w| w == "opus") && words.iter().any(|w| w == "plan");
+    let parts = if plan {
+        let version = words.iter().filter_map(|w| version_number(w)).flatten();
+        Some(("opus", version.collect::<Vec<_>>()))
+    } else {
+        claude_parts(base)
+    };
+    if let Some((family, mut version)) = parts {
+        if version.is_empty() {
+            version = alias_version(family).unwrap_or_default();
+        }
+        let family = if plan {
+            "Opus Plan".into()
+        } else {
+            capitalize(family)
+        };
+        let name = format!("{family} {}", join_version(&version));
+        return Some(name.trim().to_owned());
+    }
+    let lower = base.trim().to_ascii_lowercase();
+    let lower = lower.rsplit('/').next().unwrap_or(&lower);
     if let Some(rest) = lower.strip_prefix("gpt-") {
-        let mut words = rest.split('-');
-        let version = words.next().unwrap_or_default();
-        let mut name = format!("GPT-{version}");
+        let mut words = rest.split(['-', ' ']).filter(|w| !w.is_empty());
+        let mut name = format!("GPT-{}", words.next()?);
         for word in words {
             name.push(' ');
             name.push_str(&capitalize(word));
         }
-        return name;
+        return Some(name);
     }
-    id.to_owned()
+    if lower.starts_with("gemini") {
+        let words: Vec<String> = words.iter().map(|w| capitalize(w)).collect();
+        return Some(words.join(" "));
+    }
+    None
+}
+
+/// The one name the app shows for a model, stable for the same model however
+/// it is reported:
+/// - Claude ids and status-line names → family and version: `claude-opus-5-5`,
+///   `anthropic/claude-opus-5-5` and "Opus 5.5" all read "Opus 5.5";
+///   `claude-3-5-sonnet-20241022` → "Sonnet 3.5".
+/// - A bare alias (`opus`) → the version that alias was seen running as
+///   ("Opus 5.5", see [`learn_alias_version`]), else the family ("Opus").
+/// - A context-window marker is kept as a suffix: `opus[1m]` and "Opus 5.5
+///   (1M context)" → "Opus 5.5 · 1M".
+/// - `gpt-5.6-sol` → "GPT-5.6 Sol"; `gemini-3-pro` → "Gemini 3 Pro".
+/// - Anything else (`o3`, a custom id) is returned unchanged.
+pub fn model_display_name(id: &str) -> String {
+    let (base, window) = split_window(id);
+    match base_display_name(&base) {
+        Some(name) if window.is_empty() => name,
+        Some(name) => format!("{name} · {window}"),
+        None => id.trim().to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -2378,15 +2607,117 @@ mod tests {
             ("claude-haiku-4-5-20251001", "Haiku 4.5"),
             ("claude-3-5-sonnet-20241022", "Sonnet 3.5"),
             ("anthropic/claude-sonnet-4-6", "Sonnet 4.6"),
-            ("opus[1m]", "Opus"),
+            ("claude-sonnet-5-5", "Sonnet 5.5"),
+            ("claude-haiku-5-5", "Haiku 5.5"),
+            ("claude-fable-5-2", "Fable 5.2"),
+            ("claude-opus-5-5[1m]", "Opus 5.5 · 1M"),
+            ("us.anthropic.claude-opus-4-1-20250805-v1:0", "Opus 4.1"),
+            ("claude-opus-4-1@20250805", "Opus 4.1"),
+            // Claude Code's own status-line names read the same as the ids.
+            ("Opus 5.5", "Opus 5.5"),
+            ("Opus 4.8 (1M context)", "Opus 4.8 · 1M"),
+            ("Claude 3.5 Haiku", "Haiku 3.5"),
+            // An alias nothing has resolved yet names its family only.
+            ("opus", "Opus"),
+            ("opus[1m]", "Opus · 1M"),
             ("fable", "Fable"),
+            ("opusplan", "Opus Plan"),
             ("gpt-5.6-sol", "GPT-5.6 Sol"),
             ("gpt-5.4", "GPT-5.4"),
+            ("gpt-5.5-codex", "GPT-5.5 Codex"),
+            ("gpt-5.4-mini", "GPT-5.4 Mini"),
+            ("gemini-3-pro", "Gemini 3 Pro"),
+            ("gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite"),
+            ("Gemini 3.8 Flash", "Gemini 3.8 Flash"),
             ("o3", "o3"),
+            ("my-custom-model", "my-custom-model"),
+            ("custom[1m]", "custom[1m]"),
             ("", ""),
         ] {
             assert_eq!(model_display_name(id), name, "{id}");
+            // Formatting a formatted name changes nothing.
+            assert_eq!(model_display_name(name), name, "{name}");
         }
+    }
+
+    #[test]
+    fn aliases_read_as_the_version_a_session_saw_them_run_as() {
+        assert_eq!(model_display_name("opus"), "Opus");
+        // Only an alias resolving to the same family teaches anything.
+        learn_alias_version("claude-opus-4-8", "claude-opus-5-5");
+        learn_alias_version("opus", "claude-sonnet-5-5");
+        learn_alias_version("opus", "opus");
+        assert_eq!(model_display_name("opus"), "Opus");
+        learn_alias_version("opus[1m]", "Opus 4.8 (1M context)");
+        assert_eq!(model_display_name("opus"), "Opus 4.8");
+        learn_alias_version("opus", "claude-opus-5-5");
+        // Newest wins: a stale report of the old version does not undo it.
+        learn_alias_version("opus", "claude-opus-4-8");
+        for (id, name) in [
+            ("opus", "Opus 5.5"),
+            ("opus[1m]", "Opus 5.5 · 1M"),
+            ("Opus", "Opus 5.5"),
+            ("opusplan", "Opus Plan 5.5"),
+            // Pinned ids keep their own version.
+            ("claude-opus-4-8", "Opus 4.8"),
+            ("sonnet", "Sonnet"),
+        ] {
+            assert_eq!(model_display_name(id), name, "{id}");
+        }
+        let mut session = Session::default();
+        session.merge(&json!({"requestedSelection":{"model":"sonnet"},
+            "statusLine":{"modelDisplay":"Sonnet 5.5"}}));
+        assert_eq!(model_display_name("sonnet"), "Sonnet 5.5");
+        // A session that has not reported yet already shows the version.
+        let mut fresh = Session::default();
+        fresh.merge(&json!({"requestedSelection":{"model":"sonnet"}}));
+        assert_eq!(fresh.display_model(), "Sonnet 5.5");
+    }
+
+    #[test]
+    fn model_helpers_compare_lines_and_windows() {
+        assert_eq!(model_family("opus[1m]"), "opus");
+        assert_eq!(model_family("Opus 4.8 (1M context)"), "opus");
+        assert_eq!(model_family("claude-opus-5-5"), "opus");
+        assert_eq!(model_family("gpt-5.5-codex"), "gpt-5.5-codex");
+        assert!(model_is_pinned("claude-opus-5-5"));
+        assert!(!model_is_pinned("opus[1m]"));
+        assert!(model_is_pinned("gpt-5.4"));
+        assert!(!model_is_pinned(""));
+        assert_eq!(context_window_label(1_000_000), "1M");
+        assert_eq!(context_window_label(200_000), "200K");
+        assert_eq!(model_provider("opus[1m]"), Some("claude"));
+        assert_eq!(model_provider("Claude 3.5 Haiku"), Some("claude"));
+        assert_eq!(model_provider("gpt-5.5-codex"), Some("codex"));
+        assert_eq!(model_provider("gemini-3-pro"), Some("antigravity"));
+        assert_eq!(model_provider("o3"), None);
+    }
+
+    #[test]
+    fn display_model_is_stable_however_the_runtime_reports_it() {
+        // PTY sessions report Claude Code's display name, stream sessions
+        // the resolved id; both read the same.
+        for observed in ["claude-opus-5-5", "Opus 5.5", "Opus 5.5 (1M context)"] {
+            let mut session = Session::default();
+            session.merge(
+                &json!({"requestedSelection":{"model":"opus","contextWindow":1_000_000},
+                "statusLine":{"modelDisplay":observed}}),
+            );
+            assert_eq!(session.display_model(), "Opus 5.5 · 1M", "{observed}");
+        }
+        let mut session = Session::default();
+        session.merge(&json!({"model":"opus[1m]"}));
+        session.merge(&json!({"statusLine":{"modelDisplay":"claude-opus-5-5"}}));
+        assert_eq!(session.display_model(), "Opus 5.5 · 1M");
+        // Codex: the provider default reports its model; a pick is shown as is.
+        let mut codex = Session {
+            provider: "codex".into(),
+            ..Default::default()
+        };
+        codex.merge(&json!({"statusLine":{"modelDisplay":"gpt-5.5-codex"}}));
+        assert_eq!(codex.display_model(), "GPT-5.5 Codex");
+        codex.merge(&json!({"requestedSelection":{"model":"gpt-5.4"}}));
+        assert_eq!(codex.display_model(), "GPT-5.4");
     }
 
     #[test]
@@ -2396,7 +2727,7 @@ mod tests {
         assert_eq!(session.display_model(), "Opus 5.5");
         // Later snapshots with a bare alias or a null usage model keep it.
         session.merge(&json!({"model":"opus[1m]", "usage":{"model":null}}));
-        assert_eq!(session.display_model(), "Opus 5.5");
+        assert_eq!(session.display_model(), "Opus 5.5 · 1M");
         // A fresh switch shows the new selection until the runtime reports it.
         session.merge(&json!({"requestedSelection":{"model":"sonnet"}}));
         assert_eq!(session.display_model(), "Sonnet");

@@ -147,7 +147,11 @@ pub fn effort_label(id: &str) -> String {
 
 impl ModelChoice {
     pub fn picker_label(&self) -> String {
-        let label = if self.label.eq_ignore_ascii_case(&self.id) {
+        // The id adds nothing when the label is just its pretty name.
+        let same = self.label.eq_ignore_ascii_case(&self.id)
+            || crate::model::model_display_name(&self.label)
+                == crate::model::model_display_name(&self.id);
+        let label = if same {
             self.label.clone()
         } else {
             format!("{} · {}", self.label, self.id)
@@ -238,14 +242,11 @@ pub fn parse_models(provider: &str, value: Value) -> Result<Vec<ModelChoice>> {
             }
             continue;
         }
-        // Claude labels currently infer versions from historical transcripts.
-        // Show the actual family alias instead of claiming that inferred version.
+        // The hub's Claude labels infer versions from historical transcripts;
+        // name the alias the way every other label does instead, with the
+        // version a live session showed it resolving to.
         let label = if provider == "claude" {
-            let mut chars = id.chars();
-            chars
-                .next()
-                .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
-                .unwrap_or_default()
+            crate::model::model_display_name(id)
         } else {
             row["label"]
                 .as_str()
@@ -329,6 +330,21 @@ mod tests {
         );
         assert_eq!(models[1].id, "sonnet");
         assert_eq!(models[1].windows, vec![1000000]);
+        assert_eq!(models[0].picker_label(), "Opus");
+    }
+
+    #[test]
+    fn claude_rows_name_the_version_a_session_saw_the_alias_run_as() {
+        crate::model::learn_alias_version("opus", "claude-opus-5-5");
+        let models = parse_models(
+            "claude",
+            json!({"aliases": [{"model":"opus","label":"Opus 4.99"}, {"model":"haiku"}]}),
+        )
+        .unwrap();
+        assert_eq!(models[0].label, "Opus 5.5");
+        // The alias adds nothing to its own pretty name.
+        assert_eq!(models[0].picker_label(), "Opus 5.5");
+        assert_eq!(models[1].picker_label(), "Haiku");
     }
 
     #[test]
