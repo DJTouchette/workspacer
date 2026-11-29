@@ -1772,9 +1772,7 @@ fn resolve_question(
         ParkedKind::Elicitation(form) => {
             let reply = elicitation::reply(form, ans);
             if let ElicitationReply::Invalid(why) = &reply {
-                notice = Some(format!(
-                    "⚠️ The answer couldn't be sent to the MCP server ({why}), so its request was declined."
-                ));
+                notice = Some(elicitation::invalid_answer_notice(why));
             }
             reply.result()
         }

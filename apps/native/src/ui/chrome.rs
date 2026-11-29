@@ -187,11 +187,13 @@ pub(super) fn card(p: Palette) -> Div {
 /// The shared compact dropdown: a 28 px pill naming the current choice that
 /// opens its menu below or above it. The component library's Select gives it
 /// the keyboard (Enter or an arrow opens, arrows move, Enter picks, Escape
-/// closes and returns focus to the pill), closes it on an outside click, and,
-/// with `search`, puts a filter field at the top of the menu. The New Agent
-/// composer's harness, model and access menus all use it, so they look and
-/// behave alike. `menu` is the open menu's width (wider than the pill for
-/// rows that carry a detail).
+/// closes), closes it on an outside click, and, with `search`, puts a filter
+/// field at the top of the menu. A pick or Escape hands focus to `typing`
+/// (the composer's draft, so typing after a pick lands there, not on the
+/// pill). The New Agent composer's harness, model and access menus all use
+/// it, so they look and behave alike. `menu` is the open menu's width (wider
+/// than the pill for rows that carry a detail).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn dropdown<D>(
     state: &Entity<SelectState<D>>,
     selector: &'static str,
@@ -199,6 +201,7 @@ pub(super) fn dropdown<D>(
     menu: f32,
     search: Option<&'static str>,
     enabled: bool,
+    typing: gpui::FocusHandle,
     p: Palette,
 ) -> Div
 where
@@ -215,6 +218,7 @@ where
         .rounded_full()
         .appearance(false)
         .menu_above(true)
+        .return_focus(typing)
         .menu_width(px(menu))
         .disabled(!enabled);
     div()

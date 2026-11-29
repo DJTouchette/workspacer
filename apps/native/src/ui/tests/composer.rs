@@ -1230,18 +1230,14 @@ fn slash_menu_scrolls_to_the_highlight_and_jumps_to_mcp_prompts(cx: &mut TestApp
     assert_eq!(rows.len(), 18, "nothing is cut off");
     assert_eq!(rows[16].insert, "/mcp__demo__greet");
     assert!(visual.debug_bounds("slash-section-0").is_some());
-    assert!(visual.debug_bounds("slash-section-14").is_some(), "Skills");
-    assert!(
-        visual.debug_bounds("slash-section-16").is_some(),
-        "MCP: demo"
-    );
     let list = visual.debug_bounds("slash-menu-list").unwrap();
     assert!(
         list.size.height <= px(8. * 28.) + px(0.5),
         "eight rows, then it scrolls: {list:?}"
     );
-    let last = visual.debug_bounds("slash-item-17").unwrap();
-    assert!(last.top() >= list.bottom(), "below the fold at first");
+    // Rows well below the fold are not drawn until the list nears them.
+    assert!(visual.debug_bounds("slash-item-17").is_none());
+    assert!(visual.debug_bounds("slash-section-16").is_none());
     assert!(visual.debug_bounds("slash-mcp-jumps").is_some());
     // Down to the last row: the list follows it.
     for _ in 0..17 {
@@ -1251,6 +1247,7 @@ fn slash_menu_scrolls_to_the_highlight_and_jumps_to_mcp_prompts(cx: &mut TestApp
     assert_eq!(slash_highlighted(&workspace, &mut visual), 17);
     let list = visual.debug_bounds("slash-menu-list").unwrap();
     assert!(inside(visual.debug_bounds("slash-item-17").unwrap(), list));
+    assert!(visual.debug_bounds("slash-section-14").is_some(), "Skills");
     // Wrapping back to the top brings the first row back.
     visual.simulate_keystrokes("down");
     visual.run_until_parked();
@@ -1266,6 +1263,9 @@ fn slash_menu_scrolls_to_the_highlight_and_jumps_to_mcp_prompts(cx: &mut TestApp
     visual.run_until_parked();
     assert_eq!(slash_highlighted(&workspace, &mut visual), 16);
     assert!(inside(visual.debug_bounds("slash-item-16").unwrap(), list));
+    // With its section's label.
+    let label = visual.debug_bounds("slash-section-16").expect("MCP: demo");
+    assert!(inside(label, list), "{label:?} in {list:?}");
     // The row reads `demo: greet`; Tab inserts what the CLI invokes.
     visual.simulate_keystrokes("tab");
     visual.run_until_parked();
@@ -1293,6 +1293,186 @@ fn slash_menu_scrolls_to_the_highlight_and_jumps_to_mcp_prompts(cx: &mut TestApp
         composer_value(&workspace, &mut visual),
         "/mcp__demo__greet "
     );
+}
+
+/// A session's `/` catalog: `commands` built-ins, then two prompts from
+/// the `demo` MCP server.
+fn slash_view_with_mcp_after(commands: usize) -> View {
+    use wks_native::model::SlashCommand;
+    let entry = |name: String| SlashCommand {
+        insert: format!("/{name}"),
+        name,
+        description: String::new(),
+        kind: "command".into(),
+    };
+    let mut rows: Vec<SlashCommand> = (0..commands)
+        .map(|ix| entry(format!("cmd{ix:02}")))
+        .collect();
+    rows.push(entry("mcp__demo__greet".into()));
+    rows.push(entry("mcp__demo__wave".into()));
+    let mut view = state("a");
+    Arc::make_mut(&mut view.sessions)[0].slash_commands = rows;
+    view
+}
+
+/// An MCP server gets a jump link exactly when its first prompt is not
+/// wholly on the list's first screen: its own section label counts, and so
+/// does the height the list actually has (not just the eight-row cap).
+#[gpui::test]
+fn slash_jump_links_follow_what_the_first_screen_shows(cx: &mut TestAppContext) {
+    use super::super::slash::SlashLayout;
+    // Six built-ins push the demo prompt's row (under its label) just past
+    // eight rows' height; five leave it whole on screen.
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    // (Five first: the test window keeps bounds of what is no longer drawn.)
+    for (commands, jump) in [(5, false), (6, true)] {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.update_view(Arc::new(slash_view_with_mcp_after(commands)), window, cx)
+            })
+        });
+        visual.run_until_parked();
+        composer_draft(&workspace, &mut visual, "");
+        visual.simulate_input("/");
+        visual.run_until_parked();
+        let list = visual.debug_bounds("slash-menu-list").unwrap();
+        assert!(
+            list.size.height >= px(8. * 28.) - px(0.5),
+            "{commands}: {list:?}"
+        );
+        assert_eq!(
+            visual.debug_bounds("slash-jump-demo").is_some(),
+            jump,
+            "{commands} built-ins"
+        );
+        let row = visual.debug_bounds(format!("slash-item-{commands}").leak());
+        let whole = row.is_some_and(|row| inside(row, list));
+        assert_eq!(whole, !jump, "{commands}: {row:?} in {list:?}");
+        composer_draft(&workspace, &mut visual, "");
+    }
+    // A shorter list hides rows the cap would show.
+    let sections = [(0, "Commands".to_owned()), (3, "MCP: demo".to_owned())];
+    let layout = SlashLayout::new(5, &sections);
+    assert!(layout.on_first_screen(3, px(224.)));
+    assert!(!layout.on_first_screen(3, px(3. * 28.)));
+    assert!(layout.on_first_screen(2, px(3. * 28. + 20.)));
+}
+
+/// `/` on a long catalog draws only the rows near the list's scroll, and
+/// moving the highlight across it still brings each row into view.
+#[gpui::test]
+fn slash_menu_draws_only_the_rows_near_its_scroll(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    let view = slash_view_with_mcp_after(300);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+    composer_draft(&workspace, &mut visual, "");
+    visual.simulate_input("/");
+    visual.run_until_parked();
+    let rows = workspace.read_with(&visual, |this, cx| this.slash_menu(cx).len());
+    assert_eq!(rows, 302);
+    let drawn = |visual: &mut VisualTestContext, range: std::ops::Range<usize>| {
+        range
+            .filter(|ix| {
+                visual
+                    .debug_bounds(format!("slash-item-{ix}").leak())
+                    .is_some()
+            })
+            .count()
+    };
+    let first = drawn(&mut visual, 0..rows);
+    assert!(first > 8 && first < 20, "{first} rows drawn of {rows}");
+    let list = visual.debug_bounds("slash-menu-list").unwrap();
+    // Up from the top wraps to the last row: it is drawn and in view.
+    visual.simulate_keystrokes("up");
+    visual.run_until_parked();
+    assert_eq!(slash_highlighted(&workspace, &mut visual), rows - 1);
+    let last = visual.debug_bounds(format!("slash-item-{}", rows - 1).leak());
+    assert!(
+        last.is_some_and(|b| inside(b, list)),
+        "{last:?} in {list:?}"
+    );
+    // The jump link reaches the server's prompts at the far end too.
+    assert!(visual.debug_bounds("slash-jump-demo").is_some());
+    // Wheel scrolling draws the rows it reaches (the window follows).
+    visual.simulate_keystrokes("down");
+    visual.run_until_parked();
+    assert_eq!(slash_highlighted(&workspace, &mut visual), 0);
+    assert!(inside(visual.debug_bounds("slash-item-0").unwrap(), list));
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: list.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-28. * 100.))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    let offset = workspace.read_with(&visual, |this, _| this.extras.slash_scroll.offset());
+    assert!(offset.y < px(-28. * 90.), "{offset:?}");
+    let row = (f32::from(-offset.y) / f32::from(px(28.))) as usize;
+    let near = drawn(&mut visual, row.saturating_sub(2)..row + 6);
+    assert!(
+        near >= 6,
+        "the rows at the new scroll are drawn: {near} near {row}"
+    );
+}
+
+/// Beside a question set (the dock's tallest card) in a short window the
+/// menu has less room than its two-row floor: the floor and the jump links
+/// yield, so the dock never climbs into the title's rows (at most one menu
+/// row comes out of the readable strip of transcript under them).
+#[gpui::test]
+fn slash_menu_beside_a_tall_question_card_keeps_the_title_reserve(cx: &mut TestAppContext) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            set_zoom(1.);
+        }
+    }
+    let _reset = Reset;
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = slash_catalog_view();
+    let options: Vec<_> = (0..6)
+        .map(|ix| serde_json::json!({"label": format!("Option {ix}"), "description": "A choice that needs a line of its own to explain itself"}))
+        .collect();
+    Arc::make_mut(&mut view.sessions)[0].questions = Some(serde_json::json!([
+        {"question": "Which way should the migration go?", "options": options}
+    ]));
+    let view = Arc::new(view);
+    let mut tight = 0;
+    for zoom_steps in [0, 2] {
+        for _ in 0..zoom_steps {
+            visual.simulate_keystrokes("ctrl-=");
+        }
+        for (width, height) in [(720., 480.), (860., 520.), (1000., 560.)] {
+            visual.simulate_resize(size(px(width), px(height)));
+            visual.update(|window, cx| {
+                workspace.update(cx, |this, cx| this.update_view(view.clone(), window, cx))
+            });
+            composer_draft(&workspace, &mut visual, "");
+            let case = format!("{width}x{height} zoom+{zoom_steps}");
+            let shut = visual.debug_bounds("conversation-dock").unwrap();
+            visual.simulate_input("/");
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("slash-menu").is_some(), "{case}");
+            let dock = visual.debug_bounds("conversation-dock").unwrap();
+            let title = px(104.);
+            assert!(
+                dock.top() >= title.min(shut.top()) - px(0.5),
+                "{case}: the dock reaches {:?} over the title's {title:?}",
+                dock.top()
+            );
+            let list = visual.debug_bounds("slash-menu-list").unwrap();
+            if list.size.height < px(2. * 28.) - px(0.5) {
+                tight += 1;
+            }
+            composer_draft(&workspace, &mut visual, "");
+        }
+        visual.simulate_keystrokes("ctrl-0");
+    }
+    assert!(tight >= 1, "some window is tighter than the two-row floor");
 }
 
 /// Opening the `/` menu never takes room from the dock's cards: the
@@ -1332,10 +1512,20 @@ fn slash_menu_never_squeezes_the_approval_cards_actions(cx: &mut TestAppContext)
                 (cards, buttons, fits)
             };
             let (shut, _, fit_shut) = measure(&mut visual);
+            let dock_shut = visual.debug_bounds("conversation-dock").unwrap();
             visual.simulate_input("/");
             visual.run_until_parked();
             assert!(visual.debug_bounds("slash-menu").is_some(), "{case}");
             let (open, buttons, fit_open) = measure(&mut visual);
+            // The menu never pushes the dock into the title's reserve (the
+            // one `dock_cards_budget` keeps), unless it was there already.
+            let dock = visual.debug_bounds("conversation-dock").unwrap();
+            let reserve = px(104.) + gpui::px(24.);
+            assert!(
+                dock.top() >= reserve.min(dock_shut.top()) - px(0.5),
+                "{case}: the dock reaches {:?} over the reserve {reserve:?}",
+                dock.top()
+            );
             assert!(
                 (open.size.height - shut.size.height).abs() <= px(1.5),
                 "{case}: the menu took the cards' room: {shut:?} -> {open:?}"
@@ -1352,8 +1542,8 @@ fn slash_menu_never_squeezes_the_approval_cards_actions(cx: &mut TestAppContext)
                 "{case}: {list:?} under {open:?}"
             );
             assert!(
-                list.size.height >= px(2. * 28.) - px(0.5),
-                "{case}: the menu keeps two rows: {list:?}"
+                list.size.height >= px(28.) - px(0.5),
+                "{case}: the menu keeps a row: {list:?}"
             );
             if fit_open {
                 whole += 1;

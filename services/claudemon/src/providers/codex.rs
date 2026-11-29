@@ -1411,9 +1411,7 @@ fn resolve_question(
     };
     let _ = out_tx.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     surface_next(store, session_id, requests, cur_mode, turn_running);
-    invalid.map(|why| {
-        format!("⚠️ The answer couldn't be sent to the MCP server ({why}), so its request was declined.")
-    })
+    invalid.map(|why| crate::providers::elicitation::invalid_answer_notice(&why))
 }
 
 /// Answer every non-blocking question whose wait is over with no answers

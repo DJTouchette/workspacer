@@ -209,16 +209,30 @@ impl Workspace {
         } else if let Some(status) = self.harness_status() {
             status
         } else if let Some(error) = text("error") {
+            let what = match (text("source").as_deref(), text("envVar")) {
+                (Some("environment"), Some(var)) => format!("{var} on the hub"),
+                _ => "The saved path".into(),
+            };
             (
                 format!(
-                    "The saved path can't run: {error} New sessions will fail until it is fixed or cleared."
+                    "{what} can't run: {error} New sessions will fail until it is fixed or cleared."
                 ),
                 chrome::Tone::Error,
             )
         } else {
             let place = if local { "" } else { " on the hub's machine" };
             let auto = text("autoPath");
+            let from_env = (text("source").as_deref() == Some("environment"))
+                .then(|| text("envVar").zip(text("resolvedPath")))
+                .flatten();
             match (saved.is_empty(), auto) {
+                (true, _) if from_env.is_some() => {
+                    let (var, path) = from_env.unwrap_or_default();
+                    (
+                        format!("Using {path}{place}, from {var}. Enter a path to override it."),
+                        chrome::Tone::Info,
+                    )
+                }
                 (true, Some(auto)) => (format!("Auto-detected{place}: {auto}"), chrome::Tone::Info),
                 (true, None) => (
                     format!("No `{name}` found on PATH{place}. Enter where it is installed."),

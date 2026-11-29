@@ -7,7 +7,7 @@ use claudemon::daemon::embedded::Command;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 
@@ -113,34 +113,10 @@ pub fn catalog(config: &Value, live: &[String], alias_runs: &[(String, String)])
         "skipPermissionsDefault":config["skipPermissionsDefault"].as_bool().unwrap_or(false),"defaultPermissionMode":config["defaultPermissionMode"].as_str().unwrap_or(""),"aliases":aliases,"seen":seen})
 }
 // Which binary a harness launch runs is ONE rule, shared with the engine's own
-// probes and cross-checked by the native Settings tab: `claudemon::harness_bin`.
-fn find_binary_on_path(
-    provider: &str,
-    search_path: &std::ffi::OsStr,
-    windows: bool,
-) -> Option<PathBuf> {
-    claudemon::harness_bin::find_on_path(provider, search_path, windows)
-}
-fn find_binary(provider: &str) -> Option<PathBuf> {
-    find_binary_on_path(
-        provider,
-        &std::env::var_os("PATH").unwrap_or_default(),
-        cfg!(windows),
-    )
-}
-/// `agents.binaries.<provider>`, then `PATH`, then the bare name: detection,
-/// without the legacy Claude environment hatch.
-pub fn resolve_binary(provider: &str, config: &Value) -> String {
-    let configured = claudemon::harness_bin::configured(config, provider);
-    claudemon::harness_bin::resolve_in(
-        provider,
-        configured.as_deref(),
-        None,
-        &std::env::var_os("PATH").unwrap_or_default(),
-        cfg!(windows),
-    )
-}
-/// The legacy Claude escape hatch affects spawning, not provider detection.
+// probes and the native Settings tab: `claudemon::harness_bin`.
+/// The launcher every harness launch, probe and `providers.checkAll` uses:
+/// `agents.binaries.<provider>`, then `WKS_<PROVIDER>_BIN`, then `PATH`, then
+/// the bare name.
 pub fn resolve_spawn_binary(provider: &str, config: &Value) -> String {
     let configured = claudemon::harness_bin::configured(config, provider);
     claudemon::harness_bin::resolve(provider, configured.as_deref())
@@ -168,7 +144,7 @@ fn provider_request(
     } else {
         paths::canonicalize(Path::new(requested))?
     };
-    let binary = resolve_binary(provider, config);
+    let binary = resolve_spawn_binary(provider, config);
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("cwd", &cwd.to_string_lossy())
         .append_pair("bin", &binary)
@@ -227,11 +203,21 @@ fn provider_rows(value: Value) -> Option<Vec<Value>> {
         out
     }).collect())
 }
+/// One row per provider: the launcher a spawn would run (the same
+/// [`resolve_spawn_binary`] rule), whether that file exists here, and which
+/// tier chose it (`source`: override, environment, path or missing).
+/// `resolvedPath` is null when nothing runnable was found.
 pub fn check_all(config: &Value) -> Value {
+    use claudemon::harness_bin;
+    let search_path = std::env::var_os("PATH").unwrap_or_default();
     Value::Array(["claude","codex","antigravity","copilot","opencode","pi"].iter().map(|provider|{
         let custom=config["agents"]["binaries"][provider].as_str().unwrap_or("").trim();
-        let resolved=if custom.is_empty(){find_binary(provider)}else{Path::new(custom).is_file().then(||PathBuf::from(custom))};
-        json!({"provider":provider,"found":resolved.is_some(),"resolvedPath":resolved,"customBin":custom})
+        let chosen=harness_bin::resolution(provider, harness_bin::configured(config, provider).as_deref());
+        let resolved=match chosen.tier{
+            harness_bin::Tier::Bare=>None,
+            _=>harness_bin::locate(&chosen.bin,&search_path,cfg!(windows)),
+        };
+        json!({"provider":provider,"found":resolved.is_some(),"resolvedPath":resolved,"customBin":custom,"source":chosen.tier.as_str()})
     }).collect())
 }
 pub(crate) fn install(mut options: Options, config: Arc<Config>) -> Options {
@@ -384,17 +370,23 @@ mod tests {
         let binary = second.join("codex");
         std::fs::write(&binary, "fixture").unwrap();
         let path = std::env::join_paths([&first, &second]).unwrap();
-        assert_eq!(find_binary_on_path("codex", &path, false), Some(binary));
+        assert_eq!(
+            claudemon::harness_bin::find_on_path("codex", &path, false),
+            Some(binary)
+        );
         std::fs::write(first.join("codex.exe"), "fixture").unwrap();
         std::fs::write(first.join("codex.cmd"), "fixture").unwrap();
         assert_eq!(
-            find_binary_on_path("codex", &path, true),
+            claudemon::harness_bin::find_on_path("codex", &path, true),
             Some(first.join("codex.cmd"))
         );
-        assert_eq!(find_binary_on_path("absent", &path, false), None);
+        assert_eq!(
+            claudemon::harness_bin::find_on_path("absent", &path, false),
+            None
+        );
         std::fs::write(first.join("agy.exe"), "fixture").unwrap();
         assert_eq!(
-            find_binary_on_path("antigravity", &path, true),
+            claudemon::harness_bin::find_on_path("antigravity", &path, true),
             Some(first.join("agy.exe"))
         );
     }
