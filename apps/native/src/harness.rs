@@ -559,10 +559,24 @@ impl Fixture {
                     "path": "/fixture/home/.workspacer/handoffs/20261005-120000-fixture.md",
                 })
             }
-            "providers.checkAll" => json!([
-                {"provider": "claude", "found": true},
-                {"provider": "codex", "found": false},
-            ]),
+            // Overrides saved from Settings → Agents read back as the hub's
+            // `customBin`, so a typed path round-trips.
+            "providers.checkAll" => {
+                let bin = |provider: &str| {
+                    self.config["agents"]["binaries"][provider]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                json!([
+                    {"provider": "claude", "found": true, "customBin": bin("claude"),
+                     "resolvedPath": match bin("claude") {
+                         saved if saved.is_empty() => "/home/dev/.local/bin/claude".to_owned(),
+                         saved => saved,
+                     }},
+                    {"provider": "codex", "found": false, "customBin": bin("codex")},
+                ])
+            }
             "desktop.providerReadiness" => json!({"state": "unchecked"}),
             "claude.setModel" => json!({"ok": true, "disposition": "queued"}),
             "sessions.snapshots" => self.snapshots(),
@@ -655,6 +669,7 @@ impl Fixture {
         for (pointer, section, key) in [
             ("/claude/keepWarm", "claude", "keepWarm"),
             ("/agents/artifactCleanup", "agents", "artifactCleanup"),
+            ("/agents/binaries", "agents", "binaries"),
         ] {
             for (field, value) in params
                 .pointer(pointer)
@@ -1205,6 +1220,15 @@ fn rich_snapshot(index: usize, mut snapshot: Value) -> Value {
     match index {
         0 => {
             snapshot["statusLine"] = json!({"contextUsedPct":42.0,"contextWindowSize":200000});
+            // The composer's `/` menu: built-ins, a skill, and MCP prompts
+            // (`mcp__<server>__<prompt>`, as claudemon maps the CLI catalog).
+            snapshot["slashCommands"] = json!([
+                {"name":"compact","insert":"/compact","description":"Clear history but keep a summary in context","kind":"command"},
+                {"name":"review","insert":"/review","description":"Review a pull request","kind":"command"},
+                {"name":"code-review","insert":"/code-review","description":"Review the current diff for correctness bugs","kind":"skill"},
+                {"name":"mcp__demo__greet","insert":"/mcp__demo__greet","description":"Greet someone by name","kind":"command"},
+                {"name":"mcp__github__review-pr","insert":"/mcp__github__review-pr","kind":"command"}
+            ]);
             // A chosen 1M window, so Change model shows its context choices.
             snapshot["requestedSelection"] = json!({"model":"sonnet","contextWindow":1000000});
             snapshot["subagents"] = json!([
@@ -1237,6 +1261,13 @@ fn rich_snapshot(index: usize, mut snapshot: Value) -> Value {
             snapshot["lastToolName"] = json!("Read");
             snapshot["lastToolSummary"] = json!("apps/native/src/launch.rs");
             snapshot["usage"] = json!({"inputTokens":15800,"outputTokens":2400,"costUSD":0.046,"contextTokens":183000,"contextLimit":200000});
+        }
+        2 => {
+            // An alias selection whose runtime reports Claude Code's display
+            // name: the sidebar and header read the stable "Opus 5.5 · 1M".
+            snapshot["label"] = json!("Model selection audit");
+            snapshot["model"] = json!("opus[1m]");
+            snapshot["statusLine"] = json!({"modelDisplay":"Opus 5.5 (1M context)","contextUsedPct":12.0,"contextWindowSize":1000000});
         }
         _ => (),
     }
