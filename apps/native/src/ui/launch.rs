@@ -138,38 +138,26 @@ pub(super) fn model_name(model: &ModelChoice) -> String {
 }
 
 /// Provider default, the catalog (each model's name with its raw ID muted
-/// beside it), and Custom.
+/// beside it), and Custom. Which catalog model the provider defaults to is
+/// not shown: the closed pill and the first row say just "Provider default",
+/// and no row is marked as the default.
 pub(super) fn model_items(models: &[ModelChoice]) -> Vec<PickerItem> {
-    std::iter::once(PickerItem::new(
-        "",
-        models
-            .iter()
-            .find(|m| m.is_default)
-            .map(|m| format!("Provider default · {}", model_name(m)))
-            .unwrap_or_else(|| "Provider default".into()),
-        "model-option",
-    ))
-    .chain(models.iter().map(|m| {
-        let name = model_name(m);
-        // The ID adds nothing when the name is just its pretty name (the
-        // same rule as `ModelChoice::picker_label`).
-        let pretty = wks_native::model::model_display_name;
-        let same = name.eq_ignore_ascii_case(&m.id) || pretty(&name) == pretty(&m.id);
-        let id = (!same).then(|| m.id.clone());
-        let detail = match (id, m.is_default) {
-            (Some(id), true) => format!("{id} · default"),
-            (Some(id), false) => id,
-            (None, true) => "default".into(),
-            (None, false) => String::new(),
-        };
-        PickerItem::new(m.id.clone(), name, "model-option").detail(detail)
-    }))
-    .chain(std::iter::once(PickerItem::new(
-        "__custom",
-        "Custom model…",
-        "model-option",
-    )))
-    .collect()
+    std::iter::once(PickerItem::new("", "Provider default", "model-option"))
+        .chain(models.iter().map(|m| {
+            let name = model_name(m);
+            // The ID adds nothing when the name is just its pretty name (the
+            // same rule as `ModelChoice::picker_label`).
+            let pretty = wks_native::model::model_display_name;
+            let same = name.eq_ignore_ascii_case(&m.id) || pretty(&name) == pretty(&m.id);
+            let detail = if same { String::new() } else { m.id.clone() };
+            PickerItem::new(m.id.clone(), name, "model-option").detail(detail)
+        }))
+        .chain(std::iter::once(PickerItem::new(
+            "__custom",
+            "Custom model…",
+            "model-option",
+        )))
+        .collect()
 }
 
 /// "Default" first (naming the level it resolves to when the catalog says),
@@ -1653,8 +1641,8 @@ const PANEL_WIDTH: f32 = 640.;
 /// The project's mark above its name.
 const HERO_MARK: f32 = 56.;
 /// The composer's menus, closed (pill) and open (menu). The harness pill fits
-/// "Antigravity" with its mark; the model pill "Provider default · Sonnet
-/// 4.6", and its menu a name with the raw ID beside it; the access menu a
+/// "Antigravity" with its mark; the model pill "Provider default" or a
+/// model name, and its menu a name with the raw ID beside it; the access menu a
 /// mode with what it allows.
 const HARNESS_PILL: f32 = 118.;
 const HARNESS_MENU: f32 = 180.;

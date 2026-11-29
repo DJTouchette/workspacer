@@ -1802,9 +1802,11 @@ fn model_rows_name_the_model_and_keep_the_raw_id() {
     let items = model_items(&models);
     let row = |id: &str| items.iter().find(|item| item.id() == id).unwrap();
     assert_eq!(items[0].id(), "");
-    assert_eq!(items[0].title().as_ref(), "Provider default · Opus 4.6");
+    // Provider default does not name the model it resolves to, and the
+    // catalog's default row is not marked (the user asked for neither).
+    assert_eq!(items[0].title().as_ref(), "Provider default");
     // The title is what search matches: the name, then the muted detail.
-    assert_eq!(row("opus").title().as_ref(), "Opus 4.6 opus · default");
+    assert_eq!(row("opus").title().as_ref(), "Opus 4.6 opus");
     let sonnet = wks_native::model::model_display_name("claude-sonnet-4-6");
     assert_eq!(launch::model_name(&models[1]), sonnet);
     // Its own pretty name: the ID is not repeated beside it, and search by
@@ -1822,4 +1824,44 @@ fn model_rows_name_the_model_and_keep_the_raw_id() {
         assert_eq!(row("account-special").title().as_ref(), special);
     }
     assert_eq!(items.last().unwrap().id(), "__custom");
+}
+
+/// Neither the launch menu nor the title-model menu says which model is the
+/// default, for every harness: the first row is just "Provider default"
+/// ("Default" for Claude titles, which default to Haiku, not the CLI's
+/// default), and no catalog row carries a default mark.
+#[test]
+fn model_menus_do_not_show_which_model_is_the_default() {
+    use gpui_component::select::SelectItem;
+    for (harness, _) in launch::HARNESSES {
+        let models = [
+            ModelChoice {
+                id: format!("{harness}-main"),
+                label: "Main Model".into(),
+                is_default: true,
+                ..Default::default()
+            },
+            ModelChoice {
+                id: format!("{harness}-other"),
+                label: "Other Model".into(),
+                ..Default::default()
+            },
+        ];
+        let launch_items = model_items(&models);
+        assert_eq!(launch_items[0].title().as_ref(), "Provider default");
+        let title_rows = titles::title_model_items(harness, &models, "");
+        let first = if harness == "claude" {
+            "Default"
+        } else {
+            "Provider default"
+        };
+        assert_eq!(title_rows[0].title().as_ref(), first, "{harness}");
+        for item in launch_items.iter().chain(&title_rows) {
+            let title = item.title().to_lowercase();
+            assert!(
+                !title.contains("(default)") && !title.contains("· default"),
+                "{harness}: {title}"
+            );
+        }
+    }
 }
