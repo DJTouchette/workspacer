@@ -133,6 +133,9 @@ pub(super) struct Extras {
     pub slash_scroll: gpui::ScrollHandle,
     pub slash_scrolled_for: Option<(String, String)>,
     pub slash_menu_height: gpui::Pixels,
+    /// The list's visible height as last drawn, for scrolling a row into
+    /// view (the list draws only the rows near it, so it scrolls itself).
+    pub slash_list_height: gpui::Pixels,
     pub sent_drafts: HashMap<String, String>,
     pub answer_watches: Vec<gpui::Subscription>,
     pub sent_attachments: HashMap<String, Vec<(String, String)>>,
@@ -342,6 +345,7 @@ impl Extras {
             slash_scroll: gpui::ScrollHandle::new(),
             slash_scrolled_for: None,
             slash_menu_height: gpui::Pixels::ZERO,
+            slash_list_height: gpui::Pixels::ZERO,
             sent_drafts: HashMap::new(),
             answer_watches: Vec::new(),
             sent_attachments: HashMap::new(),

@@ -707,6 +707,11 @@ pub struct Workspace {
     /// The dock's composer layer, measured: the cards above it get the rest
     /// of the dock's share of the window.
     composer_layer_height: gpui::Pixels,
+    /// The `/` menu's height inside that measurement: the menu's own
+    /// measure from the same frame, or zero when it was shut. Subtracting
+    /// this (not the menu's latest height) keeps the cards' budget from
+    /// jumping for a frame when the menu opens or closes.
+    composer_layer_menu: gpui::Pixels,
     /// The title capsule's measured width inside its border, without what
     /// its actions add: its notice island wraps inside it.
     title_base_width: gpui::Pixels,
@@ -1059,6 +1064,7 @@ impl Workspace {
             composer,
             composer_dock_bounds: Default::default(),
             composer_layer_height: Default::default(),
+            composer_layer_menu: Default::default(),
             title_base_width: Default::default(),
             title_island_width: Default::default(),
             title_reveal: island::TitleReveal::new(cx),
