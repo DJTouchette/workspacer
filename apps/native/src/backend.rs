@@ -17,6 +17,9 @@ use std::{
 pub struct Backend {
     hub: HubClient,
     project_writes: Arc<tokio::sync::Mutex<u64>>,
+    /// The hub is this app's own (in process) or answers on loopback: its
+    /// host's files and programs may be this machine's. See [`Self::on_this_machine`].
+    loopback: bool,
 }
 
 /// One project transaction lock and snapshot revision per hub in this process.
@@ -84,6 +87,23 @@ impl Backend {
             HubClient::Remote(client) => client.methods(),
             #[cfg(feature = "rust-hub")]
             HubClient::Embedded(_) => None,
+        }
+    }
+    /// Whether the hub's host is this machine, so a path the hub reports can
+    /// be checked and run here: always for the in-process hub; for a loopback
+    /// hub only when the config file it names is on this filesystem (a
+    /// forwarded port to another machine is loopback too).
+    pub async fn on_this_machine(&self) -> bool {
+        match &self.hub {
+            #[cfg(feature = "rust-hub")]
+            HubClient::Embedded(_) => true,
+            HubClient::Remote(_) if !self.loopback => false,
+            HubClient::Remote(_) => self
+                .call("config.getPath", json!({}))
+                .await
+                .ok()
+                .and_then(|path| path.as_str().map(std::path::PathBuf::from))
+                .is_some_and(|path| path.is_absolute() && path.is_file()),
         }
     }
     pub fn can_resume_power_pause(&self) -> bool {
@@ -231,11 +251,18 @@ impl Backend {
     }
     pub fn connect(config: Config) -> (Self, async_channel::Receiver<Event>) {
         let project_writes = project_writes_for(&config.url);
+        let loopback = url::Url::parse(&config.url).is_ok_and(|url| match url.host() {
+            Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        });
         let (hub, events) = Client::start(config);
         (
             Self {
                 hub: HubClient::Remote(hub),
                 project_writes,
+                loopback,
             },
             events,
         )
@@ -304,6 +331,7 @@ impl Backend {
                 hub: HubClient::Embedded(client),
                 // An owned hub has exactly one in-process backend.
                 project_writes: Default::default(),
+                loopback: true,
             },
             events,
         ))

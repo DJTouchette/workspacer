@@ -328,6 +328,21 @@ pub enum Request {
     TerminalShell {
         set: Option<String>,
     },
+    /// Each harness's binary for Settings → Agents: the hub's shared
+    /// `agents.binaries.<provider>` override, what it resolves to on the hub's
+    /// host and, when that host is this machine, the version and how it
+    /// updates (see [`crate::harness_binaries`]). `set` saves one override
+    /// first (`""` returns to auto-detection) through the owner-only
+    /// `desktop.saveConfig` (`config.save` drops the key), validated before
+    /// it is sent and verified on readback.
+    HarnessBinaries {
+        set: Option<(String, String)>,
+    },
+    /// Settings' Update for one harness: runs that install's own updater on
+    /// this machine and reads the version again. Only ever sent by a click.
+    HarnessUpdate {
+        provider: String,
+    },
     /// Downloaded project icons (`iconFile`) from the hub's
     /// `<configDir>/project-icons/`, as small PNGs keyed by file name.
     ProjectIcons {
@@ -613,6 +628,17 @@ impl HubChange {
     }
 }
 
+/// The request key of one harness's Update: one per harness, so updating
+/// Codex never supersedes a Claude update still running.
+pub fn harness_update_key(provider: &str) -> &'static str {
+    match provider {
+        "claude" => "harness-update-claude",
+        "codex" => "harness-update-codex",
+        "antigravity" => "harness-update-antigravity",
+        _ => "harness-update-other",
+    }
+}
+
 /// Providers keep-warm can warm (the hub's `WARMABLE_PROVIDERS`).
 pub const KEEP_WARM_PROVIDERS: [&str; 2] = ["claude", "codex"];
 /// Providers the hub accepts as `agents.managerProvider` for a Fleet Manager.
@@ -734,6 +760,8 @@ impl Request {
             Self::HubSettings { .. } => "hub-settings",
             Self::Titles { .. } => "titles",
             Self::TerminalShell { .. } => "terminal-shell",
+            Self::HarnessBinaries { .. } => "harness-binaries",
+            Self::HarnessUpdate { provider } => harness_update_key(provider),
             Self::Jobs => "jobs",
             Self::JobHistory { .. } => "job-history",
             Self::JobRuns => "job-runs",
@@ -1267,6 +1295,51 @@ impl Request {
                 };
                 let listed = backend.call("terminals.shells", json!({})).await;
                 Ok(crate::terminal::shell_settings(&config, listed))
+            }
+            Self::HarnessBinaries { set } => {
+                use crate::harness_binaries as bins;
+                let local = backend.on_this_machine().await;
+                if let Some((provider, raw)) = set {
+                    ensure!(
+                        bins::HARNESSES.contains(&provider.as_str()),
+                        "Unknown harness"
+                    );
+                    let value = match raw.trim() {
+                        "" => String::new(),
+                        // Only the hub's host can check its own files.
+                        _ if local => bins::validate(raw, bins::home_dir().as_deref())
+                            .map_err(|e| anyhow::anyhow!(e))?
+                            .to_string_lossy()
+                            .into_owned(),
+                        typed => typed.to_owned(),
+                    };
+                    let saved = backend
+                        .call(
+                            "desktop.saveConfig",
+                            json!({"partial":{"agents":{"binaries":{provider.as_str(): &value}}}}),
+                        )
+                        .await?;
+                    ensure!(
+                        saved["agents"]["binaries"][provider.as_str()]
+                            .as_str()
+                            .unwrap_or("")
+                            .trim()
+                            == value,
+                        "The hub did not save the setting (its config may be busy); try again"
+                    );
+                }
+                let checks = backend.call("providers.checkAll", json!({})).await?;
+                Ok(bins::report(&checks, local).await)
+            }
+            Self::HarnessUpdate { provider } => {
+                ensure!(
+                    backend.on_this_machine().await,
+                    "Updates run only when the hub is on this machine; run the command on the hub's machine."
+                );
+                let checks = backend.call("providers.checkAll", json!({})).await?;
+                crate::harness_binaries::update(provider, &checks)
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))
             }
             Self::ProjectIcons { files } => {
                 let mut icons = serde_json::Map::new();
