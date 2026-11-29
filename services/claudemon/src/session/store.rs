@@ -381,7 +381,21 @@ pub struct SessionStore {
     /// shim's registration replaced the driver's and its unregister then left
     /// the driver with no channel at all. `/answer` routes by the feed that
     /// owns the displayed card.
+    ///
+    /// This map holds the ONLY strong sender: the waiting caller keeps a weak
+    /// one for identity, so removing the entry (a session ending under a held
+    /// question, see [`Self::wake_held_asks`]) closes the channel and the
+    /// caller returns at once instead of waiting out its hold.
     ask_answers: Arc<DashMap<String, mpsc::UnboundedSender<ManagedAnswer>>>,
+    /// One FIFO turn per session for [`PendingOwner::Ask`] cards (the MCP ask
+    /// shim and a PTY session's held `Elicitation` hooks). The Ask feed has a
+    /// single answer channel and parks a single card, so two concurrent
+    /// callers used to clobber each other: the second park dropped the first
+    /// card and replaced its channel, leaving the first caller held with no
+    /// card and no route. A caller now takes the session's turn (a fair tokio
+    /// mutex, so arrival order) before it parks and gives it back after its
+    /// card is released — the same head-only queue the stream driver keeps.
+    ask_turns: Arc<DashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Structural permission-mode switches for managed sessions whose driver
     /// speaks Claude's own mode vocabulary (`set_permission_mode` on the
     /// stream control protocol). Present only for the stream driver — codex
@@ -935,6 +949,7 @@ impl SessionStore {
             managed_confirmed_model: Arc::new(DashMap::new()),
             managed_answers: Arc::new(DashMap::new()),
             ask_answers: Arc::new(DashMap::new()),
+            ask_turns: Arc::new(DashMap::new()),
             managed_permission_modes: Arc::new(DashMap::new()),
             managed_interrupts: Arc::new(DashMap::new()),
             managed_task_controls: Arc::new(DashMap::new()),
@@ -1503,6 +1518,9 @@ impl SessionStore {
             self.schedule_pending_flush(&event.session_id);
         } else if became_stopped {
             self.clear_pending_messages(&event.session_id);
+        }
+        if matches!(event.event.as_str(), "SessionStart" | "SessionEnd" | "Stop") {
+            self.wake_held_asks(&event.session_id, &state);
         }
         let _ = self.update_tx.send(SessionUpdate {
             session_id: event.session_id.clone(),
@@ -2266,9 +2284,10 @@ impl SessionStore {
         self.ask_answers.insert(session_id.to_string(), tx);
     }
 
-    /// Remove the shim's answer channel if it is still this caller's. The shim
-    /// parks one channel per question, and two concurrent asks on one session
-    /// collapse onto the newer one (see `daemon::mcp_ask`).
+    /// Remove the shim's answer channel if it is still this caller's. Callers
+    /// take the session's [`Self::ask_turn`] first, so only one is ever
+    /// registered; the identity check keeps a late caller from removing a
+    /// successor's channel all the same.
     pub fn unregister_ask_answer_if(
         &self,
         session_id: &str,
@@ -2276,6 +2295,25 @@ impl SessionStore {
     ) {
         self.ask_answers
             .remove_if(session_id, |_, existing| existing.same_channel(tx));
+    }
+
+    /// The session's FIFO turn for parking an [`PendingOwner::Ask`] card (see
+    /// `ask_turns`). Lock it before parking; drop the guard after release.
+    pub(crate) fn ask_turn(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.ask_turns
+            .entry(session_id.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// The session's slot was wiped because the session ended or restarted:
+    /// close the Ask answer channel so a held question (an MCP ask, a PTY
+    /// elicitation hook) returns now rather than waiting out its hold with no
+    /// card on screen. A no-op while an Ask card is still parked.
+    fn wake_held_asks(&self, session_id: &str, state: &SessionState) {
+        if !state.holds_card_of(PendingOwner::Ask) {
+            self.ask_answers.remove(session_id);
+        }
     }
 
     /// Forward an AskUserQuestion answer to a managed session's driver.
@@ -3124,6 +3162,7 @@ impl SessionStore {
                 entry.clone()
             };
             tracing::info!(session = %id, "sweeping ghost session (no plumbing, stale) to Stopped");
+            self.wake_held_asks(&id, &state);
             let _ = self.update_tx.send(SessionUpdate {
                 session_id: id.clone(),
                 event: "SessionEnd".to_string(),

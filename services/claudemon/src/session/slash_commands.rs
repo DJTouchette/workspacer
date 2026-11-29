@@ -88,19 +88,19 @@ pub struct CatalogEntry {
 const MCP_SUFFIX: &str = " (MCP)";
 
 /// Claude Code's server-name normalization in its `mcp__<server>__<x>`
-/// names: anything outside `[A-Za-z0-9_-]` becomes `_`, and a `claude.ai `
-/// connector also collapses and trims the underscores.
+/// names (CLI 2.1.332: `t.replace(/[^a-zA-Z0-9_-]/g,"_")`, then for a
+/// `claude.ai ` connector `.replace(/_+/g,"_").replace(/^_|_$/g,"")`).
+/// The regex has no `u` flag, so it runs over UTF-16 code units: a
+/// character outside the BMP (an emoji) becomes TWO underscores.
 fn mcp_server_segment(server: &str) -> String {
-    let out: String = server
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let mut out = String::with_capacity(server.len());
+    for c in server.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            out.push(c);
+        } else {
+            out.extend(std::iter::repeat_n('_', c.len_utf16()));
+        }
+    }
     if !server.starts_with("claude.ai ") {
         return out;
     }
@@ -115,8 +115,13 @@ fn mcp_server_segment(server: &str) -> String {
 
 /// The invocable `mcp__<server>__<prompt>` name behind an MCP prompt's
 /// display name (`<server>:<prompt> (MCP)`, with or without the leading
-/// `/`): every reading of it, first colon first, since a server name may
-/// itself hold a `:`. Empty for a name that is not an MCP prompt's.
+/// `/`): every reading of it, LAST colon first. The CLI builds the display
+/// name as `${server}:${prompt} (MCP)` and the invocable one as
+/// `"mcp__" + normalize(server) + "__" + prompt`; a server name often holds
+/// colons (a plugin's servers are named `plugin:<plugin>:<server>`), a
+/// prompt name rarely does, so the last colon is the likely split and the
+/// others are kept for [`claude_catalog`] to match against init's list.
+/// Empty for a name that is not an MCP prompt's.
 pub fn mcp_prompt_names(display: &str) -> Vec<String> {
     let Some(core) = display
         .trim()
@@ -125,7 +130,7 @@ pub fn mcp_prompt_names(display: &str) -> Vec<String> {
     else {
         return Vec::new();
     };
-    core.match_indices(':')
+    core.rmatch_indices(':')
         .map(|(ix, _)| (&core[..ix], &core[ix + 1..]))
         .filter(|(server, prompt)| !server.is_empty() && !prompt.is_empty())
         .map(|(server, prompt)| format!("mcp__{}__{prompt}", mcp_server_segment(server)))
@@ -364,10 +369,26 @@ mod tests {
             mcp_prompt_names("claude.ai Linear:triage (MCP)"),
             ["mcp__claude_ai_Linear__triage"]
         );
-        // A server name with a colon reads two ways, first colon first.
+        // A server name with a colon reads two ways, last colon first.
         assert_eq!(
             mcp_prompt_names("a:b:c (MCP)"),
-            ["mcp__a__b:c", "mcp__a_b__c"]
+            ["mcp__a_b__c", "mcp__a__b:c"]
+        );
+        // A plugin's MCP server is named `plugin:<plugin>:<server>` (CLI
+        // 2.1.332); its prompt invokes as `mcp__plugin_<plugin>_<server>__…`.
+        assert_eq!(
+            mcp_prompt_names("plugin:p:srv:greet (MCP)")[0],
+            "mcp__plugin_p_srv__greet"
+        );
+        assert_eq!(
+            claude_command_name("/plugin:p:srv:greet (MCP)"),
+            "mcp__plugin_p_srv__greet"
+        );
+        // The CLI's regex runs over UTF-16 units: an astral character is
+        // two of them, so two underscores; a BMP one is one.
+        assert_eq!(
+            mcp_prompt_names("srv\u{1F600}é:go (MCP)"),
+            ["mcp__srv_____go"]
         );
         assert!(mcp_prompt_names("compact").is_empty());
         assert!(mcp_prompt_names("plugin:skill").is_empty());
@@ -415,10 +436,13 @@ mod tests {
                   "description": "Review a pull request", "kind": "command" }
             ])
         );
-        // The init list decides between two readings of a colon server name.
-        let known = vec!["mcp__a_b__c".to_string()];
+        // The init list decides between two readings of a colon name.
+        let known = vec!["mcp__a__b:c".to_string()];
         let odd = claude_catalog(&json!([{ "name": "a:b:c (MCP)" }]), &known);
-        assert_eq!(odd[0].name, "mcp__a_b__c");
+        assert_eq!(odd[0].name, "mcp__a__b:c");
+        // Without one, the last-colon reading: a plugin server's prompt.
+        let plugin = claude_catalog(&json!([{ "name": "plugin:p:srv:greet (MCP)" }]), &[]);
+        assert_eq!(plugin[0].name, "mcp__plugin_p_srv__greet");
         assert!(claude_catalog(&json!({}), &[]).is_empty());
     }
 

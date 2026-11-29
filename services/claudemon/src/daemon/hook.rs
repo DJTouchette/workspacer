@@ -9,7 +9,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 
-use crate::session::{HookEvent, SessionStore, Transport};
+use crate::session::{ConversationStore, HookEvent, SessionStore, Transport};
 
 /// How long we hold a PreToolUse hook open waiting for a decision when the
 /// session has its gate enabled. Claude Code's own hook timeout is 60s by
@@ -18,7 +18,28 @@ use crate::session::{HookEvent, SessionStore, Transport};
 const DECISION_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn router(store: SessionStore) -> Router {
-    router_with_host(store, None)
+    router_with_host(store, ConversationStore::new(), None)
+}
+
+/// The hook router's state: the session store everything lands in, and the
+/// conversation store a held hook writes its notices to (a PTY session's
+/// conversation is otherwise the transcript tailer's).
+#[derive(Clone)]
+pub struct HookState {
+    store: SessionStore,
+    conv: ConversationStore,
+}
+
+impl axum::extract::FromRef<HookState> for SessionStore {
+    fn from_ref(state: &HookState) -> Self {
+        state.store.clone()
+    }
+}
+
+impl axum::extract::FromRef<HookState> for ConversationStore {
+    fn from_ref(state: &HookState) -> Self {
+        state.conv.clone()
+    }
 }
 
 /// Build the hook ingress router with the same `Host` allowlist the API router
@@ -27,7 +48,11 @@ pub fn router(store: SessionStore) -> Router {
 /// DNS-rebinding guard just as much: without it a malicious page can rebind its
 /// own hostname to 127.0.0.1 and POST forged hook events at port 7890 while the
 /// API port refuses the identical request.
-pub fn router_with_host(store: SessionStore, bind_host: Option<String>) -> Router {
+pub fn router_with_host(
+    store: SessionStore,
+    conv: ConversationStore,
+    bind_host: Option<String>,
+) -> Router {
     let allowed_hosts = crate::daemon::api::AllowedHosts::new(bind_host);
     Router::new()
         .route("/hook", post(receive))
@@ -46,7 +71,7 @@ pub fn router_with_host(store: SessionStore, bind_host: Option<String>) -> Route
             allowed_hosts,
             crate::daemon::api::host_guard,
         ))
-        .with_state(store)
+        .with_state(HookState { store, conv })
 }
 
 async fn health() -> &'static str {
@@ -55,9 +80,10 @@ async fn health() -> &'static str {
 
 async fn receive(
     State(store): State<SessionStore>,
+    State(conv): State<ConversationStore>,
     Json(event): Json<HookEvent>,
 ) -> impl IntoResponse {
-    process(&store, event).await
+    process(&store, &conv, event).await
 }
 
 /// `POST /hook/:kind` — per-event subroutes from v2 spec §13. Kind comes from
@@ -66,6 +92,7 @@ async fn receive(
 /// rest of the body is the same `HookEvent` shape `/hook` accepts.
 async fn receive_named(
     State(store): State<SessionStore>,
+    State(conv): State<ConversationStore>,
     Path(kind): Path<String>,
     Json(mut body): Json<Value>,
 ) -> impl IntoResponse {
@@ -86,7 +113,7 @@ async fn receive_named(
             .into_response();
     }
     match serde_json::from_value::<HookEvent>(body) {
-        Ok(event) => process(&store, event).await,
+        Ok(event) => process(&store, &conv, event).await,
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "invalid hook event", "detail": err.to_string()})),
@@ -110,7 +137,11 @@ async fn receive_status_line(
     (StatusCode::OK, Json(json!({})))
 }
 
-async fn process(store: &SessionStore, event: HookEvent) -> axum::response::Response {
+async fn process(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    event: HookEvent,
+) -> axum::response::Response {
     tracing::debug!(event = %event.event, session = %event.session_id, "hook received");
     let event_kind = event.event.clone();
     let payload_snapshot = event.payload.clone();
@@ -151,8 +182,10 @@ async fn process(store: &SessionStore, event: HookEvent) -> axum::response::Resp
     // so a client is showing it) is answered from the app.
     if event_kind == "Elicitation" && !driver_owned && store.wrapper(&session_id).is_some() {
         let payload = Value::Object(payload_snapshot);
-        return Json(answer_elicitation(store, &session_id, &payload, ELICITATION_HOLD).await)
-            .into_response();
+        return Json(
+            answer_elicitation(store, conv, &session_id, &payload, ELICITATION_HOLD).await,
+        )
+        .into_response();
     }
     if event_kind == "PreToolUse"
         && !driver_owned
@@ -199,8 +232,15 @@ pub(crate) const ELICITATION_HOLD: Duration = Duration::from_secs(9 * 60);
 /// opens its dialog. A form the card cannot express, no answer within
 /// `hold`, or the session closing returns `{}`: the CLI falls back to its
 /// own dialog, so the user can still answer in the terminal.
+///
+/// Elicitations on one session take turns (`QuestionGuard`): a second MCP
+/// tool eliciting while the first card is up waits for it, inside the same
+/// `hold`, so its hook still returns before the CLI's hook timeout. A session
+/// ending while the hook is held wakes it at once (`{}`), and its release
+/// leaves the ended session alone.
 pub(crate) async fn answer_elicitation(
     store: &SessionStore,
+    conv: &ConversationStore,
     session_id: &str,
     payload: &Value,
     hold: Duration,
@@ -224,23 +264,44 @@ pub(crate) async fn answer_elicitation(
             json!(format!("elicitation-{}", uuid::Uuid::new_v4())),
         );
     }
-    let (mut guard, mut rx) = crate::daemon::mcp_ask::QuestionGuard::park(
+    let deadline = tokio::time::Instant::now() + hold;
+    let answer = match crate::daemon::mcp_ask::QuestionGuard::park(
         store,
         session_id,
         Pending::Question { questions, raw },
-    );
-    let answer = tokio::time::timeout(hold, rx.recv()).await;
-    guard.finish();
+        deadline,
+    )
+    .await
+    {
+        Ok(mut guard) => {
+            let answer = guard.answer(deadline).await;
+            guard.finish();
+            answer
+        }
+        Err(why) => Err(why),
+    };
     match answer {
-        Ok(Some(answer)) => {
+        Ok(answer) => {
             let reply = elicitation::reply(&form, &answer);
             if let ElicitationReply::Invalid(why) = &reply {
                 tracing::warn!(session = %session_id, server = %server, why = %why, "PTY elicitation answer did not fit its schema — declined");
+                // Same notice the stream driver posts: without it the card
+                // just vanished and the user never learned why.
+                conv.push(
+                    session_id,
+                    vec![
+                        crate::session::conversation::ConversationItem::AssistantNotice {
+                            text: elicitation::invalid_answer_notice(why),
+                            notice: true,
+                            timestamp: None,
+                        },
+                    ],
+                );
             }
             reply.hook_output()
         }
-        Ok(None) | Err(_) => {
-            tracing::info!(session = %session_id, server = %server, "PTY elicitation unanswered — left to the terminal dialog");
+        Err(why) => {
+            tracing::info!(session = %session_id, server = %server, ?why, "PTY elicitation unanswered — left to the terminal dialog");
             json!({})
         }
     }
@@ -480,15 +541,17 @@ mod tests {
     #[tokio::test]
     async fn a_pty_elicitation_falls_back_to_the_terminal_dialog() {
         let store = SessionStore::new();
+        let conv = ConversationStore::new();
         let _wrapper = pty_session(&store, "pty-1");
         let payload: Value = serde_json::from_str(REAL_PTY_FORM_HOOK).unwrap();
-        let out = answer_elicitation(&store, "pty-1", &payload, Duration::from_millis(20)).await;
+        let out =
+            answer_elicitation(&store, &conv, "pty-1", &payload, Duration::from_millis(20)).await;
         assert_eq!(out, json!({}));
         assert!(store.get("pty-1").unwrap().pending().is_none());
 
         let mut nested = payload.clone();
         nested["requested_schema"]["properties"]["who"] = json!({ "type": "object" });
-        let out = answer_elicitation(&store, "pty-1", &nested, Duration::from_secs(5)).await;
+        let out = answer_elicitation(&store, &conv, "pty-1", &nested, Duration::from_secs(5)).await;
         assert_eq!(out, json!({}));
         assert!(store.get("pty-1").unwrap().pending().is_none());
 
@@ -498,8 +561,9 @@ mod tests {
             "url": "https://example.com/login", "elicitation_id": "el-42" });
         let waiting = {
             let store = store.clone();
+            let conv = conv.clone();
             tokio::spawn(async move {
-                answer_elicitation(&store, "pty-1", &url, Duration::from_secs(5)).await
+                answer_elicitation(&store, &conv, "pty-1", &url, Duration::from_secs(5)).await
             })
         };
         while store.get("pty-1").unwrap().pending().is_none() {
@@ -528,5 +592,233 @@ mod tests {
             .unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({}));
         assert!(bare.get("pty-1").is_none_or(|s| s.pending().is_none()));
+    }
+
+    /// A url-mode elicitation from `server`, as the PTY hook posts it.
+    fn url_hook(server: &str) -> Value {
+        json!({ "session_id": "pty-1", "hook_event_name": "Elicitation",
+            "mcp_server_name": server, "message": format!("Sign in to {server}"), "mode": "url",
+            "url": format!("https://{server}.example.com/login"), "elicitation_id": format!("el-{server}") })
+    }
+
+    /// Hold one elicitation hook open on a task, as the router does.
+    fn hold(
+        store: &SessionStore,
+        conv: &ConversationStore,
+        payload: Value,
+        hold: Duration,
+    ) -> tokio::task::JoinHandle<Value> {
+        let (store, conv) = (store.clone(), conv.clone());
+        tokio::spawn(
+            async move { answer_elicitation(&store, &conv, "pty-1", &payload, hold).await },
+        )
+    }
+
+    /// The card on screen, once it is the one `server` raised.
+    async fn card_from(store: &SessionStore, server: &str) -> String {
+        for _ in 0..400 {
+            if let Some(crate::session::state::Pending::Question { questions, raw }) =
+                store.get("pty-1").unwrap().pending()
+            {
+                if questions[0].elicitation.as_deref() == Some(server) {
+                    return raw["pending_id"].as_str().unwrap().to_owned();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!(
+            "{server}'s card never surfaced: {:?}",
+            store.get("pty-1").unwrap().pending()
+        );
+    }
+
+    fn pick(option: u8, card: &str) -> crate::session::ManagedAnswer {
+        crate::session::ManagedAnswer {
+            option: Some(option),
+            request_id: Some(card.to_owned()),
+            ..Default::default()
+        }
+    }
+
+    const DECLINE: fn() -> Value =
+        || json!({ "hookSpecificOutput": { "hookEventName": "Elicitation", "action": "decline" } });
+    const ACCEPT: fn() -> Value =
+        || json!({ "hookSpecificOutput": { "hookEventName": "Elicitation", "action": "accept" } });
+
+    /// Two MCP tools eliciting in parallel on one PTY session. The second
+    /// park used to drop the first card and replace its answer channel: the
+    /// first hook then sat out its whole hold with no card and no route, and
+    /// its late release cleared whatever Ask card was up by then. Now they
+    /// take turns, each answer reaches the hook whose card it answered, and
+    /// neither card leaks.
+    #[tokio::test]
+    async fn concurrent_pty_elicitations_take_turns_and_each_gets_its_own_answer() {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let _wrapper = pty_session(&store, "pty-1");
+        let a = hold(&store, &conv, url_hook("alpha"), Duration::from_secs(10));
+        let a_card = card_from(&store, "alpha").await;
+        let b = hold(&store, &conv, url_hook("beta"), Duration::from_secs(10));
+        // B waits its turn: A's card stays up, and B is still held.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            card_from(&store, "alpha").await,
+            a_card,
+            "B did not clobber A's card"
+        );
+        assert!(!b.is_finished());
+
+        assert!(store.submit_managed_answer("pty-1", pick(2, &a_card)));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), a)
+                .await
+                .unwrap()
+                .unwrap(),
+            DECLINE()
+        );
+
+        let b_card = card_from(&store, "beta").await;
+        assert_ne!(a_card, b_card);
+        // A stale answer naming A's card does not answer B.
+        store.submit_managed_answer("pty-1", pick(2, &a_card));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!b.is_finished(), "an answer for A's card must not answer B");
+        assert_eq!(card_from(&store, "beta").await, b_card);
+        // An answer without a requestId binds to the card on screen (`/answer`
+        // fills it in from the shown card, as the stream path does).
+        assert!(store.submit_managed_answer(
+            "pty-1",
+            crate::session::ManagedAnswer {
+                option: Some(1),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), b)
+                .await
+                .unwrap()
+                .unwrap(),
+            ACCEPT()
+        );
+
+        let after = store.get("pty-1").unwrap();
+        assert!(
+            after.pending().is_none(),
+            "no card leaked: {:?}",
+            after.pending()
+        );
+        assert_ne!(after.mode, crate::session::SessionMode::Question);
+        assert!(
+            !store.submit_managed_answer("pty-1", pick(1, &b_card)),
+            "no answer channel leaked"
+        );
+    }
+
+    /// A late release names its own card: an earlier hook whose card is
+    /// already gone must not clear the Ask card up now.
+    #[test]
+    fn an_ask_release_clears_only_its_own_card() {
+        use crate::session::state::{Pending, PendingOwner, PendingWrite};
+        use crate::session::SessionMode;
+        let store = SessionStore::new();
+        let _wrapper = pty_session(&store, "pty-1");
+        let card = |id: &str| Pending::Question {
+            questions: vec![],
+            raw: json!({ "pending_id": id }),
+        };
+        store.set_managed_mode(
+            "pty-1",
+            SessionMode::Question,
+            PendingWrite::Park(PendingOwner::Ask, card("c")),
+        );
+        let after = store
+            .set_managed_mode(
+                "pty-1",
+                SessionMode::Responding,
+                PendingWrite::Release(PendingOwner::Ask, "a".into()),
+            )
+            .unwrap();
+        assert_eq!(after.mode, SessionMode::Question);
+        assert_eq!(after.pending().and_then(Pending::pending_id), Some("c"));
+        let after = store
+            .set_managed_mode(
+                "pty-1",
+                SessionMode::Responding,
+                PendingWrite::Release(PendingOwner::Ask, "c".into()),
+            )
+            .unwrap();
+        assert!(after.pending().is_none());
+        assert_eq!(after.mode, SessionMode::Responding);
+    }
+
+    /// The session ends while an elicitation hook is held (and a second one
+    /// is queued behind it). `SessionEnd` wipes the slot; the held hook's
+    /// release used to land on the empty slot and adopt `Responding`, so a
+    /// Stopped session came back as "working". Now the end wakes the held
+    /// hook at once, the queued one does not park on a dead session, and the
+    /// row stays Stopped.
+    #[tokio::test]
+    async fn a_session_ending_under_a_held_elicitation_stays_stopped_and_wakes_the_hook() {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let _wrapper = pty_session(&store, "pty-1");
+        let a = hold(&store, &conv, url_hook("alpha"), Duration::from_secs(60));
+        card_from(&store, "alpha").await;
+        let b = hold(&store, &conv, url_hook("beta"), Duration::from_secs(60));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        store.ingest(
+            serde_json::from_value(json!({
+                "hook_event_name": "SessionEnd", "session_id": "pty-1", "cwd": "/w"
+            }))
+            .unwrap(),
+        );
+        let woke = tokio::time::timeout(Duration::from_secs(2), a).await;
+        assert_eq!(
+            woke.expect("the held hook returns promptly").unwrap(),
+            json!({})
+        );
+        let queued = tokio::time::timeout(Duration::from_secs(2), b).await;
+        assert_eq!(
+            queued.expect("the queued hook returns promptly").unwrap(),
+            json!({})
+        );
+        let row = store.get("pty-1").unwrap();
+        assert_eq!(row.mode, crate::session::SessionMode::Stopped);
+        assert!(row.pending().is_none());
+    }
+
+    /// An answer the form cannot take ("abc" for an integer) is declined —
+    /// and, like the stream path, says so in the conversation instead of the
+    /// card silently going away.
+    #[tokio::test]
+    async fn an_invalid_pty_elicitation_answer_is_declined_with_a_notice() {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let _wrapper = pty_session(&store, "pty-1");
+        let payload: Value = serde_json::from_str(REAL_PTY_FORM_HOOK).unwrap();
+        let held = hold(&store, &conv, payload, Duration::from_secs(10));
+        let card = card_from(&store, "demo").await;
+        assert!(store.submit_managed_answer(
+            "pty-1",
+            crate::session::ManagedAnswer {
+                answers: Some(vec![
+                    "prod".into(),
+                    "abc".into(),
+                    "Yes".into(),
+                    String::new(),
+                    "Submit".into()
+                ]),
+                request_id: Some(card),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(held.await.unwrap(), DECLINE());
+        let (_, items) = conv.snapshot("pty-1").expect("a notice was pushed");
+        assert!(
+            items.iter().any(|i| matches!(i,
+                crate::session::conversation::ConversationItem::AssistantNotice { text, .. }
+                    if text.contains("couldn't be sent to the MCP server"))),
+            "{items:?}"
+        );
     }
 }

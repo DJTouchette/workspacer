@@ -106,6 +106,15 @@ pub(crate) enum ElicitationReply {
     Invalid(String),
 }
 
+/// The conversation notice shown when an answer was [`ElicitationReply::Invalid`]
+/// and the request declined for it — the same text on every transport, so
+/// the user learns why the card went away.
+pub(crate) fn invalid_answer_notice(why: &str) -> String {
+    format!(
+        "⚠️ The answer couldn't be sent to the MCP server ({why}), so its request was declined."
+    )
+}
+
 impl ElicitationReply {
     /// The MCP `ElicitResult` body: `{action}`, plus `content` only when an
     /// accepted form carries one.
