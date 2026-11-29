@@ -94,6 +94,7 @@ GPUI's helpers are the scale: `gap_1`/`p_1` = 4 px, `_2` = 8, `_3` = 12, `_4` = 
 | Composer action | `pill_button` | 32 px pill, primary or tonal |
 | Icon-only | `icon_button` / `primary_icon_button` | 28 px (`control::HEIGHT_SM`), always a tooltip |
 | Small enumeration | `segmented` / `segmented_enabled` | 28 px options |
+| Compact choice in a toolbar | `chrome::dropdown` | Tonal pill over the component Select: keyboard, Escape, outside click; optional search. Rows are `launch::PickerItem` (label, muted detail, optional brand mark). New Agent's harness, model and access menus |
 | On/off preference | `Switch` (gpui-component) | |
 | Raised group | `chrome::card(p)` | |
 | Status line | `chrome::notice_line(text, Tone, p)` | `Tone` picks color *and* icon; `notice_tone` classifies hub text |
