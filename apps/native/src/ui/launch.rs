@@ -160,24 +160,18 @@ pub(super) fn model_items(models: &[ModelChoice]) -> Vec<PickerItem> {
         .collect()
 }
 
-/// "Default" first (naming the level it resolves to when the catalog says),
-/// then each level the chosen model accepts.
-pub(super) fn effort_items(levels: &[String], default: Option<&str>) -> Vec<PickerItem> {
-    std::iter::once(PickerItem::new(
-        "",
-        default
-            .map(|d| format!("Default · {}", wks_native::launch::effort_label(d)))
-            .unwrap_or_else(|| "Default effort".into()),
-        "effort-option",
-    ))
-    .chain(levels.iter().map(|id| {
-        PickerItem::new(
-            id.clone(),
-            wks_native::launch::effort_label(id),
-            "effort-option",
-        )
-    }))
-    .collect()
+/// "Default effort" first (without naming the level it resolves to), then
+/// each level the chosen model accepts.
+pub(super) fn effort_items(levels: &[String]) -> Vec<PickerItem> {
+    std::iter::once(PickerItem::new("", "Default effort", "effort-option"))
+        .chain(levels.iter().map(|id| {
+            PickerItem::new(
+                id.clone(),
+                wks_native::launch::effort_label(id),
+                "effort-option",
+            )
+        }))
+        .collect()
 }
 
 /// The harnesses a launch can start, in the composer's first menu.
@@ -415,7 +409,7 @@ impl Workspace {
             return;
         }
         self.effort_key = key;
-        let items = effort_items(&levels, default.as_deref());
+        let items = effort_items(&levels);
         let choice = self.effort.clone();
         let picker = cx.new(|cx| {
             let mut picker = SelectState::new(SearchableVec::new(items), None, window, cx);

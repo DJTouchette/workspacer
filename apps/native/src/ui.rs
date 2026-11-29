@@ -864,7 +864,7 @@ impl Workspace {
         let model_picker_subscription = cx.subscribe_in(&model_picker, window, Self::on_model_pick);
         let effort_picker = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(launch::effort_items(&[], None)),
+                SearchableVec::new(launch::effort_items(&[])),
                 Some(gpui_component::IndexPath::new(0)),
                 window,
                 cx,
