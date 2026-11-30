@@ -108,7 +108,8 @@ impl Workspace {
         if !quotes.contains(&text) {
             quotes.push(text);
         }
-        self.composer.update(cx, |input, cx| input.focus(window, cx));
+        self.composer
+            .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -183,19 +184,17 @@ impl Workspace {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        window.on_mouse_event(
-                            move |_: &gpui::ScrollWheelEvent, phase, _, cx| {
-                                if phase.capture() {
-                                    let _ = workspace.update(cx, |this, cx| {
-                                        if let Some(pick) = &mut this.extras.quote_pick
-                                            && pick.at.take().is_some()
-                                        {
-                                            cx.notify();
-                                        }
-                                    });
-                                }
-                            },
-                        );
+                        window.on_mouse_event(move |_: &gpui::ScrollWheelEvent, phase, _, cx| {
+                            if phase.capture() {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    if let Some(pick) = &mut this.extras.quote_pick
+                                        && pick.at.take().is_some()
+                                    {
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        });
                     },
                 )
                 .absolute()
@@ -235,20 +234,25 @@ impl Workspace {
                     .gap_2()
                     .child(quote_card(quote, DRAFT_LINES, p).flex_1().py_1())
                     .child(
-                        self.icon_button(format!("remove-quote-{ix}"), "Remove quote", IconName::Close, !busy)
-                            .debug_selector(move || format!("remove-quote-{ix}"))
-                            .size(px(24.))
-                            .when(!busy, |d| {
-                                d.on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(id) = &this.view.selected
-                                        && let Some(quotes) = this.extras.quotes.get_mut(id)
-                                        && ix < quotes.len()
-                                    {
-                                        quotes.remove(ix);
-                                    }
-                                    cx.notify();
-                                }))
-                            }),
+                        self.icon_button(
+                            format!("remove-quote-{ix}"),
+                            "Remove quote",
+                            IconName::Close,
+                            !busy,
+                        )
+                        .debug_selector(move || format!("remove-quote-{ix}"))
+                        .size(px(24.))
+                        .when(!busy, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(id) = &this.view.selected
+                                    && let Some(quotes) = this.extras.quotes.get_mut(id)
+                                    && ix < quotes.len()
+                                {
+                                    quotes.remove(ix);
+                                }
+                                cx.notify();
+                            }))
+                        }),
                     )
             }))
     }
