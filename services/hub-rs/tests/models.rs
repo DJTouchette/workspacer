@@ -10,49 +10,98 @@ fn claude_model_catalog_matches_shared_contract() {
     .unwrap();
     let mut tally = sweepguard::Tally::default();
     for case in fixture["cases"].as_array().unwrap() {
-        let live: Vec<_> = case["live"]
+        let mut live: Vec<_> = case["live"]
             .as_array()
             .unwrap()
             .iter()
             .map(|v| v.as_str().unwrap().to_owned())
             .collect();
+        // Alias runs are live sessions too: each adds its model to `live`.
+        let runs: Vec<(String, String)> = case["aliasRuns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|run| {
+                (
+                    run["alias"].as_str().unwrap().to_owned(),
+                    run["model"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        live.extend(runs.iter().map(|(_, model)| model.clone()));
         tally.ran("other");
         assert_eq!(
-            catalog(&case["config"], &live),
+            catalog(&case["config"], &live, &runs),
             case["expected"],
             "{}",
             case["name"]
         );
     }
-    tally.require_every("Claude model catalog", 7).unwrap();
+    tally.require_every("Claude model catalog", 8).unwrap();
 }
 
 #[test]
 fn provider_detection_and_spawn_override_are_isolated_from_parent_environment() {
-    use workspacer_hub::services::models::{check_all, resolve_binary, resolve_spawn_binary};
+    use workspacer_hub::services::models::{check_all, resolve_spawn_binary};
     if std::env::var("WKS_PROVIDER_PARITY_CHILD").as_deref() == Ok("1") {
         let root = std::path::PathBuf::from(std::env::var_os("WKS_PROVIDER_PARITY_ROOT").unwrap());
         let rows = check_all(&json!({}));
-        assert_eq!(rows.as_array().unwrap().len(), 5);
+        assert_eq!(rows.as_array().unwrap().len(), 6);
         for row in rows.as_array().unwrap() {
-            if row["provider"] == "codex" {
-                assert_eq!(row["found"], true);
-                assert_eq!(row["resolvedPath"], json!(root.join("codex")));
-            } else {
-                assert_eq!(row["found"], false);
-                assert!(row.get("resolvedPath").unwrap().is_null());
+            match row["provider"].as_str().unwrap() {
+                "codex" => {
+                    assert_eq!(row["found"], true);
+                    assert_eq!(row["resolvedPath"], json!(root.join("codex")));
+                    assert_eq!(row["source"], "path");
+                }
+                // The checkAll row is the SPAWN resolution: the environment
+                // tier chose a launcher that is not a file here.
+                "claude" => {
+                    assert_eq!(row["source"], "environment");
+                    assert_eq!(row["found"], false);
+                    assert!(row["resolvedPath"].is_null());
+                }
+                // WKS_PI_BIN names an existing file: Settings must show and
+                // update exactly what a pi spawn runs.
+                "pi" => {
+                    assert_eq!(row["source"], "environment");
+                    assert_eq!(row["found"], true);
+                    assert_eq!(row["resolvedPath"], json!(root.join("codex")));
+                    assert_eq!(
+                        resolve_spawn_binary("pi", &json!({})),
+                        root.join("codex").to_string_lossy()
+                    );
+                }
+                _ => {
+                    assert_eq!(row["found"], false);
+                    assert!(row.get("resolvedPath").unwrap().is_null());
+                    assert_eq!(row["source"], "missing");
+                }
             }
         }
         assert_eq!(resolve_spawn_binary("claude", &json!({})), "escaped claude");
-        assert_eq!(resolve_binary("claude", &json!({})), "claude");
         assert_eq!(resolve_spawn_binary("copilot", &json!({})), "copilot");
+        // A home-relative override runs, and reports, the expanded file.
+        let tilde = json!({"agents":{"binaries":{"codex":" ~/codex "}}});
+        assert_eq!(
+            resolve_spawn_binary("codex", &tilde),
+            root.join("codex").to_string_lossy()
+        );
+        let rows = check_all(&tilde);
+        assert_eq!(rows[1]["provider"], "codex");
+        assert_eq!(rows[1]["source"], "override");
+        assert_eq!(rows[1]["customBin"], "~/codex");
+        assert_eq!(rows[1]["resolvedPath"], json!(root.join("codex")));
         let config = json!({"agents":{"binaries":{"claude":" configured claude ","pi":root.join("codex"),"opencode":root}}});
         assert_eq!(resolve_spawn_binary("claude", &config), "configured claude");
         let rows = check_all(&config);
-        assert_eq!(rows[4]["found"], true);
-        assert_eq!(rows[4]["resolvedPath"], json!(root.join("codex")));
-        assert_eq!(rows[3]["found"], false);
-        assert!(rows[3]["resolvedPath"].is_null());
+        // Rows: claude, codex, antigravity, copilot, opencode, pi.
+        assert_eq!(rows[5]["provider"], "pi");
+        assert_eq!(rows[5]["found"], true);
+        assert_eq!(rows[5]["resolvedPath"], json!(root.join("codex")));
+        assert_eq!(rows[4]["provider"], "opencode");
+        assert_eq!(rows[4]["found"], false);
+        assert!(rows[4]["resolvedPath"].is_null());
         let plan = workspacer_hub::services::spawn_plan::resolve(
             &json!({"provider":"claude","transport":"pty","cwd":root}),
             &json!({}),
@@ -77,6 +126,8 @@ fn provider_detection_and_spawn_override_are_isolated_from_parent_environment() 
         .env("WKS_PROVIDER_PARITY_ROOT", root.path())
         .env("PATH", root.path())
         .env("WKS_CLAUDE_BIN", " escaped claude ")
+        .env("WKS_PI_BIN", root.path().join("codex"))
+        .env("HOME", root.path())
         .status()
         .unwrap();
     assert!(status.success());

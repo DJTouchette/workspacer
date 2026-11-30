@@ -1393,7 +1393,13 @@ fn resolve_question(
         ParkedKind::Question { wire, .. } => (user_input_response(&wire, answer), None),
         ParkedKind::Form { form, .. } => {
             let reply = elicitation::reply(&form, answer);
+            // Codex's `McpServerElicitationRequestResponse` spells every
+            // field out: `content: null` when there is none (Claude reads a
+            // null as malformed, so the shared body omits it).
             let mut result = reply.result();
+            if result.get("content").is_none() {
+                result["content"] = Value::Null;
+            }
             result["_meta"] = Value::Null;
             let invalid = match reply {
                 ElicitationReply::Invalid(why) => Some(why),
@@ -1405,9 +1411,7 @@ fn resolve_question(
     };
     let _ = out_tx.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     surface_next(store, session_id, requests, cur_mode, turn_running);
-    invalid.map(|why| {
-        format!("⚠️ The answer couldn't be sent to the MCP server ({why}), so its request was declined.")
-    })
+    invalid.map(|why| crate::providers::elicitation::invalid_answer_notice(&why))
 }
 
 /// Answer every non-blocking question whose wait is over with no answers

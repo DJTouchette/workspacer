@@ -225,3 +225,43 @@ Pictures the application has loaded are drawn inline:
   scrollable list holds. The list is sized by the first render after a parse,
   so a scroll requested between the two would be dropped; the viewer waits
   for it before scrolling to a heading another document linked to.
+
+Select menus can open upward:
+
+- `src/select.rs`: `Select::menu_above(bool)` (`SelectOptions::menu_above`,
+  default `false`, so upstream behavior is unchanged). When set, the menu's
+  `anchored()` takes `Corner::BottomLeft` at the input's top-left (its
+  recorded window `bounds`) and its 6px spacing moves from `mt_1p5` to
+  `mb_1p5`, so the menu ends just above the input. The canvas that records
+  those bounds is now pinned with `top_0().left_0()`: unpinned, the
+  absolute canvas sat after the input's padding, so its origin was ~9px
+  right of the input's edge (its size, used for `Length::Auto` menu width,
+  is unchanged). Upstream always laid the
+  menu out below and `snap_to_window_with_margin` then pushed a menu near the
+  bottom of the window back up over its own input. Keyboard navigation,
+  Escape and the outside-click close are untouched. Native `chrome::dropdown`
+  (New Agent's harness, model and access menus, at the bottom of the window)
+  sets it. Regression test: native `composer_menus_open_above_their_pill`.
+- Flip-down fallback for `menu_above`: the open menu's popup is measured by
+  a canvas (`SelectState::menu_height`, zero until first drawn, notifying
+  when it changes). The menu opens above unless that height is known not to
+  fit above the input (8px window margin) and there is more room below; then
+  it takes upstream's placement below.
+
+Select focus and closing (`src/select.rs`):
+
+- `Select::return_focus(FocusHandle)` (`SelectOptions::return_focus`,
+  default `None`, upstream behavior). When set, a pick (the list delegate's
+  `confirm`) or Escape (its `cancel`) focuses that handle instead of the
+  Select itself. Both still focus after emitting `SelectEvent::Confirm`, so a
+  subscriber can move focus elsewhere and win (native "Custom model…"
+  focuses its exact-ID field). Outside-click closing does not move focus.
+  Native `chrome::dropdown` passes the New Agent draft, so typing after a
+  pick lands in the message. Regression test: native
+  `composer_menu_picks_and_escape_give_typing_back_to_the_draft`.
+- A Select rendered `disabled` while its menu is open closes the menu
+  (`SelectState::dismiss`, the restore-the-highlight-and-close body shared
+  with `on_blur`). Upstream's `disabled` only gated opening, so an open menu
+  still accepted picks the application would refuse. Native test:
+  `refused_composer_picks_put_the_drafts_choice_back`.
+- `SelectState::is_open()`: read-only, for tests and callers.

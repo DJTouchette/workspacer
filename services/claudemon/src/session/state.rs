@@ -56,6 +56,10 @@ pub enum HookEventKind {
     PreCompact,
     PostCompact,
     PermissionRequest,
+    /// An MCP server asked the user for input (`elicitation/create`). The
+    /// hook router answers it for a Workspacer PTY session (see
+    /// `daemon::hook`); the state machine itself does nothing with it.
+    Elicitation,
 }
 
 impl HookEventKind {
@@ -76,6 +80,7 @@ impl HookEventKind {
             Self::PreCompact => "PreCompact",
             Self::PostCompact => "PostCompact",
             Self::PermissionRequest => "PermissionRequest",
+            Self::Elicitation => "Elicitation",
         }
     }
 
@@ -110,6 +115,7 @@ impl HookEventKind {
         Self::SubagentStop,
         Self::PreCompact,
         Self::PostCompact,
+        Self::Elicitation,
     ];
 }
 
@@ -191,6 +197,18 @@ pub enum Pending {
         questions: Vec<PendingQuestion>,
         raw: Value,
     },
+}
+
+impl Pending {
+    /// The card's id (`raw.pending_id`), which every feed stamps on the cards
+    /// it parks and clients echo back as `requestId`.
+    pub fn pending_id(&self) -> Option<&str> {
+        match self {
+            Pending::Approval { raw, .. } | Pending::Question { raw, .. } => {
+                raw.get("pending_id").and_then(Value::as_str)
+            }
+        }
+    }
 }
 
 /// Which feed a pending-slot write speaks for.
@@ -278,6 +296,19 @@ pub enum PendingWrite {
     /// releasing its own card restores the other's displaced request if there
     /// is one, and otherwise takes the requested mode.
     Resolve(PendingOwner),
+    /// `owner`'s card with this `pending_id` is over — and nothing else.
+    ///
+    /// [`Self::Resolve`] answers for the feed as a whole, which is right for a
+    /// driver's turn boundary but wrong for a caller that parked ONE card and
+    /// may outlive it: the MCP ask shim and a PTY session's held elicitation
+    /// hook. When that caller finishes, the card on the slot may no longer be
+    /// its own — a session end cleared the slot (a `Resolve` into an empty
+    /// slot would then adopt the requested mode and report a Stopped session
+    /// as working), or a later card of the same feed is up (a `Resolve` would
+    /// clear that one and strand its caller). So this releases the card only
+    /// while it is still the named one, drops it from the displaced slot if it
+    /// was pushed there, and otherwise changes nothing at all.
+    Release(PendingOwner, String),
     /// Liveness / enrichment only: a busy ping, a message written to stdin, a
     /// background-task count changing. Such a write says nothing about whether
     /// the user is still blocking the agent, so it is suppressed **entirely**
@@ -1095,6 +1126,15 @@ impl SessionState {
         self.pending_owner
     }
 
+    /// Whether `owner` has a card on the slot, shown or displaced.
+    pub(crate) fn holds_card_of(&self, owner: PendingOwner) -> bool {
+        self.pending_owner == Some(owner)
+            || self
+                .displaced_pending
+                .as_ref()
+                .is_some_and(|(o, _, _)| *o == owner)
+    }
+
     /// Apply a [`PendingWrite`] to the slot and to `mode`, and report whether
     /// anything changed (a suppressed write has nothing to broadcast).
     ///
@@ -1114,6 +1154,8 @@ impl SessionState {
     ///   left untouched and only this feed's displaced request is dropped.
     ///   Releasing its own card restores the other feed's displaced request,
     ///   under the mode it was parked with, instead of the requested mode.
+    /// * [`PendingWrite::Release`] — a `Resolve` scoped to one card id: a
+    ///   no-op unless that exact card is still on the slot.
     #[must_use]
     pub(crate) fn write_pending(&mut self, mode: SessionMode, write: PendingWrite) -> bool {
         match write {
@@ -1176,6 +1218,22 @@ impl SessionState {
                 }
                 true
             }
+            PendingWrite::Release(owner, id) => {
+                let names = |p: &Pending| p.pending_id() == Some(id.as_str());
+                if self.pending_owner == Some(owner)
+                    && self.pending_card.as_ref().is_some_and(names)
+                {
+                    return self.write_pending(mode, PendingWrite::Resolve(owner));
+                }
+                if self
+                    .displaced_pending
+                    .as_ref()
+                    .is_some_and(|(o, p, _)| *o == owner && names(p))
+                {
+                    self.displaced_pending = None;
+                }
+                false
+            }
         }
     }
 
@@ -1188,6 +1246,18 @@ impl SessionState {
         self.pending_card = None;
         self.pending_owner = None;
         self.displaced_pending = None;
+    }
+
+    /// A hook moving a PTY session on (a prompt submitted, a tool finished):
+    /// release the hooks' own card and take `mode` — but leave a card another
+    /// feed raised. A PTY session's MCP elicitation is parked by the hook
+    /// router as an [`PendingOwner::Ask`] card while its `Elicitation` hook
+    /// is held open (`daemon::hook::answer_elicitation`), and the terminal
+    /// keeps firing hooks meanwhile: a queued prompt's `UserPromptSubmit`, a
+    /// parallel tool's `PostToolUse`. Wiping the slot then took the card off
+    /// screen while the CLI still waited on its answer.
+    fn release_hook_pending(&mut self, mode: SessionMode) {
+        let _ = self.write_pending(mode, PendingWrite::Resolve(PendingOwner::Primary));
     }
 
     /// Park a request from the session's own feed (hooks, or a driver) — the
@@ -1416,9 +1486,8 @@ impl SessionState {
             }
 
             HookEventKind::UserPromptSubmit => {
-                self.mode = SessionMode::Responding;
                 self.user_prompts = self.user_prompts.saturating_add(1);
-                self.clear_pending();
+                self.release_hook_pending(SessionMode::Responding);
                 // A fresh user turn supersedes any prior turn's background work.
                 self.live_subagents = 0;
                 self.background_tasks = 0;
@@ -1449,8 +1518,7 @@ impl SessionState {
                 }
             }
             HookEventKind::PostToolUse | HookEventKind::PostToolUseFailure => {
-                self.mode = SessionMode::Responding;
-                self.clear_pending();
+                self.release_hook_pending(SessionMode::Responding);
             }
 
             HookEventKind::PermissionRequest => {
@@ -1530,7 +1598,9 @@ impl SessionState {
                 self.compaction_count = self.compaction_count.saturating_add(1);
             }
 
-            HookEventKind::Notification => {}
+            // The hook router parks and answers the card (`daemon::hook`);
+            // the mode follows from that park, not from the event.
+            HookEventKind::Notification | HookEventKind::Elicitation => {}
         }
     }
 }
@@ -2413,6 +2483,7 @@ mod tests {
             (HookEventKind::SubagentStart, "\"SubagentStart\""),
             (HookEventKind::SubagentStop, "\"SubagentStop\""),
             (HookEventKind::PermissionRequest, "\"PermissionRequest\""),
+            (HookEventKind::Elicitation, "\"Elicitation\""),
         ];
         for (variant, expected_json) in cases {
             let serialized = serde_json::to_string(variant).unwrap();
@@ -2440,6 +2511,7 @@ mod tests {
             HookEventKind::SubagentStart,
             HookEventKind::SubagentStop,
             HookEventKind::PermissionRequest,
+            HookEventKind::Elicitation,
         ];
         for variant in all {
             let serde_str = serde_json::to_string(&variant).unwrap();

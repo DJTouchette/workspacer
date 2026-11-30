@@ -124,11 +124,7 @@ impl Engine for OwnedEngine {
 /// The launcher argv handed to the engine, resolved the way session spawns
 /// resolve their binary: the client resolves, the daemon runs.
 fn argv_for(provider: &str, config: &Value) -> Vec<String> {
-    vec![if provider == "claude" {
-        super::models::resolve_spawn_binary("claude", config)
-    } else {
-        super::models::resolve_binary(provider, config)
-    }]
+    vec![super::models::resolve_spawn_binary(provider, config)]
 }
 
 pub(crate) struct KeepWarm<E> {

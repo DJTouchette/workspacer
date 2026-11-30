@@ -17,6 +17,9 @@ use std::{
 pub struct Backend {
     hub: HubClient,
     project_writes: Arc<tokio::sync::Mutex<u64>>,
+    /// The hub is this app's own (in process) or answers on loopback: its
+    /// host's files and programs may be this machine's. See [`Self::on_this_machine`].
+    loopback: bool,
 }
 
 /// One project transaction lock and snapshot revision per hub in this process.
@@ -38,6 +41,52 @@ fn project_writes_for(url: &str) -> Arc<tokio::sync::Mutex<u64>> {
     let lock = Arc::new(tokio::sync::Mutex::new(0));
     locks.insert(key, Arc::downgrade(&lock));
     lock
+}
+
+/// A random secret in a file only this process created, removed on drop. A
+/// hub that returns it from `fs.read` reads this machine's files as this
+/// user; a hub elsewhere can neither see the file nor guess its name or
+/// contents.
+struct IdentityProbe {
+    path: std::path::PathBuf,
+    nonce: String,
+}
+
+impl IdentityProbe {
+    fn create() -> std::io::Result<Self> {
+        use std::io::Write;
+        let mut bytes = [0u8; 40];
+        getrandom::getrandom(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let (name, nonce) = hex.split_at(16);
+        let path = std::env::temp_dir().join(format!("wks-hub-identity-{name}"));
+        let mut options = std::fs::OpenOptions::new();
+        // `create_new` refuses an existing file or link at that name.
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path)?;
+        let probe = Self {
+            path,
+            nonce: nonce.to_owned(),
+        };
+        file.write_all(probe.nonce.as_bytes())?;
+        Ok(probe)
+    }
+
+    fn answered(&self, reply: &Value) -> bool {
+        reply.get("ok") != Some(&Value::Bool(false))
+            && reply["contents"].as_str() == Some(self.nonce.as_str())
+    }
+}
+
+impl Drop for IdentityProbe {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 #[derive(Clone)]
@@ -84,6 +133,32 @@ impl Backend {
             HubClient::Remote(client) => client.methods(),
             #[cfg(feature = "rust-hub")]
             HubClient::Embedded(_) => None,
+        }
+    }
+    /// Whether the hub's host is this machine, so a path the hub reports can
+    /// be checked and run here: always for the in-process hub; for a loopback
+    /// hub only when it reads back a secret this process just wrote
+    /// ([`IdentityProbe`]). A loopback port can be forwarded to another
+    /// machine (`ssh -L`), and one laid out like this one would pass any
+    /// check of paths that merely exist.
+    pub async fn on_this_machine(&self) -> bool {
+        match &self.hub {
+            #[cfg(feature = "rust-hub")]
+            HubClient::Embedded(_) => true,
+            HubClient::Remote(_) if !self.loopback => false,
+            HubClient::Remote(_) => {
+                let Ok(probe) = IdentityProbe::create() else {
+                    return false;
+                };
+                self.hub
+                    .call_with_timeout(
+                        "fs.read",
+                        json!({"path": probe.path}),
+                        Duration::from_secs(10),
+                    )
+                    .await
+                    .is_ok_and(|reply| probe.answered(&reply))
+            }
         }
     }
     pub fn can_resume_power_pause(&self) -> bool {
@@ -231,11 +306,18 @@ impl Backend {
     }
     pub fn connect(config: Config) -> (Self, async_channel::Receiver<Event>) {
         let project_writes = project_writes_for(&config.url);
+        let loopback = url::Url::parse(&config.url).is_ok_and(|url| match url.host() {
+            Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        });
         let (hub, events) = Client::start(config);
         (
             Self {
                 hub: HubClient::Remote(hub),
                 project_writes,
+                loopback,
             },
             events,
         )
@@ -304,6 +386,7 @@ impl Backend {
                 hub: HubClient::Embedded(client),
                 // An owned hub has exactly one in-process backend.
                 project_writes: Default::default(),
+                loopback: true,
             },
             events,
         ))

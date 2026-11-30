@@ -9,7 +9,66 @@
 //! composition keeps those keys, and Enter on a draft that already is the
 //! highlighted command sends it rather than inserting it again.
 use super::*;
-use wks_native::model::{SlashCommand, slash_matches};
+use wks_native::model::{SLASH_MENU_ROWS, SlashCommand, SlashGroup, slash_matches, slash_sections};
+
+/// A menu row's height, fixed so the list's cap and scroll are in rows.
+const ROW_HEIGHT: f32 = 26.;
+/// The gap between rows.
+const ROW_GAP: f32 = 2.;
+/// A section label's height above the row that starts the section; the
+/// first one has no gap to close above it.
+const LABEL_HEIGHT: f32 = 26.;
+const FIRST_LABEL_HEIGHT: f32 = 20.;
+/// Rows drawn past each edge of the visible list, so a wheel flick never
+/// shows a gap before the next frame fills it.
+const OVERSCAN_ROWS: f32 = 4.;
+
+/// Where each row sits in the menu's list. Every height is fixed (rows,
+/// their gaps and section labels), so the list can draw only the rows near
+/// its scroll position and still scroll a row into view by arithmetic: a
+/// bare `/` lists up to `MAX_SLASH_COMMANDS` rows.
+pub(super) struct SlashLayout {
+    /// Each row's top (its section label, when it starts one, first) and
+    /// the label's height above it.
+    children: Vec<(gpui::Pixels, gpui::Pixels)>,
+    /// The whole list's height.
+    total: gpui::Pixels,
+}
+
+impl SlashLayout {
+    pub(super) fn new(rows: usize, sections: &[(usize, String)]) -> Self {
+        let mut children = Vec::with_capacity(rows);
+        let mut top = gpui::Pixels::ZERO;
+        for ix in 0..rows {
+            let label = match sections.iter().any(|(row, _)| *row == ix) {
+                false => gpui::Pixels::ZERO,
+                true if ix == 0 => px(FIRST_LABEL_HEIGHT),
+                true => px(LABEL_HEIGHT),
+            };
+            children.push((top, label));
+            top += label + px(ROW_HEIGHT);
+            if ix + 1 < rows {
+                top += px(ROW_GAP);
+            }
+        }
+        Self {
+            children,
+            total: top,
+        }
+    }
+
+    /// Row `ix`'s span: from its section label (if any) to its bottom.
+    fn span(&self, ix: usize) -> Option<(gpui::Pixels, gpui::Pixels)> {
+        let (top, label) = *self.children.get(ix)?;
+        Some((top, top + label + px(ROW_HEIGHT)))
+    }
+
+    /// Whether row `ix` is wholly visible at the top of a list `height` tall.
+    pub(super) fn on_first_screen(&self, ix: usize, height: gpui::Pixels) -> bool {
+        self.span(ix)
+            .is_some_and(|(_, bottom)| bottom <= height + gpui::px(0.5))
+    }
+}
 
 impl Workspace {
     /// The rows the menu shows for the current draft; empty = shut.
@@ -67,9 +126,34 @@ impl Workspace {
         }
         let current = self.slash_highlight(rows, cx) as isize;
         let next = (current + step).rem_euclid(rows as isize) as usize;
+        self.slash_select(next, cx);
+    }
+
+    /// Highlight a row and scroll the list just enough to show it, with
+    /// its section label when it starts one.
+    fn slash_select(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.extras.slash_cursor = self
             .slash_owner(cx)
-            .map(|(session, draft, _)| (session, draft, next));
+            .map(|(session, draft, _)| (session, draft, ix));
+        let rows = self.slash_menu(cx);
+        let draft = self.composer.read(cx).value().to_string();
+        let layout = SlashLayout::new(rows.len(), &slash_sections(&rows, &draft));
+        let height = self.extras.slash_list_height;
+        if let Some((top, bottom)) = layout.span(ix)
+            && height > gpui::Pixels::ZERO
+        {
+            let view = -self.extras.slash_scroll.offset().y;
+            let view = if top < view {
+                top
+            } else if bottom > view + height {
+                bottom - height
+            } else {
+                view
+            };
+            self.extras
+                .slash_scroll
+                .set_offset(gpui::point(gpui::Pixels::ZERO, -view));
+        }
         cx.notify();
     }
 
@@ -156,55 +240,263 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The open menu, drawn inside the composer above the input.
-    pub(super) fn render_slash_menu(&self, rows: Vec<SlashCommand>, cx: &mut Context<Self>) -> Div {
+    /// What the open menu added to the composer layer's last measured
+    /// height: itself and the composer's `gap_2` (0.5rem) above the input.
+    /// The menu height measured in that same frame, not its latest, so the
+    /// two never disagree while the menu opens or closes.
+    pub(super) fn slash_menu_footprint(&self, window: &Window) -> gpui::Pixels {
+        match self.composer_layer_menu {
+            height if height > gpui::Pixels::ZERO => height + window.rem_size() * 0.5,
+            _ => gpui::Pixels::ZERO,
+        }
+    }
+
+    /// The open menu, drawn inside the composer above the input: a list
+    /// that scrolls past [`SLASH_MENU_ROWS`] rows (and shrinks before the
+    /// dock's cards do), sectioned while browsing a bare `/`.
+    pub(super) fn render_slash_menu(
+        &mut self,
+        rows: Vec<SlashCommand>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.palette();
         let highlight = self.slash_highlight(rows.len(), cx);
+        let draft = self.composer.read(cx).value().to_string();
+        // A new draft lists from the top again.
+        let owner = self
+            .slash_owner(cx)
+            .map(|(session, draft, _)| (session, draft));
+        if self.extras.slash_scrolled_for != owner {
+            self.extras.slash_scroll.set_offset(gpui::Point::default());
+            self.extras.slash_scrolled_for = owner;
+        }
+        let sections = slash_sections(&rows, &draft);
+        let layout = SlashLayout::new(rows.len(), &sections);
+        // The menu takes what the window has left once the cards and the
+        // rest of the composer have theirs (the same top reserve as
+        // `dock_cards_budget`), up to its row cap. It yields when the room
+        // is short: below the room it keeps at most one row, and that only
+        // out of the strip of transcript the reserve keeps readable, never
+        // the title's rows above it (a tall question card can leave the
+        // menu almost nothing).
+        let viewport = window.viewport_size().height;
+        let others = self.composer_dock_bounds.size.height - self.slash_menu_footprint(window);
+        // The menu's own frame (`pb_1`, its border) and the composer's
+        // `gap_2` above the input come out of the room too.
+        let frame = window.rem_size() * 0.75 + gpui::px(1.);
+        let room = viewport - px(104.) - gpui::px(24.) - others - frame;
+        let cap = px(SLASH_MENU_ROWS as f32 * (ROW_HEIGHT + ROW_GAP));
+        let floor = px(2. * (ROW_HEIGHT + ROW_GAP));
+        let least = (room + gpui::px(24.))
+            .min(px(ROW_HEIGHT + ROW_GAP))
+            .max(gpui::Pixels::ZERO);
+        let fit = |room: gpui::Pixels| room.min(cap).max(least).min(layout.total);
+        // While browsing, MCP servers whose first prompt is not wholly on
+        // the list's first screen get a jump link, so `/` alone shows that
+        // they exist.
+        let hidden = |height: gpui::Pixels| -> Vec<(usize, String)> {
+            sections
+                .iter()
+                .filter_map(|(row, _)| match rows[*row].group() {
+                    SlashGroup::Mcp(server) if !layout.on_first_screen(*row, height) => {
+                        Some((*row, server.to_owned()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut list_height = fit(room);
+        let mut jumps = hidden(list_height);
+        if !jumps.is_empty() {
+            // The links' line comes out of the list, and only while the
+            // list keeps its two rows; tighter, the rows win.
+            let with_footer = room - px(ROW_HEIGHT);
+            if with_footer >= floor {
+                list_height = fit(with_footer);
+                jumps = hidden(list_height);
+            } else {
+                jumps.clear();
+            }
+        }
+        let footer = !jumps.is_empty();
+        self.extras.slash_list_height = list_height;
+        // Only the rows near the scroll position are drawn; spacers stand
+        // in for the rest, so the scroll range is the whole list's.
+        let view = (-self.extras.slash_scroll.offset().y)
+            .min((layout.total - list_height).max(gpui::Pixels::ZERO))
+            .max(gpui::Pixels::ZERO);
+        let overscan = px(OVERSCAN_ROWS * (ROW_HEIGHT + ROW_GAP));
+        let first = (0..rows.len())
+            .find(|ix| {
+                layout
+                    .span(*ix)
+                    .is_some_and(|(_, bottom)| bottom >= view - overscan)
+            })
+            .unwrap_or(rows.len());
+        let end = (first..rows.len())
+            .find(|ix| layout.children[*ix].0 > view + list_height + overscan)
+            .unwrap_or(rows.len());
+        let before = layout
+            .children
+            .get(first)
+            .map_or(layout.total, |(top, _)| *top);
+        // What follows the last drawn row, its gap included.
+        let after = layout
+            .children
+            .get(end)
+            .map_or(gpui::Pixels::ZERO, |(top, _)| {
+                layout.total - *top + px(ROW_GAP)
+            });
+        let count = rows.len();
+        let children: Vec<Div> = rows
+            .into_iter()
+            .enumerate()
+            .skip(first)
+            .take(end - first)
+            .map(|(ix, command)| {
+                let label_height = layout.children[ix].1;
+                let row = self.render_slash_row(ix, command, ix == highlight, cx);
+                let label = sections
+                    .iter()
+                    .find(|(row, _)| *row == ix)
+                    .map(|(_, label)| label.clone());
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .when(ix + 1 < count && ix + 1 < end, |d| d.pb(px(ROW_GAP)))
+                    .when_some(label, |d, label| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("slash-section-{ix}"))
+                                .h(label_height)
+                                .px_2()
+                                .pb(px(2.))
+                                .flex()
+                                .items_end()
+                                .text_size(px(scale::CAPTION))
+                                .text_color(rgb(p.muted))
+                                .child(label),
+                        )
+                    })
+                    .child(row)
+            })
+            .collect();
         div()
             .debug_selector(|| "slash-menu".into())
+            .relative()
             .flex()
             .flex_col()
-            .gap(px(2.))
             .pb_1()
             .border_b_1()
             .border_color(gpui::Hsla::from(rgb(p.border)).opacity(0.55))
-            .children(rows.into_iter().enumerate().map(|(ix, command)| {
-                let selected = ix == highlight;
-                let description = command.description.clone();
-                let label = command.insert.clone();
+            .child(chrome::measure(
+                cx.entity().downgrade(),
+                |this: &mut Self, bounds, _| {
+                    let changed = this.extras.slash_menu_height != bounds.size.height;
+                    this.extras.slash_menu_height = bounds.size.height;
+                    changed
+                },
+            ))
+            .child(
                 div()
-                    .id(("slash-item", ix))
-                    .debug_selector(move || format!("slash-item-{ix}"))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(rgb(p.selected)))
-                    .hover(|d| d.bg(rgb(p.selected)))
+                    .id("slash-menu-list")
+                    .debug_selector(|| "slash-menu-list".into())
+                    .track_scroll(&self.extras.slash_scroll)
+                    .overflow_y_scroll()
+                    .h(list_height)
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(scale::META))
-                            .text_color(rgb(if selected { p.accent } else { p.text }))
-                            .child(label),
-                    )
-                    .when(!description.is_empty(), |d| {
-                        d.child(
+                    .flex_col()
+                    .child(div().flex_shrink_0().h(before))
+                    .children(children)
+                    .child(div().flex_shrink_0().h(after)),
+            )
+            .when(footer, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "slash-mcp-jumps".into())
+                        .h(px(ROW_HEIGHT))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(scale::CAPTION))
+                        .text_color(rgb(p.muted))
+                        .child("MCP prompts:")
+                        .children(jumps.into_iter().map(|(row, server)| {
                             div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(scale::META))
-                                .text_color(rgb(p.muted))
-                                .child(description),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.slash_insert(&command, window, cx)
-                    }))
-            }))
+                                .id(SharedString::from(format!("slash-jump-{server}")))
+                                .debug_selector({
+                                    let server = server.clone();
+                                    move || format!("slash-jump-{server}")
+                                })
+                                .cursor_pointer()
+                                .text_color(rgb(p.accent))
+                                .hover(|d| d.underline())
+                                .child(server)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.slash_select(row, cx)),
+                                )
+                        })),
+                )
+            })
+    }
+
+    /// One row: an MCP prompt reads `demo: greet` (server muted), anything
+    /// else its inserted text; the description beside it.
+    fn render_slash_row(
+        &self,
+        ix: usize,
+        command: SlashCommand,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let p = self.palette();
+        let primary = rgb(if selected { p.accent } else { p.text });
+        let label = match command.mcp() {
+            Some((server, prompt)) => div()
+                .flex()
+                .child(div().text_color(rgb(p.muted)).child(format!("{server}: ")))
+                .child(div().text_color(primary).child(prompt.to_owned())),
+            None => div().text_color(primary).child(command.insert.clone()),
+        };
+        let description = command.description.clone();
+        let raw = command
+            .mcp()
+            .map(|_| SharedString::from(command.insert.clone()));
+        div()
+            .id(("slash-item", ix))
+            .debug_selector(move || format!("slash-item-{ix}"))
+            .h(px(ROW_HEIGHT))
+            .px_2()
+            .rounded_md()
+            .cursor_pointer()
+            .when(selected, |d| d.bg(rgb(p.selected)))
+            .hover(|d| d.bg(rgb(p.selected)))
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .text_size(px(scale::META))
+            .child(label.flex_shrink_0())
+            .when(!description.is_empty(), |d| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(p.muted))
+                        .child(description),
+                )
+            })
+            // The friendly label hides the invocable name; hovering shows it.
+            .when_some(raw, |d, raw| {
+                d.tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(raw.clone()).build(window, cx)
+                })
+            })
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.slash_insert(&command, window, cx)),
+            )
     }
 }

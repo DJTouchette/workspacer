@@ -168,6 +168,58 @@ fn thinking_starts_collapsed_and_compaction_reads_as_a_divider(cx: &mut TestAppC
     assert!(visual.debug_bounds("thinking-body").is_some());
 }
 
+/// A sent MCP prompt reads as `demo: greet Bob` like the `/` menu showed
+/// it; the row keeps the raw invocation for Copy, and a built-in command
+/// keeps its plain text.
+#[gpui::test]
+fn sent_mcp_prompts_read_by_server_and_prompt_and_keep_the_raw_command(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    let view = chat(
+        "claude",
+        "stream",
+        json!([
+            {"kind":"slash_command","name":"compact"},
+            {"kind":"slash_command","name":"mcp__demo__greet","args":"Bob"}
+        ]),
+        json!({}),
+    );
+    show(&workspace, &mut visual, view);
+    let line = visual.debug_bounds("mcp-command").unwrap();
+    workspace.read_with(&visual, |this, _| {
+        let rows = &this.view.transcript.rows;
+        assert_eq!(rows[0].text, "/compact");
+        assert_eq!(rows[1].role, "Command");
+        assert_eq!(rows[1].copy_text(), "/mcp__demo__greet Bob");
+    });
+    // Like any command row, the line selects and offers Quote.
+    let y = line.center().y;
+    let from = gpui::point(line.left() + px(1.), y);
+    let to = gpui::point(line.right() - px(1.), y);
+    visual.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::default());
+    visual.simulate_mouse_move(
+        to,
+        Some(gpui::MouseButton::Left),
+        gpui::Modifiers::default(),
+    );
+    visual.run_until_parked();
+    visual.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::default());
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        let pick = this
+            .extras
+            .quote_pick
+            .as_ref()
+            .expect("the MCP line selects");
+        assert!(
+            pick.text.starts_with("demo: greet"),
+            "it quotes what it reads: {:?}",
+            pick.text
+        );
+    });
+    assert!(visual.debug_bounds("quote-selection").is_some());
+}
+
 #[gpui::test]
 fn rewind_files_previews_first_and_only_then_restores(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
@@ -669,9 +721,15 @@ fn mcp_forms_need_only_required_fields_and_an_explicit_submit(cx: &mut TestAppCo
         visual.debug_bounds("question-2-answer").is_none(),
         "consent is chosen, never typed"
     );
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.unanswered_required(cx), 2, "repository and consent")
+    });
     tap(&mut visual, "question-2-option-0");
     workspace.read_with(&visual, |this, cx| {
-        assert!(!this.answers_ready(cx), "the required field is still blank")
+        assert!(!this.answers_ready(cx), "the required field is still blank");
+        // The hint ("Answer N more…") counts only what blocks sending: the
+        // optional note is not one of them.
+        assert_eq!(this.unanswered_required(cx), 1);
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

@@ -642,6 +642,32 @@ mod republish_tests {
             .await;
         assert!(worker.dirty && worker.view.terminals["a"].error.is_none());
     }
+
+    /// A hub's alias-version guess lasts as long as that hub's connection:
+    /// leaving it or reconnecting forgets it, and a late seed from a hub
+    /// already left teaches nothing.
+    #[tokio::test]
+    async fn a_hubs_alias_guesses_end_with_its_connection() {
+        let name = || crate::model::model_display_name("haiku");
+        let seed =
+            |epoch| Completion::ModelSeed(epoch, Ok(vec![("haiku".into(), "Haiku 7.3".into())]));
+        let mut worker = worker();
+        let left = worker.epoch;
+        worker.complete(seed(left)).await;
+        assert_eq!(name(), "Haiku 7.3");
+        worker.disconnected("gone".into(), false);
+        assert_eq!(name(), "Haiku");
+        worker.complete(seed(left)).await;
+        assert_eq!(name(), "Haiku", "a late seed from the hub that was left");
+        worker.event(Event::Connected).await;
+        worker.complete(seed(left)).await;
+        assert_eq!(name(), "Haiku", "a late seed after the next connect");
+        worker.complete(seed(worker.epoch)).await;
+        assert_eq!(name(), "Haiku 7.3");
+        // A reconnect without a disconnect first forgets it as well.
+        worker.event(Event::Connected).await;
+        assert_eq!(name(), "Haiku");
+    }
 }
 
 #[cfg(test)]
@@ -747,6 +773,8 @@ enum Completion {
     Older(u64, u64, u64, Result<Value>),
     Request(u64, u64, crate::features::Request, Result<Value>),
     Models(u64, u64, Result<Vec<crate::launch::ModelChoice>>),
+    /// The Claude catalog read at connect: its (alias, label) version guesses.
+    ModelSeed(u64, Result<Vec<(String, String)>>),
     Spawn(u64, NewSession, Option<HandoffSpawn>, Result<Value>),
     HandoffBrief(u64, crate::handoff::Request, Result<Value>),
     Fleet(u64, Result<Value>),
@@ -852,6 +880,9 @@ struct Worker {
     /// a fresh list. The engine's list does not depend on the project, so one
     /// per provider is reused for any.
     catalogs: BTreeMap<String, Catalog>,
+    /// [`crate::model::alias_versions_generation`] the Claude catalogs were
+    /// last named at.
+    alias_generation: u64,
     request_aborts: BTreeMap<&'static str, AbortHandle>,
     created_row: Option<Value>,
     last_fleet: Instant,
@@ -912,6 +943,7 @@ impl Worker {
             catalog_number: 0,
             catalog_abort: None,
             catalogs: BTreeMap::new(),
+            alias_generation: crate::model::alias_versions_generation(),
             request_aborts: BTreeMap::new(),
             created_row: None,
             last_fleet: Instant::now(),
@@ -1122,8 +1154,46 @@ impl Worker {
             self.fleet_dirty = false;
         }
         self.reconcile_messages();
+        self.rename_aliases();
         updates.send_replace(Arc::new(self.view.clone()));
         self.dirty = false;
+    }
+
+    /// A seed or a session just said what an alias means ("Opus" → "Opus
+    /// 5.5"): rename the cached Claude catalogs so the model menus rebuild.
+    /// Everything else names models as it draws.
+    fn rename_aliases(&mut self) {
+        let generation = crate::model::alias_versions_generation();
+        if generation == self.alias_generation {
+            return;
+        }
+        self.alias_generation = generation;
+        let claude = |catalog: &&mut Catalog| catalog.key.provider == "claude";
+        for catalog in self.catalogs.values_mut().filter(claude) {
+            crate::launch::relabel_claude_models(&mut catalog.models);
+        }
+        if self.view.catalog.key.provider == "claude" {
+            crate::launch::relabel_claude_models(&mut self.view.catalog.models);
+        }
+    }
+
+    /// Read the Claude catalog once per connect, whatever screen is open:
+    /// its labels carry the hub's guess at each alias's version, so names
+    /// read "Opus 5.5" from the start instead of after the first report.
+    fn fetch_model_seed(&mut self) {
+        let backend = self.backend.clone();
+        let epoch = self.epoch;
+        self.push_job(Box::pin(async move {
+            let key = CatalogKey {
+                provider: "claude".into(),
+                cwd: String::new(),
+            };
+            let result = backend
+                .models(&key)
+                .await
+                .and_then(|value| crate::launch::claude_alias_guesses(&value));
+            Completion::ModelSeed(epoch, result)
+        }));
     }
 
     /// Once a second: slow fleet and usage reads, terminal keepalives, and
@@ -1241,6 +1311,9 @@ impl Worker {
                 | "session-snooze"
                 | "session-undo"
                 | "session-forget"
+                | "harness-update-claude"
+                | "harness-update-codex"
+                | "harness-update-antigravity"
         ) && self.view.requests.get(key).is_some_and(|s| {
             // A rewind PREVIEW changes nothing: a newer one (another message,
             // or a retry) supersedes it. Only a real rewind is never recalled.
@@ -1829,6 +1902,8 @@ impl Worker {
 
     fn disconnected(&mut self, reason: String, power_paused: bool) {
         self.epoch += 1;
+        // The hub that guessed the alias versions is gone; its guesses go too.
+        crate::model::forget_alias_guesses();
         self.view.connected = false;
         self.view.ui_requests.clear();
         for state in self.view.requests.values_mut() {
@@ -1866,6 +1941,8 @@ impl Worker {
         match event {
             Event::Connected => {
                 self.epoch += 1;
+                // Only this hub's own seed (fetched below) names the aliases.
+                crate::model::forget_alias_guesses();
                 self.connected_at = Instant::now();
                 self.first_replies.clear();
                 self.archive_resync = true;
@@ -1882,6 +1959,7 @@ impl Worker {
                 self.fetch_fleet();
                 self.fetch_usage(false);
                 self.fetch_installed();
+                self.fetch_model_seed();
                 // Re-read the shared archive on every connect: changes made by
                 // another client while this one was away have no replay.
                 self.request(crate::features::Request::Archive);
@@ -2542,6 +2620,18 @@ impl Worker {
                     Err(error) => self.view.catalog.error = Some(format!("Could not load models: {error}")),
                 }
             }
+            // Only the hub still connected seeds the alias versions; a late
+            // answer from one this client has left is dropped. Publishing
+            // renames what the view caches. The list itself is the New Agent
+            // menu's to load.
+            Completion::ModelSeed(epoch, result) => {
+                if epoch == self.epoch
+                    && let Ok(guesses) = result
+                {
+                    crate::launch::apply_alias_guesses(&guesses);
+                    self.dirty = true;
+                }
+            }
             Completion::HandoffBrief(number, request, result) => {
                 if self
                     .view
@@ -3024,13 +3114,16 @@ impl Worker {
                         "Change queued; the provider will apply it when ready".into()
                     } else {
                         match &action {
-                            Action::SetModel { model, effort, .. } => match effort {
-                                Some(effort) => format!(
-                                    "Model change accepted: {model} · {} effort",
-                                    crate::launch::effort_label(effort)
-                                ),
-                                None => format!("Model change accepted: {model}"),
-                            },
+                            Action::SetModel { model, effort, .. } => {
+                                let model = crate::model::model_display_name(model);
+                                match effort {
+                                    Some(effort) => format!(
+                                        "Model change accepted: {model} · {} effort",
+                                        crate::launch::effort_label(effort)
+                                    ),
+                                    None => format!("Model change accepted: {model}"),
+                                }
+                            }
                             Action::SetEffort(effort) => format!(
                                 "Effort change accepted: {}",
                                 crate::launch::effort_label(effort)

@@ -1,5 +1,17 @@
 # Native client validation — 2026-09-27
 
+## Stable model names (2026-11-29)
+
+Every model label goes through `model::model_display_name`, so one model reads
+the same everywhere however it is reported: `claude-opus-5-5`, Claude Code's
+status-line "Opus 5.5 (1M context)", `opus[1m]` and a Bedrock id all normalize
+to "Opus 5.5" (with " · 1M" when the window is 1M). A bare alias reads as the
+version an alias session was seen running as (`learn_alias_version`, fed by
+`Session::merge`, newest per family, never hardcoded), else the family alone.
+Routed: session badges and fleet cards (`display_model`), the Claude catalog
+rows and picker, title and Diagnose model settings, the model-change notice,
+job spawn rows and the Diagnose "answered by" line.
+
 ## Terminal typing, hub requests, Match system, document preview, Linux package (2026-11-11)
 
 **Terminal typing.** Typing in an agent's docked terminal was slow, worst in a
@@ -2092,3 +2104,83 @@ clean, and rustfmt was clean on every touched file. New GPUI tests cover:
 History row click versus Hide, the Hidden empty state's "Show all", a failed
 Jobs load with Try again, linking a pasted PR URL on Enter, a failed Scratch
 read with Try again, and the pin-folder form staying hidden until `i`.
+
+## Visual pass: model names, composer menus, MCP prompts, harness binaries (2026-11-29)
+
+Real windows: private Xvfb `:147`, Openbox, lavapipe, debug build, against
+`native-harness serve --sessions 6 --turns 0 --rich-transcript` (and
+`--sessions 3 --catalog` for the README captures); Settings → Agents was also
+captured against an embedded `--rust-local-dir` backend so Version/Update run
+on this machine. The fixture now carries MCP prompts in the first session's
+`slashCommands`, a third session reporting "Opus 5.5 (1M context)", and
+round-trips `agents.binaries` through `providers.checkAll`.
+
+Fine as built: the New Agent composer row at 1400 and 1000 (it wraps onto two
+rows at 800), each menu, the model search ("son" leaves Sonnet), Codex's access
+menu offering only Ask/Full access, "Opus 5.5 · 1M" in the sidebar and title
+badge, MCP rows reading "demo MCP · Greet someone by name" / "github MCP
+prompt", and the Binary path group with a refused path ("Nothing exists at
+that path."). Fixed: the Select's focus border was square around the round
+pill after a pick, and the version line read "installed via unrecognised
+install". README New Agent captures were refreshed (the old ones showed the
+pre-dropdown composer).
+
+Open: a menu opened from the bottom composer is snapped up over its own
+trigger (the vendored Select anchors below and snaps to the window; opening
+above needs a small `gpui-component` patch). The 180 px model pill truncates
+"Provider default · GPT-6 Astra"; widening it wraps the row at 1000.
+
+Checks: `cargo test --features ui-tests -- --test-threads=1` **784 passed,
+1 ignored, 0 failed**; strict Clippy (`--features ui-tests --all-targets`)
+clean; claudemon `cargo test` 1215 passed, 2 failed (the known
+`task_output_reads_only_the_named_tasks_own_log` and
+`scans_parent_and_child_transcripts_for_subagents_and_background_tasks`),
+4 ignored. Linux only.
+
+## Alias versions from startup (2026-11-29)
+
+A bare alias (`opus`, `sonnet[1m]`) now reads with its version ("Opus 5.5")
+from the first frame instead of only after a live session reports. Live
+reports are saved to `native-model-versions.json` beside
+`native-settings.json` and loaded at startup (not in `--demo`); at every
+connect the controller reads `claude.listModels` once and takes the hub's
+transcript-derived labels as an in-memory guess (never saved). Newest wins
+across both, so neither a stale report nor an older guess downgrades a name.
+With nothing known the family alone is shown. A generation counter renames
+the cached Claude catalogs, so the New Agent and title-model menus rebuild.
+
+Real window: private Xvfb, Openbox, lavapipe, debug build, against
+`native-harness serve --sessions 3 --turns 0` (its catalog now carries
+hub-style labels; no session reports a model). Right after launch the sidebar
+reads "Sonnet 5.5" and the model menu lists Sonnet 5.5, Opus 5.5 and Haiku.
+Checks: `cargo test --features ui-tests -- --test-threads=1` (342 library,
+370 GPUI with 1 ignored, 59 protocol, all other suites passed) and strict
+Clippy (`--all-targets --features ui-tests`) clean. Linux only.
+
+## Composer menus open upward, no default model named, Binary path width (2026-11-29)
+
+Follows the open items of the visual pass above. The New Agent harness,
+model and access menus open above their pill with a 6px gap and line up with
+its left edge, through a new opt-in `Select::menu_above` in the vendored
+gpui-component (see its `WORKSPACER-PATCHES.md`); the model menu's search
+field stays at the menu's top. The model pill and first row read just
+"Provider default" for every harness, and no catalog row is marked as the
+default; the Settings title-model menu matches ("Default" for Claude, whose
+title default is Haiku). The 180 px pill now fits its usual labels and was
+kept. The Binary path field fills its row, with Save and Auto-detect beside
+it.
+
+GPUI tests: `composer_menus_open_above_their_pill`,
+`model_menus_do_not_show_which_model_is_the_default`,
+`binary_path_field_fills_its_row_and_wraps_when_narrow` (the test platform
+did not reproduce the 220 px field; the real window did, before the fix).
+Real windows: private Xvfb, Openbox, lavapipe, debug build, against
+`native-harness serve --sessions 3 --turns 0 --catalog`: each menu open at
+1400 × 850 (dark), Codex chosen with its closed pill and its model menu, and
+Settings → Agents → Claude's Binary path at 1400 and 1000 wide. The README
+model-menu capture was refreshed. Not changed: the effort menu's "Default ·
+High" and Diagnose's "Sonnet 5.5 (default)" note, which are separate helpers.
+
+Checks: `cargo test --features ui-tests -- --test-threads=1` (343 library,
+373 GPUI with 1 ignored, 59 protocol, all other suites passed) and strict
+Clippy (`--all-targets --features ui-tests`) clean. Linux only.

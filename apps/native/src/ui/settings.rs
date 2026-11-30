@@ -1263,6 +1263,51 @@ impl Workspace {
         )
     }
 
+    /// A harness tab's binary path and version/update entries.
+    fn binary_entries(&self, provider: Provider, cx: &mut Context<Self>) -> Vec<Entry> {
+        use SettingsSection as S;
+        let (id, path_id, update_id, path_desc) = match provider {
+            Provider::Claude => (
+                "claude",
+                "claude-binary-path",
+                "claude-update",
+                "Where the `claude` CLI is installed, if auto-detection misses it. Every Claude session the hub starts uses it. (Hub setting)",
+            ),
+            Provider::Codex => (
+                "codex",
+                "codex-binary-path",
+                "codex-update",
+                "Where the `codex` CLI is installed, if auto-detection misses it. Every Codex session the hub starts uses it. (Hub setting)",
+            ),
+            Provider::Antigravity => (
+                "antigravity",
+                "antigravity-binary-path",
+                "antigravity-update",
+                "Where the `agy` CLI is installed, if auto-detection misses it. Every Antigravity session the hub starts uses it. (Hub setting)",
+            ),
+        };
+        vec![
+            Entry::new(
+                S::Agents,
+                path_id,
+                "Binary path",
+                path_desc,
+                "binary path executable location which cli override custom install detect auto not found claude codex antigravity agy",
+                Layout::Block,
+                self.render_binary_path(id, cx),
+            ),
+            Entry::new(
+                S::Agents,
+                update_id,
+                "Version & updates",
+                "Runs this install's own updater when you click Update; never on its own.",
+                "update upgrade version latest npm brew homebrew install cli claude codex antigravity agy",
+                Layout::RowWithFooter(self.render_harness_update_status(id, cx).into_any_element()),
+                self.render_harness_update_button(id, cx),
+            ),
+        ]
+    }
+
     /// Flat list of every Agents preference used only during Settings search
     /// so entries from every tab remain discoverable and counted in the rail.
     fn agents_search_entries(&self, cx: &mut Context<Self>) -> Vec<Entry> {
@@ -1316,6 +1361,9 @@ impl Workspace {
             Layout::Block,
             self.render_title_model(cx),
         ));
+        for provider in [Provider::Claude, Provider::Codex, Provider::Antigravity] {
+            entries.extend(self.binary_entries(provider, cx));
+        }
         entries.push(self.child_access_entry(cx));
         entries.push(self.job_access_entry(cx));
         entries.push(self.external_mcp_entry(cx));
@@ -1632,6 +1680,11 @@ impl Workspace {
                                 self.render_harness_title_model(provider.id()),
                             ),
                         ],
+                    ))
+                    .child(self.settings_group(
+                        "BINARY",
+                        Some("Hub settings"),
+                        self.binary_entries(provider, cx),
                     ));
                 if tab == AgentsTab::Claude {
                     body = body.child(self.settings_group(

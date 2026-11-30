@@ -411,6 +411,15 @@ fn main() -> Result<()> {
             }
         })
         .unwrap_or_default();
+    // Aliases read as the version earlier runs saw ("Opus 5.5") from the
+    // first frame, not only once a session reports again. The demo's
+    // fixture sessions are not the person's, so it neither reads nor saves.
+    if !args.demo
+        && let Some(path) = wks_native::model::alias_versions_path()
+        && let Err(error) = wks_native::model::remember_alias_versions(path)
+    {
+        eprintln!("Could not load model versions: {error}");
+    }
     let settings_path = settings_path();
     let settings = settings_path
         .as_ref()

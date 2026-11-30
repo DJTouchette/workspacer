@@ -1,6 +1,12 @@
 //! Starting an agent: the new-agent form, models, effort, access and resume.
 use super::*;
 
+/// Open one of the composer's menus and click a row in it.
+fn pick(visual: &mut gpui::VisualTestContext, menu: &'static str, option: &'static str) {
+    click(visual, menu);
+    click(visual, option);
+}
+
 #[gpui::test]
 fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
     cx: &mut TestAppContext,
@@ -118,8 +124,8 @@ fn guided_launch_keeps_options_and_start_action_accessible(cx: &mut TestAppConte
     assert!(visual.debug_bounds("launch-details").is_some());
     visual.update(|_, cx| workspace.update(cx, |this, _| this.permission = Permission::Plan));
     visual.run_until_parked();
-    let provider = visual.debug_bounds("launch-provider-codex").unwrap();
-    visual.simulate_click(provider.center(), gpui::Modifiers::default());
+    // The harness is the composer's menu, not a choice inside the options.
+    pick(&mut visual, "launch-harness", "harness-option-codex");
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.label
@@ -162,60 +168,441 @@ fn guided_launch_keeps_options_and_start_action_accessible(cx: &mut TestAppConte
     assert!(commands.try_recv().is_err());
 }
 
-/// The launch Access control is one row for every provider: Codex's two
-/// choices once wrapped "Full access" under "Ask to approve" and clipped it.
-/// The group spans the column, so the row is never an exact fit that a
-/// sub-pixel text measurement can tip into wrapping (Taffy breaks lines on a
-/// strict `>`). The test text system measures whole pixels, so it pins the
-/// layout that prevents the wrap, not the wrap itself.
+/// Harness, model and access are three menus side by side in the composer,
+/// picked in place: no panel opens for them. Picking a harness resets the
+/// model, effort and access to that harness's defaults and lists only the
+/// access modes it accepts.
 #[gpui::test]
-fn launch_access_choices_are_one_row_for_every_provider(cx: &mut TestAppContext) {
-    let (workspace, mut visual, _, _) = fixture(cx);
-    visual.simulate_resize(size(px(1000.), px(1100.)));
+fn composer_menus_pick_harness_and_access_in_place(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _) = fixture(cx);
+    visual.simulate_resize(size(px(1100.), px(800.)));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_new_session(window, cx);
+            this.select_project("/work/api", window, cx);
         });
     });
     visual.run_until_parked();
-    let customize = visual.debug_bounds("launch-customize").unwrap();
-    visual.simulate_click(customize.center(), gpui::Modifiers::default());
-    visual.run_until_parked();
-    for (provider, selector) in [
-        ("claude", "launch-provider-claude"),
-        ("antigravity", "launch-provider-antigravity"),
-        ("codex", "launch-provider-codex"),
-    ] {
-        let tab = visual.debug_bounds(selector).unwrap();
-        visual.simulate_click(tab.center(), gpui::Modifiers::default());
-        visual.run_until_parked();
-        let ask = visual.debug_bounds("access-Ask to approve").unwrap();
-        let full = visual.debug_bounds("access-Full access").unwrap();
-        let group = visual.debug_bounds("launch-access").unwrap();
-        assert_eq!(ask.top(), full.top(), "{provider}: {ask:?} {full:?}");
-        assert!(full.left() > ask.right(), "{provider}: {ask:?} {full:?}");
-        assert!(group.size.height <= px(40.), "{provider}: {group:?}");
-        assert!(
-            full.right() <= group.right(),
-            "{provider}: {full:?} {group:?}"
-        );
+    let composer = visual.debug_bounds("launch-task").unwrap();
+    let harness = visual.debug_bounds("launch-harness").unwrap();
+    let model = visual.debug_bounds("launch-model-picker").unwrap();
+    let access = visual.debug_bounds("launch-access-menu").unwrap();
+    assert_eq!(harness.top(), model.top(), "{harness:?} {model:?}");
+    assert_eq!(model.top(), access.top(), "{model:?} {access:?}");
+    assert!(harness.right() < model.left() && model.right() < access.left());
+    // The options chip and Start share the row.
+    for selector in ["launch-customize", "launch-start"] {
+        let other = visual.debug_bounds(selector).unwrap();
+        let drift = (other.center().y - access.center().y).abs();
+        assert!(drift <= px(4.), "{selector} {other:?} vs {access:?}");
     }
-    // Codex at the column's full measure: its two segments share the row and
-    // fill it, leaving no exact-fit edge.
-    let ask = visual.debug_bounds("access-Ask to approve").unwrap();
-    let full = visual.debug_bounds("access-Full access").unwrap();
-    let group = visual.debug_bounds("launch-access").unwrap();
-    assert!(group.size.width >= px(400.), "{group:?}");
-    assert!(full.right() + px(8.) >= group.right(), "{full:?} {group:?}");
-    assert!(ask.size.width > px(150.), "{ask:?}");
-    // The smallest supported window keeps Codex on one row too.
-    visual.simulate_resize(size(px(720.), px(480.)));
+    for menu in [harness, model, access] {
+        assert!(menu.left() > composer.left() && menu.right() < composer.right());
+        assert!(menu.size.height <= px(control::HEIGHT_SM), "{menu:?}");
+    }
+    // The model menu is the wide one.
+    assert!(model.size.width > harness.size.width && model.size.width > access.size.width);
+
+    // Claude lists every mode, each with what it allows.
+    click(&mut visual, "launch-access-menu");
+    for mode in Permission::choices("claude") {
+        let selector: &'static str =
+            Box::leak(format!("access-option-{}", mode.label()).into_boxed_str());
+        assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+    }
+    click(&mut visual, "access-option-Full access");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.permission, Permission::FullAccess);
+        assert!(!this.launch_details_open, "a menu pick opens no panel");
+    });
+
+    // A harness pick starts the draft over for that harness.
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.model_choice = "opus".into();
+            this.effort = "max".into();
+            this.context_window = Some(1_000_000);
+            cx.notify();
+        })
+    });
     visual.run_until_parked();
-    let ask = visual.debug_bounds("access-Ask to approve").unwrap();
-    let full = visual.debug_bounds("access-Full access").unwrap();
-    assert_eq!(ask.top(), full.top(), "{ask:?} {full:?}");
+    while commands.try_recv().is_ok() {}
+    pick(&mut visual, "launch-harness", "harness-option-codex");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.provider, "codex");
+        assert!(this.model_choice.is_empty());
+        assert!(this.effort.is_empty());
+        assert_eq!(this.context_window, None);
+        assert_eq!(this.permission, this.settings.default_access("codex"));
+        assert!(!this.launch_details_open);
+    });
+    assert!(
+        std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+            c,
+            Command::LoadModels { key, .. } if key.provider == "codex"
+        )),
+        "picking Codex loads its catalog"
+    );
+    // Codex's menu holds Codex's modes; a mode it lacks is never offered.
+    let codex: Vec<String> = workspace.read_with(&visual, |this, _| {
+        launch::access_items(this.provider)
+            .iter()
+            .map(|item| item.id().to_owned())
+            .collect()
+    });
+    assert_eq!(codex, ["Ask to approve", "Full access"]);
+    click(&mut visual, "launch-access-menu");
+    assert!(visual.debug_bounds("access-option-Full access").is_some());
+    click(&mut visual, "access-option-Full access");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.permission, Permission::FullAccess)
+    });
+
+    // The same values reach the launch.
+    click(&mut visual, "launch-start");
+    let Some(Command::Create(request)) = next_effect(&mut commands) else {
+        panic!("expected one create command")
+    };
+    assert_eq!(request.provider, "codex");
+    assert_eq!(request.permission, Permission::FullAccess);
+    assert_eq!(request.cwd, "/work/api");
+}
+
+/// The composer's menus work from the keyboard: Enter opens one on its
+/// current choice, arrows move, Enter picks and Escape closes without a
+/// change. A click outside closes an open menu without picking.
+#[gpui::test]
+fn composer_menus_are_keyboard_driven_and_close_on_escape_or_outside(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/api", window, cx);
+        });
+    });
+    visual.run_until_parked();
+    let focus =
+        |visual: &mut gpui::VisualTestContext,
+         menu: fn(&Workspace) -> Entity<SelectState<SearchableVec<PickerItem>>>| {
+            visual.update(|window, cx| {
+                workspace.update(cx, |this, cx| {
+                    menu(this).update(cx, |menu, cx| menu.focus(window, cx))
+                })
+            });
+            visual.run_until_parked();
+        };
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.provider, "claude");
+        assert_eq!(this.permission, Permission::Ask);
+    });
+    // Access: Ask → (down) Accept edits.
+    focus(&mut visual, |this| this.launch_menus.access.clone());
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("down enter");
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.permission, Permission::AcceptEdits)
+    });
+    // Harness: Escape leaves Claude chosen and the New Agent page open.
+    focus(&mut visual, |this| this.launch_menus.harness.clone());
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("down escape");
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.provider, "claude");
+        assert!(this.new_session, "Escape closes the menu, not the page");
+        assert_eq!(this.permission, Permission::AcceptEdits);
+    });
+    // Reopened (Escape gave focus back to the draft), the menu starts
+    // from Claude again: down picks Codex.
+    focus(&mut visual, |this| this.launch_menus.harness.clone());
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("down enter");
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.provider, "codex");
+        assert_eq!(this.permission, this.settings.default_access("codex"));
+    });
+    // A click outside an open menu closes it; the row it covered is gone.
+    click(&mut visual, "launch-harness");
+    let claude = visual.debug_bounds("harness-option-claude").unwrap();
+    let hero = visual.debug_bounds("launch-hero").unwrap();
+    visual.simulate_click(hero.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    visual.simulate_click(claude.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| assert_eq!(this.provider, "codex"));
+}
+
+fn draft_value(workspace: &Entity<Workspace>, visual: &mut gpui::VisualTestContext) -> String {
+    workspace.read_with(visual, |this, cx| this.prompt.read(cx).value().to_string())
+}
+
+/// A pick in one of the composer's menus, or Escape out of one, gives the
+/// typing back to the draft: the next keys land in the message, not on the
+/// pill. "Custom model…" moves it to the exact-ID field instead.
+#[gpui::test]
+fn composer_menu_picks_and_escape_give_typing_back_to_the_draft(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/api", window, cx);
+        });
+    });
+    visual.run_until_parked();
+    let draft_focused = |visual: &mut gpui::VisualTestContext| {
+        visual.update(|window, cx| {
+            workspace
+                .read(cx)
+                .prompt
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        })
+    };
+    // A click pick.
+    pick(&mut visual, "launch-harness", "harness-option-codex");
+    workspace.read_with(&visual, |this, _| assert_eq!(this.provider, "codex"));
+    assert!(
+        draft_focused(&mut visual),
+        "the pick keeps no focus on the pill"
+    );
+    visual.simulate_input("Fix");
+    assert_eq!(draft_value(&workspace, &mut visual), "Fix");
+    // A keyboard pick from the access menu.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.launch_menus
+                .access
+                .update(cx, |menu, cx| menu.focus(window, cx))
+        })
+    });
+    visual.run_until_parked();
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("down enter");
+    visual.run_until_parked();
+    assert!(draft_focused(&mut visual));
+    visual.simulate_input(" the");
+    assert_eq!(draft_value(&workspace, &mut visual), "Fix the");
+    // Escape out of an open menu: nothing picked, the draft types again.
+    click(&mut visual, "launch-harness");
+    assert!(workspace.read_with(&visual, |this, cx| {
+        this.launch_menus.harness.read(cx).is_open()
+    }));
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(draft_focused(&mut visual));
+    visual.simulate_input(" tests");
+    assert_eq!(draft_value(&workspace, &mut visual), "Fix the tests");
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.provider, "codex");
+        assert!(this.new_session);
+        assert!(!this.launch_menus.harness.read(cx).is_open());
+    });
+    // A model pick returns to the draft too…
+    pick(&mut visual, "launch-model-picker", "model-option-");
+    assert!(draft_focused(&mut visual));
+    // …but "Custom model…" goes to its own field.
+    pick(&mut visual, "launch-model-picker", "model-option-__custom");
+    let custom_focused = visual.update(|window, cx| {
+        workspace
+            .read(cx)
+            .model
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    });
+    assert!(custom_focused, "Custom model… focuses the exact-ID field");
+    assert_eq!(draft_value(&workspace, &mut visual), "Fix the tests");
+}
+
+/// A pick the composer refuses while a launch is on its way (starting, or
+/// submitted to the queue) leaves the pill naming the draft's choice: the
+/// Select had already taken the row that was clicked. Becoming busy also
+/// closes an open menu, so it takes no pick at all.
+#[gpui::test]
+fn refused_composer_picks_put_the_drafts_choice_back(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/api", window, cx);
+        });
+    });
+    visual.run_until_parked();
+    type Menu = fn(&Workspace) -> Entity<SelectState<SearchableVec<PickerItem>>>;
+    // What an already-open menu does with a click: take the row, then
+    // tell the workspace.
+    let confirm = |visual: &mut gpui::VisualTestContext, menu: Menu, value: &str| {
+        visual.update(|window, cx| {
+            let menu = menu(workspace.read(cx));
+            menu.update(cx, |menu, cx| {
+                menu.set_selected_value(&value.to_owned(), window, cx);
+                cx.emit(SelectEvent::Confirm(Some(value.to_owned())));
+            });
+        });
+        visual.run_until_parked();
+    };
+    let shown = |visual: &mut gpui::VisualTestContext, menu: Menu| {
+        visual.update(|_, cx| menu(workspace.read(cx)).read(cx).selected_value().cloned())
+    };
+    let harness: Menu = |this| this.launch_menus.harness.clone();
+    let access: Menu = |this| this.launch_menus.access.clone();
+    let model: Menu = |this| this.model_picker.clone();
+    for busy in ["starting", "queued"] {
+        visual.update(|_, cx| {
+            workspace.update(cx, |this, cx| {
+                match busy {
+                    "starting" => this.spawn_pending = true,
+                    _ => this.extras.queue_sent = true,
+                }
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+        confirm(&mut visual, harness, "codex");
+        confirm(&mut visual, access, "Full access");
+        confirm(&mut visual, model, "__custom");
+        workspace.read_with(&visual, |this, _| {
+            assert_eq!(this.provider, "claude", "{busy}");
+            assert_eq!(this.permission, Permission::Ask, "{busy}");
+            assert_eq!(this.model_choice, "", "{busy}");
+        });
+        assert_eq!(
+            shown(&mut visual, harness).as_deref(),
+            Some("claude"),
+            "{busy}"
+        );
+        assert_eq!(
+            shown(&mut visual, access).as_deref(),
+            Some(Permission::Ask.label()),
+            "{busy}"
+        );
+        assert_eq!(shown(&mut visual, model).as_deref(), Some(""), "{busy}");
+        visual.update(|_, cx| {
+            workspace.update(cx, |this, cx| {
+                this.spawn_pending = false;
+                this.extras.queue_sent = false;
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+    }
+    // An empty pick shows the draft's harness again too.
+    visual.update(|window, cx| {
+        let menu = workspace.read(cx).launch_menus.harness.clone();
+        menu.update(cx, |menu, cx| {
+            menu.set_selected_value(&"codex".to_owned(), window, cx);
+            cx.emit(SelectEvent::Confirm(None));
+        });
+    });
+    visual.run_until_parked();
+    assert_eq!(shown(&mut visual, harness).as_deref(), Some("claude"));
+    // A menu open when the launch starts closes with it.
+    click(&mut visual, "launch-access-menu");
+    assert!(visual.update(|_, cx| access(workspace.read(cx)).read(cx).is_open()));
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.spawn_pending = true;
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    assert!(!visual.update(|_, cx| access(workspace.read(cx)).read(cx).is_open()));
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.permission, Permission::Ask)
+    });
+}
+
+/// The composer sits at the bottom of the window, so each of its menus
+/// opens above its pill with a small gap: the open menu never covers the
+/// pill it came from, and stays inside the window. Upstream Select opened
+/// below and snapped back up over the pill.
+#[gpui::test]
+fn composer_menus_open_above_their_pill(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/api", window, cx);
+        });
+    });
+    visual.run_until_parked();
+    type Menu = fn(&Workspace) -> Entity<SelectState<SearchableVec<PickerItem>>>;
+    let menus: [(&'static str, &'static str, &'static str, Menu); 3] = [
+        (
+            "launch-harness",
+            "harness-option-claude",
+            "harness-option-antigravity",
+            |this| this.launch_menus.harness.clone(),
+        ),
+        (
+            "launch-model-picker",
+            "model-option-",
+            "model-option-__custom",
+            |this| this.model_picker.clone(),
+        ),
+        (
+            "launch-access-menu",
+            "access-option-Ask to approve",
+            "access-option-Full access",
+            |this| this.launch_menus.access.clone(),
+        ),
+    ];
+    for (pill, first, last, menu) in menus {
+        let pill_bounds = visual.debug_bounds(pill).unwrap();
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                menu(this).update(cx, |menu, cx| menu.focus(window, cx))
+            })
+        });
+        visual.run_until_parked();
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        let first_row = visual
+            .debug_bounds(first)
+            .unwrap_or_else(|| panic!("{pill}: {first} is not on screen"));
+        let last_row = visual
+            .debug_bounds(last)
+            .unwrap_or_else(|| panic!("{pill}: {last} is not on screen"));
+        assert!(first_row.top() >= px(0.), "{pill}: menu runs off the top");
+        // A gap between the menu's last row and the pill: the menu's padding
+        // and border plus the Select's own spacing.
+        let gap = pill_bounds.top() - last_row.bottom();
+        assert!(
+            gap >= px(6.) && gap <= px(24.),
+            "{pill}: the menu should end just above the pill, gap {gap:?}"
+        );
+        assert!(
+            // The row sits inside the menu's border, 4px padding and its own inset.
+            first_row.left() >= pill_bounds.left()
+                && first_row.left() - pill_bounds.left() <= px(20.),
+            "{pill}: the menu should line up with its pill: {first_row:?} over {pill_bounds:?}"
+        );
+        // Closing (Escape, outside click) is covered by
+        // `composer_menus_are_keyboard_driven_and_close_on_escape_or_outside`.
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+    }
 }
 
 /// The hub's outcome-unknown launch failure at the smallest supported
@@ -371,9 +758,10 @@ fn new_agent_is_laid_out_like_a_conversation(cx: &mut TestAppContext) {
             let prompt = visual.debug_bounds("launch-prompt").unwrap();
             for selector in [
                 "launch-prompt",
-                "launch-customize",
+                "launch-harness",
                 "launch-model-picker",
-                "launch-chip-0",
+                "launch-access-menu",
+                "launch-customize",
                 "launch-start",
             ] {
                 let inner = visual.debug_bounds(selector).unwrap();
@@ -405,8 +793,8 @@ fn new_agent_is_laid_out_like_a_conversation(cx: &mut TestAppContext) {
 }
 
 /// The middle of the page answers one question at a time: which project
-/// (when none is chosen, or on request), or the agent's settings (from the
-/// composer's chip); otherwise it shows where the agent will work.
+/// (when none is chosen, or on request), or the agent's other settings (from
+/// the composer's options chip); otherwise it shows where the agent will work.
 #[gpui::test]
 fn the_page_shows_one_chooser_at_a_time(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
@@ -444,13 +832,12 @@ fn the_page_shows_one_chooser_at_a_time(cx: &mut TestAppContext) {
     visual.run_until_parked();
     let details = visual.debug_bounds("launch-details").unwrap();
     assert!(details.bottom() <= composer.top());
-    for selector in [
-        "launch-provider-codex",
-        "launch-effort-picker",
-        "launch-access",
-    ] {
-        let inner = visual.debug_bounds(selector).unwrap();
-        assert!(inner.top() >= details.top() && inner.bottom() <= details.bottom());
+    let effort = visual.debug_bounds("launch-effort-picker").unwrap();
+    assert!(effort.top() >= details.top() && effort.bottom() <= details.bottom());
+    // Harness and access stay the composer's menus, not the panel's.
+    for selector in ["launch-harness", "launch-access-menu"] {
+        let menu = visual.debug_bounds(selector).unwrap();
+        assert!(menu.top() >= composer.top(), "{selector} {menu:?}");
     }
     // Asking for the project closes the settings, and the chip closes the
     // chooser: never both. (State, not bounds: the test window keeps the
@@ -815,6 +1202,62 @@ fn open_model_dropdown_renders_arriving_catalog(cx: &mut TestAppContext) {
     );
     visual.simulate_click(option.center(), gpui::Modifiers::default());
     workspace.read_with(&visual, |this, _| assert_eq!(this.model_choice, "opus"));
+}
+
+/// The connect-time seed renames a catalog the menu already shows ("Opus" →
+/// "Opus 5.5"): the open dropdown's rows are rebuilt, so the new name is what
+/// its search matches.
+#[gpui::test]
+fn open_model_dropdown_takes_a_renamed_alias(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(700.)));
+    let with_label = |label: &str| {
+        let mut loaded = state("a");
+        loaded.catalog = wks_native::launch::Catalog {
+            key: CatalogKey {
+                provider: "claude".into(),
+                cwd: String::new(),
+            },
+            models: vec![ModelChoice {
+                id: "opus".into(),
+                label: label.into(),
+                windows: vec![200000],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        Arc::new(loaded)
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(with_label("Opus"), window, cx);
+            this.show_new_session(window, cx);
+            this.launch_details_open = true;
+            this.model_picker
+                .update(cx, |picker, cx| picker.focus(window, cx));
+        });
+    });
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("model-option-opus").is_some());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(with_label("Opus 7.25"), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    // The rename alone (same ids, same windows) is a new catalog: the menu
+    // took the rows `model_items` builds from it, and stayed open.
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.catalog_models[0].label, "Opus 7.25");
+        let items = model_items(&this.catalog_models);
+        assert_eq!(
+            gpui_component::select::SelectItem::title(&items[1]).as_ref(),
+            "Opus 7.25 opus"
+        );
+    });
+    assert!(visual.debug_bounds("model-option-opus").is_some());
 }
 
 #[gpui::test]
@@ -1419,7 +1862,7 @@ fn antigravity_launch_selects_provider_model_effort_and_auto_mode(cx: &mut TestA
     visual.run_until_parked();
     while commands.try_recv().is_ok() {}
 
-    click(&mut visual, "launch-provider-antigravity");
+    pick(&mut visual, "launch-harness", "harness-option-antigravity");
     visual.run_until_parked();
     assert!(
         std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
@@ -1466,7 +1909,7 @@ fn antigravity_launch_selects_provider_model_effort_and_auto_mode(cx: &mut TestA
     });
     visual.run_until_parked();
 
-    click(&mut visual, "access-Auto");
+    pick(&mut visual, "launch-access-menu", "access-option-Auto");
     visual.run_until_parked();
     click(&mut visual, "launch-start");
     visual.run_until_parked();
@@ -1502,9 +1945,9 @@ fn claude_launch_selects_auto_mode(cx: &mut TestAppContext) {
     });
     visual.run_until_parked();
 
-    click(&mut visual, "launch-provider-claude");
+    pick(&mut visual, "launch-harness", "harness-option-claude");
     visual.run_until_parked();
-    click(&mut visual, "access-Auto");
+    pick(&mut visual, "launch-access-menu", "access-option-Auto");
     visual.run_until_parked();
     click(&mut visual, "launch-start");
     visual.run_until_parked();
@@ -1520,4 +1963,95 @@ fn claude_launch_selects_auto_mode(cx: &mut TestAppContext) {
     assert_eq!(params["provider"], "claude");
     assert_eq!(params["permissionMode"], "auto");
     assert_eq!(params["skipPermissions"], false);
+}
+
+/// Model rows read as product names with the raw ID muted beside them: a
+/// provider label that says more than the ID is kept, an ID that is its own
+/// label is named by `model_display_name`, and search finds either.
+#[test]
+fn model_rows_name_the_model_and_keep_the_raw_id() {
+    use gpui_component::select::SelectItem;
+    let models = [
+        ModelChoice {
+            id: "opus".into(),
+            label: "Opus 4.6".into(),
+            is_default: true,
+            ..Default::default()
+        },
+        ModelChoice {
+            id: "claude-sonnet-4-6".into(),
+            label: "claude-sonnet-4-6".into(),
+            ..Default::default()
+        },
+        ModelChoice {
+            id: "account-special".into(),
+            label: String::new(),
+            ..Default::default()
+        },
+    ];
+    let items = model_items(&models);
+    let row = |id: &str| items.iter().find(|item| item.id() == id).unwrap();
+    assert_eq!(items[0].id(), "");
+    // Provider default does not name the model it resolves to, and the
+    // catalog's default row is not marked (the user asked for neither).
+    assert_eq!(items[0].title().as_ref(), "Provider default");
+    // The title is what search matches: the name, then the muted detail.
+    assert_eq!(row("opus").title().as_ref(), "Opus 4.6 opus");
+    let sonnet = wks_native::model::model_display_name("claude-sonnet-4-6");
+    assert_eq!(launch::model_name(&models[1]), sonnet);
+    // Its own pretty name: the ID is not repeated beside it, and search by
+    // the raw ID still finds it.
+    assert_eq!(row("claude-sonnet-4-6").title().as_ref(), sonnet);
+    assert!(row("claude-sonnet-4-6").matches("sonnet-4-6"));
+    assert!(row("opus").matches("OPUS"));
+    // No better name than the ID: shown once, not repeated as the detail.
+    let special = launch::model_name(&models[2]);
+    assert_eq!(
+        special,
+        wks_native::model::model_display_name("account-special")
+    );
+    if special.eq_ignore_ascii_case("account-special") {
+        assert_eq!(row("account-special").title().as_ref(), special);
+    }
+    assert_eq!(items.last().unwrap().id(), "__custom");
+}
+
+/// Neither the launch menu nor the title-model menu says which model is the
+/// default, for every harness: the first row is just "Provider default"
+/// ("Default" for Claude titles, which default to Haiku, not the CLI's
+/// default), and no catalog row carries a default mark.
+#[test]
+fn model_menus_do_not_show_which_model_is_the_default() {
+    use gpui_component::select::SelectItem;
+    for (harness, _) in launch::HARNESSES {
+        let models = [
+            ModelChoice {
+                id: format!("{harness}-main"),
+                label: "Main Model".into(),
+                is_default: true,
+                ..Default::default()
+            },
+            ModelChoice {
+                id: format!("{harness}-other"),
+                label: "Other Model".into(),
+                ..Default::default()
+            },
+        ];
+        let launch_items = model_items(&models);
+        assert_eq!(launch_items[0].title().as_ref(), "Provider default");
+        let title_rows = titles::title_model_items(harness, &models, "");
+        let first = if harness == "claude" {
+            "Default"
+        } else {
+            "Provider default"
+        };
+        assert_eq!(title_rows[0].title().as_ref(), first, "{harness}");
+        for item in launch_items.iter().chain(&title_rows) {
+            let title = item.title().to_lowercase();
+            assert!(
+                !title.contains("(default)") && !title.contains("· default"),
+                "{harness}: {title}"
+            );
+        }
+    }
 }

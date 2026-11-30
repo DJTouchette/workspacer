@@ -834,7 +834,9 @@ pub async fn handle_managed(
     let bin = payload
         .bin
         .clone()
-        .unwrap_or_else(|| provider_binary_stem(&payload.provider).to_string());
+        // The hub always sends the launcher it resolved; a caller that omits
+        // it gets the same rule the hub would have used.
+        .unwrap_or_else(|| resolve_provider_bin(&payload.provider));
     // Same as the PTY path: a profile config dir relocates the transcript root.
     crate::session::transcript::allow_spawn_env(&payload.env);
 
@@ -1312,69 +1314,40 @@ pub struct ProviderModelsQuery {
     pub bin: Option<String>,
 }
 
-/// Executable stem for a provider ID (`"antigravity"` launches `agy`).
-fn provider_binary_stem(provider: &str) -> &str {
-    match provider {
-        "antigravity" => "agy",
-        other => other,
-    }
-}
-
-/// Candidate binary names for a provider, platform-aware — the Rust twin of the
-/// brain's `binNames` / the desktop's `agentProviders.binNames`.
-fn bin_names(provider: &str) -> Vec<String> {
-    let stem = provider_binary_stem(provider);
-    if cfg!(windows) {
-        vec![
-            format!("{stem}.cmd"),
-            format!("{stem}.exe"),
-            stem.to_string(),
-        ]
-    } else {
-        vec![stem.to_string()]
-    }
-}
-
-/// Resolve a managed provider's launcher server-side: an explicit override from
-/// the daemon's own environment wins, then a fresh `PATH` probe, then the bare
-/// provider name so a just-installed CLI still works.
+/// Resolve a managed provider's launcher server-side, by the one rule every
+/// harness launch follows ([`crate::harness_bin`]): the hub owner's
+/// `agents.binaries.<provider>` override, then `WKS_<PROVIDER>_BIN` from this
+/// process's environment, then a fresh `PATH` probe, then the bare executable
+/// name.
 ///
-/// The brain's `resolveSpawnBin` has one tier this cannot reach: `config.yaml`'s
-/// `agents.binaries.<provider>`. claudemon has no YAML parser and no config file
-/// of its own, and it used to get that value relayed in the `bin` query param —
-/// which is exactly the caller-supplied-binary hole this route just closed, so
-/// taking it back is not an option. The intended replacement is
-/// `WKS_<PROVIDER>_BIN` (matching the `WKS_CLAUDE_BIN` escape hatch the TUI and
-/// the brain already read), but NOTHING EXPORTS IT YET: the two processes that
-/// launch this daemon — `apps/desktop/src/main/services/claudemonDaemon.ts` and
-/// the hub's daemon supervisor — must copy `config.agents.binaries` into the
-/// child environment for the tier to work. Until they do, a launcher configured
-/// off `PATH` resolves to the bare name here, `list_models` fails, and the Spawn
-/// dialog's model picker soft-fails to free-text entry.
+/// The override reaches the daemon through the host's trusted in-process hook,
+/// [`EmbeddedClient::set_provider_binaries`](super::embedded::EmbeddedClient::set_provider_binaries).
+/// The hub installs one that reads its own config through the same reader its
+/// spawns use, on every call, so a Settings edit applies to the next probe and
+/// clearing it goes straight back to `PATH`. A standalone daemon with no host
+/// has no override tier: the deprecated Electron app passes the same config key
+/// as `WKS_<PROVIDER>_BIN` instead.
+///
+/// What this must NEVER consult is the caller. `/providers/:provider/models` is
+/// a plain `GET` — the one shape a browser can send cross-origin with no
+/// preflight — so it used to let any page on this machine run a binary of its
+/// choosing via the `bin` query param. The hub still sends its resolved path
+/// there (Go-brain wire parity); it is ignored. Every tier above comes from the
+/// daemon owner (its process environment or a Rust call on its own client),
+/// none from a request.
 pub(crate) fn resolve_provider_bin(provider: &str) -> String {
-    let env_key = format!("WKS_{}_BIN", provider.to_uppercase());
-    if let Some(custom) = std::env::var(env_key)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-    {
-        return custom;
-    }
-    let names = bin_names(provider);
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            if dir.as_os_str().is_empty() {
-                continue;
-            }
-            for name in &names {
-                let full = dir.join(name);
-                if full.is_file() {
-                    return full.to_string_lossy().into_owned();
-                }
-            }
-        }
-    }
-    provider_binary_stem(provider).to_string()
+    let host = super::PROVIDER_BINARIES.read().unwrap().clone();
+    resolve_provider_bin_with(provider, host.as_ref())
+}
+
+/// [`resolve_provider_bin`] with the host tier passed in, so it can be tested
+/// without the process-wide slot.
+fn resolve_provider_bin_with(
+    provider: &str,
+    host: Option<&super::ProviderBinaryResolver>,
+) -> String {
+    let configured = host.and_then(|resolve| resolve(provider));
+    crate::harness_bin::resolve(provider, configured.as_deref())
 }
 
 /// `GET /providers/:provider/models` — list the models a managed provider can
@@ -1386,6 +1359,16 @@ pub async fn handle_provider_models(
     Path(provider): Path<String>,
     Query(q): Query<ProviderModelsQuery>,
 ) -> impl IntoResponse {
+    let host = super::PROVIDER_BINARIES.read().unwrap().clone();
+    provider_models(provider, q, host.as_ref()).await
+}
+
+/// [`handle_provider_models`] with the host tier passed in (tests).
+async fn provider_models(
+    provider: String,
+    q: ProviderModelsQuery,
+    host: Option<&super::ProviderBinaryResolver>,
+) -> axum::response::Response {
     // Validate the provider *before* resolving anything: the name is a path
     // segment and feeds a PATH probe, so only the known ids get that far.
     if !matches!(
@@ -1401,7 +1384,7 @@ pub async fn handle_provider_models(
     if let Some(ignored) = q.bin.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
         tracing::debug!(%provider, ignored, "ignoring caller-supplied models binary");
     }
-    let bin = resolve_provider_bin(&provider);
+    let bin = resolve_provider_bin_with(&provider, host);
     let cwd = q.cwd.unwrap_or_else(|| ".".to_string());
     let result = match provider.as_str() {
         "opencode" => crate::providers::opencode::list_models(&bin, &cwd).await,
@@ -1852,11 +1835,58 @@ mod tests {
         );
     }
 
+    fn host(entries: &[(&str, &str)]) -> crate::daemon::ProviderBinaryResolver {
+        let entries: std::collections::HashMap<String, String> = entries
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        std::sync::Arc::new(move |provider: &str| entries.get(provider).cloned())
+    }
+
     #[test]
-    fn resolve_provider_bin_prefers_the_environment_override() {
-        std::env::set_var("WKS_PI_BIN", "  /opt/pi/bin/pi  ");
-        assert_eq!(resolve_provider_bin("pi"), "/opt/pi/bin/pi");
-        std::env::remove_var("WKS_PI_BIN");
+    fn resolve_provider_bin_prefers_the_hosts_configured_override() {
+        let configured = host(&[
+            ("codex", "  /opt/codex/bin/codex  "),
+            ("antigravity", "/opt/agy"),
+        ]);
+        assert_eq!(
+            resolve_provider_bin_with("codex", Some(&configured)),
+            "/opt/codex/bin/codex"
+        );
+        assert_eq!(
+            resolve_provider_bin_with("antigravity", Some(&configured)),
+            "/opt/agy"
+        );
+    }
+
+    /// Clearing the override (the host answers nothing, or blank) is the same
+    /// as having no host at all: back to `PATH`, via the shared rule.
+    #[test]
+    fn a_cleared_override_goes_back_to_path() {
+        let blank = host(&[("codex", "   ")]);
+        let cleared = host(&[]);
+        let unhosted = resolve_provider_bin_with("codex", None);
+        assert_eq!(unhosted, crate::harness_bin::resolve("codex", None));
+        assert_eq!(resolve_provider_bin_with("codex", Some(&blank)), unhosted);
+        assert_eq!(resolve_provider_bin_with("codex", Some(&cleared)), unhosted);
+    }
+
+    /// A standalone daemon (no host override) still runs the launcher the
+    /// Electron app exports as `WKS_<PROVIDER>_BIN`; a host override wins.
+    #[test]
+    fn a_standalone_daemon_honours_the_provider_environment_variable() {
+        // A provider name no other test or environment uses, so setting its
+        // variable cannot leak into another resolution.
+        let provider = "wksenvtierfixture";
+        std::env::set_var(crate::harness_bin::env_var(provider), " /opt/env/cli ");
+        assert_eq!(resolve_provider_bin_with(provider, None), "/opt/env/cli");
+        let configured = host(&[(provider, "/opt/host/cli")]);
+        assert_eq!(
+            resolve_provider_bin_with(provider, Some(&configured)),
+            "/opt/host/cli"
+        );
+        std::env::remove_var(crate::harness_bin::env_var(provider));
+        assert_eq!(resolve_provider_bin_with(provider, None), provider);
     }
 
     #[test]
@@ -1872,10 +1902,11 @@ mod tests {
     /// The finding: `GET /providers/:provider/models` used to execute the `bin`
     /// query param, so any page in any browser on this machine could run an
     /// arbitrary binary against a daemon that has no token. The param is still
-    /// accepted (old clients keep working) but must never be executed.
+    /// accepted (old clients keep working) but must never be executed: the
+    /// host's configured override runs instead.
     #[cfg(unix)]
     #[tokio::test]
-    async fn provider_models_ignores_a_caller_supplied_binary() {
+    async fn provider_models_runs_the_hosts_override_and_ignores_a_caller_supplied_binary() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = std::env::temp_dir().join(format!("wks-models-test-{}", Uuid::new_v4()));
@@ -1893,17 +1924,12 @@ mod tests {
         let resolved = script("opencode", "resolved.ran", "echo anthropic/claude-sonnet-4");
         let attacker = script("attacker", "attacker.ran", "echo evil/model");
 
-        std::env::set_var("WKS_OPENCODE_BIN", &resolved);
-        let resp = handle_provider_models(
-            Path("opencode".to_string()),
-            Query(ProviderModelsQuery {
-                cwd: Some(dir.to_string_lossy().into_owned()),
-                bin: Some(attacker.to_string_lossy().into_owned()),
-            }),
-        )
-        .await
-        .into_response();
-        std::env::remove_var("WKS_OPENCODE_BIN");
+        let configured = host(&[("opencode", &resolved.to_string_lossy())]);
+        let query = || ProviderModelsQuery {
+            cwd: Some(dir.to_string_lossy().into_owned()),
+            bin: Some(attacker.to_string_lossy().into_owned()),
+        };
+        let resp = provider_models("opencode".to_string(), query(), Some(&configured)).await;
 
         assert_eq!(resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
@@ -1916,12 +1942,16 @@ mod tests {
         );
         assert!(
             dir.join("resolved.ran").exists(),
-            "the daemon-resolved launcher is the one that ran"
+            "the host-configured launcher is the one that ran"
         );
         assert!(
             !dir.join("attacker.ran").exists(),
             "the caller-supplied binary must never be executed"
         );
+
+        // With no override, a caller-supplied path is still never run.
+        let _ = provider_models("opencode".to_string(), query(), None).await;
+        assert!(!dir.join("attacker.ran").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

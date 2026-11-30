@@ -393,6 +393,15 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                 totals.protocol.observe_init(value);
                 out.push(AgentUpdate::Capabilities(capabilities_from_init(value)));
             }
+            // The CLI's command list changed: sent after `initialize` and
+            // again as MCP servers connect, carrying their prompts (as
+            // `srv:prompt (MCP)`) with descriptions. Init names commands only
+            // once a turn starts; this is what fills the menu before that.
+            "commands_changed" => {
+                if let Some(commands) = value.get("commands").filter(|c| c.is_array()) {
+                    out.push(AgentUpdate::CommandCatalog(commands.clone()));
+                }
+            }
             // The CLI is calling the API — the turn is running.
             "status" if value.get("status").and_then(Value::as_str) == Some("requesting") => {
                 out.push(AgentUpdate::Busy);
@@ -1763,9 +1772,7 @@ fn resolve_question(
         ParkedKind::Elicitation(form) => {
             let reply = elicitation::reply(form, ans);
             if let ElicitationReply::Invalid(why) = &reply {
-                notice = Some(format!(
-                    "⚠️ The answer couldn't be sent to the MCP server ({why}), so its request was declined."
-                ));
+                notice = Some(elicitation::invalid_answer_notice(why));
             }
             reply.result()
         }
@@ -1791,8 +1798,9 @@ fn resolve_question(
 /// (`/name [args…]`), build the `SlashCommand` conversation item — the same
 /// one the transcript tailer emits for the CLI's echo row (clients dedup the
 /// pair). Text naming no known command is literal prose to the CLI, so it
-/// stays a plain user message. Before init reports capabilities we can't
-/// tell, and conservatively treat everything as prose.
+/// stays a plain user message. Before init reports capabilities the CLI's
+/// command catalog decides; with neither we can't tell, and conservatively
+/// treat everything as prose.
 fn slash_command_send_item(text: &str, acc: &UsageAcc) -> Option<ConversationItem> {
     let rest = text.trim().strip_prefix('/')?;
     let (name, args) = match rest.split_once(char::is_whitespace) {
@@ -1802,14 +1810,15 @@ fn slash_command_send_item(text: &str, acc: &UsageAcc) -> Option<ConversationIte
     if name.is_empty() {
         return None;
     }
-    let known = acc
-        .capabilities
-        .as_ref()?
-        .inventory
-        .as_ref()?
-        .slash_commands
-        .iter()
-        .any(|c| c.trim_start_matches('/') == name);
+    // The init frame's names, else (before the first turn's init) the
+    // command catalog's.
+    let known = match acc.capabilities.as_ref().and_then(|c| c.inventory.as_ref()) {
+        Some(inventory) => inventory
+            .slash_commands
+            .iter()
+            .any(|c| c.trim_start_matches('/') == name),
+        None => acc.command_catalog.iter().any(|c| c.name == name),
+    };
     known.then(|| ConversationItem::SlashCommand {
         name: name.to_string(),
         args: (!args.is_empty()).then(|| args.to_string()),
@@ -2832,32 +2841,8 @@ fn park_elicitation(
     request_id: Value,
     request: &Value,
 ) {
-    let server = request
-        .get("display_name")
-        .or_else(|| request.get("mcp_server_name"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("an MCP server");
+    let (server, card) = elicitation::claude_card(request);
     let message = request.get("message").and_then(Value::as_str).unwrap_or("");
-    let card = match request.get("mode").and_then(Value::as_str) {
-        Some("url") => elicitation::url_card(
-            server,
-            message,
-            request.get("url").and_then(Value::as_str).unwrap_or(""),
-        ),
-        None | Some("form") => {
-            let order: Option<Vec<String>> = request
-                .get("property_order")
-                .and_then(|o| serde_json::from_value(o.clone()).ok());
-            elicitation::form_card(
-                server,
-                message,
-                request.get("requested_schema").unwrap_or(&Value::Null),
-                order.as_deref(),
-            )
-        }
-        Some(other) => Err(FormError::Unsupported(format!("mode `{other}`"))),
-    };
     let (form, questions) = match card {
         Ok(card) => card,
         Err(FormError::Unsupported(why)) => {
@@ -2945,6 +2930,20 @@ fn handle_line(
                 (PendingControl::Initialize(started), None) => {
                     tracing::info!(session = %session_id, provider = "claude", stage = "provider_initialized",
                         elapsed_ms = started.elapsed().as_millis() as u64, outcome = "ok", "spawn-timing");
+                    // The same catalog `commands_changed` carries (see translate).
+                    if let Some(commands) = response
+                        .pointer("/response/commands")
+                        .filter(|c| c.is_array())
+                    {
+                        apply_updates(
+                            store,
+                            conv,
+                            session_id,
+                            vec![AgentUpdate::CommandCatalog(commands.clone())],
+                            cur_mode,
+                            acc,
+                        );
+                    }
                 }
                 (PendingControl::Initialize(started), Some(err)) => {
                     tracing::info!(session = %session_id, provider = "claude", stage = "provider_initialized",
@@ -4502,6 +4501,35 @@ mod tests {
     }
 
     #[test]
+    fn mcp_prompt_sent_before_the_first_init_echoes_as_a_command() {
+        // CLI 2.1.332 sends `commands_changed` (MCP prompts included) after
+        // `initialize`, but its first init frame only once a message arrives:
+        // the catalog is what knows `/mcp__demo__greet` is a command then.
+        let frame = json!({ "type": "system", "subtype": "commands_changed",
+            "commands": [{ "name": "demo:greet (MCP)", "description": "Greet someone by name", "argumentHint": "" }],
+            "session_id": "s", "uuid": "u" });
+        let updates = t(frame);
+        assert!(
+            matches!(&updates[..], [AgentUpdate::CommandCatalog(c)] if c.as_array().is_some_and(|c| c.len() == 1))
+        );
+        assert!(t(json!({ "type": "system", "subtype": "commands_changed" })).is_empty());
+
+        let mut acc = UsageAcc::default();
+        let AgentUpdate::CommandCatalog(commands) = &updates[0] else {
+            unreachable!()
+        };
+        acc.command_catalog = crate::session::slash_commands::claude_catalog(commands, &[]);
+        match slash_command_send_item("/mcp__demo__greet Bob cheerful", &acc) {
+            Some(ConversationItem::SlashCommand { name, args, .. }) => {
+                assert_eq!(name, "mcp__demo__greet");
+                assert_eq!(args.as_deref(), Some("Bob cheerful"));
+            }
+            other => panic!("expected SlashCommand, got {other:?}"),
+        }
+        assert!(slash_command_send_item("/mcp__demo__other", &acc).is_none());
+    }
+
+    #[test]
     fn init_frame_yields_itemized_inventory() {
         // Field shapes verified against a real CLI 2.1.204 init frame.
         let inv = inventory_from_init(&json!({
@@ -5078,6 +5106,91 @@ mod tests {
         }
     }
 
+    /// `control_request` frames captured from the real `claude` 2.1.332 in
+    /// stream-json mode (claudemon's argv) when a stdio MCP server sent
+    /// `elicitation/create`. Verbatim except the request ids.
+    const REAL_FORM_FRAME: &str = r#"{"type":"control_request","request_id":"e69ad6ac-form","request":{"subtype":"elicitation","mcp_server_name":"demo","message":"Pick deployment settings","mode":"form","requested_schema":{"type":"object","properties":{"env":{"type":"string","title":"Environment","enum":["staging","prod"]},"replicas":{"type":"integer","title":"Replicas","minimum":1,"maximum":9},"dry_run":{"type":"boolean","title":"Dry run"},"note":{"type":"string","title":"Note"}},"required":["env","replicas"]},"property_order":["env","replicas","dry_run","note"]}}"#;
+    const REAL_URL_FRAME: &str = r#"{"type":"control_request","request_id":"6253c245-url","request":{"subtype":"elicitation","mcp_server_name":"demo","message":"Sign in to Demo","mode":"url","url":"https://example.com/login","elicitation_id":"el-42"}}"#;
+
+    /// The replies must be in the exact shape the real CLI forwards to the
+    /// MCP server. Observed against claude 2.1.332: `{"action":"decline"}`
+    /// reached the server as `decline`, but `{"action":"decline",
+    /// "content":null}` and `{"action":"accept","content":null}` both reached
+    /// it as `cancel` — the CLI reads a null `content` as a malformed answer.
+    /// So a Decline, and a url card's Open, used to tell the server the user
+    /// had dismissed the dialog.
+    #[test]
+    fn real_cli_elicitation_frames_are_answered_in_the_shape_the_cli_forwards() {
+        let mut l = Line::new(false);
+        l.feed(serde_json::from_str(REAL_FORM_FRAME).unwrap());
+        assert_eq!(l.cur_mode, SessionMode::Question);
+        assert_eq!(l.shown_id().as_deref(), Some("e69ad6ac-form"));
+        let Some(Pending::Question { questions, .. }) = l.pending() else {
+            panic!("expected a question card, got {:?}", l.pending());
+        };
+        assert_eq!(questions.len(), 5, "four fields, then consent");
+        assert!(questions
+            .iter()
+            .all(|q| q.elicitation.as_deref() == Some("demo")));
+        // What the native card sends: labels and typed text, kinds tagged,
+        // the optional fields left blank.
+        assert!(l.answer(ManagedAnswer {
+            answers: Some(vec![
+                "prod".into(),
+                "3".into(),
+                String::new(),
+                String::new(),
+                "Submit".into(),
+            ]),
+            answer_kinds: Some(vec![
+                "option".into(),
+                "text".into(),
+                "text".into(),
+                "text".into(),
+                "option".into(),
+            ]),
+            request_id: Some("e69ad6ac-form".into()),
+            ..Default::default()
+        }));
+        let sent = l.sent();
+        assert_eq!(sent[0]["response"]["request_id"], "e69ad6ac-form");
+        // Typed per the schema: the integer is a number, not "3".
+        assert_eq!(
+            sent[0]["response"]["response"],
+            json!({ "action": "accept", "content": { "env": "prod", "replicas": 3 } })
+        );
+
+        for (choice, reply) in [
+            (1, json!({ "action": "accept" })),
+            (2, json!({ "action": "decline" })),
+        ] {
+            l.feed(serde_json::from_str(REAL_URL_FRAME).unwrap());
+            assert!(l.answer(option(choice)));
+            let response = l.sent()[0]["response"]["response"].clone();
+            assert_eq!(response, reply);
+            assert!(
+                response.get("content").is_none(),
+                "no `content` key at all: the CLI reads null as malformed → cancel"
+            );
+        }
+        // A form declined at the consent question: no content either.
+        l.feed(serde_json::from_str(REAL_FORM_FRAME).unwrap());
+        assert!(l.answer(ManagedAnswer {
+            answers: Some(vec![
+                "prod".into(),
+                "3".into(),
+                "".into(),
+                "".into(),
+                "Decline".into()
+            ]),
+            ..Default::default()
+        }));
+        assert_eq!(
+            l.sent()[0]["response"]["response"],
+            json!({ "action": "decline" })
+        );
+    }
+
     #[test]
     fn a_form_elicitation_parks_as_questions_even_under_yolo() {
         let mut l = Line::new(true);
@@ -5182,7 +5295,7 @@ mod tests {
         assert_eq!(sent[0]["response"]["request_id"], "cli-e3");
         assert_eq!(
             sent[0]["response"]["response"],
-            json!({ "action": "accept", "content": null })
+            json!({ "action": "accept" })
         );
         assert_eq!(l.shown_id().as_deref(), Some("cli-q"));
         assert!(l.answer(option(1)));
@@ -5243,7 +5356,7 @@ mod tests {
         assert!(l.answer(option(2)));
         assert_eq!(
             l.sent()[0]["response"]["response"],
-            json!({ "action": "decline", "content": null })
+            json!({ "action": "decline" })
         );
         assert!(l.pending().is_none());
     }

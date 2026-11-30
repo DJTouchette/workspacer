@@ -7,7 +7,7 @@ use claudemon::daemon::embedded::Command;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 
@@ -22,13 +22,21 @@ fn concrete(model: &str) -> Option<(String, Vec<u64>)> {
             .collect(),
     ))
 }
+/// The bare Claude Code aliases that move with each release.
+const ALIAS_FAMILIES: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
 fn newer(a: &[u64], b: &[u64]) -> bool {
     (0..a.len().max(b.len()))
         .map(|i| a.get(i).unwrap_or(&0).cmp(b.get(i).unwrap_or(&0)))
         .find(|o| !o.is_eq())
         .is_some_and(|o| o.is_gt())
 }
-pub fn catalog(config: &Value, live: &[String]) -> Value {
+/// The Claude catalog. `live` is every model id live sessions report
+/// running; `alias_runs` pairs what an alias session asked for (`opus`,
+/// `opus[1m]`) with the model it reports running. Only those pairs name an
+/// alias's version ("Opus 5.5"): a session pinned to `claude-opus-4-1`, or a
+/// persisted `seenModels` id (which never recorded what was asked for), says
+/// nothing about what `opus` means now.
+pub fn catalog(config: &Value, live: &[String], alias_runs: &[(String, String)]) -> Value {
     let persisted = config["seenModels"]
         .as_array()
         .map(|v| {
@@ -44,9 +52,14 @@ pub fn catalog(config: &Value, live: &[String]) -> Value {
         .filter_map(|s| normalize_model_selection(s, None).ok().map(|s| s.model))
         .filter(|s| !s.starts_with('<'))
         .collect();
+    let canonical = |id: &str| normalize_model_selection(id, None).ok().map(|s| s.model);
     let mut newest = BTreeMap::<String, Vec<u64>>::new();
-    for id in &seen {
-        if let Some((family, version)) = concrete(id)
+    for (alias, resolved) in alias_runs {
+        let Some(alias) = canonical(alias).filter(|a| ALIAS_FAMILIES.contains(&a.as_str())) else {
+            continue;
+        };
+        if let Some((family, version)) = canonical(resolved).as_deref().and_then(concrete)
+            && family == alias
             && newest
                 .get(&family)
                 .is_none_or(|current| newer(&version, current))
@@ -99,73 +112,14 @@ pub fn catalog(config: &Value, live: &[String]) -> Value {
     json!({"defaultModel":selection.as_ref().map(|s|s.model.as_str()).unwrap_or(""),"contextWindow":selection.as_ref().and_then(|s|s.context_window),
         "skipPermissionsDefault":config["skipPermissionsDefault"].as_bool().unwrap_or(false),"defaultPermissionMode":config["defaultPermissionMode"].as_str().unwrap_or(""),"aliases":aliases,"seen":seen})
 }
-fn binary_name(provider: &str) -> &str {
-    match provider {
-        "antigravity" => "agy",
-        other => other,
-    }
-}
-fn find_binary_on_path(
-    provider: &str,
-    search_path: &std::ffi::OsStr,
-    windows: bool,
-) -> Option<PathBuf> {
-    let binary = binary_name(provider);
-    for directory in std::env::split_paths(search_path) {
-        if directory.as_os_str().is_empty() {
-            continue;
-        }
-        let names = if windows {
-            vec![
-                format!("{binary}.cmd"),
-                format!("{binary}.exe"),
-                binary.into(),
-            ]
-        } else {
-            vec![binary.into()]
-        };
-        for name in names {
-            let path = directory.join(name);
-            if path.is_file() {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-fn find_binary(provider: &str) -> Option<PathBuf> {
-    find_binary_on_path(
-        provider,
-        &std::env::var_os("PATH").unwrap_or_default(),
-        cfg!(windows),
-    )
-}
-pub fn resolve_binary(provider: &str, config: &Value) -> String {
-    let custom = config["agents"]["binaries"][provider]
-        .as_str()
-        .unwrap_or("")
-        .trim();
-    if !custom.is_empty() {
-        return custom.into();
-    }
-    find_binary(provider)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| binary_name(provider).into())
-}
-/// The legacy Claude escape hatch affects spawning, not provider detection.
+// Which binary a harness launch runs is ONE rule, shared with the engine's own
+// probes and the native Settings tab: `claudemon::harness_bin`.
+/// The launcher every harness launch, probe and `providers.checkAll` uses:
+/// `agents.binaries.<provider>`, then `WKS_<PROVIDER>_BIN`, then `PATH`, then
+/// the bare name.
 pub fn resolve_spawn_binary(provider: &str, config: &Value) -> String {
-    let custom = config["agents"]["binaries"][provider]
-        .as_str()
-        .unwrap_or("")
-        .trim();
-    if custom.is_empty()
-        && provider == "claude"
-        && let Ok(binary) = std::env::var("WKS_CLAUDE_BIN")
-        && !binary.trim().is_empty()
-    {
-        return binary.trim().into();
-    }
-    resolve_binary(provider, config)
+    let configured = claudemon::harness_bin::configured(config, provider);
+    claudemon::harness_bin::resolve(provider, configured.as_deref())
 }
 
 fn provider_request(
@@ -190,7 +144,7 @@ fn provider_request(
     } else {
         paths::canonicalize(Path::new(requested))?
     };
-    let binary = resolve_binary(provider, config);
+    let binary = resolve_spawn_binary(provider, config);
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("cwd", &cwd.to_string_lossy())
         .append_pair("bin", &binary)
@@ -249,11 +203,21 @@ fn provider_rows(value: Value) -> Option<Vec<Value>> {
         out
     }).collect())
 }
+/// One row per provider: the launcher a spawn would run (the same
+/// [`resolve_spawn_binary`] rule), whether that file exists here, and which
+/// tier chose it (`source`: override, environment, path or missing).
+/// `resolvedPath` is null when nothing runnable was found.
 pub fn check_all(config: &Value) -> Value {
+    use claudemon::harness_bin;
+    let search_path = std::env::var_os("PATH").unwrap_or_default();
     Value::Array(["claude","codex","antigravity","copilot","opencode","pi"].iter().map(|provider|{
         let custom=config["agents"]["binaries"][provider].as_str().unwrap_or("").trim();
-        let resolved=if custom.is_empty(){find_binary(provider)}else{Path::new(custom).is_file().then(||PathBuf::from(custom))};
-        json!({"provider":provider,"found":resolved.is_some(),"resolvedPath":resolved,"customBin":custom})
+        let chosen=harness_bin::resolution(provider, harness_bin::configured(config, provider).as_deref());
+        let resolved=match chosen.tier{
+            harness_bin::Tier::Bare=>None,
+            _=>harness_bin::locate(&chosen.bin,&search_path,cfg!(windows)),
+        };
+        json!({"provider":provider,"found":resolved.is_some(),"resolvedPath":resolved,"customBin":custom,"source":chosen.tier.as_str()})
     }).collect())
 }
 pub(crate) fn install(mut options: Options, config: Arc<Config>) -> Options {
@@ -267,17 +231,25 @@ pub(crate) fn install(mut options: Options, config: Arc<Config>) -> Options {
         async move {
             let current = cfg.get();
             let mut live = Vec::new();
+            let mut alias_runs = Vec::new();
             if let Some(engine) = engine
                 && let Ok(rows) = engine.request(Command::Sessions).await
                 && let Some(rows) = rows.as_array()
             {
                 for row in rows {
                     if let Some(model) = row["usage"]["model"].as_str() {
-                        live.push(model.into());
+                        live.push(model.to_owned());
+                        // What the session asked for, when it says.
+                        if let Some(requested) = row["requested_selection"]["model"]
+                            .as_str()
+                            .or_else(|| row["requested_model"].as_str())
+                        {
+                            alias_runs.push((requested.to_owned(), model.to_owned()));
+                        }
                     }
                 }
             }
-            let result = catalog(&current["claude"], &live);
+            let result = catalog(&current["claude"], &live, &alias_runs);
             if let Some(routing) = routing {
                 let mut models: Vec<_> = result["aliases"]
                     .as_array()
@@ -398,17 +370,23 @@ mod tests {
         let binary = second.join("codex");
         std::fs::write(&binary, "fixture").unwrap();
         let path = std::env::join_paths([&first, &second]).unwrap();
-        assert_eq!(find_binary_on_path("codex", &path, false), Some(binary));
+        assert_eq!(
+            claudemon::harness_bin::find_on_path("codex", &path, false),
+            Some(binary)
+        );
         std::fs::write(first.join("codex.exe"), "fixture").unwrap();
         std::fs::write(first.join("codex.cmd"), "fixture").unwrap();
         assert_eq!(
-            find_binary_on_path("codex", &path, true),
+            claudemon::harness_bin::find_on_path("codex", &path, true),
             Some(first.join("codex.cmd"))
         );
-        assert_eq!(find_binary_on_path("absent", &path, false), None);
+        assert_eq!(
+            claudemon::harness_bin::find_on_path("absent", &path, false),
+            None
+        );
         std::fs::write(first.join("agy.exe"), "fixture").unwrap();
         assert_eq!(
-            find_binary_on_path("antigravity", &path, true),
+            claudemon::harness_bin::find_on_path("antigravity", &path, true),
             Some(first.join("agy.exe"))
         );
     }

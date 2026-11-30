@@ -19,6 +19,12 @@
     "",
     "`config` is the config.yaml `claude` section; `live` is the model ids observed",
     "in claudemon's live sessions (session.usage.model), which both copies merge in.",
+    "`aliasRuns` (optional) are further live sessions that name what they asked for:",
+    "{alias: the requested selection, model: the usage.model it reports running}.",
+    "Each adds its model to `live` too. ONLY a run whose request is a bare alias",
+    "(opus, opus[1m], ...) and whose model is that alias's family stamps the alias",
+    "label: a pinned session, or a persisted seenModels id (which never recorded what",
+    "was asked for), says nothing about which version the alias means now.",
     "`expected` is the whole reply, field for field and in order."
   ],
   "vocabulary": {
@@ -36,6 +42,7 @@
       "cases": {
         "why": "claude.listModels' catalog answer for a config + live-snapshot pair.",
         "required": ["name", "config", "live", "expected", "why"],
+        "optional": ["aliasRuns"],
         "loaders": [
           "services/hub-rs/tests/models.rs::claude_model_catalog_matches_shared_contract",
           "apps/desktop/src/main/services/claudeModelCatalogContract.test.ts::contracts/claude-model-catalog-cases.json"
@@ -171,7 +178,7 @@
       "why": "defaultPermissionMode and the selected context window both round-trip independently of the base model identity; neither is inferred from or encoded into defaultModel."
     },
     {
-      "name": "the newest concrete version per family stamps the alias label and is absorbed out of seen",
+      "name": "the newest version an alias session ran stamps the alias label and is absorbed out of seen",
       "config": {
         "defaultModel": "opus",
         "contextWindow": null,
@@ -184,6 +191,10 @@
         ]
       },
       "live": [],
+      "aliasRuns": [
+        { "alias": "opus", "model": "claude-opus-4-5-20251101" },
+        { "alias": "haiku", "model": "claude-haiku-3-5-20241022" }
+      ],
       "expected": {
         "defaultModel": "opus",
         "contextWindow": null,
@@ -250,6 +261,10 @@
         ]
       },
       "live": [],
+      "aliasRuns": [
+        { "alias": "sonnet", "model": "claude-sonnet-4-9-20250101" },
+        { "alias": "sonnet", "model": "claude-sonnet-4-10-20250601" }
+      ],
       "expected": {
         "defaultModel": "",
         "contextWindow": null,
@@ -317,6 +332,7 @@
         "claude-opus-4-5-20251101",
         "alpha-custom"
       ],
+      "aliasRuns": [{ "alias": "opus", "model": "claude-opus-4-5-20251101" }],
       "expected": {
         "defaultModel": "",
         "contextWindow": null,
@@ -380,6 +396,7 @@
         "seenModels": ["<synthetic>", "claude-haiku-3-5-20241022"]
       },
       "live": ["<synthetic>"],
+      "aliasRuns": [{ "alias": "haiku", "model": "claude-haiku-3-5-20241022" }],
       "expected": {
         "defaultModel": "",
         "contextWindow": null,
@@ -443,6 +460,9 @@
         "seenModels": ["claude-opus-4-5-20251101[1m]"]
       },
       "live": [],
+      "aliasRuns": [
+        { "alias": "opus[1m]", "model": "claude-opus-4-5-20251101[1m]" }
+      ],
       "expected": {
         "defaultModel": "",
         "contextWindow": null,
@@ -495,6 +515,83 @@
         "seen": []
       },
       "why": "The context-window marker is stripped before the id is parsed, so the 1M spelling versions the same family and is absorbed by the same alias."
+    },
+    {
+      "name": "a pinned session or a persisted id never labels the alias",
+      "config": {
+        "defaultModel": "",
+        "contextWindow": null,
+        "skipPermissionsDefault": false,
+        "defaultPermissionMode": "",
+        "seenModels": ["claude-opus-4-5-20251101"]
+      },
+      "live": ["claude-opus-4-1-20250805"],
+      "aliasRuns": [
+        {
+          "alias": "claude-opus-4-1-20250805",
+          "model": "claude-opus-4-1-20250805"
+        },
+        {
+          "alias": "opus",
+          "model": "claude-sonnet-4-5-20250929"
+        }
+      ],
+      "expected": {
+        "defaultModel": "",
+        "contextWindow": null,
+        "skipPermissionsDefault": false,
+        "defaultPermissionMode": "",
+        "aliases": [
+          {
+            "model": "fable",
+            "value": "fable",
+            "label": "Fable",
+            "contextWindow": 1000000,
+            "context": "1M"
+          },
+          {
+            "model": "opus",
+            "value": "opus",
+            "label": "Opus",
+            "contextWindow": 200000,
+            "context": "200K"
+          },
+          {
+            "model": "opus",
+            "value": "opus[1m]",
+            "label": "Opus",
+            "contextWindow": 1000000,
+            "context": "1M"
+          },
+          {
+            "model": "sonnet",
+            "value": "sonnet",
+            "label": "Sonnet",
+            "contextWindow": 200000,
+            "context": "200K"
+          },
+          {
+            "model": "sonnet",
+            "value": "sonnet[1m]",
+            "label": "Sonnet",
+            "contextWindow": 1000000,
+            "context": "1M"
+          },
+          {
+            "model": "haiku",
+            "value": "haiku",
+            "label": "Haiku",
+            "contextWindow": 200000,
+            "context": "200K"
+          }
+        ],
+        "seen": [
+          "claude-opus-4-1-20250805",
+          "claude-opus-4-5-20251101",
+          "claude-sonnet-4-5-20250929"
+        ]
+      },
+      "why": "A hub that only ever ran a session pinned to claude-opus-4-1 labelled `opus` 'Opus 4.1', and a persisted seenModels id did the same with no record of what was asked for. Only an alias session's own run names the alias's version; one that reports another family (opus asked, a Sonnet reported) names nothing. Nothing is absorbed, so every concrete id stays pickable."
     }
   ]
 }

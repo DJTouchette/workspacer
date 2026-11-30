@@ -473,17 +473,27 @@ impl Workspace {
                 |d| d.pt(px(notch_height(compact) - if compact { 4. } else { 8. })),
             )
             .pb(px(if compact { 8. } else { 16. }))
-            .child(chrome::measure(
-                cx.entity().downgrade(),
-                |this: &mut Self, bounds, _| {
-                    let changed = this.composer_layer_height != bounds.size.height;
-                    this.composer_layer_height = bounds.size.height;
-                    changed
-                },
-            ))
             .when(composer_docked, |d| {
                 d.child(self.render_composer(layout, window, cx))
-            });
+            })
+            // After the composer, so this frame's `/` menu measure (inside
+            // it) has landed when this one runs: the layer height and the
+            // menu height it includes always come from the same frame.
+            .child(chrome::measure(
+                cx.entity().downgrade(),
+                move |this: &mut Self, bounds, _| {
+                    let menu = if composer_docked {
+                        this.extras.slash_menu_height
+                    } else {
+                        gpui::Pixels::ZERO
+                    };
+                    let changed = this.composer_layer_height != bounds.size.height
+                        || this.composer_layer_menu != menu;
+                    this.composer_layer_height = bounds.size.height;
+                    this.composer_layer_menu = menu;
+                    changed
+                },
+            ));
         let dock_height = f32::from(self.composer_dock_bounds.size.height);
         let opaque_until = 1. - DOCK_FADE / (dock_height + DOCK_FADE).max(DOCK_FADE * 2.);
         div()
@@ -550,9 +560,13 @@ impl Workspace {
         } else {
             px(24.)
         };
-        (dock_share - self.composer_layer_height)
+        // The `/` menu does not count: it is the one that yields, capping
+        // its own list (it scrolls) to what the cards leave, so an approval
+        // card's actions never shrink behind it.
+        let composer = (self.composer_layer_height - self.slash_menu_footprint(window)).max(px(0.));
+        (dock_share - composer)
             .max(px(DOCK_CARDS_FLOOR))
-            .min((height - px(104.) - gpui::px(24.) - self.composer_layer_height).max(readable))
+            .min((height - px(104.) - gpui::px(24.) - composer).max(readable))
     }
 
     fn render_approval_card(
@@ -1133,6 +1147,12 @@ impl Workspace {
             "Attach a file (or paste an image)"
         };
         let slash_rows = self.slash_menu(cx);
+        let slash_menu = if slash_rows.is_empty() {
+            self.extras.slash_menu_height = gpui::Pixels::ZERO;
+            None
+        } else {
+            Some(self.render_slash_menu(slash_rows, window, cx))
+        };
         let edge: gpui::Hsla = if focused {
             rgb(p.accent).into()
         } else {
@@ -1145,7 +1165,7 @@ impl Workspace {
         let composer = div()
             .id("floating-composer")
             .debug_selector(|| "chat-composer".into())
-            .key_context(match (self.settings.enter_sends, slash_rows.is_empty()) {
+            .key_context(match (self.settings.enter_sends, slash_menu.is_none()) {
                 (true, true) => "Composer ComposerEnter",
                 (false, true) => "Composer",
                 (true, false) => "Composer ComposerEnter SlashMenu",
@@ -1184,9 +1204,7 @@ impl Workspace {
                         .child(self.render_draft_attachments(draft_files, &draft_cwd, cx)),
                 )
             })
-            .when(!slash_rows.is_empty(), |d| {
-                d.child(self.render_slash_menu(slash_rows, cx))
-            })
+            .children(slash_menu)
             .child(
                 Input::new(&self.composer)
                     .appearance(false)

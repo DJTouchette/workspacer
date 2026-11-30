@@ -56,6 +56,7 @@ const HOOK_EVENTS: &[&str] = {
         HookEventKind::SubagentStop.as_str(),
         HookEventKind::PreCompact.as_str(),
         HookEventKind::PostCompact.as_str(),
+        HookEventKind::Elicitation.as_str(),
     ]
 };
 
@@ -260,14 +261,26 @@ fn launch_doc(base: Value, user: Option<&Value>, hook_port: u16, http: bool) -> 
         if !groups.is_array() {
             *groups = json!([]);
         }
+        let mut entry = entry.clone();
+        if *event == HookEventKind::Elicitation.as_str() {
+            // The router holds this hook open until the user answers the
+            // card (`daemon::hook::ELICITATION_HOLD`); say how long the CLI
+            // may wait rather than lean on its default.
+            entry["timeout"] = json!(ELICITATION_HOOK_TIMEOUT_SECS);
+        }
         groups
             .as_array_mut()
             .expect("checked above")
-            .push(json!({ "hooks": [entry.clone()] }));
+            .push(json!({ "hooks": [entry] }));
     }
     merge_status_line(&mut doc, hook_port);
     doc
 }
+
+/// The `timeout` (seconds) on a PTY launch's `Elicitation` hook: a little
+/// longer than the router holds it, so the router always answers first.
+pub(crate) const ELICITATION_HOOK_TIMEOUT_SECS: u64 =
+    crate::daemon::hook::ELICITATION_HOLD.as_secs() + 30;
 
 /// Take every `--settings` (either spelling, argv[0] skipped) out of argv and
 /// return the last value, the one the CLI would have used.
@@ -953,12 +966,22 @@ mod tests {
             json!({"statusLine": {"type": "command", "command": "printf mine", "padding": 2}});
         let doc = launch_doc(json!({}), Some(&user), 4321, true);
         for event in HOOK_EVENTS {
+            let mut entry = json!({ "type": "http", "url": "http://127.0.0.1:4321/hook" });
+            if *event == "Elicitation" {
+                // Held open until the user answers the card in the app; the
+                // CLI is told to wait past the router's own hold.
+                entry["timeout"] = json!(ELICITATION_HOOK_TIMEOUT_SECS);
+            }
             assert_eq!(
                 doc["hooks"][*event],
-                json!([{ "hooks": [{ "type": "http", "url": "http://127.0.0.1:4321/hook" }] }]),
+                json!([{ "hooks": [entry] }]),
                 "{event}"
             );
         }
+        assert!(
+            ELICITATION_HOOK_TIMEOUT_SECS > crate::daemon::hook::ELICITATION_HOLD.as_secs(),
+            "the router must answer before the CLI gives up on the hook"
+        );
         let line = &doc["statusLine"];
         assert_eq!(line["padding"], 2);
         assert_eq!(line[STATUS_STASH_KEY], "printf mine");

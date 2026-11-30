@@ -16,6 +16,7 @@ mod file_viewer;
 mod fleet_card;
 mod gauge;
 mod handoff;
+mod harness_binaries;
 mod hosts;
 mod hub_settings;
 mod island;
@@ -706,6 +707,11 @@ pub struct Workspace {
     /// The dock's composer layer, measured: the cards above it get the rest
     /// of the dock's share of the window.
     composer_layer_height: gpui::Pixels,
+    /// The `/` menu's height inside that measurement: the menu's own
+    /// measure from the same frame, or zero when it was shut. Subtracting
+    /// this (not the menu's latest height) keeps the cards' budget from
+    /// jumping for a frame when the menu opens or closes.
+    composer_layer_menu: gpui::Pixels,
     /// The title capsule's measured width inside its border, without what
     /// its actions add: its notice island wraps inside it.
     title_base_width: gpui::Pixels,
@@ -767,6 +773,8 @@ pub struct Workspace {
     effort: String,
     effort_picker: Entity<SelectState<SearchableVec<PickerItem>>>,
     effort_picker_subscription: gpui::Subscription,
+    /// The New Agent composer's harness and access menus.
+    launch_menus: launch::LaunchMenus,
     /// Levels/default/selection the effort menu was last built for.
     effort_key: String,
     context_window: Option<u64>,
@@ -861,7 +869,7 @@ impl Workspace {
         let model_picker_subscription = cx.subscribe_in(&model_picker, window, Self::on_model_pick);
         let effort_picker = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(launch::effort_items(&[], None)),
+                SearchableVec::new(launch::effort_items(&[])),
                 Some(gpui_component::IndexPath::new(0)),
                 window,
                 cx,
@@ -992,6 +1000,7 @@ impl Workspace {
             }
         }));
         window.focus(&focus);
+        let launch_menus = launch::LaunchMenus::new(Appearance::default().palette(), window, cx);
         let queue = queue::QueueUi::new(window, cx);
         // Any change to the workspace redraws its main view.
         let this = cx.entity().downgrade();
@@ -1055,6 +1064,7 @@ impl Workspace {
             composer,
             composer_dock_bounds: Default::default(),
             composer_layer_height: Default::default(),
+            composer_layer_menu: Default::default(),
             title_base_width: Default::default(),
             title_island_width: Default::default(),
             title_reveal: island::TitleReveal::new(cx),
@@ -1090,6 +1100,7 @@ impl Workspace {
             effort: String::new(),
             effort_picker,
             effort_picker_subscription,
+            launch_menus,
             effort_key: String::new(),
             context_window: None,
             permission: Permission::Ask,
@@ -1530,6 +1541,7 @@ impl Workspace {
             if reconnected {
                 self.load_titles(cx);
                 self.load_terminal_shell(cx);
+                self.load_harness_binaries(cx);
             }
         }
         // Project names and icons appear beside every session, so the shared
@@ -2056,6 +2068,9 @@ impl Workspace {
         self.track_orientation(window);
         self.settle_peek(window, cx);
         self.fit_composer_rows(window, cx);
+        if self.new_session {
+            self.sync_launch_menus(window, cx);
+        }
         let portrait = self.portrait(window);
         // A tall window's conversation is about as wide as the window (the
         // sidebar is a rail), so it is narrow by the room the conversation

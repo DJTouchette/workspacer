@@ -556,10 +556,8 @@ impl Workspace {
 
     fn diagnose_claude_label(id: &str) -> String {
         match id {
-            "" => "Sonnet (default)".into(),
-            "haiku" => "Haiku".into(),
-            "opus" => "Opus".into(),
-            id => id.to_owned(),
+            "" => "Default".into(),
+            id => wks_native::model::model_display_name(id),
         }
     }
 
@@ -568,7 +566,12 @@ impl Workspace {
     pub(super) fn render_diagnose_harness(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let provider = self.diagnose_value("provider");
-        let claude_model = Self::diagnose_claude_label(&self.diagnose_value("claudeModel"));
+        // The hint names the model in a sentence, so the default reads as the
+        // model it resolves to rather than "Default".
+        let claude_model = match self.diagnose_value("claudeModel").as_str() {
+            "" => wks_native::model::model_display_name("sonnet"),
+            id => wks_native::model::model_display_name(id),
+        };
         let harness = self.diagnose_segmented(
             "diagnose-provider",
             "/agents/diagnose/provider",

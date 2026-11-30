@@ -983,6 +983,33 @@ impl Workspace {
                     ))
             }));
         }
+        // A sent MCP prompt reads like the `/` menu showed it (`demo: greet`);
+        // the raw `/mcp__demo__greet …` stays on hover and in Copy. The line
+        // is literal text like any other command row's, so it selects and
+        // quotes as it reads.
+        if !continued
+            && row.role == "Command"
+            && let Some((server, prompt, args)) =
+                wks_native::model::mcp_prompt_invocation(&row.text)
+        {
+            let raw = SharedString::from(row.text.trim().to_owned());
+            let shown = match args.is_empty() {
+                true => format!("{server}: {prompt}"),
+                false => format!("{server}: {prompt} {args}"),
+            };
+            return body.child(
+                div()
+                    .id(SharedString::from(format!("{key}-mcp-command")))
+                    .debug_selector(|| "mcp-command".into())
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(raw.clone()).build(window, cx)
+                    })
+                    .child(
+                        literal(key, &shown, window, cx)
+                            .on_selection(self.quote_selection_events(cx)),
+                    ),
+            );
+        }
         if continued || !matches!(row.role.as_str(), "You" | "Assistant") {
             return body.child(
                 literal(key, &row.text, window, cx).on_selection(self.quote_selection_events(cx)),

@@ -1256,3 +1256,207 @@ fn agents_settings_tabs_group_per_harness_options_and_keep_search_working(cx: &m
     visual.run_until_parked();
     assert!(visual.debug_bounds("setting-external-mcp").is_some());
 }
+
+/// Each harness tab has a Binary path (the hub's `agents.binaries`, read and
+/// saved through its own request, cleared back to auto-detection) and an
+/// Update that only a click starts.
+#[gpui::test]
+fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppContext) {
+    use wks_native::features::{Request, RequestState};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(1800.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.settings_section = settings::SettingsSection::Agents;
+        })
+    });
+    let read = std::iter::from_fn(|| commands.try_recv().ok())
+        .any(|c| matches!(c, Command::Request(Request::HarnessBinaries { set: None })));
+    assert!(read, "opening Settings reads the harness binaries");
+    let reply = |number, request, value: serde_json::Value, error: Option<&str>| {
+        let mut next = state("a");
+        next.requests.insert(
+            "harness-binaries",
+            RequestState {
+                number,
+                request,
+                loading: false,
+                value: Arc::new(value),
+                error: error.map(str::to_owned),
+            },
+        );
+        Arc::new(next)
+    };
+    let rows = serde_json::json!([
+        {"provider":"claude","customBin":"","local":true,"autoPath":"/usr/bin/claude",
+         "resolvedPath":"/usr/bin/claude","source":"detected","error":null,"version":"2.1.3",
+         "versionError":null,"update":{"runnable":true,"display":"/usr/bin/claude update","command":true,"method":"native installer"}},
+        {"provider":"codex","customBin":"/opt/codex/bin/codex","local":true,"autoPath":null,
+         "resolvedPath":"/opt/codex/bin/codex","source":"override","error":null,"version":"0.46.0",
+         "versionError":null,"update":{"runnable":false,"display":"npm install -g @openai/codex@latest","command":true,"method":"an unrecognised method"}},
+        {"provider":"antigravity","customBin":"","local":true,"autoPath":null,"resolvedPath":null,
+         "source":"missing","error":null,"version":null,"versionError":null,
+         "update":{"runnable":false,"display":"Install the latest Antigravity CLI from https://antigravity.google","command":false,"method":"an unrecognised method"}}
+    ]);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(
+                reply(
+                    1,
+                    Request::HarnessBinaries { set: None },
+                    rows.clone(),
+                    None,
+                ),
+                window,
+                cx,
+            )
+        })
+    });
+    visual.run_until_parked();
+    let _ = effects(&mut commands);
+
+    // Codex: the saved override fills the field; Auto-detect clears it.
+    click(&mut visual, "agents-tab-codex");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("setting-codex-binary-path").is_some());
+    assert!(visual.debug_bounds("setting-codex-update").is_some());
+    assert!(visual.debug_bounds("harness-update-copy-codex").is_some());
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(
+            this.extras.binary_inputs[1].read(cx).value(),
+            "/opt/codex/bin/codex"
+        );
+    });
+    let _ = effects(&mut commands);
+    click(&mut visual, "binary-path-clear-codex");
+    visual.run_until_parked();
+    let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+        Command::Request(Request::HarnessBinaries { set: Some(set) }) => Some(set),
+        _ => None,
+    });
+    assert_eq!(set, Some(("codex".to_owned(), String::new())));
+    // Codex's install is unrecognised: Update stays off, nothing is sent.
+    click(&mut visual, "harness-update-codex");
+    visual.run_until_parked();
+    assert!(
+        !std::iter::from_fn(|| commands.try_recv().ok())
+            .any(|c| matches!(c, Command::Request(Request::HarnessUpdate { .. })))
+    );
+
+    // Claude: a path that doesn't exist is refused here, before any save.
+    click(&mut visual, "agents-tab-claude");
+    visual.run_until_parked();
+    let _ = effects(&mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.extras.binary_inputs[0].update(cx, |input, cx| {
+                input.set_value("/definitely/not/here/claude", window, cx)
+            });
+        })
+    });
+    click(&mut visual, "binary-path-save-claude");
+    visual.run_until_parked();
+    assert!(
+        !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+            c,
+            Command::Request(Request::HarnessBinaries { set: Some(_) })
+        ))
+    );
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.extras.binary_error,
+            Some(("claude".into(), "Nothing exists at that path.".into()))
+        );
+    });
+    // Update runs only on the click, for that harness.
+    click(&mut visual, "harness-update-claude");
+    visual.run_until_parked();
+    let update = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+        Command::Request(Request::HarnessUpdate { provider }) => Some(provider),
+        _ => None,
+    });
+    assert_eq!(update.as_deref(), Some("claude"));
+
+    // A refused save keeps the confirmed rows and shows the reason inline.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(
+                reply(
+                    2,
+                    Request::HarnessBinaries {
+                        set: Some(("claude".into(), "/opt/claude".into())),
+                    },
+                    serde_json::Value::Null,
+                    Some("desktop services require the authenticated server owner's connection"),
+                ),
+                window,
+                cx,
+            );
+            assert_eq!(this.extras.harness_binaries.as_ref(), Some(&rows));
+            assert_eq!(
+                this.extras.binary_error.as_ref().map(|(p, _)| p.as_str()),
+                Some("claude")
+            );
+        })
+    });
+}
+
+/// The Binary path field takes the row's width, with Save and Auto-detect
+/// right beside it; in a narrow window it keeps a usable width and the
+/// buttons wrap below it instead of squeezing it.
+#[gpui::test]
+fn binary_path_field_fills_its_row_and_wraps_when_narrow(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1800.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.settings_section = settings::SettingsSection::Agents;
+        })
+    });
+    visual.run_until_parked();
+    click(&mut visual, "agents-tab-claude");
+    let row = visual.debug_bounds("setting-claude-binary-path").unwrap();
+    let field = visual.debug_bounds("binary-path-input-claude").unwrap();
+    let save = visual.debug_bounds("binary-path-save-claude").unwrap();
+    let clear = visual.debug_bounds("binary-path-clear-claude").unwrap();
+    assert!(
+        field.size.width > row.size.width * 0.6,
+        "the field should fill the row: {field:?} in {row:?}"
+    );
+    assert!(save.left() >= field.right() && save.left() - field.right() <= px(12.));
+    assert!((save.center().y - field.center().y).abs() <= px(2.));
+    assert!(clear.left() > save.right() && clear.right() <= row.right());
+    // The input itself, not just its wrapper, reaches the buttons: a press
+    // at the field's right end focuses it.
+    visual.simulate_click(
+        gpui::point(field.right() - px(6.), field.center().y),
+        gpui::Modifiers::default(),
+    );
+    visual.run_until_parked();
+    assert!(visual.update(|window, cx| {
+        workspace.read(cx).extras.binary_inputs[0]
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    }));
+
+    // Narrow: the field keeps its minimum and nothing leaves the row.
+    visual.simulate_resize(size(px(720.), px(1800.)));
+    visual.run_until_parked();
+    let row = visual.debug_bounds("setting-claude-binary-path").unwrap();
+    let field = visual.debug_bounds("binary-path-input-claude").unwrap();
+    let save = visual.debug_bounds("binary-path-save-claude").unwrap();
+    let clear = visual.debug_bounds("binary-path-clear-claude").unwrap();
+    assert!(field.size.width >= px(220.), "{field:?}");
+    assert!(field.right() <= row.right() && clear.right() <= row.right());
+    assert!(
+        save.left() >= field.right() || save.top() >= field.bottom(),
+        "Save sits beside the field or wraps below it"
+    );
+}

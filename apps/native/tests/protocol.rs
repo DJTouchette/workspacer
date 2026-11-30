@@ -1043,6 +1043,8 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                         "queue.targets" => {
                             json!({"ok":false,"error":"no provider for queue.targets"})
                         }
+                        // Read on connect for the aliases' versions.
+                        "claude.listModels" => json!({"aliases":[]}),
                         other => panic!("unexpected live harness method {other}"),
                     };
                     if ws
@@ -1267,6 +1269,17 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
         .result(json!([]))
         .await;
     view(&controller, |v| v.connected).await;
+    // Every connect reads the Claude catalog once for its alias versions;
+    // that read fills nothing the view shows.
+    hub.frame("call", Some("claude.listModels"))
+        .await
+        .result(json!({"aliases":[{"model":"haiku","label":"Haiku 5"}]}))
+        .await;
+    let seeded = view(&controller, |_| {
+        wks_native::model::model_display_name("haiku") == "Haiku 5"
+    })
+    .await;
+    assert!(seeded.catalog.models.is_empty());
     let claude = CatalogKey {
         provider: "claude".into(),
         cwd: String::new(),
@@ -1331,6 +1344,47 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
     .await;
     assert_eq!(recovered.catalog.models[0].id, "sonnet");
     assert!(recovered.catalog.error.is_none());
+}
+
+#[tokio::test]
+async fn the_connect_seed_renames_a_claude_catalog_already_on_screen() {
+    use wks_native::launch::CatalogKey;
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([]))
+        .await;
+    view(&controller, |v| v.connected).await;
+    // The connect-time read is slow; the New Agent menu's own read, which
+    // carries no versions, lands first. Fable: the alias table is
+    // process-wide here, and no other test in this binary names Fable.
+    let seed = hub.frame("call", Some("claude.listModels")).await;
+    controller
+        .command(Command::LoadModels {
+            key: CatalogKey {
+                provider: "claude".into(),
+                cwd: String::new(),
+            },
+            refresh: false,
+        })
+        .unwrap();
+    hub.frame("call", Some("claude.listModels"))
+        .await
+        .result(json!({"aliases":[{"model":"fable"},{"model":"fable[1m]"}]}))
+        .await;
+    let loaded = view(&controller, |v| !v.catalog.models.is_empty()).await;
+    assert_eq!(loaded.catalog.models[0].label, "Fable");
+    seed.result(json!({"aliases":[{"model":"fable","label":"Fable 9.1"}]}))
+        .await;
+    let renamed = view(&controller, |v| {
+        v.catalog
+            .models
+            .first()
+            .is_some_and(|m| m.label == "Fable 9.1")
+    })
+    .await;
+    assert_eq!(renamed.catalog.models[0].windows, vec![1000000]);
 }
 
 #[tokio::test]
@@ -2772,6 +2826,40 @@ async fn guarded_save_on_an_old_hub_never_falls_back_to_an_unconditional_write()
         .await;
     assert!(timeout(DEADLINE, save).await.unwrap().unwrap().is_err());
     assert!(hub.frames.try_recv().is_err(), "no plain fs.write fallback");
+}
+
+/// A loopback hub is this machine only when it reads back the secret file
+/// this process just wrote. A forwarded port to a same-layout box (its
+/// config file exists here too) answers with something else, or an error.
+#[tokio::test]
+async fn a_loopback_hub_is_local_only_when_it_reads_back_this_machines_secret() {
+    use wks_native::backend::Backend;
+    let mut hub = Hub::new().await;
+    let (backend, events) = Backend::connect(hub.config.clone());
+    connected(&events).await;
+    for (honest, error) in [(true, false), (false, false), (false, true)] {
+        let asking = backend.clone();
+        let local = tokio::spawn(async move { asking.on_this_machine().await });
+        let frame = hub.frame("call", None).await;
+        assert_eq!(frame.value["method"], "fs.read", "never config.getPath");
+        let path = std::path::PathBuf::from(frame.value["params"]["path"].as_str().unwrap());
+        let secret = std::fs::read_to_string(&path).unwrap();
+        assert!(secret.len() >= 32, "an unguessable secret");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "only this user can read it");
+        }
+        let reply = match (honest, error) {
+            (true, _) => json!({"path":path,"contents":secret}),
+            (false, false) => json!({"path":path,"contents":"a same-layout machine's file"}),
+            (false, true) => json!({"ok":false,"error":"ENOENT"}),
+        };
+        frame.result(reply).await;
+        assert_eq!(timeout(DEADLINE, local).await.unwrap().unwrap(), honest);
+        assert!(!path.exists(), "the secret is removed after asking");
+    }
 }
 
 /// Serve the fake hub until `done` says the expected calls arrived, answering

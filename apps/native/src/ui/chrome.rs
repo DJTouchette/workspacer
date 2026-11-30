@@ -94,14 +94,24 @@ pub(super) fn provider_mark(provider: &str, size: f32, p: Palette) -> Div {
         .child(provider_glyph(provider, size * 0.5, p))
 }
 
+/// A provider's brand mark asset and color, when it has one (an unknown
+/// provider draws the generic bot icon in the accent color).
+pub(super) fn provider_glyph_source(provider: &str, p: Palette) -> Option<(&'static str, u32)> {
+    match provider {
+        "claude" => Some(("brand/claude.svg", CLAUDE_CLAY)),
+        "codex" => Some(("brand/openai.svg", p.text)),
+        "antigravity" => Some(("brand/antigravity.svg", p.accent)),
+        _ => None,
+    }
+}
+
 /// A provider's bare brand mark, `size` square, in its brand color.
 pub(super) fn provider_glyph(provider: &str, size: f32, p: Palette) -> AnyElement {
-    let (mark, color) = match provider {
-        "claude" => (Some("brand/claude.svg"), CLAUDE_CLAY),
-        "codex" => (Some("brand/openai.svg"), p.text),
-        "antigravity" => (Some("brand/antigravity.svg"), p.accent),
-        _ => (None, p.accent),
-    };
+    let source = provider_glyph_source(provider, p);
+    let (mark, color) = (
+        source.map(|(path, _)| path),
+        source.map_or(p.accent, |(_, c)| c),
+    );
     match mark {
         Some(path) => gpui::svg()
             .path(path)
@@ -172,6 +182,60 @@ pub(super) fn card(p: Palette) -> Div {
         .bg(rgb(p.surface))
         .border_1()
         .border_color(rgb(p.border))
+}
+
+/// The shared compact dropdown: a 28 px pill naming the current choice that
+/// opens its menu below or above it. The component library's Select gives it
+/// the keyboard (Enter or an arrow opens, arrows move, Enter picks, Escape
+/// closes), closes it on an outside click, and, with `search`, puts a filter
+/// field at the top of the menu. A pick or Escape hands focus to `typing`
+/// (the composer's draft, so typing after a pick lands there, not on the
+/// pill). The New Agent composer's harness, model and access menus all use
+/// it, so they look and behave alike. `menu` is the open menu's width (wider
+/// than the pill for rows that carry a detail).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn dropdown<D>(
+    state: &Entity<SelectState<D>>,
+    selector: &'static str,
+    width: f32,
+    menu: f32,
+    search: Option<&'static str>,
+    enabled: bool,
+    typing: gpui::FocusHandle,
+    p: Palette,
+) -> Div
+where
+    D: gpui_component::select::SelectDelegate + 'static,
+{
+    use gpui_component::Sizable;
+    // Rounded like the pill around it, so the Select's own focus border
+    // follows the pill instead of drawing a square box. The composer's
+    // menus sit at the bottom of the window, so they open upward (a
+    // vendored Select option): opening below snapped the menu back up over
+    // its own pill.
+    let select = Select::new(state)
+        .small()
+        .rounded_full()
+        .appearance(false)
+        .menu_above(true)
+        .return_focus(typing)
+        .menu_width(px(menu))
+        .disabled(!enabled);
+    div()
+        .debug_selector(move || selector.into())
+        .w(px(width))
+        .max_w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(rgb(p.selected))
+        .text_size(px(scale::META))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(rgb(if enabled { p.text } else { p.disabled }))
+        .child(match search {
+            Some(placeholder) => select.search_placeholder(placeholder),
+            None => select,
+        })
 }
 
 /// What a status line means; color and icon follow from it, so loading is

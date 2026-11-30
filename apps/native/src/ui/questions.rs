@@ -164,21 +164,33 @@ impl Workspace {
         })
     }
 
-    /// Every question has a non-empty answer (a choice or typed text),
-    /// except an MCP form's optional fields.
-    pub(super) fn answers_ready(&self, cx: &App) -> bool {
+    /// How many questions still need an answer before the set can be sent:
+    /// the blank ones, except an MCP form's optional fields. The card's
+    /// "Answer N more questions" hint counts these, not every blank — an MCP
+    /// form with two optional fields used to ask for three more answers when
+    /// only its consent was left.
+    pub(super) fn unanswered_required(&self, cx: &App) -> usize {
         let questions = self
             .selected_session()
             .and_then(|s| s.questions.as_ref())
             .map(question_list)
             .unwrap_or_default();
-        !self.extras.answers.is_empty()
-            && self.question_answers(cx).iter().enumerate().all(|(ix, s)| {
-                !s.trim().is_empty()
-                    || questions
-                        .get(ix)
-                        .is_some_and(|q| self.optional_question(ix, q))
+        self.question_answers(cx)
+            .iter()
+            .enumerate()
+            .filter(|(ix, s)| {
+                s.trim().is_empty()
+                    && !questions
+                        .get(*ix)
+                        .is_some_and(|q| self.optional_question(*ix, q))
             })
+            .count()
+    }
+
+    /// Every question has a non-empty answer (a choice or typed text),
+    /// except an MCP form's optional fields.
+    pub(super) fn answers_ready(&self, cx: &App) -> bool {
+        !self.extras.answers.is_empty() && self.unanswered_required(cx) == 0
     }
 
     /// The only way answers leave the picker: the Send button, Ctrl/Cmd+Enter
@@ -435,6 +447,7 @@ impl Workspace {
         let answers = self.question_answers(cx);
         let total = answers.len();
         let answered = answers.iter().filter(|a| !a.trim().is_empty()).count();
+        let unanswered_required = self.unanswered_required(cx);
         let ready = self.answers_ready(cx);
         let sent = self.extras.answers_sent;
         let interactive = enabled && !sent && self.extras.answer_submission.is_none();
@@ -601,7 +614,9 @@ impl Workspace {
                 div()
                     .text_size(px(chrome::scale::CAPTION))
                     .text_color(rgb(p.muted))
-                    .child(match total - answered {
+                    // Only what still blocks sending: an MCP form's optional
+                    // fields may stay blank, so they are not counted.
+                    .child(match unanswered_required {
                         _ if total == 1
                             && list[0]["options"].as_array().is_none_or(Vec::is_empty) =>
                         {

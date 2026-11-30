@@ -191,7 +191,10 @@ impl Job {
                 rows.push(("Agent in".into(), text(spawn, "cwd")));
                 let using: Vec<String> = ["provider", "model", "effort", "permissionMode"]
                     .iter()
-                    .map(|key| text(spawn, key))
+                    .map(|key| match *key {
+                        "model" => crate::model::model_display_name(&text(spawn, key)),
+                        _ => text(spawn, key),
+                    })
                     .filter(|v| !v.is_empty())
                     .collect();
                 if !using.is_empty() {
