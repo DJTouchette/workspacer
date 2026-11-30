@@ -141,7 +141,7 @@ impl Workspace {
             && !self.view.busy
             && selected
                 .as_ref()
-                .is_some_and(|s| !s.stopped() || self.paused(s) && self.resuming.is_none());
+                .is_some_and(|s| !s.stopped() || self.resumable(s) && self.resuming.is_none());
         let working = self.view.connected && selected.as_ref().is_some_and(Session::working);
         let layout = ChatLayout {
             narrow,

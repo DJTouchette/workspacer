@@ -181,6 +181,50 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Archive or restore from a click. Archiving the open session never
+    /// leaves its transcript on screen: the next visible session (else the
+    /// previous one) opens, or the New Agent screen when none is left.
+    pub(super) fn archive_from_ui(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self
+            .navigation_selected
+            .as_deref()
+            .or(self.view.selected.as_deref())
+            == Some(id);
+        let archiving = !self.archived(id);
+        let before: Vec<String> = self
+            .visible_sessions(cx)
+            .into_iter()
+            .map(|ix| self.view.sessions[ix].id.clone())
+            .collect();
+        self.toggle_archive(id, cx);
+        if !open || !archiving || !self.archived(id) {
+            return;
+        }
+        let after: Vec<String> = self
+            .visible_sessions(cx)
+            .into_iter()
+            .map(|ix| self.view.sessions[ix].id.clone())
+            .collect();
+        let next = wks_native::navigation::next_after_removal(&before, &after, id);
+        let on_chat = matches!(self.screen, Screen::Conversation | Screen::Session);
+        match next {
+            Some(next) => {
+                if on_chat && self.screen != Screen::Conversation {
+                    self.show_screen(Screen::Conversation, window, cx);
+                }
+                self.command(Command::Select(next), cx);
+            }
+            None if on_chat => self.show_new_session(window, cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
     /// Archiving ends a live session's agent first. A stopped session, or one
     /// this connection cannot signal, is only hidden.
     fn end_for_archive(&mut self, id: &str) {

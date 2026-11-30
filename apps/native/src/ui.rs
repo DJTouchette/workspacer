@@ -1695,7 +1695,11 @@ impl Workspace {
         }
         // A session the app's closing paused picks back up from here: the
         // message resumes it rather than being refused as sent to an ended one.
-        if let Some(session) = self.selected_session().filter(|s| self.paused(s)).cloned() {
+        if let Some(session) = self
+            .selected_session()
+            .filter(|s| self.resumable(s))
+            .cloned()
+        {
             if kind != Submit::Queue && self.resuming.is_none() && !self.view.creating {
                 // A resume carries text alone: images go as path markers.
                 let text = self.attachment_text_with(&id, &draft, &[]);

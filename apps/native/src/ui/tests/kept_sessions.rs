@@ -170,6 +170,45 @@ fn sending_from_a_paused_session_resumes_it_with_the_message(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn history_resume_opens_the_transcript_and_the_next_message_resumes(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    // "b" ended on purpose: not paused, so only History's Resume reopens it.
+    let mut view = fleet(vec![session("a", "stopped"), session("b", "stopped")], "a");
+    view.session_open = Some(open_set(&["a", "b"], &["b"]));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(view.clone()), window, cx);
+            let old = this.view.sessions[1].clone();
+            assert!(!this.resumable(&old));
+            this.open_to_resume(&old, window, cx);
+            assert!(!this.new_session, "no New Agent form");
+            assert_eq!(this.screen, Screen::Conversation);
+        })
+    });
+    let selected = std::iter::from_fn(|| commands.try_recv().ok())
+        .any(|c| matches!(c, Command::Select(id) if id == "b"));
+    assert!(selected, "the transcript is requested at once");
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            view.selected = Some("b".into());
+            this.update_view(Arc::new(view), window, cx);
+            assert!(this.resumable(&this.view.sessions[1]));
+            this.composer
+                .update(cx, |input, cx| input.set_value("pick up", window, cx));
+            this.send(&SendMessage, window, cx);
+        })
+    });
+    let request = std::iter::from_fn(|| commands.try_recv().ok())
+        .find_map(|c| match c {
+            Command::Create(request) => Some(request),
+            _ => None,
+        })
+        .expect("send resumes the session");
+    assert_eq!(request.resume_session_id.as_deref(), Some("b"));
+    assert_eq!(request.message, "pick up");
+}
+
+#[gpui::test]
 fn a_failed_resume_keeps_the_draft_and_says_why(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     visual.update(|window, cx| {

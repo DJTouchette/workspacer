@@ -668,9 +668,45 @@ pub fn session_sections(
     out
 }
 
+/// The session to open after `removed` leaves the sidebar: the nearest row
+/// below it that is still listed, else the nearest above, else whatever is
+/// listed first. `None` when nothing else is listed.
+pub fn next_after_removal(before: &[String], after: &[String], removed: &str) -> Option<String> {
+    let listed = |id: &&String| id.as_str() != removed && after.contains(id);
+    let Some(pos) = before.iter().position(|id| id == removed) else {
+        return after.iter().find(|id| id.as_str() != removed).cloned();
+    };
+    before[pos + 1..]
+        .iter()
+        .find(listed)
+        .or_else(|| before[..pos].iter().rev().find(listed))
+        .or_else(|| after.iter().find(|id| id.as_str() != removed))
+        .cloned()
+}
+
 #[cfg(test)]
 mod sidebar_tests {
     use super::*;
+
+    #[test]
+    fn next_after_removal_prefers_below_then_above_then_none() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let before = ids(&["a", "b", "c"]);
+        assert_eq!(
+            next_after_removal(&before, &ids(&["a", "c"]), "b").as_deref(),
+            Some("c")
+        );
+        assert_eq!(
+            next_after_removal(&before, &ids(&["a", "b"]), "c").as_deref(),
+            Some("b")
+        );
+        assert_eq!(next_after_removal(&ids(&["a"]), &[], "a"), None);
+        // A row hidden with it (a cleared child) is skipped.
+        assert_eq!(
+            next_after_removal(&before, &ids(&["a"]), "b").as_deref(),
+            Some("a")
+        );
+    }
     fn session(id: &str, parent: &str) -> Session {
         Session {
             id: id.into(),

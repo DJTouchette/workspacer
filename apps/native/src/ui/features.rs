@@ -229,6 +229,9 @@ pub(super) struct Extras {
     /// Archive changes sent to the hub and not yet confirmed: shown at once,
     /// settled by the hub's document or by the request's receipt.
     pub archive_pending: std::collections::BTreeMap<String, bool>,
+    /// An ended session opened from History's Resume: its transcript shows
+    /// and the composer's next message resumes it, as for a paused one.
+    pub resume_open: Option<String>,
     /// One write at a time per session; later clicks update the desired value.
     pub archive_inflight: std::collections::BTreeMap<String, bool>,
     pub archive_receipt: u64,
@@ -399,6 +402,7 @@ impl Extras {
             title_sent: None,
             title_sent_after: 0,
             archive_pending: Default::default(),
+            resume_open: None,
             archive_inflight: Default::default(),
             archive_receipt: 0,
             archive_migrating: Default::default(),
@@ -1459,7 +1463,9 @@ impl Workspace {
                         true,
                     )
                     .debug_selector(|| "archive-session".into())
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_archive(&archive, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.archive_from_ui(&archive, window, cx)
+                    }))
                     .into_any_element(),
                 )
                 .when(!has_carry_on, |d| d.border_t_0()),

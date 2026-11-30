@@ -918,7 +918,7 @@ impl Workspace {
                     .when(connected, |d| {
                         d.on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.resume_session(&resume, window, cx)
+                            this.open_to_resume(&resume, window, cx)
                         }))
                     }),
             );
@@ -931,9 +931,9 @@ impl Workspace {
                 false,
             )
             .debug_selector(move || format!("recent-hide-{ix}"))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.toggle_archive(&id, cx)
+                this.archive_from_ui(&id, window, cx)
             })),
         );
         if self.history_available() {

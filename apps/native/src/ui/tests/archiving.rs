@@ -41,6 +41,34 @@ fn sidebar_archive_hides_session_and_ends_its_agent_without_selecting_it(cx: &mu
     let _ = std::fs::remove_file(path);
 }
 
+#[gpui::test]
+fn archiving_the_open_session_opens_the_next_then_the_new_agent_screen(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.settings_path = None;
+            this.update_view(Arc::new(state("b")), window, cx);
+        });
+    });
+    visual.run_until_parked();
+    let archive = visual.debug_bounds("sidebar-archive-1").unwrap();
+    visual.simulate_click(archive.center(), gpui::Modifiers::default());
+    let sent = archive_effects(&mut commands);
+    assert!(
+        sent.iter()
+            .any(|c| matches!(c, Command::Select(id) if id == "a")),
+        "the remaining session should open"
+    );
+    // With nothing left to open, the New Agent screen replaces the transcript.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.archive_from_ui("a", window, cx);
+            assert!(this.new_session, "the New Agent screen should open");
+        })
+    });
+}
+
 fn archive_doc(version: i64, ids: &[&str]) -> Option<Arc<serde_json::Value>> {
     let archived: serde_json::Map<_, _> = ids
         .iter()

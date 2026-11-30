@@ -1455,9 +1455,9 @@ impl Workspace {
                                                     .size(px(20.))
                                                     .on_click(cx.listener({
                                                         let id = id.clone();
-                                                        move |this, _, _, cx| {
+                                                        move |this, _, window, cx| {
                                                             cx.stop_propagation();
-                                                            this.toggle_archive(&id, cx);
+                                                            this.archive_from_ui(&id, window, cx);
                                                         }
                                                     }))
                                                 }),

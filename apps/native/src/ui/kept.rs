@@ -29,6 +29,46 @@ impl Workspace {
                 .is_some_and(|open| wks_native::features::open_paused(open, &session.id))
     }
 
+    /// The composer's next message resumes this stopped session: it is
+    /// paused, or it was opened from History's Resume.
+    pub(super) fn resumable(&self, session: &Session) -> bool {
+        self.paused(session)
+            || session.stopped()
+                && matches!(
+                    session.provider.as_str(),
+                    "claude" | "codex" | "antigravity" | ""
+                )
+                && self.extras.resume_open.as_deref() == Some(session.id.as_str())
+    }
+
+    /// Resume from History: open the session's transcript at once, with the
+    /// composer ready; the first message sent resumes the same session on
+    /// its provider, model and access. Nothing starts until then.
+    pub(super) fn open_to_resume(
+        &mut self,
+        session: &Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.requested_session.is_some() {
+            return;
+        }
+        if !matches!(
+            session.provider.as_str(),
+            "claude" | "codex" | "antigravity" | ""
+        ) {
+            self.extras.notice = "This provider cannot be resumed by the native client yet.".into();
+            cx.notify();
+            return;
+        }
+        self.extras.resume_open = Some(session.id.clone());
+        self.show_screen(Screen::Conversation, window, cx);
+        self.command(Command::Select(session.id.clone()), cx);
+        self.composer
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
     /// The session's status label, with an open session that stopped (the
     /// app's or host's closing) reading as paused rather than ended.
     /// The session ended a turn no client of this hub has opened since, and
