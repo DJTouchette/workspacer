@@ -126,7 +126,12 @@ mod tests {
             );
             assert!(!description.contains("headless brain declines"));
         }
-        assert!(spawn["description"].as_str().unwrap().contains("Antigravity"));
+        assert!(
+            spawn["description"]
+                .as_str()
+                .unwrap()
+                .contains("Antigravity")
+        );
         for field in ["provider", "effort", "contextWindow"] {
             let description = spawn["inputSchema"]["properties"][field]["description"]
                 .as_str()

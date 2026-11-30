@@ -186,10 +186,10 @@ impl ExecutionEngineV1 for ClaudemonEngine {
                 request.provider.as_str(),
                 "claude" | "codex" | "copilot" | "antigravity"
             )
-                .then(|| request.env.get("PATH").cloned())
-                .flatten()
-                .or_else(|| std::env::var("PATH").ok())
-                .unwrap_or_default();
+            .then(|| request.env.get("PATH").cloned())
+            .flatten()
+            .or_else(|| std::env::var("PATH").ok())
+            .unwrap_or_default();
             std::env::split_paths(&search).any(|dir| {
                 if executable(&dir.join(bin)) {
                     return true;

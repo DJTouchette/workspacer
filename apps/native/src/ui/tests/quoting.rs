@@ -26,10 +26,13 @@ fn select(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, from: f
     let bounds = bounds_of(visual, "markdown-inline-live:a:0-0");
     // The test text system is monospaced: every glyph is 0.6em wide.
     let font = workspace.read_with(visual, |this, _| this.settings.text_size as f32);
-    let at = |col: f32| {
-        bounds.origin + gpui::point(px((col + 0.1) * font * 0.6), px(font * 1.6 / 2.))
-    };
-    visual.simulate_mouse_down(at(from), gpui::MouseButton::Left, gpui::Modifiers::default());
+    let at =
+        |col: f32| bounds.origin + gpui::point(px((col + 0.1) * font * 0.6), px(font * 1.6 / 2.));
+    visual.simulate_mouse_down(
+        at(from),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
     visual.simulate_mouse_move(
         at(to),
         Some(gpui::MouseButton::Left),
@@ -49,7 +52,11 @@ fn selected_chat_text_can_be_quoted_into_the_draft(cx: &mut TestAppContext) {
     assert!(workspace.read_with(&visual, |this, _| this.extras.quote_pick.is_none()));
     select(&workspace, &mut visual, 6., 16.);
     workspace.read_with(&visual, |this, _| {
-        let pick = this.extras.quote_pick.as_ref().expect("a selection to quote");
+        let pick = this
+            .extras
+            .quote_pick
+            .as_ref()
+            .expect("a selection to quote");
         assert_eq!(pick.text, "beta gamma");
         assert_eq!(pick.owner, "a");
     });
@@ -70,9 +77,14 @@ fn selected_chat_text_can_be_quoted_into_the_draft(cx: &mut TestAppContext) {
     }));
     let composer = bounds_of(&mut visual, "chat-composer");
     let card = bounds_of(&mut visual, "draft-quote-0");
-    assert!(composer.contains(&card.center()), "the quote sits in the composer");
+    assert!(
+        composer.contains(&card.center()),
+        "the quote sits in the composer"
+    );
     click(&mut visual, "remove-quote-0");
-    workspace.read_with(&visual, |this, _| assert!(this.extras.quotes["a"].is_empty()));
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.extras.quotes["a"].is_empty())
+    });
     assert!(
         !effects(&mut commands)
             .iter()
@@ -120,7 +132,8 @@ fn a_reply_carries_its_quotes_and_shows_them_once_sent(cx: &mut TestAppContext) 
                 .insert("a".into(), vec!["beta gamma".into(), "two\nlines".into()]);
             this.composer
                 .update(cx, |input, cx| input.set_value("Why these?", window, cx));
-            this.composer.update(cx, |input, cx| input.focus(window, cx));
+            this.composer
+                .update(cx, |input, cx| input.focus(window, cx));
         })
     });
     visual.simulate_keystrokes("ctrl-enter");
@@ -179,7 +192,8 @@ fn a_refused_send_keeps_its_quotes(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.extras.quotes.insert("a".into(), vec!["beta".into()]);
-            this.composer.update(cx, |input, cx| input.focus(window, cx));
+            this.composer
+                .update(cx, |input, cx| input.focus(window, cx));
         })
     });
     // A quote alone is a message.
