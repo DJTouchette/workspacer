@@ -19,11 +19,15 @@ const SETUP_INFO: &str = "Checking a connection sends a small test request and m
 
 /// Starts the installer helper; returns once it is waiting for the app.
 pub(super) trait UpdateStarter:
-    Fn(&wks_native::updates::Handoff) -> anyhow::Result<wks_native::updates::ReadyHelper> + Send + Sync
+    Fn(&wks_native::updates::InstallerHelper) -> anyhow::Result<wks_native::updates::ReadyHelper>
+    + Send
+    + Sync
 {
 }
 impl<
-    F: Fn(&wks_native::updates::Handoff) -> anyhow::Result<wks_native::updates::ReadyHelper>
+    F: Fn(
+            &wks_native::updates::InstallerHelper,
+        ) -> anyhow::Result<wks_native::updates::ReadyHelper>
         + Send
         + Sync,
 > UpdateStarter for F

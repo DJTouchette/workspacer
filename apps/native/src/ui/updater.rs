@@ -108,14 +108,15 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let handoff = match wks_native::updates::Handoff::current(installer.into(), &version) {
-            Ok(handoff) => handoff,
-            Err(error) => {
-                self.extras.update_notice = format!("Update could not start: {error:#}");
-                cx.notify();
-                return;
-            }
-        };
+        let handoff =
+            match wks_native::updates::InstallerHelper::current(installer.into(), &version) {
+                Ok(handoff) => handoff,
+                Err(error) => {
+                    self.extras.update_notice = format!("Update could not start: {error:#}");
+                    cx.notify();
+                    return;
+                }
+            };
         self.extras.update_handing_off = true;
         self.extras.update_notice = "Starting the installer…".into();
         cx.notify();

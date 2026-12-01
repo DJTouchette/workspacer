@@ -699,7 +699,8 @@ fn available_update_shows_a_pill_and_installs_from_about(cx: &mut TestAppContext
 fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext) {
     use wks_native::features::Request;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
-    let started: Arc<std::sync::Mutex<Vec<wks_native::updates::Handoff>>> = Default::default();
+    let started: Arc<std::sync::Mutex<Vec<wks_native::updates::InstallerHelper>>> =
+        Default::default();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let helper_alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
     workspace.update(&mut visual, |this, _| {
