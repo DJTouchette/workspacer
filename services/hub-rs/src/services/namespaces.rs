@@ -7,7 +7,7 @@
 //! [`registration_violations`] holds every registration to this table.
 //!
 //! Today's method names do not all follow their context: Claude profiles
-//! answer as `claude.profiles.*`, layout presets as `sessions.*`, project
+//! answer as `profiles.*`, layout presets as `sessions.*`, project
 //! links as `projects.*` inside the work queue, and the hub-to-hub dispatch
 //! methods keep `agents.*` (domain model, section 5). [`EXCEPTIONS`] lists
 //! each such method by name, with the context that registers it. The
@@ -134,11 +134,6 @@ pub const EXCEPTIONS: &[(&str, Context)] = &[
     ("fleet.dispatchCapabilities", Topology),
     ("fleet.dispatchTargets", Topology),
     ("fleet.quiescence", Topology),
-    // Profiles are Accounts (target `profiles.*`).
-    ("claude.profiles.add", Accounts),
-    ("claude.profiles.list", Accounts),
-    ("claude.profiles.remove", Accounts),
-    ("claude.profiles.update", Accounts),
     // Saved layout presets are Shell (target `layoutPresets.*`).
     ("sessions.delete", Shell),
     ("sessions.list", Shell),
@@ -156,8 +151,6 @@ pub const EXCEPTIONS: &[(&str, Context)] = &[
     // The work queue's admission gate reads host resources.
     ("host.resources", Scheduling),
     // `desktop.*` (no owner; section 8: no `desktop.*` namespace).
-    ("desktop.claudeProfilesAdd", Accounts),
-    ("desktop.claudeProfilesUpdate", Accounts),
     ("desktop.diagnose", Shell),
     ("desktop.downloadProjectIcon", Shell),
     ("desktop.htmlCardReadDiff", Shell),

@@ -586,7 +586,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "launch.models"
             | "sessions.load"
             | "git.commitDiff"
-            | "claude.profiles.list"
+            | "profiles.list"
             | "sessions.forDirectory"
             | "plugins.list"
             | "plugins.tools"

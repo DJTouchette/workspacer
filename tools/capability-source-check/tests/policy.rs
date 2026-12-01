@@ -35,7 +35,7 @@ fn setup() -> (Policy, Surface, serde_json::Value, Report) {
     for (m, f) in [
         ("terminals.create", "shell"),
         ("sessions.load", "filename"),
-        ("claude.profiles.update", "configDir"),
+        ("profiles.update", "configDir"),
         ("sessions.terminalInput", "bytesB64"),
         ("layouts.save", "name"),
         ("sessions.save", "name"),

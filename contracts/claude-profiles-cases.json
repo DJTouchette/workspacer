@@ -1,6 +1,6 @@
 {
  "_comment": [
-  "claude.profiles.* is answered by the BRAIN for every web / mobile / remote /",
+  "profiles.* is answered by the BRAIN for every web / mobile / remote /",
   "MCP client (it is a catalog method) and by claudeProfiles.ts over IPC. The two",
   "disagreed about what a profile store even contains:",
   "",
@@ -110,7 +110,7 @@
      "weight": 0
     }
    ],
-   "why": "Both copies must WRITE the row, not merely pretend it is there. The brain prepended a synthetic {id:'default'} it never persisted, so claude.profiles.list returned an id that claude.profiles.update then answered `profile \"default\" not found` for."
+   "why": "Both copies must WRITE the row, not merely pretend it is there. The brain prepended a synthetic {id:'default'} it never persisted, so profiles.list returned an id that profiles.update then answered `profile \"default\" not found` for."
   },
   {
    "name": "an empty profiles array materializes the same Default row",
@@ -243,7 +243,7 @@
     "default",
     "<added>"
    ],
-   "why": "The brain minted isDefault:TRUE (its readProfilesFile saw an empty file, because its Default was synthetic) and the desktop minted FALSE (its constructor had already persisted the Default). claude.profiles.add is bus-reachable and carries configDir, which becomes CLAUDE_CONFIG_DIR."
+   "why": "The brain minted isDefault:TRUE (its readProfilesFile saw an empty file, because its Default was synthetic) and the desktop minted FALSE (its constructor had already persisted the Default). profiles.add is bus-reachable and carries configDir, which becomes CLAUDE_CONFIG_DIR."
   },
   {
    "name": "add trims configDir and defaults the lists",

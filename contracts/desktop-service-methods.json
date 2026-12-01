@@ -2,8 +2,6 @@
   "ownerMethods": [
     "desktop.htmlCardReadDiff",
     "desktop.fleetWorkflowRequest",
-    "desktop.claudeProfilesAdd",
-    "desktop.claudeProfilesUpdate",
     "desktop.saveConfig",
     "desktop.diagnose",
     "desktop.providerReadiness",

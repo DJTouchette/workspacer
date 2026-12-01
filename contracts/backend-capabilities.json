@@ -95,10 +95,10 @@
     "launch.handoffBrief",
     "launch.handoffSummaryBrief",
     "sessions.mcpReconnect",
-    "claude.profiles.add",
-    "claude.profiles.list",
-    "claude.profiles.remove",
-    "claude.profiles.update",
+    "profiles.add",
+    "profiles.list",
+    "profiles.remove",
+    "profiles.update",
     "sessions.revert",
     "sessions.rewindFiles",
     "sessions.forDirectory",
@@ -111,8 +111,6 @@
     "config.getPath",
     "config.reload",
     "config.save",
-    "desktop.claudeProfilesAdd",
-    "desktop.claudeProfilesUpdate",
     "desktop.diagnose",
     "desktop.downloadProjectIcon",
     "desktop.fleetWorkflowRequest",
@@ -197,10 +195,10 @@
   "catalog": [
     "brain.info",
     "launch.models",
-    "claude.profiles.add",
-    "claude.profiles.list",
-    "claude.profiles.remove",
-    "claude.profiles.update",
+    "profiles.add",
+    "profiles.list",
+    "profiles.remove",
+    "profiles.update",
     "sessions.forDirectory",
     "config.get",
     "config.getPath",
@@ -244,6 +242,10 @@
     "desktop.claudeProfilesAccounts": {
       "reason": "Electron-only Claude profile accounts UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
     },
+    "desktop.claudeProfilesAdd": {
+      "reason": "Merged into profiles.add, which the same handler answered (domain model, section 5a: one name per method).",
+      "mergedInto": "profiles.add"
+    },
     "desktop.claudeProfilesAddAccount": {
       "reason": "Electron-only Claude profile accounts UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
     },
@@ -252,6 +254,10 @@
     },
     "desktop.claudeProfilesRemove": {
       "reason": "Electron-only Claude profile accounts UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.claudeProfilesUpdate": {
+      "reason": "Merged into profiles.update, which the same handler answered (domain model, section 5a: one name per method).",
+      "mergedInto": "profiles.update"
     },
     "desktop.dispatchHistoryRead": {
       "reason": "Electron-only manager replacement, request prepare, dispatch history and task inspector UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
@@ -452,6 +458,10 @@
     "claude.handoffBrief": "launch.handoffBrief",
     "claude.handoffSummaryBrief": "launch.handoffSummaryBrief",
     "claude.mcpReconnect": "sessions.mcpReconnect",
+    "claude.profiles.add": "profiles.add",
+    "claude.profiles.list": "profiles.list",
+    "claude.profiles.remove": "profiles.remove",
+    "claude.profiles.update": "profiles.update",
     "claude.revert": "sessions.revert",
     "claude.rewindFiles": "sessions.rewindFiles",
     "claude.sessionsForDir": "sessions.forDirectory",

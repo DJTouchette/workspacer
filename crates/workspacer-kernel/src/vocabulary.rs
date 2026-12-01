@@ -19,16 +19,14 @@ pub const ALL_METHODS: &[&str] = &[
     methods::BRIEFS_APPEND,
     methods::BRIEFS_ARCHIVE,
     methods::BRIEFS_CHECK,
-    methods::CLAUDE_PROFILES_ADD,
-    methods::CLAUDE_PROFILES_LIST,
-    methods::CLAUDE_PROFILES_REMOVE,
-    methods::CLAUDE_PROFILES_UPDATE,
+    methods::PROFILES_ADD,
+    methods::PROFILES_LIST,
+    methods::PROFILES_REMOVE,
+    methods::PROFILES_UPDATE,
     methods::CONFIG_GET,
     methods::CONFIG_GET_PATH,
     methods::CONFIG_RELOAD,
     methods::CONFIG_SAVE,
-    methods::DESKTOP_CLAUDE_PROFILES_ADD,
-    methods::DESKTOP_CLAUDE_PROFILES_UPDATE,
     methods::DESKTOP_DIAGNOSE,
     methods::DESKTOP_DOWNLOAD_PROJECT_ICON,
     methods::DESKTOP_FLEET_WORKFLOW_REQUEST,
@@ -274,14 +272,14 @@ pub mod methods {
     pub const BRIEFS_ARCHIVE: &str = "briefs.archive";
     /// `briefs.check`
     pub const BRIEFS_CHECK: &str = "briefs.check";
-    /// `claude.profiles.add`
-    pub const CLAUDE_PROFILES_ADD: &str = "claude.profiles.add";
-    /// `claude.profiles.list`
-    pub const CLAUDE_PROFILES_LIST: &str = "claude.profiles.list";
-    /// `claude.profiles.remove`
-    pub const CLAUDE_PROFILES_REMOVE: &str = "claude.profiles.remove";
-    /// `claude.profiles.update`
-    pub const CLAUDE_PROFILES_UPDATE: &str = "claude.profiles.update";
+    /// `profiles.add`
+    pub const PROFILES_ADD: &str = "profiles.add";
+    /// `profiles.list`
+    pub const PROFILES_LIST: &str = "profiles.list";
+    /// `profiles.remove`
+    pub const PROFILES_REMOVE: &str = "profiles.remove";
+    /// `profiles.update`
+    pub const PROFILES_UPDATE: &str = "profiles.update";
     /// `config.get`
     pub const CONFIG_GET: &str = "config.get";
     /// `config.getPath`
@@ -290,10 +288,6 @@ pub mod methods {
     pub const CONFIG_RELOAD: &str = "config.reload";
     /// `config.save`
     pub const CONFIG_SAVE: &str = "config.save";
-    /// `desktop.claudeProfilesAdd`
-    pub const DESKTOP_CLAUDE_PROFILES_ADD: &str = "desktop.claudeProfilesAdd";
-    /// `desktop.claudeProfilesUpdate`
-    pub const DESKTOP_CLAUDE_PROFILES_UPDATE: &str = "desktop.claudeProfilesUpdate";
     /// `desktop.diagnose`
     pub const DESKTOP_DIAGNOSE: &str = "desktop.diagnose";
     /// `desktop.downloadProjectIcon`

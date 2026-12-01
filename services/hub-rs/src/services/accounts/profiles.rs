@@ -1,4 +1,5 @@
 use crate::Registrar;
+use workspacer_kernel::methods;
 use crate::runtime::params::{lenient, parse, present};
 use crate::services::shell::config::{ConfigLock, atomic_bytes};
 use anyhow::{Result, anyhow, bail};
@@ -178,14 +179,14 @@ impl Profiles {
     /// each typed handler directly (see [`install`]).
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
         match method {
-            "claude.profiles.list" => Ok(json!(self.list_checked()?)),
-            "claude.profiles.add" | "desktop.claudeProfilesAdd" => {
+            methods::PROFILES_LIST => Ok(json!(self.list_checked()?)),
+            methods::PROFILES_ADD => {
                 Ok(json!(self.add(parse(params)?)?))
             }
-            "claude.profiles.update" | "desktop.claudeProfilesUpdate" => {
+            methods::PROFILES_UPDATE => {
                 Ok(json!(self.update(parse(params)?)?))
             }
-            "claude.profiles.remove" => self.remove(parse(params)?),
+            methods::PROFILES_REMOVE => self.remove(parse(params)?),
             _ => bail!("unknown profile method"),
         }
     }
@@ -196,14 +197,14 @@ impl Profiles {
         let mut profiles = self.normalized()?;
         change(&mut profiles)
     }
-    /// `claude.profiles.add` (and `desktop.claudeProfilesAdd`).
+    /// `profiles.add`.
     fn add(&self, params: AddProfile) -> Result<Profile> {
         self.edit(|profiles| {
             let name = params
                 .name
                 .as_deref()
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| anyhow!("claude.profiles.add requires {{ name }}"))?;
+                .ok_or_else(|| anyhow!("profiles.add requires {{ name }}"))?;
             let init = params.init.unwrap_or_default();
             let mut profile = Profile {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -226,7 +227,7 @@ impl Profiles {
             Ok(profile)
         })
     }
-    /// `claude.profiles.update` (and `desktop.claudeProfilesUpdate`).
+    /// `profiles.update`.
     fn update(&self, params: UpdateProfile) -> Result<Profile> {
         self.edit(|profiles| {
             let id = params.id.as_deref().unwrap_or("");
@@ -276,7 +277,7 @@ impl Profiles {
             Ok(profiles[index].clone())
         })
     }
-    /// `claude.profiles.remove`. The default profile always stays.
+    /// `profiles.remove`. The default profile always stays.
     fn remove(&self, params: RemoveProfile) -> Result<Value> {
         self.edit(|profiles| {
             let id = params.id.as_deref().unwrap_or("");
@@ -301,7 +302,7 @@ impl Profiles {
         }
     }
 }
-/// `claude.profiles.add { name, configDir?, extraArgs?, mcpItemIds?, init? }`.
+/// `profiles.add { name, configDir?, extraArgs?, mcpItemIds?, init? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct AddProfile {
@@ -329,7 +330,7 @@ struct ProfileInit {
     #[serde(deserialize_with = "lenient")]
     token_env_var: Option<String>,
 }
-/// `claude.profiles.update { id, updates }`.
+/// `profiles.update { id, updates }`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct UpdateProfile {
@@ -338,7 +339,7 @@ struct UpdateProfile {
     #[serde(deserialize_with = "lenient")]
     updates: Option<ProfileUpdates>,
 }
-/// The fields `claude.profiles.update` changes: a `null` (or absent) field
+/// The fields `profiles.update` changes: a `null` (or absent) field
 /// is left alone, except `weight`, which any value present resets.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -354,7 +355,7 @@ struct ProfileUpdates {
     weight: Option<Value>,
     is_default: Value,
 }
-/// `claude.profiles.remove { id }`.
+/// `profiles.remove { id }`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct RemoveProfile {
@@ -431,56 +432,44 @@ pub(crate) fn install(registrar: &mut Registrar, directory: PathBuf) {
     let profiles = Arc::new(Profiles::new(directory));
     route(
         registrar,
-        "claude.profiles.list",
+        methods::PROFILES_LIST,
         &profiles,
         |p, _: NoParams| p.list_checked(),
     );
-    route(registrar, "claude.profiles.add", &profiles, Profiles::add);
+    route(registrar, methods::PROFILES_ADD, &profiles, Profiles::add);
     route(
         registrar,
-        "claude.profiles.update",
+        methods::PROFILES_UPDATE,
         &profiles,
         Profiles::update,
     );
     route(
         registrar,
-        "claude.profiles.remove",
+        methods::PROFILES_REMOVE,
         &profiles,
         Profiles::remove,
-    );
-    route(
-        registrar,
-        "desktop.claudeProfilesAdd",
-        &profiles,
-        Profiles::add,
-    );
-    route(
-        registrar,
-        "desktop.claudeProfilesUpdate",
-        &profiles,
-        Profiles::update,
     );
 }
 
 #[cfg(test)]
-mod desktop_tests {
+mod managed_tests {
     use super::*;
     #[test]
     fn managed_profile_init_and_provider_switch_round_trip_without_stale_fields() {
         let dir = tempfile::tempdir().unwrap();
         let profiles = Profiles::new(dir.path().into());
-        let codex=profiles.call("desktop.claudeProfilesAdd",json!({"name":"Work","configDir":"~/work-codex","mcpItemIds":["claude-only"],"init":{"provider":"codex","preset":"work","weight":3}})).unwrap();
+        let codex=profiles.call("profiles.add",json!({"name":"Work","configDir":"~/work-codex","mcpItemIds":["claude-only"],"init":{"provider":"codex","preset":"work","weight":3}})).unwrap();
         assert_eq!(codex["provider"], "codex");
         assert_eq!(codex["preset"], "work");
         assert_eq!(codex["weight"], 3);
         assert_eq!(codex["mcpItemIds"], json!([]));
-        let switched=profiles.call("desktop.claudeProfilesUpdate",json!({"id":codex["id"],"updates":{"provider":"copilot","tokenEnvVar":"CORPORATE_GITHUB_TOKEN","weight":9}})).unwrap();
+        let switched=profiles.call("profiles.update",json!({"id":codex["id"],"updates":{"provider":"copilot","tokenEnvVar":"CORPORATE_GITHUB_TOKEN","weight":9}})).unwrap();
         assert_eq!(switched["weight"], 0);
         assert!(switched.get("preset").is_none());
         assert_eq!(switched["tokenEnvVar"], "CORPORATE_GITHUB_TOKEN");
         let claude = profiles
             .call(
-                "desktop.claudeProfilesUpdate",
+                "profiles.update",
                 json!({"id":codex["id"],"updates":{"provider":"claude"}}),
             )
             .unwrap();
