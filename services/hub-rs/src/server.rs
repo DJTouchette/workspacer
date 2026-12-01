@@ -33,6 +33,10 @@ struct Credential {
     peer: String,
     #[serde(default)]
     identity: String,
+    /// The hub protocol a federation peer speaks (`?hubProtocol=`); absent
+    /// from builds before it existed.
+    #[serde(default, rename = "hubProtocol")]
+    hub_protocol: String,
 }
 
 #[derive(Clone)]
@@ -116,6 +120,7 @@ async fn bus(
     if !state.policy.host(&headers, local) || !state.policy.origin(&headers, local) {
         return (StatusCode::FORBIDDEN, "host or origin not allowed").into_response();
     }
+
     let connection = match state
         .hub
         .connect_authenticated_context(
@@ -128,6 +133,19 @@ async fn bus(
         Ok(connection) => connection,
         Err(_) => return (StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
     };
+    // An authenticated federation peer of another hub protocol would call
+    // and forward the other build's method and event names: refuse it,
+    // saying why.
+    if query.peer == "1"
+        && let Some(mismatch) = crate::protocol::hub_protocol_mismatch(
+            "a federation peer",
+            query.hub_protocol.parse().unwrap_or(0),
+        )
+    {
+        drop(connection);
+        eprintln!("hub: refused a federation link: {mismatch}");
+        return (StatusCode::CONFLICT, mismatch.to_string()).into_response();
+    }
     ws.max_message_size(64 << 20)
         .max_frame_size(64 << 20)
         .on_upgrade(move |socket| connected(socket, connection))

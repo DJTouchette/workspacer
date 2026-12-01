@@ -202,6 +202,43 @@ impl Client {
         address: &str,
         token: &str,
     ) -> Result<(Self, Option<crate::protocol::ProviderCaller>)> {
+        let (client, (identity, _)) =
+            Self::connect_remote_with_identity_hello(address, token).await?;
+        Ok((client, identity))
+    }
+    /// Connect to another hub (a federation peer, or the hub a Node's relay
+    /// serves), refusing one whose `hello` states another hub protocol: its
+    /// method and event names differ from this build's. The error is a
+    /// [`crate::protocol::HubProtocolMismatch`] naming `who`.
+    pub async fn connect_hub(
+        address: &str,
+        token: &str,
+        who: &str,
+        identity: bool,
+    ) -> Result<(Self, Option<crate::protocol::ProviderCaller>)> {
+        let (client, proof) = if identity {
+            Self::connect_remote_with_identity_hello(address, token).await?
+        } else {
+            let (client, hello) = Self::connect_remote_inner(address, token, false).await?;
+            (client, (None, hello))
+        };
+        let (proof, hello) = proof;
+        if let Some(mismatch) = crate::protocol::hub_protocol_mismatch(who, hello.hub_protocol) {
+            client.close();
+            return Err(mismatch.into());
+        }
+        Ok((client, proof))
+    }
+    async fn connect_remote_with_identity_hello(
+        address: &str,
+        token: &str,
+    ) -> Result<(
+        Self,
+        (
+            Option<crate::protocol::ProviderCaller>,
+            crate::protocol::Frame,
+        ),
+    )> {
         let mut address = url::Url::parse(address).map_err(|_| anyhow!("invalid peer URL"))?;
         let pairs: Vec<_> = address
             .query_pairs()
@@ -217,11 +254,12 @@ impl Client {
         let identity = if hello.caller_context_version == 1 {
             hello
                 .provider_caller
+                .clone()
                 .filter(|identity| identity.version == 1 && identity.scope == hello.scope)
         } else {
             None
         };
-        Ok((client, identity))
+        Ok((client, (identity, hello)))
     }
     async fn connect_remote_inner(
         address: &str,

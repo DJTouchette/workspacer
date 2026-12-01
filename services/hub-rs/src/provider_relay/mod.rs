@@ -319,11 +319,17 @@ impl Relay {
             .await
             .map_err(|_| anyhow!("upstream provider hello timed out"))??;
         anyhow::ensure!(hello.op == "hello", "upstream did not send hello");
+        if let Some(mismatch) =
+            crate::protocol::hub_protocol_mismatch("the upstream hub", hello.hub_protocol)
+        {
+            return Err(mismatch.into());
+        }
         send(
             socket,
             &Frame {
                 methods: offered.keys().cloned().collect(),
                 wants_caller_context: true,
+                hub_protocol: crate::protocol::HUB_PROTOCOL,
                 ..Frame::op("register")
             },
         )
@@ -355,7 +361,7 @@ impl Relay {
         let result=async{loop{if *stop.borrow(){return Ok(())}if let Some(caller)=&self.caller{if caller.paused(){return Err(DisconnectReason::RemoteClose{code:Some(crate::client::MACHINE_STOP_CLOSE_CODE),reason:"upstream caller paused".into()}.into())}if !caller.connected(){bail!("upstream caller unavailable")}}tokio::select!{biased;
    _=stop.changed()=>return Ok(()),
    _=async{caller_state.as_mut().unwrap().changed().await},if caller_state.is_some()=>{if self.caller.as_ref().is_some_and(|caller|caller.paused()){return Err(DisconnectReason::RemoteClose{code:Some(crate::client::MACHINE_STOP_CLOSE_CODE),reason:"upstream caller paused".into()}.into())}if self.caller.as_ref().is_some_and(|caller|!caller.connected()){bail!("upstream caller unavailable")}},
-   _=registration_retry.tick(),if accepted.len()<offered.len()=>{send(socket,&Frame{methods:offered.keys().cloned().collect(),wants_caller_context:true,..Frame::op("register")}).await?;},
+   _=registration_retry.tick(),if accepted.len()<offered.len()=>{send(socket,&Frame{methods:offered.keys().cloned().collect(),wants_caller_context:true,hub_protocol:crate::protocol::HUB_PROTOCOL,..Frame::op("register")}).await?;},
    Some(reply)=tasks.join_next()=>{if let Ok(reply)=reply{if reply.generation==generation && cancellations.get(&reply.id).is_some_and(|(id,_)|*id==reply.attempt){cancellations.remove(&reply.id);active_ids.remove(&reply.id);let frame=match reply.result{Ok(value)=>Frame{id:reply.id,result:Some(value),..Frame::op("result")},Err(error)=>Frame::error(reply.id,error.to_string())};send(socket,&frame).await?;}}},
    incoming=receive(socket)=>{
     let frame=incoming?;match frame.op.as_str(){
@@ -468,17 +474,26 @@ impl Relay {
                 .err()
                 .and_then(|error| error.downcast_ref::<DisconnectReason>())
                 .is_some_and(DisconnectReason::is_power_paused);
+            let mismatch = result
+                .as_ref()
+                .err()
+                .and_then(|error| error.downcast_ref::<crate::protocol::HubProtocolMismatch>())
+                .map(ToString::to_string);
             {
                 let mut status = self.status.lock().unwrap();
                 status.connected = false;
                 status.paused = paused;
                 status.registered_methods.clear();
-                status.detail = if paused {
-                    "upstream is stopping; explicit resume is required"
-                } else {
-                    "upstream disconnected; calls are never replayed"
+                if let Some(reason) = &mismatch
+                    && status.detail != *reason
+                {
+                    eprintln!("provider relay: refused upstream: {reason}");
                 }
-                .into();
+                status.detail = match &mismatch {
+                    Some(reason) => reason.clone(),
+                    None if paused => "upstream is stopping; explicit resume is required".into(),
+                    None => "upstream disconnected; calls are never replayed".into(),
+                };
             }
             if *stop.borrow() {
                 break;

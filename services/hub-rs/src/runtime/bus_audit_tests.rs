@@ -550,7 +550,7 @@ async fn registered_private_desktop_names_remain_unreachable_even_to_owner() {
     let refusal = receive(&mut owner).await;
     assert_eq!(refusal.op, "error");
     assert_eq!(refusal.id, "private");
-    assert!(refusal.error.contains("owner-only methods"));
+    assert!(refusal.error.contains("desktop services"));
     for method in ["launch.providerReadiness", "plugins.fixtureExtension"] {
         owner
             .send(Frame {

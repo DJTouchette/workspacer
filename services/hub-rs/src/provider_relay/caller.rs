@@ -111,7 +111,7 @@ impl UpstreamCaller {
                 break;
             }
             self.state.send_replace(State::Connecting);
-            let connected = tokio::select! {_=stop.changed()=>break,result=Client::connect_remote_with_identity(&self.url,&self.token)=>result};
+            let connected = tokio::select! {_=stop.changed()=>break,result=Client::connect_hub(&self.url,&self.token,"the upstream hub",true)=>result};
             let mut paused = false;
             match connected {
                 Ok((client, Some(proof)))

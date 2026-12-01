@@ -172,6 +172,31 @@ that arrived over a federation link. No hop lists, no path vectors. If peers can
 link to each other this gets genuinely hard, so make it unrepresentable rather
 than solvable.
 
+### 4. Both hubs speak one hub protocol
+
+Federation, remote dispatch and a Node's provider relay exchange bus method
+and event names, so both ends must be the same release. Every hub states its
+`HUB_PROTOCOL` (`services/hub-rs/src/protocol.rs`) as `hubProtocol` in the
+`hello` it sends each connection; a build before the number existed sends
+none and reads as 1.
+
+- A federation link asks for its protocol in the URL (`?peer=1&hubProtocol=2`).
+  The peer refuses another one (HTTP 409, logged), and the linking hub
+  refuses a peer whose `hello` states another one. The reason (for example
+  "peer laptop runs an older Workspacer (hub protocol 1, this hub speaks 2);
+  update both hubs to the same release") is logged once, shown as `error`
+  on that peer in `federation.peers`, and returned by every qualified call
+  (`hub:laptop/...`) and remote dispatch to it; the link retries every
+  minute.
+- A Node's relay refuses an upstream hub of another protocol and shows the
+  reason as its `providerRelay.status` detail; the central hub refuses a relay
+  registration (its `brain.info` probe) that states another protocol, or none.
+
+Protocol 2 is the bus renames of domain model section 5a (session controls
+`sessions.*`, remote dispatch asks for `launch.spawn`, federation forwards
+`sessions.*` and `hosts.*`). Bump it with any rename of a name that crosses
+between hubs.
+
 ## Constraints the existing code imposes
 
 These are the sharp edges found by reading the bus, and each one is a place a
