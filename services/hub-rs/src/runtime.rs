@@ -127,8 +127,6 @@ pub struct Options {
     pub(crate) message_tracker: Option<Arc<crate::services::manager_replacements::MessageTracker>>,
     pub(crate) wakes: Option<Arc<crate::services::wakes::Wakes>>,
     pub(crate) mcp_ready: Arc<AtomicBool>,
-    pub(crate) replacement_service:
-        Option<Arc<crate::services::manager_replacements::ReplacementService>>,
     pub engine: Option<claudemon::daemon::embedded::EmbeddedClient>,
     pub(crate) layout: Option<Arc<crate::services::layout::Layout>>,
     pub(crate) session_open: Option<Arc<crate::services::session_open::SessionOpen>>,
@@ -208,7 +206,6 @@ impl Default for Options {
             message_tracker: None,
             wakes: None,
             mcp_ready: Arc::new(AtomicBool::new(false)),
-            replacement_service: None,
             engine: None,
             layout: None,
             session_open: None,
@@ -2281,17 +2278,6 @@ async fn run(
         );
     }
     options = crate::services::wakes::install(options);
-    if options.spawn_coordinator.is_some() && options.scoped_tokens.is_some() {
-        if let Some(wakes) = options.wakes.clone() {
-            let (configured, service) = crate::services::manager_replacements::native::install(
-                options,
-                wakes,
-                handle.clone(),
-            )?;
-            options = configured;
-            options.replacement_service = Some(service);
-        }
-    }
     if options.engine.is_some() {
         options = crate::services::workflow_artifacts::prepare(options, handle.clone());
     }
@@ -2318,9 +2304,11 @@ async fn run(
             streams.run(handle).await
         })
     });
-    if let Some(service) = &options.replacement_service {
-        if let Err(error) = service.initialize().await {
-            eprintln!("manager handoff recovery remains fenced for inspection: {error}");
+    // Completions a handoff journal recorded go to the manager that owns the
+    // fleet now (services::install settled every open handoff).
+    if let (Some(wakes), Some(state)) = (&options.wakes, &options.replacements) {
+        for operation in state.records() {
+            wakes.recover_handoff(&operation);
         }
     }
     let mut wake_task = options.wakes.clone().map(|wakes| {
@@ -2545,7 +2533,7 @@ async fn run(
         address,
         mcp_address,
     });
-    let mut result;
+    let result;
     let mut stopping = false;
     let mut plugin_stop: Option<tokio::task::JoinHandle<Result<()>>> = None;
     loop {
@@ -2842,13 +2830,6 @@ async fn run(
     }
     core.jobs.abort_all();
     while core.jobs.join_next().await.is_some() {}
-    if let Some(service) = &core.options.replacement_service {
-        if let Err(error) = service.close().await {
-            if result.is_ok() {
-                result = Err(error);
-            }
-        }
-    }
     if let Some(wakes) = &core.options.wakes {
         wakes.close();
     }

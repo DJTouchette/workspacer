@@ -1,15 +1,13 @@
-//! Durable manager lineage and handoff delivery authority. Metadata restoration
-//! never implies process liveness, and an unacknowledged send is never replayed.
-use super::task_store::{remove, text};
-pub mod artifact;
+//! Durable manager lineage and the fences that handoffs recorded by earlier
+//! builds left behind. No bus method starts a replacement any more (the desktop
+//! handoff board was dropped); startup settles any operation an older build
+//! left unfinished, and an unacknowledged send is never replayed.
+use super::task_store::{TaskStore, text};
 pub mod messages;
-pub mod native;
-pub mod service;
 use anyhow::{Context, Result, bail};
-pub use messages::{BeginDelivery, MessageTracker};
+pub use messages::{BeginDelivery, MessageTracker, SendOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-pub use service::{ReplacementHost, ReplacementService, SendOutcome, Timing};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -42,7 +40,6 @@ pub struct ReplacementState {
     data: Mutex<Journal>,
     active: Mutex<BTreeMap<String, usize>>,
     manual: Mutex<BTreeSet<String>>,
-    last_error: Mutex<Option<String>>,
 }
 pub fn metadata_only(value: &Value) -> Value {
     let mut out = json!({});
@@ -151,9 +148,6 @@ fn target(data: &Journal, parent: &str, manual: bool) -> Result<String> {
         }
     }
 }
-pub fn saved_finish_delivery(worker: &str, evidence: &Value) -> Value {
-    json!({"id":format!("finish:{worker}"),"kind":"message","status":"pending","text":format!("Recorded completion evidence for session:{worker}. This is not an automatic workflow verdict; inspect task history before continuing.\n{}",text(&evidence["reply"])),"error":"Completion was recorded, but delivery is not confirmed. Inspect worker transcript before accounting for it or sending again."})
-}
 impl ReplacementState {
     pub fn open(path: PathBuf) -> Result<Arc<Self>> {
         let data = read(&path)?;
@@ -162,7 +156,6 @@ impl ReplacementState {
             data: Mutex::new(data),
             active: Mutex::new(BTreeMap::new()),
             manual: Mutex::new(BTreeSet::new()),
-            last_error: Mutex::new(None),
         }))
     }
     pub fn edit<T>(&self, change: impl FnOnce(&mut Journal) -> Result<T>) -> Result<T> {
@@ -197,47 +190,12 @@ impl ReplacementState {
             }
             Ok(result)
         })();
-        match outcome {
-            Ok(result) => {
-                *current = next;
-                Ok(result)
-            }
-            Err(error) => {
-                *self.last_error.lock().unwrap() = Some(error.to_string());
-                Err(error)
-            }
-        }
+        let result = outcome?;
+        *current = next;
+        Ok(result)
     }
     pub fn records(&self) -> Vec<Value> {
         self.data.lock().unwrap().operations.clone()
-    }
-    pub fn views(&self) -> Vec<Value> {
-        self.records()
-            .into_iter()
-            .map(|mut o| {
-                let finishes = o["finishes"].as_object().cloned().unwrap_or_default();
-                for key in [
-                    "launch",
-                    "projectCwds",
-                    "ownerRedirects",
-                    "metadata",
-                    "signatures",
-                    "finishes",
-                    "artifact",
-                    "artifactHash",
-                    "transferIntent",
-                    "retired",
-                    "taskTransferCommitted",
-                ] {
-                    remove(&mut o, key);
-                }
-                let deliveries = o["deliveries"].as_array_mut().unwrap();
-                for (worker, evidence) in finishes {
-                    deliveries.push(saved_finish_delivery(&worker, &evidence));
-                }
-                o
-            })
-            .collect()
     }
     pub fn get(&self, id: &str) -> Result<Value> {
         self.data
@@ -261,31 +219,12 @@ impl ReplacementState {
             Ok(result)
         })
     }
-    pub fn error(&self) -> Option<String> {
-        self.last_error.lock().unwrap().clone()
-    }
-    pub fn clear_error(&self) {
-        *self.last_error.lock().unwrap() = None;
-    }
-    pub fn launch(&self, id: &str) -> Option<Value> {
-        self.data.lock().unwrap().launches.get(id).cloned()
-    }
     pub fn remember_launch(&self, id: &str, launch: Value) -> Result<()> {
         self.edit(|data| {
             if !data.launches.contains_key(id) && data.launches.len() >= 128 {
                 bail!("Manager launch history capacity reached");
             }
             data.launches.insert(id.into(), launch);
-            Ok(())
-        })
-    }
-    pub fn update_launch(&self, id: &str, patch: &Value) -> Result<()> {
-        self.edit(|data| {
-            if let Some(launch) = data.launches.get_mut(id) {
-                for (k, v) in patch.as_object().context("Launch patch must be object")? {
-                    launch["options"][k] = v.clone();
-                }
-            }
             Ok(())
         })
     }
@@ -398,21 +337,6 @@ impl ReplacementState {
         }
         snapshot
     }
-    pub fn recovery_metadata(&self) -> Vec<Value> {
-        let data = self.data.lock().unwrap();
-        let mut ids: BTreeSet<_> = data
-            .pending_metadata
-            .keys()
-            .chain(data.launches.keys())
-            .cloned()
-            .collect();
-        for o in &data.operations {
-            for m in o["metadata"].as_array().into_iter().flatten() {
-                ids.insert(text(&m["sessionId"]).into());
-            }
-        }
-        ids.iter().filter_map(|id| metadata(&data, id)).collect()
-    }
     pub fn related(&self, id: &str) -> Option<Value> {
         related(&self.data.lock().unwrap(), id)
     }
@@ -468,16 +392,6 @@ impl ReplacementState {
             manual: false,
         })
     }
-    /// Serialize installation of the durable handoff fence with ordinary and
-    /// manual admission. Already admitted launches drain during preparation.
-    pub(crate) fn handoff_admission(
-        &self,
-        id: &str,
-    ) -> Result<std::sync::MutexGuard<'_, BTreeMap<String, usize>>> {
-        let guard = self.active.lock().unwrap();
-        self.assert_available(id)?;
-        Ok(guard)
-    }
     /// Check existing launches and fence new ones under the SAME activity lock.
     /// The owned guard may cross await points; journal attribution edits remain
     /// allowed while it is held so manual ownership can converge durably.
@@ -522,74 +436,6 @@ impl ReplacementState {
         for(worker,signature)in signatures{op["signatures"][worker]=signature.clone().into();}op["updatedAt"]=chrono::Utc::now().timestamp_millis().into();Ok(true)
     })
     }
-    pub fn delivery(&self, id: &str, kind: &str, message: &str) -> Result<String> {
-        if !["preparation", "kickoff", "message"].contains(&kind) {
-            bail!("Invalid replacement delivery kind");
-        }
-        let delivery = uuid::Uuid::new_v4().to_string();
-        self.change(id, |op| {
-            op["deliveries"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"id":delivery,"kind":kind,"text":message,"status":"pending"}));
-            Ok(())
-        })?;
-        Ok(delivery)
-    }
-    pub fn acknowledged(&self, id: &str) -> bool {
-        self.records().iter().any(|o| {
-            o["deliveries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|d| d["id"] == id && matches!(text(&d["status"]), "accepted" | "reconciled"))
-        })
-    }
-    pub fn note_inflight_message(
-        &self,
-        parent: &str,
-        id: &str,
-        accepted: bool,
-        error: Option<&str>,
-        rejected: bool,
-    ) -> Result<()> {
-        self.edit(|data| {
-            if let Some(op) = data.operations.iter_mut().rev().find(|o| {
-                (o["sourceSessionId"] == parent || o["successorSessionId"] == parent)
-                    && o["deliveries"].as_array().unwrap().iter().any(|d| {
-                        d["id"] == id && matches!(text(&d["status"]), "sending" | "uncertain")
-                    })
-            }) {
-                let d = op["deliveries"]
-                    .as_array_mut()
-                    .unwrap()
-                    .iter_mut()
-                    .find(|d| d["id"] == id)
-                    .unwrap();
-                d["status"] = if accepted {
-                    "accepted"
-                } else if rejected {
-                    "pending"
-                } else {
-                    "uncertain"
-                }
-                .into();
-                if let Some(e) = error {
-                    d["error"] = e.into();
-                }
-                if !accepted {
-                    op["phase"] = "recovery-required".into();
-                    op["error"] = if rejected {
-                        "Earlier message rejected; text retained"
-                    } else {
-                        "In-flight message acknowledgement uncertain; no automatic replay"
-                    }
-                    .into();
-                }
-            }
-            Ok(())
-        })
-    }
     pub fn record_finish(
         &self,
         parent: &str,
@@ -607,17 +453,6 @@ impl ReplacementState {
                     .find(|o| o["operationId"] == op["operationId"])
                     .unwrap();
                 current["finishes"][worker] = json!({"reply":reply,"stopped":stopped});
-            }
-            Ok(())
-        })
-    }
-    pub fn clear_finish(&self, worker: &str, expected_reply: Option<&str>) -> Result<()> {
-        self.edit(|data| {
-            if let Some(op) = data.operations.iter_mut().rev().find(|o| {
-                o["finishes"].get(worker).is_some()
-                    && expected_reply.is_none_or(|r| o["finishes"][worker]["reply"] == r)
-            }) {
-                op["finishes"].as_object_mut().unwrap().remove(worker);
             }
             Ok(())
         })
@@ -808,24 +643,79 @@ impl ReplacementState {
             Ok(())
         })
     }
-    /// Crash recovery records uncertainty before any external metadata restore.
-    pub fn recover_status(&self) -> Result<()> {
-        self.edit(|data| {
-            for o in &mut data.operations {
+    /// Settle every handoff an earlier build left unfinished. Only the dropped
+    /// desktop board could bind, cancel or resolve one, so an open operation
+    /// would otherwise fence its managers for good. No session is contacted
+    /// and nothing is replayed:
+    ///
+    /// - once task ownership moved (committed, or the task transfer was
+    ///   recorded or can still be completed), the successor is the manager and
+    ///   the predecessor stays retired;
+    /// - otherwise the handoff is cancelled and the source keeps its fleet.
+    ///
+    /// Sends that were in flight become `uncertain`, and messages held for the
+    /// handoff stay in the journal undelivered. A transfer the task store
+    /// refuses stays fenced as `recovery-required` and is retried next start.
+    pub fn settle_abandoned(&self, tasks: &TaskStore) -> Result<()> {
+        for op in self.records() {
+            if matches!(text(&op["phase"]), "complete" | "failed" | "cancelled") {
+                continue;
+            }
+            let id = text(&op["operationId"]);
+            let source = text(&op["sourceSessionId"]);
+            let successor = text(&op["successorSessionId"]);
+            let mut successor_owns =
+                op["committed"] == true || op["taskTransferCommitted"] == true;
+            let mut refused = None;
+            if !successor_owns && op["transferIntent"] == true {
+                match tasks.adopt(source, successor) {
+                    Ok(()) => successor_owns = true,
+                    Err(error) => refused = Some(error.to_string()),
+                }
+            }
+            let held = op["deliveries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|d| d["kind"] == "message" && d["status"] == "pending")
+                .count();
+            self.change(id, |o| {
                 for d in o["deliveries"].as_array_mut().unwrap() {
                     if d["status"] == "sending" {
                         d["status"] = "uncertain".into();
                         d["error"] = "Host stopped before acknowledgement was recorded".into();
                     }
                 }
-                if !matches!(text(&o["phase"]), "complete" | "failed" | "cancelled") {
+                if let Some(error) = &refused {
                     o["phase"] = "recovery-required".into();
-                    o["bound"] = false.into();
-                    o["error"] = "Host restarted during handoff; nothing was replayed".into();
+                    o["error"] = format!("Task transfer refused at startup: {error}").into();
+                } else if successor_owns {
+                    o["committed"] = true.into();
+                    o["taskTransferCommitted"] = true.into();
+                    o["phase"] = "complete".into();
+                    o["error"] = "Settled at startup: the successor owns the fleet; \
+                        nothing was replayed"
+                        .into();
+                } else {
+                    o["transferIntent"] = false.into();
+                    o["phase"] = "cancelled".into();
+                    o["error"] = "Settled at startup: the source keeps its fleet; \
+                        nothing was replayed"
+                        .into();
                 }
+                Ok(())
+            })?;
+            match refused {
+                Some(error) => eprintln!(
+                    "manager handoff {id} stays fenced: task transfer refused: {error}"
+                ),
+                None => eprintln!(
+                    "settled unfinished manager handoff {id} ({} owns the fleet; {held} held message(s) not delivered)",
+                    if successor_owns { successor } else { source }
+                ),
             }
-            Ok(())
-        })
+        }
+        Ok(())
     }
 }
 pub struct AdmissionGuard {

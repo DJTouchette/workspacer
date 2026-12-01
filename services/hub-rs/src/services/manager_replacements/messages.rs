@@ -1,38 +1,30 @@
-//! One in-flight registry for host sends. The capture gate makes snapshotting
-//! earlier sends plus installing a handoff journal operation atomic with ACKs.
-use super::{ReplacementState, SendOutcome};
+//! Manager-bound sends. A send to a manager still fenced by an unfinished
+//! handoff is held in its journal; an accepted send records the worker
+//! signatures it carried so the same completion is not woken twice.
+use super::ReplacementState;
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
-#[derive(Clone)]
-struct Flight {
-    target: String,
-    frame: Value,
-}
+use std::sync::Arc;
 pub struct MessageTracker {
-    pub capture_gate: Arc<Mutex<()>>,
     state: Arc<ReplacementState>,
-    flights: Mutex<BTreeMap<String, Flight>>,
+}
+#[derive(Clone, Debug)]
+pub enum SendOutcome {
+    Accepted,
+    Rejected { status: u16, reason: String },
+    Uncertain(String),
 }
 pub enum BeginDelivery {
     Held,
     Send(TrackedDelivery),
 }
 pub struct TrackedDelivery {
-    tracker: Arc<MessageTracker>,
-    id: String,
-    finished: bool,
+    state: Arc<ReplacementState>,
+    signatures: Vec<(String, String)>,
 }
 impl MessageTracker {
     pub fn new(state: Arc<ReplacementState>) -> Arc<Self> {
-        Arc::new(Self {
-            capture_gate: Arc::new(Mutex::new(())),
-            state,
-            flights: Mutex::new(BTreeMap::new()),
-        })
+        Arc::new(Self { state })
     }
     pub fn begin(
         self: &Arc<Self>,
@@ -42,96 +34,23 @@ impl MessageTracker {
         source: Option<Value>,
         outbox: bool,
     ) -> Result<BeginDelivery> {
-        let _capture = self.capture_gate.lock().unwrap();
-        if !outbox
-            && self
-                .state
-                .hold_message(target, message, signatures, source.clone())?
-        {
+        if !outbox && self.state.hold_message(target, message, signatures, source)? {
             return Ok(BeginDelivery::Held);
         }
-        let id = uuid::Uuid::new_v4().to_string();
-        let mut frame = json!({"id":id,"text":message,"signatures":signatures});
-        if let Some(source) = source {
-            frame["sourceRequest"] = source;
-        }
-        self.flights.lock().unwrap().insert(
-            id.clone(),
-            Flight {
-                target: target.into(),
-                frame,
-            },
-        );
         Ok(BeginDelivery::Send(TrackedDelivery {
-            tracker: self.clone(),
-            id,
-            finished: false,
+            state: self.state.clone(),
+            signatures: signatures.to_vec(),
         }))
-    }
-    /// Caller holds capture_gate while the returned evidence is installed in the
-    /// journal. Do not acquire it again here: the handoff start owns that interval.
-    pub fn evidence(&self, target: &str) -> Value {
-        let flights = self.flights.lock().unwrap();
-        let rows: Vec<_> = flights
-            .values()
-            .filter(|f| f.target == target)
-            .map(|f| f.frame.clone())
-            .collect();
-        let mut signatures = json!({});
-        for row in &rows {
-            for pair in row["signatures"].as_array().into_iter().flatten() {
-                if let (Some(worker), Some(signature)) = (pair[0].as_str(), pair[1].as_str()) {
-                    signatures[worker] = signature.into();
-                }
-            }
-        }
-        json!({"inFlightMessages":rows,"signatures":signatures,"finishes":{}})
-    }
-    pub fn has_inflight(&self, targets: &[String]) -> bool {
-        self.flights
-            .lock()
-            .unwrap()
-            .values()
-            .any(|f| targets.contains(&f.target))
-    }
-    fn finish(&self, id: &str, outcome: &SendOutcome) -> Result<()> {
-        let _capture = self.capture_gate.lock().unwrap();
-        let flight = self.flights.lock().unwrap().get(id).cloned();
-        if let Some(flight) = flight {
-            let (accepted, rejected, error) = match outcome {
-                SendOutcome::Accepted => (true, false, None),
-                SendOutcome::Rejected { reason, .. } => (false, true, Some(reason.as_str())),
-                SendOutcome::Uncertain(error) => (false, false, Some(error.as_str())),
-            };
-            self.state
-                .note_inflight_message(&flight.target, id, accepted, error, rejected)?;
-            if accepted {
-                for pair in flight.frame["signatures"].as_array().into_iter().flatten() {
-                    if let (Some(worker), Some(signature)) = (pair[0].as_str(), pair[1].as_str()) {
-                        self.state.record_signature(worker, signature)?;
-                    }
-                }
-            }
-            self.flights.lock().unwrap().remove(id);
-        }
-        Ok(())
     }
 }
 impl TrackedDelivery {
-    pub fn finish(mut self, outcome: &SendOutcome) -> Result<()> {
-        self.tracker.finish(&self.id, outcome)?;
-        self.finished = true;
-        Ok(())
-    }
-}
-impl Drop for TrackedDelivery {
-    fn drop(&mut self) {
-        if !self.finished {
-            let _ = self.tracker.finish(
-                &self.id,
-                &SendOutcome::Uncertain("Host send interrupted before acknowledgement".into()),
-            );
+    pub fn finish(self, outcome: &SendOutcome) -> Result<()> {
+        if matches!(outcome, SendOutcome::Accepted) {
+            for (worker, signature) in &self.signatures {
+                self.state.record_signature(worker, signature)?;
+            }
         }
+        Ok(())
     }
 }
 

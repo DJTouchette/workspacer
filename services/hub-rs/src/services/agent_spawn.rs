@@ -49,11 +49,6 @@ fn plain_id(value: &str) -> bool {
         && value != "."
         && value != ".."
 }
-struct ReplacementClaim {
-    operation: String,
-    session: String,
-    launch: Value,
-}
 pub struct SpawnCoordinator {
     config: Arc<Config>,
     profiles: Profiles,
@@ -112,7 +107,7 @@ impl SpawnCoordinator {
         caller: crate::Caller,
         params: Value,
     ) -> Result<Value> {
-        self.spawn_admitted(params, Some(caller), None, None, None)
+        self.spawn_admitted(params, Some(caller), None, None)
             .await
     }
     /// `agents.fork {sessionId, atMessageId?, label?}`: launch a NEW stream
@@ -128,7 +123,7 @@ impl SpawnCoordinator {
     /// caller can name one.
     pub async fn fork_for(self: &Arc<Self>, caller: crate::Caller, params: Value) -> Result<Value> {
         let (spawn, fork) = self.fork_plan(&params)?;
-        self.spawn_admitted(spawn, Some(caller), None, None, Some(fork))
+        self.spawn_admitted(spawn, Some(caller), None, Some(fork))
             .await
     }
     fn fork_plan(&self, params: &Value) -> Result<(Value, ForkSource)> {
@@ -249,7 +244,7 @@ impl SpawnCoordinator {
                 params[key] = value.clone();
             }
         }
-        self.spawn_admitted(params, Some(caller), None, Some(admission), None)
+        self.spawn_admitted(params, Some(caller), Some(admission), None)
             .await
     }
     pub fn launch_configuration(&self, options: &Value) -> Result<String> {
@@ -261,87 +256,14 @@ impl SpawnCoordinator {
         );
         Ok(format!("{:x}", Sha256::digest(encoded.as_bytes())))
     }
-    pub async fn spawn_replacement(
-        self: &Arc<Self>,
-        operation: &str,
-        successor: &str,
-        launch: Value,
-    ) -> Result<Value> {
-        let claim = ReplacementClaim {
-            operation: operation.into(),
-            session: successor.into(),
-            launch,
-        };
-        self.validate_replacement(&claim)?;
-        if self
-            .lifecycle
-            .record(successor)
-            .is_some_and(|record| record.engine_attempted)
-        {
-            bail!(
-                "successor launch was already attempted; reconcile its outcome instead of launching again"
-            );
-        }
-        let mut params = claim.launch["options"].clone();
-        // Replacement is a reproduction of the recorded manager selection.
-        // A changed ceiling must refuse it, never silently choose a substitute.
-        params["exactModel"] = json!(true);
-        self.spawn_admitted(params, None, Some(claim), None, None)
-            .await
-    }
-    fn validate_replacement(&self, claim: &ReplacementClaim) -> Result<()> {
-        let state = self
-            .replacements
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| anyhow!("manager replacement runtime unavailable"))?;
-        let record = state.get(&claim.operation)?;
-        let options = &claim.launch["options"];
-        if record["phase"] != "spawning"
-            || record["successorSessionId"] != claim.session
-            || record["launch"] != claim.launch
-            || options["manager"] != true
-            || options["transport"] != "stream"
-            || options["toolScope"] != "operator"
-            || claim.launch["configuration"] != self.launch_configuration(options)?
-            || claim.launch["grants"]
-                != format!(
-                    "{:x}",
-                    Sha256::digest(b"{\"scope\":\"operator\",\"role\":\"manager\"}")
-                )
-        {
-            bail!("manager successor does not match the authorized spawning operation");
-        }
-        for key in [
-            "message",
-            "resumeSessionId",
-            "taskId",
-            "workflowStepId",
-            "afterDispatchId",
-            "retrySourceSessionId",
-            "launchIntegrationId",
-        ] {
-            if !text(options, key).is_empty() {
-                bail!(
-                    "replacement manager must start fresh without tasks, integration or first message"
-                );
-            }
-        }
-        if claim.session.is_empty() {
-            bail!("replacement session identity required");
-        }
-        Ok(())
-    }
     /// Own all admitted work, including checkout/setup, beyond RPC cancellation.
     pub async fn spawn_sanitized(self: &Arc<Self>, params: Value) -> Result<Value> {
-        self.spawn_admitted(params, None, None, None, None).await
+        self.spawn_admitted(params, None, None, None).await
     }
     async fn spawn_admitted(
         self: &Arc<Self>,
         params: Value,
         caller: Option<crate::Caller>,
-        replacement: Option<ReplacementClaim>,
         remote: Option<super::remote_dispatch::RemoteAdmission>,
         fork: Option<ForkSource>,
     ) -> Result<Value> {
@@ -364,7 +286,7 @@ impl SpawnCoordinator {
         tokio::spawn(async move {
             let result = active
                 .0
-                .spawn_owned(params, caller, replacement, remote, fork)
+                .spawn_owned(params, caller, remote, fork)
                 .await;
             drop(active);
             result
@@ -626,7 +548,6 @@ impl SpawnCoordinator {
         &self,
         mut params: Value,
         caller: Option<crate::Caller>,
-        replacement: Option<ReplacementClaim>,
         remote: Option<super::remote_dispatch::RemoteAdmission>,
         fork: Option<ForkSource>,
     ) -> Result<Value> {
@@ -770,9 +691,6 @@ impl SpawnCoordinator {
         let operation = uuid::Uuid::new_v4().to_string();
         let id = if let Some(remote) = &remote {
             remote.session_id().to_owned()
-        } else if let Some(claim) = &replacement {
-            self.validate_replacement(claim)?;
-            claim.session.clone()
         } else if text(&params, "resumeSessionId").is_empty() {
             uuid::Uuid::new_v4().to_string()
         } else {
@@ -910,7 +828,6 @@ impl SpawnCoordinator {
             plan.metadata["launchOperationId"]=json!(operation);
             if let Some(admission)=&admission { plan.metadata["workflowReservationToken"]=json!(admission.token); }
             plan.metadata["projectCwd"]=remote.as_ref().map(|r|json!(r.repo_cwd())).or_else(||previous.as_ref().and_then(|prior|prior.metadata.get("projectCwd")).cloned()).or_else(||fork.as_ref().filter(|f|f.cwd==project).and_then(|f|f.project.clone()).map(|p|json!(p))).unwrap_or(json!(project));if let Some(worktree)=&worktree{plan.metadata["worktree"]=worktree.clone();}
-            if let Some(claim)=&replacement {self.validate_replacement(claim)?;}
             if let Some(state)=&replacements {
                 let mut metadata=plan.metadata.clone();metadata["sessionId"]=json!(id);metadata["cwd"]=json!(execution);metadata["provider"]=json!(plan.provider);
                 state.remember_child(metadata)?;

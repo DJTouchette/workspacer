@@ -238,7 +238,6 @@ pub(crate) fn install_config(
     options = pull_requests::install(options, pull_requests);
     let replacements =
         manager_replacements::ReplacementState::open(directory.join("manager-replacements.json"))?;
-    replacements.recover_status()?;
     options.message_tracker = Some(manager_replacements::MessageTracker::new(
         replacements.clone(),
     ));
@@ -269,6 +268,11 @@ pub(crate) fn install_config(
     let tasks = Arc::new(task_store::TaskStore::open(
         directory.join("dispatch-history.json"),
     )?);
+    options
+        .replacements
+        .as_ref()
+        .unwrap()
+        .settle_abandoned(&tasks)?;
     let workflow = Arc::new(workflow_runtime::WorkflowRuntime::new(
         definitions,
         tasks,

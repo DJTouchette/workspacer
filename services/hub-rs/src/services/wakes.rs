@@ -1,7 +1,7 @@
 //! Owned finish/block wake scheduling over the shared engine projection.
 use super::{
     fleet_messages,
-    manager_replacements::{ReplacementState, native::WakeControl},
+    manager_replacements::ReplacementState,
     task_store::{OwnerLookup, TaskStore},
     worker_results,
 };
@@ -759,61 +759,10 @@ impl Wakes {
         self.stop.send_replace(true);
     }
 }
-impl WakeControl for Wakes {
-    fn evidence(&self, parent: &str, workers: &[String]) -> Result<Value> {
-        let state = self.state.lock().unwrap();
-        let signatures: BTreeMap<_, _> = state
-            .signatures
-            .iter()
-            .filter(|(id, _)| workers.contains(id))
-            .map(|(id, value)| (id.clone(), value.clone()))
-            .collect();
-        let finishes: BTreeMap<_, _> = state
-            .finishes
-            .iter()
-            .filter(|(id, finish)| workers.contains(id) && finish["parentSessionId"] == parent)
-            .map(|(id, value)| (id.clone(), value.clone()))
-            .collect();
-        Ok(json!({"signatures":signatures,"finishes":finishes}))
-    }
-    fn flush(&self, parents: Vec<String>) -> BoxFuture<'_, Result<()>> {
-        Box::pin(async move {
-            for parent in parents {
-                let actions = {
-                    let mut state = self.state.lock().unwrap();
-                    let keys: Vec<_> = state
-                        .groups
-                        .keys()
-                        .filter(|(_, target, remote)| target == &parent && !remote)
-                        .cloned()
-                        .collect();
-                    keys.into_iter()
-                        .map(|(kind, parent, remote)| {
-                            let group = state
-                                .groups
-                                .remove(&(kind.clone(), parent.clone(), remote))
-                                .unwrap();
-                            Action {
-                                remote,
-                                kind,
-                                parent,
-                                workers: group.workers,
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                };
-                for action in actions {
-                    self.deliver_action(action).await?;
-                }
-                let serial = self.serial.lock().unwrap().get(&parent).cloned();
-                if let Some(serial) = serial {
-                    let _wait = serial.lock().await;
-                }
-            }
-            Ok(())
-        })
-    }
-    fn recover(&self, operation: &Value) -> Result<()> {
+impl Wakes {
+    /// Re-queue the completions a handoff journal recorded, addressed to
+    /// whichever manager owns the fleet now. Delivery dedups by signature.
+    pub(crate) fn recover_handoff(&self, operation: &Value) {
         let parent = if operation["committed"] == true {
             text(operation, "successorSessionId")
         } else {
@@ -855,7 +804,6 @@ impl WakeControl for Wakes {
                 0,
             );
         }
-        Ok(())
     }
 }
 fn final_turn(result: Result<Value>) -> (bool, String) {
