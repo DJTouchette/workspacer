@@ -263,7 +263,16 @@ impl LaunchPreparation for SessionFacade {
             if plan.endpoint == "/sessions/spawn-managed" && !skills.skill_roots.is_empty() {
                 plan.request["skill_roots"] = json!(skills.skill_roots);
             }
-            if plan.endpoint == "/sessions/spawn-managed" && !instructions.is_empty() {
+            // Claude already has them in its argv (`--append-system-prompt`
+            // above); a copy in `instructions` was the same text delivered a
+            // second time. The engine takes Claude's `instructions` (the
+            // launch's result contracts) as system prompt too, never as part
+            // of the first user message. The providers with no system-prompt
+            // channel get them here, and their engine adapter prepends them.
+            if plan.endpoint == "/sessions/spawn-managed"
+                && plan.provider != "claude"
+                && !instructions.is_empty()
+            {
                 let existing = plan.request["instructions"].as_str().unwrap_or("");
                 plan.request["instructions"] = json!(if existing.is_empty() {
                     instructions

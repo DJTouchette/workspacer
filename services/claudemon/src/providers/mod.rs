@@ -33,8 +33,10 @@ pub mod opencode;
 pub mod pi;
 
 /// Workspacer MCP facade wiring for a managed supervisor: the facade MCP server
-/// URL to register with the provider, and the role instructions to prepend to
-/// the agent's first turn. Both `None` for a normal (non-supervisor) agent.
+/// URL to register with the provider, and the launch's role instructions (a
+/// system prompt where the provider has one, else prepended to the agent's
+/// first turn: see `adapter::ProviderAdapter::prepends_instructions`). Both
+/// `None` for a normal (non-supervisor) agent.
 #[derive(Clone, Default)]
 pub struct Facade {
     pub mcp_url: Option<String>,

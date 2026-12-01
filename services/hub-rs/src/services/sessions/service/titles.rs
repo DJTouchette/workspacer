@@ -118,8 +118,11 @@ impl Sessions {
             .await
             .ok()?;
         let (asked, reply) = opening(&conversation["items"]);
-        // The launch's own message is authoritative: some providers prepend
-        // instructions to the first turn the conversation records.
+        // The launch's own message is authoritative. Otherwise the opening
+        // the daemon serves: its replays drop the launch preamble that some
+        // providers' transcripts record inside the first turn (claudemon's
+        // `session::launch_preamble`), so a restored session titles from
+        // what the user typed too.
         let user = Some(prompt)
             .filter(|p| !p.trim().is_empty())
             .or(asked)

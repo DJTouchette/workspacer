@@ -484,6 +484,12 @@ impl super::adapter::ProviderAdapter for OpenCodeAdapter {
         crate::session::state::Provider::OpenCode
     }
 
+    /// OpenCode has no system-prompt channel wired: the first prompt
+    /// carries them.
+    fn prepends_instructions(&self) -> bool {
+        true
+    }
+
     fn spawn(&self, launch: super::adapter::ManagedLaunch<'_>) {
         spawn_session(
             launch.store.clone(),

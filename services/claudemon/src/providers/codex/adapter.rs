@@ -30,6 +30,12 @@ impl ProviderAdapter for CodexAdapter {
         Provider::Codex
     }
 
+    /// Codex has no system-prompt channel wired: the app-server turn input
+    /// (and the fallback TUI paste) carry them, once per driver life.
+    fn prepends_instructions(&self) -> bool {
+        true
+    }
+
     fn spawn(&self, launch: ManagedLaunch<'_>) {
         let ManagedLaunch {
             store,

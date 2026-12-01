@@ -1067,6 +1067,12 @@ impl super::adapter::ProviderAdapter for CopilotAdapter {
         crate::session::state::Provider::Copilot
     }
 
+    /// Copilot has no system-prompt channel wired: the first prompt
+    /// carries them.
+    fn prepends_instructions(&self) -> bool {
+        true
+    }
+
     // GitHub Copilot CLI. One `copilot -p` process per TURN (not per
     // session): `--session-id <uuid>` both creates and resumes, so the
     // conversation survives across processes and across daemon restarts

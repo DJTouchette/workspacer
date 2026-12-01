@@ -800,9 +800,9 @@ impl SpawnCoordinator {
                 if plan.session_id != remote.session_id() || plan.provider != remote.provider() || execution != remote.cwd() {bail!("resolved launch differs from the consumed remote lease");}
                 plan.metadata["remoteOrigin"]=remote.origin();
                 plan.metadata["projectCwd"]=json!(remote.repo_cwd());
-                let mut instructions=plan.request["instructions"].as_str().unwrap_or("").to_owned();
-                if !instructions.contains(super::result_contracts::ESCALATION_CONTRACT) {instructions.push_str("\n\n");instructions.push_str(super::result_contracts::ESCALATION_CONTRACT);}
-                plan.request["instructions"]=json!(instructions);
+                // Through the channel this launch reads: a Claude PTY worker
+                // never sees `instructions`, only its argv's system prompt.
+                plan.require_contract(super::result_contracts::ESCALATION_CONTRACT)?;
                 if remote.worktree() {worktree=Some(json!({"projectCwd":remote.repo_cwd(),"executionCwd":remote.cwd(),"requested":true,"allocated":true,"fallback":false,"branch":remote.branch()}));}
             }
             if let Some(previous)=&previous {

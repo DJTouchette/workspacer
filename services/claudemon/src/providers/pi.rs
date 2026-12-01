@@ -299,6 +299,12 @@ impl super::adapter::ProviderAdapter for PiAdapter {
         crate::session::state::Provider::Pi
     }
 
+    /// Pi has no system-prompt channel wired: its RPC mode (the only shape
+    /// that takes instructions) prepends them to the first `prompt`.
+    fn prepends_instructions(&self) -> bool {
+        true
+    }
+
     fn spawn(&self, launch: super::adapter::ManagedLaunch<'_>) {
         spawn_session(
             launch.store.clone(),

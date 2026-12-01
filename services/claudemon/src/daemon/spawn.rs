@@ -557,7 +557,10 @@ pub struct SpawnManagedPayload {
     /// Workspacer MCP facade URL to register with the provider (supervisors).
     #[serde(default)]
     pub mcp: Option<String>,
-    /// Role instructions to prepend to the agent's first turn (supervisors).
+    /// The launch's role instructions. Claude takes them as its system prompt
+    /// (`--append-system-prompt`) and Antigravity as `systemPrompt.append`;
+    /// the providers without such a channel prepend them to the first turn
+    /// (see `ProviderAdapter::prepends_instructions`).
     #[serde(default)]
     pub instructions: Option<String>,
     /// Caller-pinned session id, so every client converges on one card.
@@ -620,15 +623,15 @@ pub struct SpawnManagedPayload {
     /// The agent's FIRST PROMPT, delivered as part of the spawn rather than by
     /// a second call after the id comes back.
     ///
-    /// DISTINCT FROM `instructions`, deliberately. `instructions` is a passive
-    /// PREFIX: every adapter holds it in a `pending_instructions` slot and
-    /// `with_instructions` prepends it to the first prompt the session
+    /// DISTINCT FROM `instructions`, deliberately. `instructions` is passive:
+    /// a system prompt, or for the adapters that prepend it a PREFIX held in
+    /// a `pending_instructions` slot until the first prompt the session
     /// receives — it never starts a turn on its own. So the two cannot be one
     /// field: a dispatch put in `instructions` would sit in that slot forever,
     /// waiting for a prompt that is the very thing it was meant to be. Riding
-    /// the normal prompt channel also gets the ordering right for free — the
-    /// facade role note and the `wks-result` contract are prepended to this
-    /// text, once, in one turn.
+    /// the normal prompt channel also gets the ordering right for free — where
+    /// the adapter prepends, the facade role note and the `wks-result`
+    /// contract are prepended to this text, once, in one turn.
     #[serde(default)]
     pub first_message: Option<String>,
 }
@@ -1013,8 +1016,22 @@ pub(crate) fn start_native_managed(
     let session_id = session_id.to_string();
     let adapter = crate::providers::adapter::managed_adapter(&payload.provider)
         .expect("handle_managed admits only providers with a managed adapter");
+    // Recorded before the driver can send them: a prepending adapter's
+    // instructions end up inside the provider transcript's first user
+    // message, and a fork's transcript copies its source's. Every replay
+    // takes them back off (`session::launch_preamble`).
+    let preambles = crate::session::launch_preamble::prepare_for_spawn(
+        db,
+        &session_id,
+        adapter.prepends_instructions(),
+        payload.instructions.as_deref(),
+        payload.resume.as_deref().filter(|_| payload.fork),
+    );
     let register_and_spawn = |generation: Option<u64>| {
         store.register_managed(&session_id, &payload.cwd, payload.provider.clone());
+        // After the row is (re)registered, so a previous life's teardown
+        // cannot drop them, and before any seed or prompt reaches the log.
+        conv.set_launch_preambles(&session_id, preambles.clone());
         // Same attribution stamp as the PTY path, and for the same reason. Only
         // Claude has per-config-root accounts, so recording it for a codex/copilot
         // session would assert something that has no meaning there.

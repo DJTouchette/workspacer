@@ -341,6 +341,76 @@ async fn deliberately_disabled_facade_keeps_selected_servers_and_contracts_witho
         .is_err()
     );
 }
+/// A Claude stream launch gets the facade's instructions exactly once: as
+/// its system prompt. The `instructions` field (which the engine used to
+/// prepend to the first user message) carries only the launch's contracts.
+#[tokio::test]
+async fn claude_stream_launch_carries_its_instructions_once() {
+    use workspacer_hub::services::launch::session_facade::Readiness;
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let facade = SessionFacade {
+        endpoint: None,
+        expected_hub: String::new(),
+        readiness: Readiness::Disabled,
+        tokens: root.path().join("tokens.json"),
+        directory: root.path().join("session-mcp"),
+        home: root.path().join("home"),
+        instructions: "Owner-supplied instruction.\n\nWith a blank line.".into(),
+    };
+    for contract in [false, true] {
+        let mut request = json!({"cwd":project,"provider":"claude","transport":"stream"});
+        if contract {
+            request["resultSchema"] = json!({"type":"object"});
+        }
+        let mut plan =
+            spawn_plan::resolve(&request, &json!({}), None, root.path(), "once", false).unwrap();
+        facade.prepare(&mut plan, "generation").await.unwrap();
+        let wire = plan.request.to_string();
+        assert_eq!(
+            wire.matches("Owner-supplied instruction.").count(),
+            1,
+            "{wire}"
+        );
+        let args = plan.request["extra_args"].as_array().unwrap();
+        let at = args
+            .iter()
+            .position(|arg| arg == "--append-system-prompt")
+            .unwrap();
+        assert!(
+            args[at + 1]
+                .as_str()
+                .unwrap()
+                .contains("Owner-supplied instruction.")
+        );
+        match plan.request["instructions"].as_str() {
+            Some(rest) => {
+                assert!(contract);
+                assert!(rest.contains("STRUCTURED RESULT CONTRACT"));
+            }
+            None => assert!(!contract),
+        }
+    }
+    // A provider with no system-prompt channel still gets them to prepend.
+    let mut codex = spawn_plan::resolve(
+        &json!({"cwd":project,"provider":"codex"}),
+        &json!({}),
+        None,
+        root.path(),
+        "codex-once",
+        false,
+    )
+    .unwrap();
+    facade.prepare(&mut codex, "generation").await.unwrap();
+    assert!(
+        codex.request["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Owner-supplied instruction.")
+    );
+}
+
 #[test]
 fn concurrent_token_mutations_preserve_other_pairings() {
     let dir = tempfile::tempdir().unwrap();

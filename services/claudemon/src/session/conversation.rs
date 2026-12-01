@@ -20,6 +20,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::broadcast;
 
+use super::launch_preamble::Preambles;
 use super::state::{Plan, PlanStatus, PlanStep, SessionState, Transport};
 use super::transcript::{blocks, flatten_tool_result, path_is_allowed, Block};
 use super::{SessionMode, SessionStore};
@@ -586,6 +587,9 @@ struct SideCursor {
 pub struct ConversationStore {
     logs: Arc<DashMap<String, TailLog>>,
     tx: broadcast::Sender<ConversationDelta>,
+    /// Per session, the launch preambles its user messages may carry: every
+    /// item that enters a log loses them (see [`super::launch_preamble`]).
+    preambles: Arc<DashMap<String, Preambles>>,
 }
 
 impl ConversationStore {
@@ -594,6 +598,38 @@ impl ConversationStore {
         Self {
             logs: Arc::new(DashMap::new()),
             tx,
+            preambles: Arc::new(DashMap::new()),
+        }
+    }
+
+    /// What `session_id`'s driver was handed to prepend (and the fork sources
+    /// its transcript copies), so its replayed user messages show only what
+    /// the user typed. Set before the driver starts.
+    pub fn set_launch_preambles(&self, session_id: &str, preambles: Preambles) {
+        if preambles.is_empty() {
+            self.preambles.remove(session_id);
+        } else {
+            self.preambles.insert(session_id.to_string(), preambles);
+        }
+    }
+
+    /// The preambles set for `session_id`, if any.
+    pub fn launch_preambles(&self, session_id: &str) -> Option<Preambles> {
+        self.preambles.get(session_id).map(|known| known.clone())
+    }
+
+    /// Take the launch preamble off every user message in `items`: the exact
+    /// recorded prefixes, else the guarded header for this session id.
+    fn strip_launch_preambles(&self, session_id: &str, items: &mut [ConversationItem]) {
+        if !items
+            .iter()
+            .any(|item| matches!(item, ConversationItem::UserMessage { .. }))
+        {
+            return;
+        }
+        match self.preambles.get(session_id) {
+            Some(known) => known.strip_items(session_id, items),
+            None => Preambles::default().strip_items(session_id, items),
         }
     }
 
@@ -705,10 +741,11 @@ impl ConversationStore {
     /// contract as the transcript tailer, so existing clients consume managed
     /// and Claude sessions identically. The first push for a session carries
     /// `reset` so late joiners adopt history wholesale. No-op for empty items.
-    pub fn push(&self, session_id: &str, items: Vec<ConversationItem>) {
+    pub fn push(&self, session_id: &str, mut items: Vec<ConversationItem>) {
         if items.is_empty() {
             return;
         }
+        self.strip_launch_preambles(session_id, &mut items);
         let delta = {
             let mut log = self.logs.entry(session_id.to_string()).or_default();
             let reset = log.seq == 0;
@@ -774,6 +811,8 @@ impl ConversationStore {
     /// snapshot requests after this simply return None (the session is gone).
     pub fn forget(&self, session_id: &str) {
         self.logs.remove(session_id);
+        // A later replay or resume reads them back from the store.
+        self.preambles.remove(session_id);
     }
 }
 
@@ -982,6 +1021,7 @@ async fn tail_one(
         });
     }
 
+    conv.strip_launch_preambles(session_id, &mut items);
     let delta = {
         let mut entry = conv.logs.entry(session_id.to_string()).or_default();
         if reset {
@@ -1923,6 +1963,44 @@ pub(crate) mod tests {
             json!({"type":"user","message":{"role":"user","content":"pick this up later"},"timestamp":"2026-10-07T10:00:00Z"}),
             json!({"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Noted where we left off."}]},"timestamp":"2026-10-07T10:00:05Z"}),
         ]
+    }
+
+    /// Everything that enters a log loses the launch preamble: a resume or
+    /// fork seed and a live tail alike (the user's own echo is untouched).
+    #[test]
+    fn pushed_user_messages_lose_the_recorded_launch_preamble() {
+        let conv = ConversationStore::new();
+        let preamble = "Role note.\n\nDoctrine with a gap.";
+        conv.set_launch_preambles(
+            "s1",
+            Preambles {
+                exact: vec![preamble.into()],
+                origins: vec![],
+            },
+        );
+        let user = |text: String| ConversationItem::UserMessage {
+            text,
+            uuid: None,
+            timestamp: None,
+        };
+        conv.push(
+            "s1",
+            vec![
+                user(format!("{preamble}\n\nsay hi")),
+                user("Role note. is how I start".into()),
+            ],
+        );
+        let (_, items) = conv.snapshot("s1").unwrap();
+        let texts: Vec<_> = items
+            .iter()
+            .map(|item| match item {
+                ConversationItem::UserMessage { text, .. } => text.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(texts, ["say hi", "Role note. is how I start"]);
+        conv.forget("s1");
+        assert!(conv.launch_preambles("s1").is_none());
     }
 
     #[tokio::test]
