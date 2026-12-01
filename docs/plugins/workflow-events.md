@@ -1,8 +1,8 @@
 # Workflow telemetry on the bus
 
-workspacer's `workflowWatcher` tails Claude Code's on-disk workflow artifacts and
-produces live per-run / per-agent state. That state is now also republished onto
-the hub event bus (source `workspacer`), so the rules engine — or any plugin that
+The hub polls Claude Code's on-disk workflow artifacts for each session it
+tracks and produces live per-run / per-agent state. That state is also published
+onto the hub event bus (source `brain`), so the rules engine — or any plugin that
 subscribes to `workflow.*` — can react to it.
 
 Events are published **only on transitions**, never on every watcher tick, so the
@@ -23,9 +23,10 @@ All payloads carry `sessionId` and `cwd` so rules can route a notification or
 ## What is *not* here (and why)
 
 - **Agent attention** (needs-approval / question / input / Stop) is already on the
-  bus: every `sessions.snapshot` row carries the session's `mode`. Match those
-  events instead. (`sessions.stateChanged` came from the Electron app's claudemon
-  event bridge, removed with the app; no current hub publishes it.)
+  bus: every `sessions.snapshot` row carries the session's `mode` and its
+  `last_event` (the latest hook name). Match those events instead. (The retired
+  `sessions.stateChanged` carried the same facts; its only publisher was the
+  Electron app's claudemon link, removed with the app.)
 - **Cost / budget** is covered by the rules engine's `sessions.snapshots` poll loop, which
   synthesizes `agents.poll` events carrying `costUSD`. See the `over-budget` rule.
 
@@ -62,12 +63,13 @@ them on:
 ## Wiring (for reference)
 
 ```
-workflowWatcher (fs poll)
-  → claudeSessionStore.mergeWatcherData()
-    → hubTelemetry.publishWorkflowRuns()   [transition diff]
-      → hubClient.publishToHub()           → ws://127.0.0.1:<port>/bus
-        → broker.Publish()                 → rules-engine (subscribes "workflow.*")
+WorkflowArtifacts::scan()               (hub; polls each session's Claude workflow files)
+  → Telemetry::update()                 [transition diff]
+    → sessions service workflow_update() → merges the row, publishes sessions.snapshot
+      → hub.publish_wait(workflow.*)    → bus subscribers, e.g. the rules engine on "workflow.*"
 ```
 
-Source: `services/hub-rs/src/services/fleet/workflow_artifacts/telemetry.rs`
-(the deleted Electron app emitted them from `hubTelemetry.ts`).
+Source: `services/hub-rs/src/services/fleet/workflow_artifacts/` (`mod.rs` polls,
+`telemetry.rs` diffs) and `workflow_update` in
+`services/hub-rs/src/services/sessions/service.rs`. The deleted Electron app
+emitted the same events from `hubTelemetry.ts`.

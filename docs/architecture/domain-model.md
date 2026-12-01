@@ -380,7 +380,7 @@ family; every in-tree caller moved with it.
 | `claude.handoffBrief/handoffAgentBrief/handoffSummaryBrief` | `launch.*` (same verb) |
 | `claude.listModels`, `providers.listModels` | one handler, `launch.models` |
 | `providers.checkAll` | `launch.providers` |
-| events `agent.snapshot`, `agent.state_changed`, `agent.statusline`, `agent.conversation.<id>` | `sessions.snapshot`, `sessions.stateChanged`, `sessions.statusline`, `sessions.conversation.<id>` |
+| events `agent.snapshot`, `agent.state_changed`, `agent.statusline`, `agent.conversation.<id>` | `sessions.snapshot`, `sessions.stateChanged` (since retired, §5b), `sessions.statusline`, `sessions.conversation.<id>` |
 
 Decisions taken on the way:
 
@@ -479,6 +479,15 @@ are dropped with Electron and will not be built in native.
 | Host status panels | `desktop.agentRuntimeStatus`, `desktop.keepWarmHeartbeats`, `desktop.sessionGrantReconcile`, `desktop.toolsStatus`, `desktop.agentSuggestTitle` |
 | Federation peer config editor | `federation.peersConfig`, `federation.savePeersConfig` |
 | Sharing info, usage pacing, commit numstat | `remote.sharingInfo`, `usage.pacingSchedule`, `usage.setPacingSchedule`, `git.commitNumstat` |
+
+One event went the same way after the methods: `sessions.stateChanged`. Its only
+publisher was the hub's external-claudemon link, which only the Electron app
+started, and native, `workspacer serve` and Fly Nodes never published it. Its
+`{sessionId, hookEvent, mode, cwd}` is a subset of the `sessions.snapshot` row
+(`last_event` carries the hook name), so `remote.html` and the example plugins
+moved to `sessions.snapshot`, the topic left `hub-vocabulary.json` and the
+kernel, and `contracts/backend-capabilities.json` records it under
+`droppedEvents` with `mergedInto`.
 
 Not deletable, although Electron is their only *client*: `agents.dispatchPrepare`,
 `agents.dispatchReplay` and `fleet.dispatchCapabilities` are hub-to-hub, and
