@@ -149,7 +149,10 @@ async fn journal_failure_prevents_execution_and_publication_and_terminal_ack_sur
     drop(receiver);
     let receiver = Receiver::open(root.path().into(), hub.handle(), execution.clone()).unwrap();
     let replay = receiver
-        .replay(&owner, json!({"dispatchId":"abcdefghijklmnop"}))
+        .replay(
+            &owner,
+            crate::runtime::params::parse(json!({"dispatchId":"abcdefghijklmnop"})).unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(replay["seq"], 3);
@@ -166,7 +169,10 @@ async fn journal_failure_prevents_execution_and_publication_and_terminal_ack_sur
         receiver
             .replay(
                 &other,
-                json!({"dispatchId":"abcdefghijklmnop","ackedSeq":3})
+                crate::runtime::params::parse(
+                    json!({"dispatchId":"abcdefghijklmnop","ackedSeq":3})
+                )
+                .unwrap()
             )
             .await
             .is_err()
@@ -174,7 +180,8 @@ async fn journal_failure_prevents_execution_and_publication_and_terminal_ack_sur
     receiver
         .replay(
             &owner,
-            json!({"dispatchId":"abcdefghijklmnop","ackedSeq":3}),
+            crate::runtime::params::parse(json!({"dispatchId":"abcdefghijklmnop","ackedSeq":3}))
+                .unwrap(),
         )
         .await
         .unwrap();
@@ -187,7 +194,10 @@ async fn journal_failure_prevents_execution_and_publication_and_terminal_ack_sur
     let receiver = Receiver::open(root.path().into(), hub.handle(), execution).unwrap();
     assert_eq!(
         receiver
-            .replay(&owner, json!({"dispatchId":"abcdefghijklmnop"}))
+            .replay(
+                &owner,
+                crate::runtime::params::parse(json!({"dispatchId":"abcdefghijklmnop"})).unwrap()
+            )
             .await
             .unwrap()["seq"],
         3

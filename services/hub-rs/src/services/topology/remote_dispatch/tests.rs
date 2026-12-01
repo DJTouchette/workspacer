@@ -379,7 +379,10 @@ async fn uncertain_claim_survives_restart_and_cannot_be_replayed_or_reassigned()
     assert_eq!(receiver.sweep_at(i64::MAX).await.unwrap(), 0);
     assert_eq!(execution.starts.load(Ordering::SeqCst), 1);
     let replay = receiver
-        .replay(&owner, json!({"dispatchId":id}))
+        .replay(
+            &owner,
+            crate::runtime::params::parse(json!({"dispatchId":id})).unwrap(),
+        )
         .await
         .unwrap();
     let session = replay["sessionId"].as_str().unwrap();
@@ -388,7 +391,10 @@ async fn uncertain_claim_survives_restart_and_cannot_be_replayed_or_reassigned()
     other.token_id = "another-link".into();
     assert!(
         receiver
-            .replay(&other, json!({"dispatchId":id}))
+            .replay(
+                &other,
+                crate::runtime::params::parse(json!({"dispatchId":id})).unwrap()
+            )
             .await
             .is_err()
     );
@@ -404,7 +410,10 @@ async fn uncertain_claim_survives_restart_and_cannot_be_replayed_or_reassigned()
     );
     assert!(
         receiver
-            .replay(&owner, json!({"dispatchId":id,"ackedSeq":1}))
+            .replay(
+                &owner,
+                crate::runtime::params::parse(json!({"dispatchId":id,"ackedSeq":1})).unwrap()
+            )
             .await
             .is_err()
     );
@@ -430,13 +439,19 @@ async fn uncertain_claim_survives_restart_and_cannot_be_replayed_or_reassigned()
     );
     assert_eq!(
         receiver
-            .replay(&owner, json!({"dispatchId":id}))
+            .replay(
+                &owner,
+                crate::runtime::params::parse(json!({"dispatchId":id})).unwrap()
+            )
             .await
             .unwrap()["seq"],
         2
     );
     receiver
-        .replay(&owner, json!({"dispatchId":id,"ackedSeq":2}))
+        .replay(
+            &owner,
+            crate::runtime::params::parse(json!({"dispatchId":id,"ackedSeq":2})).unwrap(),
+        )
         .await
         .unwrap();
     receiver.close().await;
