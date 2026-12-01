@@ -364,7 +364,7 @@ impl Manager {
         let client = Client::connect_service(&hub).await?;
         let mut events = client.events();
         client
-            .topics(BTreeSet::from(["agent.snapshot".into()]))
+            .topics(BTreeSet::from(["sessions.snapshot".into()]))
             .await?;
         let mut watcher = watch::Watcher::default();
         let mut deliveries = tokio::task::JoinSet::new();

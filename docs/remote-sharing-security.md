@@ -206,13 +206,13 @@ reach a method outside its tier.
   - `triage` — view + acknowledge/answer/approve and `push.subscribe` — enough to
     clear "needs you" prompts from a phone, but **not** to spawn or mutate.
   - `operator` — everything (`*`); equivalent to the host token.
-  - `agents.spawn`, `terminals.create`, `git.push`, and `config.save` are
+  - `launch.spawn`, `terminals.create`, `git.push`, and `config.save` are
     deliberately **absent** from `view`/`triage` and reserved to operator;
     `internal/authtoken/authtoken_test.go::TestScopeMethods` locks that in —
     pinning each of those methods (and any future unknown method) as denied to
     the scoped tiers — so a future edit can't quietly leak spawn into a lower
     tier. (`cmd/brain/capspec_guard_test.go::TestSpawnStaysDeliberatelyUnscoped`
-    guards something different: that `agents.spawn` stays an identity-gated,
+    guards something different: that `launch.spawn` stays an identity-gated,
     unconfined process launch rather than acquiring path semantics.)
 - **Minting / revoking.** `workspacer token create --scope view|triage|operator`,
   `workspacer token list`, `workspacer token revoke` (`cmd/workspacer/tokencmd.go`);

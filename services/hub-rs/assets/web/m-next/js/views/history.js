@@ -67,10 +67,10 @@ export function mount(root, ctx) {
     } else if (b.dataset.resume) {
       const r = findRow(b.dataset.resume);
       if (!r) return;
-      if (!can('agents.spawn')) { notice('Resuming needs an operator token', 'warning'); return; }
+      if (!can('launch.spawn')) { notice('Resuming needs an operator token', 'warning'); return; }
       b.disabled = true; b.textContent = 'Resuming…';
       try {
-        const out = await call('agents.spawn', { cwd: r.cwd, provider: r.provider || 'claude', transport: 'stream', resumeSessionId: r.sessionId });
+        const out = await call('launch.spawn', { cwd: r.cwd, provider: r.provider || 'claude', transport: 'stream', resumeSessionId: r.sessionId });
         await seed();
         const id = (out && out.sessionId) || r.sessionId;
         ctx.go('#/s/' + encodeURIComponent(id));
@@ -121,7 +121,7 @@ export function mount(root, ctx) {
         const actions = [];
         if (isHidden) actions.push(`<button class="btn sm" data-unhide="${esc(r.id)}">Unhide</button>`);
         if (r.live) actions.push(`<button class="btn sm${running(r) ? ' primary' : ''}" data-open="${esc(r.id)}">Open</button>`);
-        else actions.push(`<button class="btn sm" data-resume="${esc(r.id)}"${can('agents.spawn') ? '' : ' disabled'}>Resume…</button>`);
+        else actions.push(`<button class="btn sm" data-resume="${esc(r.id)}"${can('launch.spawn') ? '' : ' disabled'}>Resume…</button>`);
         if (historyAvailable && !r.hub) {
           actions.push(`<button class="btn sm danger-text" data-forget="${esc(r.id)}"${running(r) ? ' disabled title="Stop the session before deleting it from history"' : ''}>Delete…</button>`);
         }

@@ -14,7 +14,7 @@ promoted: false
 # Federated remote spawn requires explicit remote cwd
 
 ## Observation
-Federation routes targetHub spawns as hub:<peer>/agents.spawn and deliberately skips local worktree creation. The cwd is interpreted and must be valid on the peer; a local desktop path is not transferable. The same qualified capability can carry a first message and returns messageQueued, but is distinct from the remote-client/web access path.
+Federation routes targetHub spawns as hub:<peer>/launch.spawn and deliberately skips local worktree creation. The cwd is interpreted and must be valid on the peer; a local desktop path is not transferable. The same qualified capability can carry a first message and returns messageQueued, but is distinct from the remote-client/web access path.
 
 ## Impact
 Managers must use a peer-owned repository path and an operator-authorized federated link; successful remote shell/PWA pairing alone does not prove agent dispatch.

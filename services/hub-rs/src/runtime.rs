@@ -745,7 +745,7 @@ impl Connection {
             frame = self.events.recv() => {
                 let frame = frame.map(Outgoing::Event);
                 let desynced = std::mem::take(&mut *self.desynced.lock().unwrap());
-                if frame.is_none() {None} else if desynced.is_empty() {frame} else if !desynced.iter().any(|t|t.starts_with("agent.conversation.")) {
+                if frame.is_none() {None} else if desynced.is_empty() {frame} else if !desynced.iter().any(|t|t.starts_with("sessions.conversation.")) {
                     // Preserve the established PTY byte-then-desync contract.
                     for topic in desynced {
                         if let Some(id)=topic.strip_prefix("pty.bytes.") {
@@ -763,11 +763,11 @@ impl Connection {
                     let backlog=self.events.len();
                     for _ in 0..backlog {if let Ok(shared)=self.events.try_recv(){pending.push(Outgoing::Event(shared));}else{break;}}
                     for frame in pending {
-                        if !frame.event_ref().is_some_and(|event|event.topic.starts_with("agent.conversation.")&&desynced.contains(&event.topic)){retained.push_back(frame);}
+                        if !frame.event_ref().is_some_and(|event|event.topic.starts_with("sessions.conversation.")&&desynced.contains(&event.topic)){retained.push_back(frame);}
                     }
                     self.desync_frames.extend(retained);
                     for topic in desynced {
-                        let mut ev=if let Some(id)=topic.strip_prefix("agent.conversation."){
+                        let mut ev=if let Some(id)=topic.strip_prefix("sessions.conversation."){
                             Event::new(topic.clone(),"hub",json!({"session_id":id,"ready":true}))
                         }else if let Some(id)=topic.strip_prefix("pty.bytes."){
                             Event::new("pty.desync","hub",json!({"sessionId":id}))
@@ -1333,7 +1333,7 @@ struct Core {
     /// Every host-owned handler, by method.
     registrar: Registrar,
     /// What Topology's remote dispatch started (paired workers, origin,
-    /// receiver), for routing `agents.spawn` and `fleet.dispatch*`.
+    /// receiver), for routing `launch.spawn` and `fleet.dispatch*`.
     remote: crate::services::topology::Remote,
     plugins: BTreeMap<String, (String, Vec<String>)>,
     mcp_ready: Arc<AtomicBool>,
@@ -1415,7 +1415,7 @@ impl Core {
         anyhow::ensure!(
             pending.caller == caller.connection_id
                 && pending.provider.is_none()
-                && pending.method == "agents.spawn"
+                && pending.method == "launch.spawn"
                 && pending.deadline > Instant::now(),
             "launch preparation does not belong to this pending local spawn"
         );
@@ -1457,7 +1457,7 @@ impl Core {
             .ok_or_else(|| anyhow!("launch call is no longer pending"))?;
         anyhow::ensure!(
             pending.caller == permit.connection_id
-                && pending.method == "agents.spawn"
+                && pending.method == "launch.spawn"
                 && pending.deadline > Instant::now()
                 && pending.launch_permit.as_ref() == Some(permit),
             "launch preparation proof is stale or mismatched"
@@ -1489,7 +1489,7 @@ impl Core {
             }
             if peer.events.try_send(shared.clone()).is_err()
                 && (event.topic.starts_with("pty.bytes.")
-                    || (event.hub.is_empty() && event.topic.starts_with("agent.conversation.")))
+                    || (event.hub.is_empty() && event.topic.starts_with("sessions.conversation.")))
             {
                 let mut topics = peer.desynced.lock().unwrap();
                 if topics.len() < 64 {
@@ -1816,7 +1816,7 @@ impl Core {
                     if event.topic.starts_with("agent.dispatch.")
                         && !(event.topic == "agent.dispatch.update"
                             && self.peers[&id].wants_caller_context
-                            && self.providers.get("agents.spawn") == Some(&id))
+                            && self.providers.get("launch.spawn") == Some(&id))
                     {
                         self.send(
                             id,
@@ -1980,7 +1980,7 @@ impl Core {
             && self.options.control_plane_only
             && self.providers.contains_key(bare)
             && !self.registrar.contains(bare);
-        let upstream_scrubbed = if self.peers[&caller].delegated && bare == "agents.spawn" {
+        let upstream_scrubbed = if self.peers[&caller].delegated && bare == "launch.spawn" {
             frame
                 .params
                 .as_ref()
@@ -2023,7 +2023,7 @@ impl Core {
             }
         }
         if external_provider
-            && bare == "agents.spawn"
+            && bare == "launch.spawn"
             && let Some(routing) = self.services.routing.clone()
         {
             let params = frame.params.get_or_insert(Value::Null);
@@ -2068,16 +2068,16 @@ impl Core {
         // These operations require the remaining admission and routing stages. Do
         // not expose an unsafe transparent substitute during the migration.
         let paired_spawn = qualified.is_none()
-            && bare == "agents.spawn"
+            && bare == "launch.spawn"
             && self.remote.paired.is_some()
             && frame
                 .params
                 .as_ref()
                 .is_some_and(|params| params["executionTarget"] == "paired");
         let remote_forward =
-            qualified.is_some() && bare == "agents.spawn" && self.remote.origin.is_some();
+            qualified.is_some() && bare == "launch.spawn" && self.remote.origin.is_some();
         let remote_spawn = qualified.is_none()
-            && bare == "agents.spawn"
+            && bare == "launch.spawn"
             && admission_identity.federated
             && self.remote.receiver.is_some()
             && frame
@@ -2098,7 +2098,7 @@ impl Core {
             || (bare == "fleetWorkflows.request"
                 && (qualified.is_some()
                     || (self.services.workflow_runtime.is_none() && !external_provider)))
-            || (bare == "agents.spawn"
+            || (bare == "launch.spawn"
                 && !remote_spawn
                 && !remote_forward
                 && !paired_spawn
@@ -2106,7 +2106,7 @@ impl Core {
                 && (qualified.is_some() || !self.launch_ready()))
             // A fork is a local launch only: never forwarded to another hub,
             // and held to the same readiness as a spawn.
-            || (bare == "agents.fork"
+            || (bare == "launch.fork"
                 && !external_provider
                 && (qualified.is_some() || !self.launch_ready()))
         {
@@ -2661,7 +2661,7 @@ async fn run(
                     let (closed, closing) = watch::channel(false);
                     let close_code=Arc::new(AtomicU16::new(0));let network=Arc::new(AtomicBool::new(false));let (close_done,done)=watch::channel(false);
                     let desynced = Arc::new(Mutex::new(BTreeSet::new()));
-                    let hello = Frame { provider_caller:hello_identity.then(||identity.provider_caller(id)),caller_context_version:if hello_identity{1}else{0},scope:identity.scope().into(), methods:identity.methods(), spawn_full_access:identity.may_call("agents.spawn"), ..Frame::op("hello") };
+                    let hello = Frame { provider_caller:hello_identity.then(||identity.provider_caller(id)),caller_context_version:if hello_identity{1}else{0},scope:identity.scope().into(), methods:identity.methods(), spawn_full_access:identity.may_call("launch.spawn"), ..Frame::op("hello") };
                     core.peers.insert(id, Peer { facade_access,identity, credential, local_facade,delegated,wants_caller_context:false, close_code:close_code.clone(),network:network.clone(),close_done:done,internal, activity_seq:1, last_active_ms:now, last_interaction_ms:now, reports_interaction:false, reliable, events, closed, topics: vec![], demand: vec![], held_demand:BTreeSet::new(), desynced: desynced.clone() });
                     core.send(id, hello);
                     let _ = reply.send(Ok(Connection { close_code,network,close_done,id, handle: handle.clone(), reliable: rx, events: erx, desynced,
@@ -2930,7 +2930,7 @@ mod launch_proof_tests {
             caller: 1,
             provider: None,
             correlation: "caller-request".into(),
-            method: "agents.spawn".into(),
+            method: "launch.spawn".into(),
             deadline: Instant::now() + Duration::from_secs(10),
             selected_integration: Some("fixture".into()),
             launch_permit: None,
@@ -3018,7 +3018,7 @@ mod launch_proof_tests {
                 .is_err()
         );
         let (mut core, caller) = fixture();
-        core.pending.get_mut(&7).unwrap().method = "hub:peer/agents.spawn".into();
+        core.pending.get_mut(&7).unwrap().method = "hub:peer/launch.spawn".into();
         assert!(
             core.begin_launch(&caller, "session".into(), "fixture".into())
                 .is_err()
@@ -3158,7 +3158,7 @@ mod conversation_overflow_tests {
         assert_eq!(peer.recv().await.unwrap().op, "hello");
         peer.send(Frame {
             op: "subscribe".into(),
-            topics: vec!["agent.conversation.one".into(), "fixture.other".into()],
+            topics: vec!["sessions.conversation.one".into(), "fixture.other".into()],
             ..Default::default()
         })
         .unwrap();
@@ -3169,14 +3169,14 @@ mod conversation_overflow_tests {
             .await
             .unwrap();
         for seq in 1..=3 {
-            handle.publish_wait(Event::new("agent.conversation.one","fixture",json!({"session_id":"one","seq":seq,"reset":false,"items":[{"kind":"assistant_text","text":format!("old-{seq}")}]}))).await.unwrap();
+            handle.publish_wait(Event::new("sessions.conversation.one","fixture",json!({"session_id":"one","seq":seq,"reset":false,"items":[{"kind":"assistant_text","text":format!("old-{seq}")}]}))).await.unwrap();
         }
         handle.health().await.unwrap();
         let other = peer.recv().await.unwrap().event.unwrap();
         assert_eq!(other.topic, "fixture.other");
         assert_eq!(other.data.unwrap()["keep"], true);
         let ready = peer.recv().await.unwrap().event.unwrap();
-        assert_eq!(ready.topic, "agent.conversation.one");
+        assert_eq!(ready.topic, "sessions.conversation.one");
         assert_eq!(
             ready.data.unwrap(),
             json!({"session_id":"one","ready":true})
@@ -3190,7 +3190,7 @@ mod conversation_overflow_tests {
         let next = json!({"session_id":"one","seq":4,"reset":false,"items":[{"kind":"assistant_text","text":"new"}]});
         handle
             .publish_wait(Event::new(
-                "agent.conversation.one",
+                "sessions.conversation.one",
                 "fixture",
                 next.clone(),
             ))

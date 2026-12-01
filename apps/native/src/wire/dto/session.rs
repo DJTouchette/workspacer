@@ -1,4 +1,4 @@
-//! Session rows: the hub's `agent.snapshot` / `sessions.list` row (and the
+//! Session rows: the hub's `sessions.snapshot` / `sessions.list` row (and the
 //! engine fields it relays) parsed into the [`Session`] read model.
 //!
 //! The row is loose JSON with camelCase and snake_case aliases, partial
@@ -559,7 +559,7 @@ impl crate::requests::Reply for crate::sessions::terminal::ShellSettings {
     }
 }
 
-/// `claude.rewindFiles` (a preview or a real rewind).
+/// `sessions.rewindFiles` (a preview or a real rewind).
 impl crate::requests::Reply for crate::sessions::session_controls::Rewind {
     fn parse(reply: &Value) -> Option<Self> {
         Some(Self::parse(reply))

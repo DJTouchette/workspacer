@@ -6,13 +6,13 @@ fn declarations_do_not_export_arbitrary_installed_handlers() {
         "config.get".into(),
         "jobs.upsert".into(),
         "plugin.private".into(),
-        "agents.spawn".into(),
+        "launch.spawn".into(),
         "files.upload".into(),
     ]);
     let catalog = methods::offered(Scope::Catalog, &available);
     assert!(catalog.contains_key("config.get"));
     assert!(!catalog.contains_key("jobs.upsert"));
-    assert!(!catalog.contains_key("agents.spawn"));
+    assert!(!catalog.contains_key("launch.spawn"));
     let full = methods::offered(Scope::Full, &available);
     assert_eq!(full["files.receiveUpload"], "files.upload");
     assert!(!full.contains_key("plugin.private"));
@@ -624,9 +624,9 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     assert_eq!(catalog, expected_catalog);
     assert!(catalog.is_subset(&full) && catalog.len() < full.len());
     for method in [
-        "agents.spawn",
+        "launch.spawn",
         "sessions.transcript",
-        "claude.approve",
+        "sessions.approve",
         "notifications.post",
         "search.project",
     ] {
@@ -640,7 +640,19 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
             .map(|c| c[1].to_owned())
             .collect()
     };
-    let delegated = declarations("cat");
+    // The frozen Electron app keeps the old names of methods renamed on the
+    // bus; read its delegations under their current names.
+    let surface: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/backend-capabilities.json"
+    ))
+    .unwrap();
+    let current = |name: String| -> String {
+        surface["renamedMethods"][&name]
+            .as_str()
+            .or_else(|| surface["droppedMethods"][&name]["mergedInto"].as_str())
+            .map_or(name, str::to_owned)
+    };
+    let delegated: BTreeSet<String> = declarations("cat").into_iter().map(current).collect();
     let main = declarations("registerCapability");
     assert!(
         delegated.len() >= 20 && main.len() >= 50,
@@ -659,9 +671,11 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     let rows = overlaps["overlaps"].as_array().unwrap();
     // 59 until app.supervisorHome and git.commitNumstat were deleted with
     // their dropped Electron features (contracts/backend-capabilities.json).
+    // A method renamed on the bus (renamedMethods there) leaves the overlap:
+    // the frozen Electron app still declares the old name.
     assert_eq!(
         rows.len(),
-        57,
+        38,
         "review the declared overlap contract, do not silently shrink it"
     );
     let allowed: BTreeSet<String> = rows

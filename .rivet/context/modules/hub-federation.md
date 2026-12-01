@@ -39,8 +39,10 @@ This crosswalk does not certify platform or release gates.
 ## One local connection, peer provenance
 
 `services/hub/internal/federation/federation.go` creates outbound bus links to
-named peers. Its forwarding list is `agent.*` and `workflow.*` (the Rust
-`FORWARD_TOPICS` adds `host.*` and `queue.*` for the work queue; see
+named peers. Its forwarding list was `agent.*` and `workflow.*`; the Rust
+`FORWARD_TOPICS` forwards `sessions.*` (the session feed, renamed from
+`agent.*`), `agent.dispatch.*`, `workflow.*`, and `host.*` and `queue.*` for
+the work queue (see
 [hub-work-queue](hub-work-queue.md)). Forwarded events
 receive the peer name on the envelope and a fresh local broker identity; already
 hub-stamped events are dropped rather than relayed again. This is one-hop event
@@ -108,7 +110,7 @@ reconnects reseed rather than assuming the missed deltas will replay.
 The desktop can attach a GUI-only viewer to a peer session without creating a
 local MessagePort. Its gate housekeeping can no-op for that remote row; explicit
 local-only operations remain refused. Remote model switching is now qualified
-through `hub:<peer>/claude.setModel`, with only the accepted canonical result
+through `hub:<peer>/sessions.setModel`, with only the accepted canonical result
 updating the mirror. Do not repeat the old blanket claim that every remote model
 switch is forbidden. Separate permission/effort/handoff/terminal handlers have
 their own current routing rules.

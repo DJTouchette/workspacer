@@ -18,7 +18,7 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
             Ok(json!({"host":caller.authenticated_host}))
         })
         .handler(
-            "agents.reportProgress",
+            "fleet.reportProgress",
             |_, params| async move { Ok(params) },
         );
     remote_options.listen = Some("127.0.0.1:0".parse().unwrap());
@@ -68,7 +68,7 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
     );
     let result = viewer
         .call(
-            "hub:worker/agents.reportProgress",
+            "hub:worker/fleet.reportProgress",
             json!({"callerSessionId":"forged","message":"progress"}),
         )
         .await
@@ -91,7 +91,7 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
     );
     assert!(
         owner
-            .call("hub:worker/agents.spawn", json!({}))
+            .call("hub:worker/launch.spawn", json!({}))
             .await
             .unwrap_err()
             .to_string()
@@ -128,14 +128,14 @@ async fn only_the_internal_federation_adapter_can_stamp_a_peer() {
     watcher.recv().await.unwrap();
     watcher
         .send(Frame {
-            topics: vec!["agent.*".into()],
+            topics: vec!["sessions.*".into()],
             ..Frame::op("subscribe")
         })
         .unwrap();
     watcher.recv().await.unwrap();
     let mut publisher = hub.handle().connect().await.unwrap();
     publisher.recv().await.unwrap();
-    let mut event = Event::new("agent.updated", "fixture", json!({}));
+    let mut event = Event::new("sessions.updated", "fixture", json!({}));
     event.hub = "forged-peer".into();
     publisher
         .send(Frame {
@@ -148,7 +148,7 @@ async fn only_the_internal_federation_adapter_can_stamp_a_peer() {
         .unwrap()
         .unwrap();
     assert!(frame.event.unwrap().hub.is_empty());
-    let mut event = Event::new("agent.updated", "fixture", json!({}));
+    let mut event = Event::new("sessions.updated", "fixture", json!({}));
     event.hub = "verified-peer".into();
     hub.handle().publish_wait(event).await.unwrap();
     let frame = tokio::time::timeout(Duration::from_secs(2), watcher.recv())
@@ -193,7 +193,7 @@ async fn two_hubs_forward_once_and_reconnect_without_replaying_calls() {
     local.ready().await.unwrap();
     let watcher = Client::connect(&local.handle()).await.unwrap();
     watcher
-        .topics(BTreeSet::from(["agent.*".into(), "layout.*".into()]))
+        .topics(BTreeSet::from(["sessions.*".into(), "layout.*".into()]))
         .await
         .unwrap();
     let mut events = watcher.events();
@@ -229,7 +229,7 @@ async fn two_hubs_forward_once_and_reconnect_without_replaying_calls() {
             .unwrap(),
         json!("barrier")
     );
-    let mut already_forwarded = Event::new("agent.updated", "fixture", json!({"id":"foreign"}));
+    let mut already_forwarded = Event::new("sessions.updated", "fixture", json!({"id":"foreign"}));
     already_forwarded.hub = "third".into();
     remote
         .handle()
@@ -244,7 +244,7 @@ async fn two_hubs_forward_once_and_reconnect_without_replaying_calls() {
     remote
         .handle()
         .publish_wait(Event::new(
-            "agent.updated",
+            "sessions.updated",
             "fixture",
             json!({"id":"owned","cwd":"/peer-only"}),
         ))
@@ -274,7 +274,7 @@ async fn two_hubs_forward_once_and_reconnect_without_replaying_calls() {
     remote
         .handle()
         .publish_wait(Event::new(
-            "agent.snapshot",
+            "sessions.snapshot",
             "fixture",
             owner_snapshot.clone(),
         ))
@@ -311,7 +311,7 @@ async fn two_hubs_forward_once_and_reconnect_without_replaying_calls() {
     replacement
         .handle()
         .publish_wait(Event::new(
-            "agent.updated",
+            "sessions.updated",
             "fixture",
             json!({"id":"after-reconnect"}),
         ))

@@ -1,6 +1,6 @@
 //! Hub-owned automatic session titles.
 //!
-//! A launch that opted in (`agents.spawn` `autoTitle: true` with no label)
+//! A launch that opted in (`launch.spawn` `autoTitle: true` with no label)
 //! carries `autoTitle.state = "pending"` in the launch journal. Once its
 //! opening exchange has an answer — or the session stopped without one — the
 //! hub writes ONE title with the configured harness/model and records it on

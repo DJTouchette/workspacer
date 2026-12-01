@@ -4,14 +4,14 @@
 //!
 //! The hub's contract (`.rivet/context/modules/claudemon-providers.md`):
 //! - `pendingRequestId` / `pendingApproval.requestId` name the card on
-//!   screen; `claude.approve` and `claude.answer` echo it as `requestId`, and
+//!   screen; `sessions.approve` and `sessions.answer` echo it as `requestId`, and
 //!   a card that moved on answers 409 `{error, requestId, current}`. Such a
 //!   refusal is never retried: the client re-reads and shows the new card.
 //! - `pendingApproval.alwaysOptions` lists what a session-scoped grant would
 //!   allow; the user picks exactly one by its id. Legacy `"always"` is a
 //!   plain allow, so no generic "Allow all" control exists here.
-//! - `claude.rewindFiles` restores FILES to a user message (Claude stream),
-//!   `claude.revert` drops TURNS from one (Codex), `agents.fork` starts a new
+//! - `sessions.rewindFiles` restores FILES to a user message (Claude stream),
+//!   `sessions.revert` drops TURNS from one (Codex), `launch.fork` starts a new
 //!   session from the source, optionally before a message. Each needs that
 //!   message's provider `uuid`, which steered messages never carry.
 use crate::kernel::{Provider, Transport, methods};
@@ -127,7 +127,7 @@ pub fn compaction_label(trigger: Option<&str>, pre: Option<u64>, post: Option<u6
     label
 }
 
-/// What a `claude.rewindFiles` answer says: the preview's file list and
+/// What a `sessions.rewindFiles` answer says: the preview's file list and
 /// counts, or the reason it cannot rewind, verbatim.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rewind {
@@ -209,8 +209,8 @@ impl GoBack {
     }
     pub fn method(self) -> &'static str {
         match self {
-            Self::RewindFiles => methods::CLAUDE_REWIND_FILES,
-            Self::Revert => methods::CLAUDE_REVERT,
+            Self::RewindFiles => methods::SESSIONS_REWIND_FILES,
+            Self::Revert => methods::SESSIONS_REVERT,
         }
     }
     pub fn label(self) -> &'static str {

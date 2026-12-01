@@ -195,22 +195,17 @@ async fn operator_preview_reads_fresh_usage_redacts_private_policy_and_never_pro
     });
     let catalogs = Arc::new(AtomicUsize::new(0));
     let probes = catalogs.clone();
-    let sink = Hub::start(
-        Options::default().handler("claude.listModels", move |_, _| {
-            let probes = probes.clone();
-            async move {
-                probes.fetch_add(1, Ordering::SeqCst);
-                Ok(json!({"aliases":[{"value":"sonnet"}]}))
-            }
-        }),
-    )
+    let sink = Hub::start(Options::default().handler("launch.models", move |_, _| {
+        let probes = probes.clone();
+        async move {
+            probes.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"aliases":[{"value":"sonnet"}]}))
+        }
+    }))
     .unwrap();
     sink.ready().await.unwrap();
     let sink_client = Client::connect(&sink.handle()).await.unwrap();
-    sink_client
-        .call("claude.listModels", json!({}))
-        .await
-        .unwrap();
+    sink_client.call("launch.models", json!({})).await.unwrap();
     assert_eq!(
         catalogs.swap(0, Ordering::SeqCst),
         1,

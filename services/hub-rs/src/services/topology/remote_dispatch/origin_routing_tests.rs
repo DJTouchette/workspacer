@@ -7,7 +7,7 @@ impl Link for Echo {
     }
     fn call<'a>(&'a self, _: &'a str, method: &'a str, params: Value) -> Operation<'a, Value> {
         Box::pin(async move {
-            assert_eq!(method, "agents.spawn");
+            assert_eq!(method, "launch.spawn");
             self.0.lock().unwrap().push(params.clone());
             Ok(params)
         })

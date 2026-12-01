@@ -21,7 +21,7 @@ pub fn provider_cli_update_key(provider: &str) -> &'static str {
 #[derive(Clone, Debug)]
 pub enum Request {
     /// Whether a provider CLI is installed and ready on the hub's host
-    /// (`providers.checkAll` and `desktop.providerReadiness`).
+    /// (`launch.providers` and `desktop.providerReadiness`).
     Setup { provider: Provider, check: bool },
     /// Each provider CLI's binary for Settings → Providers: the hub's shared
     /// `agents.binaries.<provider>` override, what it resolves to on the hub's
@@ -34,7 +34,7 @@ pub enum Request {
     /// Settings' Update for one provider CLI: runs that install's own updater on
     /// this machine and reads the version again. Only ever sent by a click.
     ProviderCliUpdate { provider: String },
-    /// A new session from this one (`agents.fork`), optionally keeping only
+    /// A new session from this one (`launch.fork`), optionally keeping only
     /// the history before a user message. The controller opens it.
     Fork {
         session: String,
@@ -59,7 +59,7 @@ impl Policy for Request {
 
     fn method(&self) -> Option<&'static str> {
         match self {
-            Self::Fork { .. } => Some(methods::AGENTS_FORK),
+            Self::Fork { .. } => Some(methods::LAUNCH_FORK),
             _ => None,
         }
     }
@@ -70,9 +70,7 @@ impl Request {
     pub async fn run(&self, backend: &Backend) -> Result<Value> {
         match self {
             Self::Setup { provider, check } => {
-                let installed = backend
-                    .call(methods::PROVIDERS_CHECK_ALL, json!({}))
-                    .await?;
+                let installed = backend.call(methods::LAUNCH_PROVIDERS, json!({})).await?;
                 let readiness = backend
                     .call(
                         methods::DESKTOP_PROVIDER_READINESS,
@@ -115,9 +113,7 @@ impl Request {
                         "The hub did not save the setting (its config may be busy); try again"
                     );
                 }
-                let checks = backend
-                    .call(methods::PROVIDERS_CHECK_ALL, json!({}))
-                    .await?;
+                let checks = backend.call(methods::LAUNCH_PROVIDERS, json!({})).await?;
                 Ok(bins::report(&checks, local).await)
             }
             Self::ProviderCliUpdate { provider } => {
@@ -125,9 +121,7 @@ impl Request {
                     backend.on_this_machine().await,
                     "Updates run only when the hub is on this machine; run the command on the hub's machine."
                 );
-                let checks = backend
-                    .call(methods::PROVIDERS_CHECK_ALL, json!({}))
-                    .await?;
+                let checks = backend.call(methods::LAUNCH_PROVIDERS, json!({})).await?;
                 crate::launch::provider_cli::update(provider, &checks)
                     .await
                     .map_err(|e| anyhow::anyhow!(e))
@@ -144,7 +138,7 @@ impl Request {
                 if let Some(label) = label.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
                     params["label"] = json!(label);
                 }
-                let value = backend.call(methods::AGENTS_FORK, params).await?;
+                let value = backend.call(methods::LAUNCH_FORK, params).await?;
                 ensure!(
                     value["sessionId"].as_str().is_some_and(|id| !id.is_empty()),
                     "The fork returned no session id; refresh before trying again"

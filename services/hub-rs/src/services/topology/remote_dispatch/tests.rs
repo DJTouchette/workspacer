@@ -261,7 +261,7 @@ async fn two_hubs_bind_lease_to_link_identity_and_deliver_only_verified_receipts
             .routes()
             .forward(
                 "worker",
-                "agents.spawn",
+                "launch.spawn",
                 json!({"remoteOrigin":stamp,"cwd":"Q:\\remote-only\\repo","provider":"claude"})
             )
             .await
@@ -577,7 +577,7 @@ async fn owned_runtime_intercepts_remote_spawn_and_observes_return_channel() {
     .await
     .unwrap();
     let response = owner
-        .call("hub:worker/agents.spawn", params())
+        .call("hub:worker/launch.spawn", params())
         .await
         .unwrap();
     assert_eq!(execution.starts.load(Ordering::SeqCst), 1);
@@ -764,7 +764,7 @@ async fn paired_workflow_books_local_proxy_before_remote_execution_and_unknown_i
     let next=owner.call("fleetWorkflows.request",json!({"op":"next","callerSessionId":"local-owner","taskId":task["taskId"],"cwd":project})).await.unwrap();
     let plan = &next["dispatch"];
     let params = json!({"executionTarget":"paired","remoteCwd":"Q:\\remote-only\\repo","cwd":project,"taskId":task["taskId"],"workflowStepId":plan["stepId"],"expectedTaskRevision":plan["expectedTaskRevision"],"parentSessionId":"local-owner","dispatchOwnerSessionId":"local-owner","stage":plan["stage"],"role":plan["role"],"template":plan["template"],"provider":"claude","model":"sonnet","templateParams":{"task":"Implement the scoped change"}});
-    let result = owner.call("agents.spawn", params.clone()).await.unwrap();
+    let result = owner.call("launch.spawn", params.clone()).await.unwrap();
     assert!(result["sessionId"].as_str().unwrap().starts_with("paired:"));
     assert_ne!(result["sessionId"], result["remoteSessionId"]);
     assert_ne!(result["dispatchId"], result["remoteDispatchId"]);
@@ -782,7 +782,7 @@ async fn paired_workflow_books_local_proxy_before_remote_execution_and_unknown_i
     assert_eq!(attempt["executionTarget"], "paired");
     assert_eq!(attempt["executionCwd"], result["executionCwd"]);
     assert!(task.get("dispatchReservation").is_none());
-    assert!(owner.call("agents.spawn", params).await.is_err());
+    assert!(owner.call("launch.spawn", params).await.is_err());
     assert_eq!(execution.starts.load(Ordering::SeqCst), 1);
     let launches = execution.launches.lock().unwrap();
     assert!(launches[0].get("taskId").is_none());
@@ -805,7 +805,7 @@ async fn paired_workflow_books_local_proxy_before_remote_execution_and_unknown_i
     assert_eq!(proxy["isWakeTarget"], false);
     // A separately admitted task survives an execution acknowledgement loss.
     execution.uncertain.store(true, Ordering::SeqCst);
-    let result=owner.call("agents.spawn",json!({"executionTarget":"paired","remoteCwd":"Q:\\remote-only\\repo","cwd":project,"parentSessionId":"local-owner","dispatchOwnerSessionId":"local-owner","provider":"claude","model":"sonnet","message":"another task"})).await;
+    let result=owner.call("launch.spawn",json!({"executionTarget":"paired","remoteCwd":"Q:\\remote-only\\repo","cwd":project,"parentSessionId":"local-owner","dispatchOwnerSessionId":"local-owner","provider":"claude","model":"sonnet","message":"another task"})).await;
     assert!(result.is_err());
     let state = history.snapshot().unwrap();
     assert_eq!(
@@ -1001,7 +1001,10 @@ async fn native_session_queries_include_proxies_without_granting_local_engine_id
         .unwrap();
     assert_eq!(snapshot["hub"], "@paired");
     assert_eq!(snapshot["cwd"], "Q:\\remote-only");
-    let rows = client.call("agents.list", Value::Null).await.unwrap();
+    let rows = client
+        .call("sessions.snapshots", Value::Null)
+        .await
+        .unwrap();
     assert!(
         rows.as_array()
             .unwrap()
@@ -1011,7 +1014,7 @@ async fn native_session_queries_include_proxies_without_granting_local_engine_id
     assert!(!local_rows.read().unwrap().contains_key(session.as_str()));
     assert!(
         client
-            .call("agents.close", json!({"sessionId":session}))
+            .call("sessions.close", json!({"sessionId":session}))
             .await
             .is_err()
     );

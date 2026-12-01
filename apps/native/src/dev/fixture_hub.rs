@@ -90,8 +90,8 @@ pub async fn serve_with_transcript(
 /// Visual acceptance fixture. The optional request exercises the native
 /// unavailable-session notice through the actual bus event path.
 /// `pending_questions` gives the first sessions question sets (see
-/// [`fixture_questions`]); each `claude.answer` is printed to stderr as one
-/// `fixture claude.answer <params>` line and resolves that session's set.
+/// [`fixture_questions`]); each `sessions.answer` is printed to stderr as one
+/// `fixture sessions.answer <params>` line and resolves that session's set.
 /// `child_lifecycle` (rich only) finishes the first session's native
 /// children and ends its turn a few seconds after connecting, then replays
 /// that identical snapshot every 1.5s, for child-row stability captures.
@@ -162,7 +162,7 @@ struct Fixture {
     /// Fixture shells: id → (cwd, typed line, replay). They only echo.
     shells: BTreeMap<String, (String, String, Vec<u8>)>,
     config: Value,
-    /// Sessions started through `agents.spawn`, and fixture events due
+    /// Sessions started through `launch.spawn`, and fixture events due
     /// later (a reply finishing, the hub's title landing).
     spawned: Vec<Value>,
     openings: BTreeMap<String, String>,
@@ -282,7 +282,7 @@ impl Fixture {
             self.finished_parent = Some(row);
         }
         if let Some(row) = &self.finished_parent {
-            send(socket, event(events::AGENT_SNAPSHOT, row.clone())).await?;
+            send(socket, event(events::SESSIONS_SNAPSHOT, row.clone())).await?;
         }
         Ok(())
     }
@@ -318,7 +318,7 @@ impl Fixture {
                 row["autoTitle"] = record;
             }
             let row = row.clone();
-            send(socket, event(events::AGENT_SNAPSHOT, row)).await?;
+            send(socket, event(events::SESSIONS_SNAPSHOT, row)).await?;
         }
         Ok(())
     }
@@ -330,7 +330,7 @@ impl Fixture {
             let text = format!("{}{fragment}", last["text"].as_str().unwrap_or_default());
             last["text"] = json!(text);
         }
-        let topic = format!("{}{}", events::AGENT_CONVERSATION_PREFIX, self.active_id);
+        let topic = format!("{}{}", events::SESSIONS_CONVERSATION_PREFIX, self.active_id);
         let delta = json!({
             "session_id": self.active_id,
             "seq": self.seq,
@@ -344,7 +344,7 @@ impl Fixture {
         if self.remaining == 0 {
             self.streaming = false;
             let done = json!({"sessionId": self.active_id, "mode": "input"});
-            let _ = socket.send(event(events::AGENT_SNAPSHOT, done)).await;
+            let _ = socket.send(event(events::SESSIONS_SNAPSHOT, done)).await;
         }
         Ok(())
     }
@@ -364,7 +364,7 @@ impl Fixture {
                         let missing = json!({"sessionId": "missing-feedback-session"});
                         send(socket, event(topic, missing)).await?;
                     }
-                    if topic.starts_with(events::AGENT_CONVERSATION_PREFIX) {
+                    if topic.starts_with(events::SESSIONS_CONVERSATION_PREFIX) {
                         send(socket, event(topic, json!({"ready": true}))).await?;
                     }
                 }
@@ -418,19 +418,26 @@ impl Fixture {
                     {"name": "zsh", "path": "/bin/zsh", "label": "Zsh"},
                 ],
             }),
-            methods::AGENTS_SPAWN => self.spawn(socket, params).await?,
+            methods::LAUNCH_SPAWN => self.spawn(socket, params).await?,
             // Labelled like the hub's catalog: each alias with the version of
             // the newest model of its family the hub has seen run, the family
             // alone when none. The app names aliases from these at connect,
-            // before any session reports.
-            methods::CLAUDE_LIST_MODELS => json!({"aliases": [
-                {"model": "sonnet", "label": "Sonnet 5.5"},
-                {"model": "sonnet[1m]", "label": "Sonnet 5.5"},
-                {"model": "opus", "label": "Opus 5.5"},
-                {"model": "opus[1m]", "label": "Opus 5.5"},
-                {"model": "haiku", "label": "Haiku"},
-            ]}),
-            methods::PROVIDERS_LIST_MODELS => json!([
+            // before any session reports. Without a provider (or with
+            // `claude`) the hub answers Claude's alias catalog.
+            methods::LAUNCH_MODELS
+                if params["provider"]
+                    .as_str()
+                    .is_none_or(|provider| provider == "claude") =>
+            {
+                json!({"aliases": [
+                    {"model": "sonnet", "label": "Sonnet 5.5"},
+                    {"model": "sonnet[1m]", "label": "Sonnet 5.5"},
+                    {"model": "opus", "label": "Opus 5.5"},
+                    {"model": "opus[1m]", "label": "Opus 5.5"},
+                    {"model": "haiku", "label": "Haiku"},
+                ]})
+            }
+            methods::LAUNCH_MODELS => json!([
                 {
                     "id": "gpt-6-astra",
                     "label": "GPT-6 Astra",
@@ -445,7 +452,7 @@ impl Fixture {
                     "defaultEffort": "low",
                 },
             ]),
-            methods::CLAUDE_SET_EFFORT => json!({"ok": true, "disposition": "queued"}),
+            methods::SESSIONS_SET_EFFORT => json!({"ok": true, "disposition": "queued"}),
             methods::DESKTOP_DOWNLOAD_PROJECT_ICON => {
                 json!({"ok": true, "file": "fixture-project-icon.png"})
             }
@@ -561,15 +568,15 @@ impl Fixture {
             methods::GIT_COMMIT_DIFF => {
                 json!({"diff": "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,4 @@\n fn main() {\n-    start();\n+    restore_workspace();\n+    start();\n }"})
             }
-            methods::CLAUDE_SET_PERMISSION_MODE => json!({"ok": true, "mode": params["mode"]}),
+            methods::SESSIONS_SET_PERMISSION_MODE => json!({"ok": true, "mode": params["mode"]}),
             methods::GIT_DIFF => {
                 json!({"diff": "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,4 @@\n fn main() {\n-    start();\n+    restore_workspace();\n+    start();\n }"})
             }
             // A fixture brief path: nothing is written and no provider runs;
             // the successor is the fake spawn above.
-            methods::CLAUDE_HANDOFF_BRIEF
-            | methods::CLAUDE_HANDOFF_AGENT_BRIEF
-            | methods::CLAUDE_HANDOFF_SUMMARY_BRIEF => {
+            methods::LAUNCH_HANDOFF_BRIEF
+            | methods::LAUNCH_HANDOFF_AGENT_BRIEF
+            | methods::LAUNCH_HANDOFF_SUMMARY_BRIEF => {
                 json!({
                     "ok": true,
                     "path": "/fixture/home/.workspacer/handoffs/20261005-120000-fixture.md",
@@ -577,7 +584,7 @@ impl Fixture {
             }
             // Overrides saved from Settings → Providers read back as the hub's
             // `customBin`, so a typed path round-trips.
-            methods::PROVIDERS_CHECK_ALL => {
+            methods::LAUNCH_PROVIDERS => {
                 let bin = |provider: &str| {
                     self.config["agents"]["binaries"][provider]
                         .as_str()
@@ -594,7 +601,7 @@ impl Fixture {
                 ])
             }
             methods::DESKTOP_PROVIDER_READINESS => json!({"state": "unchecked"}),
-            methods::CLAUDE_SET_MODEL => json!({"ok": true, "disposition": "queued"}),
+            methods::SESSIONS_SET_MODEL => json!({"ok": true, "disposition": "queued"}),
             methods::SESSIONS_SNAPSHOTS => self.snapshots(),
             methods::SESSION_SEEN_GET => self.unseen(),
             methods::SESSION_SEEN_MARK => {
@@ -627,24 +634,24 @@ impl Fixture {
                 }
             }
             methods::USAGE_REPORT | methods::USAGE_REFRESH => usage_report(),
-            methods::AGENTS_SEND_MESSAGE => {
+            methods::SESSIONS_SEND_MESSAGE => {
                 self.send_message(socket, id, &params["text"]).await;
                 json!({"ok": true})
             }
-            methods::CLAUDE_APPROVE => {
+            methods::SESSIONS_APPROVE => {
                 self.pending = false;
                 json!({"ok": true})
             }
-            methods::CLAUDE_SIGNAL => {
+            methods::SESSIONS_SIGNAL => {
                 self.streaming = false;
                 json!({"ok": true})
             }
-            methods::CLAUDE_ANSWER => {
-                eprintln!("fixture claude.answer {params}");
+            methods::SESSIONS_ANSWER => {
+                eprintln!("fixture sessions.answer {params}");
                 self.answered.insert(id.to_owned());
                 let resolved = json!({"sessionId": id, "mode": "input", "pendingQuestions": null});
-                if self.topics.contains(events::AGENT_SNAPSHOT) {
-                    send(socket, event(events::AGENT_SNAPSHOT, resolved)).await?;
+                if self.topics.contains(events::SESSIONS_SNAPSHOT) {
+                    send(socket, event(events::SESSIONS_SNAPSHOT, resolved)).await?;
                 }
                 json!({"ok": true})
             }
@@ -738,7 +745,7 @@ impl Fixture {
         self.history.insert(id.clone(), (opening, 2));
         self.openings.insert(id.clone(), message.clone());
         self.spawned.push(row.clone());
-        send(socket, event(events::AGENT_SNAPSHOT, row)).await?;
+        send(socket, event(events::SESSIONS_SNAPSHOT, row)).await?;
         let finish = Instant::now() + Duration::from_millis(1200);
         self.due
             .push((finish, id.clone(), json!({"mode": "input"})));
@@ -1004,7 +1011,7 @@ impl Fixture {
         self.streaming = true;
         self.remaining = 30;
         self.restart_stream = true;
-        let topic = format!("{}{}", events::AGENT_CONVERSATION_PREFIX, self.active_id);
+        let topic = format!("{}{}", events::SESSIONS_CONVERSATION_PREFIX, self.active_id);
         if self.topics.contains(&topic) {
             let delta = json!({"seq": self.seq, "items": &self.items[self.items.len() - 2..]});
             let _ = socket.send(event(&topic, delta)).await;
@@ -1563,7 +1570,7 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
                     for topic in frame["topics"].as_array().into_iter().flatten() {
                         if let Some(topic) = topic
                             .as_str()
-                            .filter(|t| t.starts_with(events::AGENT_CONVERSATION_PREFIX))
+                            .filter(|t| t.starts_with(events::SESSIONS_CONVERSATION_PREFIX))
                         {
                             socket.send(event(topic, json!({"ready":true}))).await?;
                         }

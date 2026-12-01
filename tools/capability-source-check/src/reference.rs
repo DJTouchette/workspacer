@@ -144,6 +144,19 @@ impl Reference {
         report: &Report,
         dropped: &BTreeSet<String>,
     ) -> Vec<String> {
+        self.check_changed(root, report, dropped, &BTreeMap::new())
+    }
+    /// [`Reference::check_except`], also following `renamed` (`renamedMethods`
+    /// in the surface contract, old name to new): an original method's
+    /// bindings are required under its current name, which the policy check
+    /// requires to be the only one with a handler.
+    pub fn check_changed(
+        &self,
+        root: &Path,
+        report: &Report,
+        dropped: &BTreeSet<String>,
+        renamed: &BTreeMap<String, String>,
+    ) -> Vec<String> {
         let mut errors = Vec::new();
         let count: usize = self.methods.values().map(|b| b.dangerous.len()).sum();
         if count != 84 || self.dangerous_bindings != count || self.sources.is_empty() {
@@ -165,10 +178,11 @@ impl Reference {
                 "live vocabulary unavailable: {VOCABULARY}: {error}"
             )),
         }
-        for (method, binding) in &self.methods {
-            if dropped.contains(method) && !report.methods.contains_key(method) {
+        for (original, binding) in &self.methods {
+            if dropped.contains(original) && !report.methods.contains_key(original) {
                 continue;
             }
+            let method = renamed.get(original).unwrap_or(original);
             for field in &binding.dangerous {
                 if !report.methods.get(method).is_some_and(|b| {
                     b.fields.iter().any(|p| {

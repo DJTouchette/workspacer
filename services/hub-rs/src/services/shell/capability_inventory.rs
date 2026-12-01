@@ -98,7 +98,7 @@ mod tests {
             assert_eq!(report[scope]["missing"], json!([]), "{scope}: {report}");
         }
         let installed = report["installed"].as_array().unwrap();
-        assert!(installed.contains(&json!("agents.spawn")));
+        assert!(installed.contains(&json!("launch.spawn")));
         let empty =
             compare(&json!({"methodNames":[],"launchReady":false,"mcpReady":false})).unwrap();
         assert_eq!(empty["full"]["present"], 0);
@@ -106,7 +106,7 @@ mod tests {
             empty["full"]["missing"]
                 .as_array()
                 .unwrap()
-                .contains(&json!("claude.setModel"))
+                .contains(&json!("sessions.setModel"))
         );
         eprintln!("{}", serde_json::to_string_pretty(&report).unwrap());
     }

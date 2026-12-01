@@ -243,7 +243,7 @@ impl Origin {
             .filter(|owner| !owner.is_empty())
             .map(str::to_owned);
         let Some(owner) = owner else {
-            return self.link.call(peer, methods::AGENTS_SPAWN, params).await;
+            return self.link.call(peer, methods::LAUNCH_SPAWN, params).await;
         };
         if self.delivery.recipient(&owner).await?.is_none() {
             bail!("remote dispatch requires a live local owner")
@@ -357,7 +357,7 @@ impl Origin {
             for key in ["message","label","model","modelIdentity","contextWindow","effort","role","capability","decisionId","exactModel","toolScope"]{if let Some(value)=params.get(key){wire[key]=value.clone();}}
             let booked=if let Some(booking)=&booking { let booked=booking.prepare(&record,&prepared).await?;wire["message"]=booked["renderedMessage"].clone();Some(booked) }else{None};
             if let Some(schema)=&record.result_schema {let contract=crate::services::fleet::worker_results::result_contract(schema).map_err(|error|anyhow!(error))?;wire["message"]=format!("{}\n\n{contract}",wire["message"].as_str().unwrap_or("")).into();}
-            let response=self.link.call(peer,methods::AGENTS_SPAWN,wire.clone()).await?;
+            let response=self.link.call(peer,methods::LAUNCH_SPAWN,wire.clone()).await?;
             let session=response["sessionId"].as_str().filter(|session|!session.is_empty()).ok_or_else(||anyhow!("remote admission uncertain; do not repeat spawn"))?;
             if (booking.is_some()||wire["message"].as_str().is_some_and(|message|!message.trim().is_empty()))&&response["messageQueued"]!=true{bail!("remote first-message delivery uncertain; do not repeat spawn or initial message")}
             self.attach(&id,session)?;

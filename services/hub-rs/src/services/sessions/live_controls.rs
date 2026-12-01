@@ -51,7 +51,7 @@ struct History {
     query: Value,
     cwd: Value,
 }
-/// `claude.setPermissionMode { sessionId, mode }`.
+/// `sessions.setPermissionMode { sessionId, mode }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SetPermissionMode {
@@ -60,7 +60,7 @@ struct SetPermissionMode {
     #[serde(deserialize_with = "lenient")]
     mode: Option<String>,
 }
-/// `claude.setEffort { sessionId, effort }`.
+/// `sessions.setEffort { sessionId, effort }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SetEffort {
@@ -69,7 +69,7 @@ struct SetEffort {
     #[serde(deserialize_with = "lenient")]
     effort: Option<String>,
 }
-/// `claude.setModel { sessionId, model?, modelIdentity?, contextWindow?, effort? }`.
+/// `sessions.setModel { sessionId, model?, modelIdentity?, contextWindow?, effort? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SetModel {
@@ -164,7 +164,7 @@ impl Controls {
             row.clone()
         };
         self.hub
-            .publish(Event::new("agent.snapshot", "brain", snapshot))?;
+            .publish(Event::new("sessions.snapshot", "brain", snapshot))?;
         Ok(())
     }
     async fn provider(&self, id: &str) -> String {
@@ -369,14 +369,14 @@ impl Controls {
             .and_then(|row| self.confirmed.observe(row));
         Ok((generation, stamp))
     }
-    /// `claude.setPermissionMode`.
+    /// `sessions.setPermissionMode`.
     async fn set_permission_mode(&self, params: SetPermissionMode) -> Result<Value> {
         let id = session(&params.session_id);
         let (generation, stamp) = self.live(id)?;
         let mode = params.mode.as_deref().unwrap_or("");
         anyhow::ensure!(
             !mode.is_empty(),
-            "claude.setPermissionMode requires {{ sessionId, mode }}"
+            "sessions.setPermissionMode requires {{ sessionId, mode }}"
         );
         match self
             .request(
@@ -404,7 +404,7 @@ impl Controls {
             }
         }
     }
-    /// `claude.setEffort`.
+    /// `sessions.setEffort`.
     async fn set_effort(&self, params: SetEffort) -> Result<Value> {
         let id = session(&params.session_id);
         let effort = params.effort.as_deref().unwrap_or("").trim();
@@ -438,7 +438,7 @@ impl Controls {
             }
         }
     }
-    /// `claude.setModel`.
+    /// `sessions.setModel`.
     async fn set_model(&self, params: SetModel) -> Result<Value> {
         let id = session(&params.session_id);
         if params.model().is_empty()
@@ -446,7 +446,7 @@ impl Controls {
             && params.context_window.is_null()
             && params.effort().is_empty()
         {
-            bail!("claude.setModel requires {{ sessionId, model and/or effort }}");
+            bail!("sessions.setModel requires {{ sessionId, model and/or effort }}");
         }
         let (generation, stamp) = self.live(id)?;
         let provider = self.provider(id).await;
@@ -474,7 +474,7 @@ impl Controls {
             }
         }
     }
-    /// `claude.handoffBrief`: the daemon's own digest of the session.
+    /// `launch.handoffBrief`: the daemon's own digest of the session.
     async fn handoff_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
         self.live(id)?;
@@ -490,13 +490,13 @@ impl Controls {
             },
         )
     }
-    /// `claude.handoffAgentBrief`.
+    /// `launch.handoffAgentBrief`.
     async fn handoff_agent_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
         self.live(id)?;
         self.agent_brief(id).await
     }
-    /// `claude.handoffSummaryBrief`.
+    /// `launch.handoffSummaryBrief`.
     async fn handoff_summary_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
         self.live(id)?;
@@ -911,37 +911,37 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
     });
     route(
         registrar,
-        methods::CLAUDE_SET_MODEL,
+        methods::SESSIONS_SET_MODEL,
         &service,
         |s, p| async move { s.set_model(p).await },
     );
     route(
         registrar,
-        methods::CLAUDE_SET_EFFORT,
+        methods::SESSIONS_SET_EFFORT,
         &service,
         |s, p| async move { s.set_effort(p).await },
     );
     route(
         registrar,
-        methods::CLAUDE_SET_PERMISSION_MODE,
+        methods::SESSIONS_SET_PERMISSION_MODE,
         &service,
         |s, p| async move { s.set_permission_mode(p).await },
     );
     route(
         registrar,
-        methods::CLAUDE_HANDOFF_BRIEF,
+        methods::LAUNCH_HANDOFF_BRIEF,
         &service,
         |s, p| async move { s.handoff_brief(p).await },
     );
     route(
         registrar,
-        methods::CLAUDE_HANDOFF_AGENT_BRIEF,
+        methods::LAUNCH_HANDOFF_AGENT_BRIEF,
         &service,
         |s, p| async move { s.handoff_agent_brief(p).await },
     );
     route(
         registrar,
-        methods::CLAUDE_HANDOFF_SUMMARY_BRIEF,
+        methods::LAUNCH_HANDOFF_SUMMARY_BRIEF,
         &service,
         |s, p| async move { s.handoff_summary_brief(p).await },
     );
@@ -1157,7 +1157,7 @@ mod tests {
         hub.ready().await?;
         let client = crate::client::Client::connect(&hub.handle()).await?;
         let mut events = client.events();
-        client.topics(["agent.snapshot".into()].into()).await?;
+        client.topics(["sessions.snapshot".into()].into()).await?;
         let controls = Controls {
             engine: engine.client(),
             confirmed,

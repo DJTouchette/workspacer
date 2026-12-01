@@ -173,13 +173,12 @@ async fn local_handlers_replace_count_once_and_keep_identity_errors_and_publicat
 async fn scoped_calls_and_hello_are_exact_while_registered_unknown_methods_fail_closed() {
     let root = tempfile::tempdir().unwrap();
     let methods = [
-        "agents.list",
         "sessions.snapshots",
         "sessions.transcript",
-        "claude.approve",
-        "agents.sendMessage",
+        "sessions.approve",
+        "sessions.sendMessage",
         "push.subscribe",
-        "claude.answer",
+        "sessions.answer",
         "terminals.create",
         "git.push",
         "config.save",
@@ -192,18 +191,14 @@ async fn scoped_calls_and_hello_are_exact_while_registered_unknown_methods_fail_
     let hub = Hub::start(options).unwrap();
     let address = hub.ready().await.unwrap().unwrap();
     for (scope, allowed) in [
-        (
-            "view",
-            vec!["agents.list", "sessions.snapshots", "sessions.transcript"],
-        ),
+        ("view", vec!["sessions.snapshots", "sessions.transcript"]),
         (
             "triage",
             vec![
-                "agents.list",
                 "sessions.snapshots",
                 "sessions.transcript",
-                "claude.approve",
-                "agents.sendMessage",
+                "sessions.approve",
+                "sessions.sendMessage",
                 "push.subscribe",
             ],
         ),
@@ -215,7 +210,7 @@ async fn scoped_calls_and_hello_are_exact_while_registered_unknown_methods_fail_
         if scope == "operator" {
             assert_eq!(advertised, &vec![json!("*")]);
         } else {
-            assert!(!advertised.contains(&json!("agents.spawn")));
+            assert!(!advertised.contains(&json!("launch.spawn")));
         }
         for method in methods {
             send(
@@ -245,7 +240,7 @@ async fn scoped_calls_and_hello_are_exact_while_registered_unknown_methods_fail_
         if scope != "operator" {
             send(
                 &mut socket,
-                json!({"op":"call","id":"spawn-denied","method":"agents.spawn"}),
+                json!({"op":"call","id":"spawn-denied","method":"launch.spawn"}),
             )
             .await;
             let denied = receive(&mut socket).await;
@@ -302,12 +297,12 @@ async fn provider_publish_uses_declared_grant_even_when_registration_is_shadowed
     let (mut wide, wide_hello) = connect(address, "wide-provider-token", false).await;
     assert_eq!(wide_hello["scope"], "provider");
     let registered = json!([
-        "agents.list",
-        "agents.spawn",
+        "sessions.conversation",
+        "launch.spawn",
         "sessions.snapshot",
         "sessions.attachTerminal",
         "terminals.open",
-        "claude.approve",
+        "sessions.approve",
         "brain.info"
     ]);
     send(&mut wide, json!({"op":"register","methods":registered})).await;
@@ -329,8 +324,8 @@ async fn provider_publish_uses_declared_grant_even_when_registration_is_shadowed
     );
     for method in [
         "nodes.wake",
-        "agents.spawn",
-        "claude.approve",
+        "launch.spawn",
+        "sessions.approve",
         "config.save",
         "jobs.upsert",
         "layout.set",
@@ -361,9 +356,9 @@ async fn provider_publish_uses_declared_grant_even_when_registration_is_shadowed
         send(&mut node,json!({"op":"publish","event":{"type":topic,"source":"fixture","data":{"forged":true}}})).await;
         assert_eq!(receive(&mut node).await["op"], "error");
     }
-    send(&mut node,json!({"op":"publish","event":{"type":"agent.snapshot","source":"fixture","data":{"sentinel":true}}})).await;
+    send(&mut node,json!({"op":"publish","event":{"type":"sessions.snapshot","source":"fixture","data":{"sentinel":true}}})).await;
     let event = receive(&mut watcher).await;
-    assert_eq!(event["event"]["type"], "agent.snapshot");
+    assert_eq!(event["event"]["type"], "sessions.snapshot");
     assert_eq!(event["event"]["data"], json!({"sentinel":true}));
     // The positive sentinel traverses the same publisher and subscriber queues;
     // any incorrectly admitted prior forgery would have appeared before it.
@@ -382,7 +377,7 @@ async fn topic_limit_accepts_exact_boundary_and_rejects_both_oversized_operation
     send(&mut viewer, json!({"op":"subscribe","topics":huge})).await;
     assert_eq!(receive(&mut viewer).await["op"], "error");
     let mut boundary = huge[..255].to_vec();
-    boundary.push("agent.*".into());
+    boundary.push("sessions.*".into());
     send(&mut viewer, json!({"op":"subscribe","topics":boundary})).await;
     assert_eq!(receive(&mut viewer).await["topics"], json!(boundary));
     send(&mut viewer, json!({"op":"unsubscribe","topics":huge})).await;
@@ -397,7 +392,7 @@ async fn topic_limit_accepts_exact_boundary_and_rejects_both_oversized_operation
     assert_eq!(receive(&mut viewer).await["topics"], json!(boundary));
     hub.handle()
         .publish(Event::new(
-            "agent.snapshot",
+            "sessions.snapshot",
             "fixture",
             json!({"boundary":256}),
         ))
@@ -452,7 +447,7 @@ async fn plugin_ambient_calls_keep_paths_but_host_events_and_foreign_provider_na
         )
         .handler("fs.read", |_, params| async move { Ok(params) })
         .handler(
-            "agents.reportProgress",
+            "fleet.reportProgress",
             |_, params| async move { Ok(params) },
         );
     let hub = Hub::start(options).unwrap();
@@ -468,7 +463,7 @@ async fn plugin_ambient_calls_keep_paths_but_host_events_and_foreign_provider_na
     assert_eq!(receive(&mut plugin).await["result"], json!({"path":path}));
     send(
         &mut plugin,
-        json!({"op":"register","methods":["acme.tools.echo","agents.spawn","foreign.echo"]}),
+        json!({"op":"register","methods":["acme.tools.echo","launch.spawn","foreign.echo"]}),
     )
     .await;
     assert_eq!(
@@ -494,7 +489,7 @@ async fn plugin_ambient_calls_keep_paths_but_host_events_and_foreign_provider_na
     let allowed = receive(&mut plugin).await;
     assert_eq!(allowed["event"]["type"], "pty.bytes.session");
     assert_eq!(allowed["event"]["data"], json!({"ambient":true}));
-    for topic in ["plugin.loaded", "layout.changed", "agent.snapshot"] {
+    for topic in ["plugin.loaded", "layout.changed", "sessions.snapshot"] {
         send(
             &mut plugin,
             json!({"op":"publish","event":{"type":topic,"source":"plugin"}}),
@@ -516,7 +511,7 @@ async fn plugin_ambient_calls_keep_paths_but_host_events_and_foreign_provider_na
         ("bus-fixture-owner", true),
     ] {
         let (mut caller, _) = connect(address, token, false).await;
-        send(&mut caller,json!({"op":"call","id":"progress","method":"agents.reportProgress","params":{"callerSessionId":"worker","note":"phase complete","needsDecision":true}})).await;
+        send(&mut caller,json!({"op":"call","id":"progress","method":"fleet.reportProgress","params":{"callerSessionId":"worker","note":"phase complete","needsDecision":true}})).await;
         let got = receive(&mut caller).await["result"].clone();
         assert_eq!(
             got.get("callerSessionId").is_some(),
@@ -530,7 +525,7 @@ async fn plugin_ambient_calls_keep_paths_but_host_events_and_foreign_provider_na
                 json!({"note":"unchanged"}),
                 json!({"callerSessionId":{"bad":1},"note":"unchanged"}),
             ] {
-                send(&mut caller, json!({"op":"call","id":"shape","method":"agents.reportProgress","params":params})).await;
+                send(&mut caller, json!({"op":"call","id":"shape","method":"fleet.reportProgress","params":params})).await;
                 assert_eq!(
                     receive(&mut caller).await["result"],
                     json!({"note":"unchanged"})
@@ -676,12 +671,12 @@ async fn control_plane_provider_keeps_spawn_payloads_but_replaces_asserted_autho
     let (mut provider, _) = connect(address, "bus-fixture-owner", false).await;
     send(
         &mut provider,
-        json!({"op":"register","methods":["agents.spawn","fixture.failure"]}),
+        json!({"op":"register","methods":["launch.spawn","fixture.failure"]}),
     )
     .await;
     assert_eq!(
         receive(&mut provider).await["methods"],
-        json!(["agents.spawn", "fixture.failure"])
+        json!(["launch.spawn", "fixture.failure"])
     );
     for (token, peer, owner) in [
         ("bus-fixture-owner", false, true),
@@ -693,12 +688,12 @@ async fn control_plane_provider_keeps_spawn_payloads_but_replaces_asserted_autho
         let params = json!({"dispatchOwnerSessionId":"manager","retrySourceSessionId":"worker","taskId":"task","stage":"fix","afterDispatchId":"first","skipPermissions":true,"yoloGranted":true,"profileGranted":true,"escalationScrubbed":["forged"],"profileId":"work","toolScope":"operator","pluginTools":["legacy.selection"]});
         send(
             &mut caller,
-            json!({"op":"call","id":"spawn","method":"agents.spawn","params":params}),
+            json!({"op":"call","id":"spawn","method":"launch.spawn","params":params}),
         )
         .await;
         let forwarded = receive(&mut provider).await;
         assert_eq!(forwarded["op"], "call");
-        assert_eq!(forwarded["method"], "agents.spawn");
+        assert_eq!(forwarded["method"], "launch.spawn");
         let got = &forwarded["params"];
         for field in [
             "taskId",
@@ -735,7 +730,7 @@ async fn control_plane_provider_keeps_spawn_payloads_but_replaces_asserted_autho
     let (mut caller, _) = connect(address, "bus-fixture-operator", false).await;
     send(
         &mut caller,
-        json!({"op":"call","id":"nonobject","method":"agents.spawn","params":[1,2,3]}),
+        json!({"op":"call","id":"nonobject","method":"launch.spawn","params":[1,2,3]}),
     )
     .await;
     let forwarded = receive(&mut provider).await;

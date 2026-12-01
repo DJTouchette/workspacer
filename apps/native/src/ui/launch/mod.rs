@@ -1674,7 +1674,7 @@ pub(super) fn context_label(tokens: u64) -> String {
 
 impl Workspace {
     /// The queue route this launch takes, or `None` for today's direct
-    /// `agents.spawn` on this machine. Always direct while the host picker
+    /// `launch.spawn` on this machine. Always direct while the host picker
     /// is hidden (an older hub, or a resume).
     pub(super) fn queued_launch(&self) -> Option<HostChoice> {
         if self.extras.resume.is_some() {

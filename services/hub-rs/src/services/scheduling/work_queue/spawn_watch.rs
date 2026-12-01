@@ -1,6 +1,6 @@
 //! When a queue-started agent gives its slot back.
 //!
-//! The hub's roster publishes `agent.snapshot` on every session change (the
+//! The hub's roster publishes `sessions.snapshot` on every session change (the
 //! projection in `snapshots::compat`). The fields read here:
 //!
 //! - `status == "ended"` / `mode == "stopped"`: the session is over.

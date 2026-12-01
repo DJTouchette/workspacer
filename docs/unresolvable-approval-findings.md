@@ -59,7 +59,7 @@ the daemon owns that state machine. But `PreToolUse` (line 114) and
 So a hook frame that lands after the `/events` frame leaves exactly the
 reported shape: `ambientState: 'waiting_approval'` with `pendingApproval: null`
 — a session the manager can see is blocked and cannot act on, because
-`agents.list` / `sessions.snapshot` read `pendingApproval` from this store.
+`sessions.snapshots` / `sessions.snapshot` read `pendingApproval` from this store.
 
 ### Clobber B — claudemon: any `Busy` update overwrites a parked approval
 

@@ -4,7 +4,7 @@
 //! Workspacer speaks five harnesses (claude/codex/copilot/opencode/pi) and most
 //! machines have one or two installed; a spawn modal that cycles through all
 //! five is cycling through four spawn failures. The hub already answers this:
-//! `providers.checkAll` (services/hub/cmd/brain/providers.go, the Go twin of
+//! `launch.providers` (services/hub/cmd/brain/providers.go, the Go twin of
 //! the desktop's agentProviders.ts) returns one `{provider, found, ...}` row per
 //! harness, honouring the `agents.binaries` overrides.
 //!
@@ -27,7 +27,7 @@ use crate::bus::BusClient;
 /// Every harness the spawn modal / handoff picker knows how to launch.
 pub const ALL_PROVIDERS: &[&str] = &["claude", "codex", "copilot", "opencode", "pi"];
 
-/// Provider ids reported as `found` by a `providers.checkAll` answer.
+/// Provider ids reported as `found` by a `launch.providers` answer.
 pub fn installed_from_rows(v: &serde_json::Value) -> Vec<String> {
     v.as_array()
         .map(|rows| {
@@ -67,7 +67,7 @@ pub fn offered<'a>(installed: Option<&[String]>, keep: Option<&str>) -> Vec<&'a 
 /// Silent on failure: a hub that doesn't serve the capability, or a scope that
 /// can't reach it, leaves the app's list untouched (still `None` = offer all).
 pub async fn probe(bus: BusClient, tx: UnboundedSender<AppMsg>) {
-    if let Ok(v) = bus.call(methods::PROVIDERS_CHECK_ALL, json!({})).await {
+    if let Ok(v) = bus.call(methods::LAUNCH_PROVIDERS, json!({})).await {
         let _ = tx.send(AppMsg::InstalledProviders(installed_from_rows(&v)));
     }
 }

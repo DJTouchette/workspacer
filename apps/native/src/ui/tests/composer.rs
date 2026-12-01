@@ -997,7 +997,7 @@ fn image_sessions() -> View {
 }
 
 /// On a Claude stream (or Codex) session a small image goes as a real image
-/// (`images` on agents.sendMessage) and is only named in the text; an
+/// (`images` on sessions.sendMessage) and is only named in the text; an
 /// oversize image and a PDF stay path markers; a terminal session gets
 /// markers for everything; and images refuse the queue with a notice.
 #[gpui::test]

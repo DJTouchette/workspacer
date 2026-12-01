@@ -38,7 +38,7 @@ dedicated rename PRs listed in §7 of the plan.
 | **Hub** | The control plane: routes Capabilities, runs services, publishes Events. | `brain` (retired) |
 | **Backend** | Hub plus Session Engine in one process (`workspacer_hub::backend::Backend`). In native, the **Embedded Backend** when `--local`. | `host` for this (native `host.rs`) |
 | **Capability** | A bus method (`namespace.verb`) owned by exactly one Bounded Context. | |
-| **Event** | A published fact (`namespace.pastTense`, e.g. `sessions.changed`). | snake_case `agent.state_changed`; singular/plural mismatch with methods |
+| **Event** | A published fact (`namespace.pastTense`, e.g. `sessions.stateChanged`). | snake_case `agent.state_changed` (now `sessions.stateChanged`); singular/plural mismatch with methods |
 | **Snapshot** | The Hub's published, client-facing projection of a Session. A wire type, not the engine's internal state. In hub-rs a stored row is read through `sessions::row::SessionRow`, never `row["…"]`. | |
 
 ### Session lifecycle and interaction
@@ -46,7 +46,7 @@ dedicated rename PRs listed in §7 of the plan.
 | Canonical term | Meaning | Avoid |
 |---|---|---|
 | **Session status** | `Starting`, `Idle` (engine `Input`), `Responding`, `AwaitingApproval`, `AwaitingAnswer`, `Stopped`, plus the hub overlays `Paused` (stopped and in the open set) and `Archived`. One enum in the kernel. | `state: String`, `mode` (keep `SessionMode` inside the engine only) |
-| **Spawn** | Create a new Session (`agents.spawn`). | `create`, `start`, `launch` for the act |
+| **Spawn** | Create a new Session (`launch.spawn`). | `create`, `start`, `launch` for the act |
 | **Launch** | The UI flow and parameters that assemble a Spawn (provider, model, effort, permission, host). | |
 | **Resume** | Restart a Stopped Session. | `open` for this |
 | **Pending request** | What blocks a Session on a person: an **Approval** (tool permission), a **Question**, or an **Elicitation** (MCP server form). Identified by `PendingRequestId`. | `card` outside UI code; `type Card = Option<String>` |
@@ -109,3 +109,10 @@ dedicated rename PRs listed in §7 of the plan.
   `UPDATE_KERNEL_VOCABULARY=1 cargo test --test vocabulary` in
   `crates/workspacer-kernel`; the same test fails when they drift). Do not
   write a method string by hand in new code.
+- Session controls are `sessions.*` (`sessions.sendMessage`,
+  `sessions.approve`, ...), launching is `launch.*` (`launch.spawn`,
+  `launch.models`, `launch.providers`), worker reports are `fleet.*`, and
+  the session feed is `sessions.snapshot`, `sessions.stateChanged`,
+  `sessions.statusline` and `sessions.conversation.<id>`. Only the
+  hub-to-hub `agents.dispatchPrepare`/`agents.dispatchReplay` and
+  `agent.dispatch.*` keep the old namespace.

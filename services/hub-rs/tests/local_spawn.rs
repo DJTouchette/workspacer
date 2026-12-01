@@ -176,10 +176,10 @@ async fn run(root: PathBuf) {
         .unwrap();
     let mut events = client.events();
     client
-        .topics(["agent.snapshot".into()].into())
+        .topics(["sessions.snapshot".into()].into())
         .await
         .unwrap();
-    let parent=client.call("agents.spawn",json!({"cwd":project,"provider":"claude","transport":"stream","profileId":"isolated","message":"parent-ready-fixture","label":"Fixture parent"})).await.unwrap();
+    let parent=client.call("launch.spawn",json!({"cwd":project,"provider":"claude","transport":"stream","profileId":"isolated","message":"parent-ready-fixture","label":"Fixture parent"})).await.unwrap();
     assert_eq!(parent["messageQueued"], true);
     let parent_id = parent["sessionId"].as_str().unwrap().to_owned();
     until("parent-scoped-mcp-call", async || {
@@ -197,7 +197,7 @@ async fn run(root: PathBuf) {
     .await;
     client
         .call(
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"sessionId":parent_id,"text":"ask-numeric-fixture"}),
         )
         .await
@@ -220,7 +220,7 @@ async fn run(root: PathBuf) {
             .is_ok_and(|row| row["mode"] == "question")
     })
     .await;
-    client.call("claude.answer",json!({"sessionId":parent_id,"answers":["2","3","2"],"answerKinds":["text","text","option"]})).await.unwrap();
+    client.call("sessions.answer",json!({"sessionId":parent_id,"answers":["2","3","2"],"answerKinds":["text","text","option"]})).await.unwrap();
     until("numeric-answer-receipt", async || {
         rows(&root, &parent_id).iter().any(|row| {
             row["numericAnswers"]
@@ -256,7 +256,7 @@ async fn run(root: PathBuf) {
     assert!(!project.join(".workspacer").exists());
     client
         .call(
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"sessionId":parent_id,"text":"spawn-ordinary-child-fixture"}),
         )
         .await
@@ -306,7 +306,7 @@ async fn run(root: PathBuf) {
     assert_eq!(snapshot["parentSessionId"], parent_id);
     assert!(
         client
-            .call("agents.close", json!({"sessionId":child_id}))
+            .call("sessions.close", json!({"sessionId":child_id}))
             .await
             .is_err()
     );
@@ -344,7 +344,7 @@ async fn run(root: PathBuf) {
         let history: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(history["requests"].as_array().is_none_or(Vec::is_empty));
     }
-    let successor=client.call("agents.spawn",json!({"cwd":project,"provider":"claude","transport":"stream","profileId":"isolated","message":"parent-ready-fixture","manager":true,"label":"Successor"})).await.unwrap();
+    let successor=client.call("launch.spawn",json!({"cwd":project,"provider":"claude","transport":"stream","profileId":"isolated","message":"parent-ready-fixture","manager":true,"label":"Successor"})).await.unwrap();
     let successor_id = successor["sessionId"].as_str().unwrap().to_owned();
     until("successor-initial-idle", async || {
         client
@@ -377,7 +377,7 @@ async fn run(root: PathBuf) {
         if let Some(from) = from {
             params["fromSessionId"] = json!(from);
         }
-        client.call("agents.sendMessage", params).await.unwrap();
+        client.call("sessions.sendMessage", params).await.unwrap();
     }
     until("successor-now-frames", async || {
         let rows = rows(&root, &successor_id);
@@ -401,7 +401,7 @@ async fn run(root: PathBuf) {
     assert!(
         client
             .call(
-                "agents.sendMessage",
+                "sessions.sendMessage",
                 json!({"sessionId":successor_id,"text":"x","delivery":"later"}),
             )
             .await
@@ -410,7 +410,7 @@ async fn run(root: PathBuf) {
     );
     let mode = client
         .call(
-            "claude.setPermissionMode",
+            "sessions.setPermissionMode",
             json!({"sessionId":successor_id,"mode":"plan"}),
         )
         .await
@@ -418,7 +418,7 @@ async fn run(root: PathBuf) {
     assert_eq!(mode, json!({"ok":true,"mode":"plan"}));
     let changed = client
         .call(
-            "claude.setModel",
+            "sessions.setModel",
             json!({"sessionId":successor_id,"model":"opus[1m]"}),
         )
         .await
@@ -428,7 +428,7 @@ async fn run(root: PathBuf) {
     assert_eq!(changed["requestedSelection"]["contextWindow"], 1_000_000);
     let effort = client
         .call(
-            "claude.setEffort",
+            "sessions.setEffort",
             json!({"sessionId":successor_id,"effort":"high"}),
         )
         .await
@@ -452,7 +452,7 @@ async fn run(root: PathBuf) {
     std::fs::create_dir(&journal).unwrap();
     let accepted = client
         .call(
-            "claude.setEffort",
+            "sessions.setEffort",
             json!({"sessionId":successor_id,"effort":"low"}),
         )
         .await
@@ -470,7 +470,7 @@ async fn run(root: PathBuf) {
     assert_eq!(
         client
             .call(
-                "claude.setEffort",
+                "sessions.setEffort",
                 json!({"sessionId":successor_id,"effort":"high"})
             )
             .await
@@ -486,7 +486,7 @@ async fn run(root: PathBuf) {
             .any(|row| row["sessionId"] == successor_id)
     );
     let handoff = client
-        .call("claude.handoffBrief", json!({"sessionId":successor_id}))
+        .call("launch.handoffBrief", json!({"sessionId":successor_id}))
         .await
         .unwrap();
     assert_eq!(handoff["ok"], true, "{handoff}");
@@ -500,10 +500,10 @@ async fn run(root: PathBuf) {
     })
     .await;
     client
-        .call("agents.close", json!({"sessionId":parent_id}))
+        .call("sessions.close", json!({"sessionId":parent_id}))
         .await
         .unwrap();
-    let orphans = client.call("agents.orphans", json!({})).await.unwrap();
+    let orphans = client.call("sessions.orphans", json!({})).await.unwrap();
     assert!(
         orphans["candidates"]
             .as_array()
@@ -513,7 +513,7 @@ async fn run(root: PathBuf) {
     );
     let adopted = client
         .call(
-            "agents.reparent",
+            "sessions.reparent",
             json!({"fromSessionId":parent_id,"toSessionId":successor_id}),
         )
         .await
@@ -597,7 +597,7 @@ async fn run(root: PathBuf) {
                 && message.contains("Keep this correction exactly."))
     );
     let closed = client
-        .call("agents.close", json!({"sessionId":child_id}))
+        .call("sessions.close", json!({"sessionId":child_id}))
         .await
         .unwrap();
     assert_eq!(closed["removed"], true);
@@ -621,7 +621,7 @@ async fn run(root: PathBuf) {
     for _ in 0..3 {
         assert!(
             client
-                .call("agents.list", json!({}))
+                .call("sessions.snapshots", json!({}))
                 .await
                 .unwrap()
                 .as_array()
@@ -631,7 +631,7 @@ async fn run(root: PathBuf) {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let codex = client.call("agents.spawn",json!({"cwd":project,"provider":"codex","transport":"stream","model":"gpt-5.6-luna","message":"fixture subagent parent","trackTask":false})).await.unwrap();
+    let codex = client.call("launch.spawn",json!({"cwd":project,"provider":"codex","transport":"stream","model":"gpt-5.6-luna","message":"fixture subagent parent","trackTask":false})).await.unwrap();
     let codex_id = codex["sessionId"].as_str().unwrap();
     until("codex-parent-idle", async || {
         client

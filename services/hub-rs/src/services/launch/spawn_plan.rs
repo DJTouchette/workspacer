@@ -1,5 +1,5 @@
 //! Pure launch resolution, before any token, worktree, or process is created.
-//! The runtime intentionally withholds agents.spawn until its admission,
+//! The runtime intentionally withholds launch.spawn until its admission,
 //! workflow, tool-facade and plugin preparation stages are connected.
 use crate::model_selection::{context_for_new_spawn, manager_preferences, normalize_model_input};
 use crate::services::{
@@ -421,7 +421,7 @@ pub fn resolve(
     if !model.is_empty() {
         metadata["settings"]["model"] = json!(model);
     }
-    // What a later agents.fork copies so the fork runs the same selection:
+    // What a later launch.fork copies so the fork runs the same selection:
     // effort, window and exactness as requested at this launch.
     let mut selection = json!({});
     if !effort.is_empty() {

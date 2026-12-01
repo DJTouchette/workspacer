@@ -2,7 +2,7 @@
 //!
 //! Owns the **Fleet Manager** and its **Workers**: **Wakes** (completion and
 //! idle deliveries to the manager), **progress** notes, context
-//! **thresholds** (`agents.notifyWhen`), **worker results**, fleet messages,
+//! **thresholds** (`fleet.notifyWhen`), **worker results**, fleet messages,
 //! **Dispatch records** (`task_store`), **Manager replacement** (handoff),
 //! manager requests, **briefs**, and **Workflows** (definitions, runtime,
 //! artifacts).
@@ -10,9 +10,9 @@
 //! Decision: `thresholds` is Fleet, not Usage: it arms one-shot
 //! notifications a manager asks for about its workers' context use.
 //!
-//! Bus namespaces: `fleet.*`, `fleetWorkflows.*`, `workflows.*`, `brief.*`,
-//! `briefs.*`. Today also `agents.notifyWhen`, `agents.reportProgress` and
-//! `desktop.fleetWorkflowRequest` (see `namespaces`).
+//! Bus namespaces: `fleet.*` (including `fleet.notifyWhen` and
+//! `fleet.reportProgress`), `fleetWorkflows.*`, `workflows.*`, `brief.*`,
+//! `briefs.*`. Today also `desktop.fleetWorkflowRequest` (see `namespaces`).
 pub mod briefs;
 pub mod desktop_workflows;
 pub mod fleet_messages;

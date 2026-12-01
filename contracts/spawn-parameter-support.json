@@ -329,7 +329,7 @@
       "rust": {
         "observed": true,
         "disposition": "ignored",
-        "reason": "Shared workflow normalizer validates nested cwd, but agents.spawn does not execute batch intents.",
+        "reason": "Shared workflow normalizer validates nested cwd, but launch.spawn does not execute batch intents.",
         "evidenceKind": "compatibility-policy",
         "evidence": [
           "services::fleet::workflow_runtime::WorkflowRuntime::normalize_request|for intent in intents"
@@ -338,7 +338,7 @@
       "desktop": {
         "observed": false,
         "disposition": "ignored",
-        "reason": "Ignored by agents.spawn: desktop batch intents normalization belongs to the separate fleetWorkflows.request registration.",
+        "reason": "Ignored by launch.spawn: desktop batch intents normalization belongs to the separate fleetWorkflows.request registration.",
         "evidenceKind": "compatibility-policy",
         "evidence": [
           "apps/desktop/src/main/services/hubCapabilities.ts|const provider = resolveSpawnProvider({ provider: reqProvider, manager });"
@@ -1202,7 +1202,7 @@
   ],
   "differences": {
     "rustOnly": {
-      "intents": "Rust workflow admission reuses a normalizer that validates nested intent cwd; agents.spawn executes only one plan. Desktop batch intents belong to fleetWorkflows.request, outside spawn.",
+      "intents": "Rust workflow admission reuses a normalizer that validates nested intent cwd; launch.spawn executes only one plan. Desktop batch intents belong to fleetWorkflows.request, outside spawn.",
       "jobId": "Rust hub jobs stamp their launches with the job id for attribution; desktop has no job runner and ignores it.",
       "projectCwd": "Rust coordinator explicitly removes the supplied root before deriving project identity; desktop inner handler never destructures a supplied projectCwd and derives it from requested execution cwd.",
       "remoteOrigin": "Rust ordinary trace sees origin refusal and authenticated federation admission; desktop inner local handler has no remoteOrigin claim. Federation middleware is reviewed separately.",

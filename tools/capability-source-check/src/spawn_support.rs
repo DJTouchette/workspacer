@@ -147,7 +147,7 @@ pub fn check(report: &Report, index: &Index, policy: &Policy) -> Vec<String> {
     let mut errors = structure(policy);
     let mut actual = set(report
         .methods
-        .get("agents.spawn")
+        .get("launch.spawn")
         .into_iter()
         .flat_map(|b| b.fields.iter())
         .map(|f| f.split('.').next().unwrap().to_owned()));

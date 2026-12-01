@@ -15,7 +15,7 @@ fn source(keys: &[String], extra: &str) -> workspacer_capability_source_check::R
         .iter()
         .map(|k| format!("let _=params.get({k:?});"))
         .collect::<String>();
-    scan(BTreeMap::from([("src/lib.rs".into(),format!("fn install(options:Options){{options.handler(\"agents.spawn\",|_,params|async move{{{reads}{extra} Ok(())}});}}"))])).unwrap()
+    scan(BTreeMap::from([("src/lib.rs".into(),format!("fn install(options:Options){{options.handler(\"launch.spawn\",|_,params|async move{{{reads}{extra} Ok(())}});}}"))])).unwrap()
 }
 #[test]
 fn canonical_spawn_registry_preserves_history_and_fails_actual_new_read_or_removed_key() {

@@ -58,7 +58,7 @@ restarts mark leftover running rows `stopped`.
   otherwise); a non-stream session answers 501.
 
 The hub exposes these as `sessions.taskOutput` (view and triage tiers) and
-`sessions.taskStop` (triage tier, like `claude.signal`).
+`sessions.taskStop` (triage tier, like `sessions.signal`).
 
 We deliberately do **not** declare `perTaskStopAffordance` in `initialize`.
 Declaring it would make an interrupt spare running background agents and

@@ -225,7 +225,7 @@ mod notification_tests {
     fn an_agent_notification_becomes_a_notify_post_event_with_only_documented_fields() {
         let event = notification_event(&json!({
             "title":"Build finished","body":"All green","level":"success",
-            "sessionId":"abc","silent":true,"topic":"agent.snapshot","hub":"forged"
+            "sessionId":"abc","silent":true,"topic":"sessions.snapshot","hub":"forged"
         }))
         .unwrap();
         assert_eq!(event.topic, "notify.post");

@@ -343,7 +343,7 @@ impl Workspace {
         // stopped Codex session forks only as a whole (Session details).
         if matches!(session.provider, Provider::Claude | Provider::Codex)
             && !(session.provider == Provider::Codex && session.stopped())
-            && self.view.may_call(methods::AGENTS_FORK)
+            && self.view.may_call(methods::LAUNCH_FORK)
         {
             push(
                 MessageActionKind::Fork,
@@ -713,9 +713,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let p = self.palette();
-        let compact = s.provider.launchable() && self.view.may_call(methods::CLAUDE_COMPACT);
+        let compact = s.provider.launchable() && self.view.may_call(methods::SESSIONS_COMPACT);
         let fork = matches!(s.provider, Provider::Claude | Provider::Codex)
-            && self.view.may_call(methods::AGENTS_FORK);
+            && self.view.may_call(methods::LAUNCH_FORK);
         if !compact && !fork {
             return None;
         }
@@ -860,7 +860,7 @@ impl Workspace {
         let servers = s.status.mcp_servers.as_ref()?;
         let p = self.palette();
         let live = self.view.shell.connected && !s.stopped() && !self.view.shell.busy;
-        let reconnect = live && self.view.may_call(methods::CLAUDE_MCP_RECONNECT);
+        let reconnect = live && self.view.may_call(methods::SESSIONS_MCP_RECONNECT);
         let refresh = live && self.view.may_call(methods::SESSIONS_MCP_STATUS);
         let failed = servers.iter().filter(|m| m.failed()).count();
         let summary = match (servers.len(), failed) {
@@ -1001,12 +1001,12 @@ impl Workspace {
         }
         let p = self.palette();
         let live = self.view.shell.connected && !s.stopped() && !self.view.shell.busy;
-        let goals = self.view.may_call(methods::AGENTS_SET_GOAL);
-        let review = self.view.may_call(methods::AGENTS_REVIEW);
+        let goals = self.view.may_call(methods::SESSIONS_SET_GOAL);
+        let review = self.view.may_call(methods::SESSIONS_REVIEW);
         let sandbox = s
             .windows_sandbox
             .as_ref()
-            .filter(|_| self.view.may_call(methods::AGENTS_WINDOWS_SANDBOX_SETUP));
+            .filter(|_| self.view.may_call(methods::SESSIONS_WINDOWS_SANDBOX_SETUP));
         if !goals && !review && sandbox.is_none() {
             return None;
         }
@@ -1397,7 +1397,7 @@ impl Workspace {
             let toggle = self.view.shell.connected
                 && !session.stopped()
                 && !self.view.shell.busy
-                && self.view.may_call(methods::CLAUDE_SET_FAST_MODE)
+                && self.view.may_call(methods::SESSIONS_SET_FAST_MODE)
                 && (on || reason.is_none());
             let tip = SharedString::from(match &reason {
                 Some(reason) => format!("Fast mode unavailable: {reason}"),

@@ -205,7 +205,7 @@ impl ControllerLoop {
                         tokio::spawn(async move {
                             let _ = backend
                                 .call(
-                                    methods::CLAUDE_SIGNAL,
+                                    methods::SESSIONS_SIGNAL,
                                     json!({"sessionId":id,"signal":"SIGKILL"}),
                                 )
                                 .await;

@@ -112,7 +112,7 @@ pub struct App {
     /// What the last cleanup hid, and when — for its short-lived Undo.
     pub cleanup_undo: Option<(Vec<String>, Instant)>,
     /// Provider ids whose CLI the HOST has installed, from
-    /// `providers.checkAll`. `None` = no answer yet (or a hub/transport that
+    /// `launch.providers`. `None` = no answer yet (or a hub/transport that
     /// can't answer), which means every harness is offered — see
     /// [`crate::providers`]. Re-probed each time a provider picker opens, so a
     /// CLI installed mid-session shows up without a restart.
@@ -699,8 +699,8 @@ impl App {
             }
             // The list itself is refreshed from claudemon (see `refresh`); a bus
             // snapshot is just a nudge that something changed, so re-pull.
-            events::AGENT_SNAPSHOT => self.refresh(),
-            events::AGENT_STATUSLINE => self.apply_bus_status_line(ev),
+            events::SESSIONS_SNAPSHOT => self.refresh(),
+            events::SESSIONS_STATUSLINE => self.apply_bus_status_line(ev),
             crate::open_sessions::TOPIC_CHANGED => {
                 if let Some(set) = crate::open_sessions::OpenSessions::from_document(&ev.data) {
                     self.adopt_open_sessions(set, true);
@@ -726,7 +726,7 @@ impl App {
     /// A hub-stamped (federated) event: fold it into the remote store.
     fn apply_remote_event(&mut self, hub: &str, ev: crate::bus::BusEvent) {
         match ev.topic.as_str() {
-            events::AGENT_SNAPSHOT => {
+            events::SESSIONS_SNAPSHOT => {
                 let Some(agent) = crate::federation::agent_from_snapshot(hub, &ev.data) else {
                     return; // rows without a sessionId can't be keyed
                 };
@@ -750,7 +750,7 @@ impl App {
             // Remote statuslines enrich remote rows exactly like local ones do
             // (session ids are UUIDs; cross-hub collision is accepted as
             // negligible, matching the desktop's keying decision).
-            events::AGENT_STATUSLINE => self.apply_bus_status_line(ev),
+            events::SESSIONS_STATUSLINE => self.apply_bus_status_line(ev),
             _ => {}
         }
     }

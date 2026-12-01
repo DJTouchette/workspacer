@@ -33,11 +33,11 @@ fn scopes() -> BTreeMap<String, BTreeSet<String>> {
 fn closed_pair(proof: &str) -> Option<(&'static str, &'static str)> {
     Some(match proof {
         "jobs-owner" => ("jobs.upsert", "jobs.run"),
-        "layout-scrub" => ("layout.set", "agents.spawn"),
+        "layout-scrub" => ("layout.set", "launch.spawn"),
         "terminal-topics" => ("sessions.attachTerminal", "pty.bytes.*"),
-        "saved-session-scrub" => ("sessions.save", "agents.spawn"),
-        "saved-layout-scrub" => ("layouts.save", "agents.spawn"),
-        "push-endpoint" => ("push.subscribe", "agents.sendMessage"),
+        "saved-session-scrub" => ("sessions.save", "launch.spawn"),
+        "saved-layout-scrub" => ("layouts.save", "launch.spawn"),
+        "push-endpoint" => ("push.subscribe", "sessions.sendMessage"),
         _ => return None,
     })
 }
@@ -113,18 +113,18 @@ fn check(policy: &Value, tiers: &BTreeMap<String, BTreeSet<String>>) -> Vec<Stri
         }
     }
     for absent in [
-        "agents.spawn",
+        "launch.spawn",
         "terminals.create",
         "sessions.terminalInput",
         "sessions.attachTerminal",
-        "claude.answer",
+        "sessions.answer",
         "fs.write",
         "fs.read",
         "git.commit",
         "git.push",
         "config.save",
         "layout.set",
-        "claude.gate",
+        "sessions.gate",
     ] {
         if tiers["triage"].contains(absent) {
             errors.push(format!("triage acquired deliberately absent {absent}"));
@@ -148,11 +148,11 @@ fn composition_mutations_cannot_hide_in_a_closed_or_stale_exception() {
     tiers
         .get_mut("view")
         .unwrap()
-        .insert("agents.sendMessage".into());
+        .insert("sessions.sendMessage".into());
     tiers
         .get_mut("view")
         .unwrap()
-        .insert("claude.approve".into());
+        .insert("sessions.approve".into());
     assert!(check(&p, &tiers).iter().any(|e| e.contains("unaccepted")));
     let mut p = policy();
     p["pairs"][7]["closedProof"] = json!("push-endpoint");
@@ -163,7 +163,7 @@ fn composition_mutations_cannot_hide_in_a_closed_or_stale_exception() {
             .any(|e| e.contains("pair-bound"))
     );
     let mut tiers = scopes();
-    tiers.get_mut("triage").unwrap().remove("claude.approve");
+    tiers.get_mut("triage").unwrap().remove("sessions.approve");
     assert!(
         check(&policy(), &tiers)
             .iter()
@@ -225,12 +225,12 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
     // Observe broker authorization with inert stand-ins, never invoke a model,
     // send a prompt or resolve a real provider approval.
     for method in [
-        "agents.sendMessage",
-        "claude.approve",
+        "sessions.sendMessage",
+        "sessions.approve",
         "sessions.save",
-        "claude.setPermissionMode",
+        "sessions.setPermissionMode",
         "fs.write",
-        "agents.spawn",
+        "launch.spawn",
     ] {
         options = options.handler(method, |caller, _| async move {
             Ok(json!({"scope":caller.scope,"host":caller.authenticated_host}))
@@ -246,7 +246,7 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
                 .await
                 .unwrap(),
         );
-        for method in ["agents.sendMessage", "claude.approve"] {
+        for method in ["sessions.sendMessage", "sessions.approve"] {
             let result = client
                 .call(method, json!({"sessionId":"fixture","text":"inert"}))
                 .await;
@@ -260,9 +260,9 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
         }
         for method in [
             "sessions.save",
-            "claude.setPermissionMode",
+            "sessions.setPermissionMode",
             "fs.write",
-            "agents.spawn",
+            "launch.spawn",
         ] {
             assert!(
                 client.call(method, json!({})).await.is_err(),

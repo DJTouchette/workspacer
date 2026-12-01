@@ -21,7 +21,7 @@ fn sidebar_archive_hides_session_and_ends_its_agent_without_selecting_it(cx: &mu
         assert_eq!(this.view.selected_id(), Some("a"));
         assert_eq!(this.composer.read(cx).value().as_ref(), "keep draft");
     });
-    // The live agent is ended (the hub's `claude.signal`), nothing else:
+    // The live agent is ended (the hub's `sessions.signal`), nothing else:
     // no select, no act on the selected session.
     let sent = archive_effects(&mut commands);
     assert!(

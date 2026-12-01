@@ -212,7 +212,7 @@
         ]
       },
       "projectDirNames.cases": {
-        "why": "claude.sessionsForDir's encoder. `expect` is the encoded name or null for a refusal — a value, not a verdict word, so there is no verdict vocabulary to close here.",
+        "why": "sessions.sessionsForDir's encoder. `expect` is the encoded name or null for a refusal — a value, not a verdict word, so there is no verdict vocabulary to close here.",
         "required": [
           "cwd",
           "expect",
@@ -355,10 +355,10 @@
   ],
   "projectDirNames": {
     "_comment": [
-      "claude.sessionsForDir's encoder, and the one invariant capspec's exemption",
+      "sessions.sessionsForDir's encoder, and the one invariant capspec's exemption",
       "for it rests on.",
       "",
-      "capspec.unscopedByDecision leaves claude.sessionsForDir unconfined by the",
+      "capspec.unscopedByDecision leaves sessions.sessionsForDir unconfined by the",
       "bus on the stated grounds that 'cwd is encoded into a ~/.claude/projects",
       "slug by the provider; the caller's string is never opened as a path'. That",
       "sentence was FALSE in both copies. The encoder maps '/', '\\\\' and ':' to",
@@ -712,7 +712,7 @@
       "stripped only '/' and not the other separator, and it answered '' for an empty",
       "cwd where the twins answer the home directory.",
       "",
-      "`cwd` is not confined by the path guard — capspec lists agents.spawn and",
+      "`cwd` is not confined by the path guard — capspec lists launch.spawn and",
       "terminals.create under unscopedByDecision because a process working directory",
       "IS the point of the call. But the two providers still have to hand the daemon",
       "the same string, and they did not:",

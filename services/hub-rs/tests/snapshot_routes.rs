@@ -89,7 +89,7 @@ async fn persisted_owner_selection_survives_seed_event_and_uncached_read_and_eng
     assert_eq!(selection(&seed), expected);
     let mut events = client.events();
     client
-        .topics(["agent.snapshot".into()].into())
+        .topics(["sessions.snapshot".into()].into())
         .await
         .unwrap();
     http.post(format!("http://{}/hook", ready.hook_addr))

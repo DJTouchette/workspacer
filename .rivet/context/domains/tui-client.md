@@ -74,7 +74,7 @@ Provider permission choices are launch configuration, not Workspacer tool grants
 `federation.rs` seeds/reseeds peer fleets, accepts sparse rows, preserves richer
 fields and keeps offline tombstones. Live summaries exclude stopped backlog.
 Remote model/message/signal operations qualify to the owner. Remote answers
-use selected text (multi-answers joined in order) through `agents.sendMessage`;
+use selected text (multi-answers joined in order) through `sessions.sendMessage`;
 raw numeric remote answers are refused. Terminal/git access, permission-mode
 changes and handoff retain local-only restrictions at their respective entry
 points. See [handoff](cross-provider-handoff.md) for its separate send semantics.

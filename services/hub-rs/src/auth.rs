@@ -566,7 +566,7 @@ impl Identity {
             return topic == "agent.dispatch.update"
                 && !self.federated
                 && (self.authenticated_host()
-                    || (self.scope() == "provider" && self.may_provide("agents.spawn")));
+                    || (self.scope() == "provider" && self.may_provide("launch.spawn")));
         }
         if self.trusted() {
             return true;

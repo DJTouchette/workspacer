@@ -114,7 +114,7 @@ pub fn catalog(config: &Value, live: &[String], alias_runs: &[(String, String)])
 }
 // Which binary a harness launch runs is ONE rule, shared with the engine's own
 // probes and the native Settings tab: `claudemon::harness_bin`.
-/// The launcher every harness launch, probe and `providers.checkAll` uses:
+/// The launcher every harness launch, probe and `launch.providers` uses:
 /// `agents.binaries.<provider>`, then `WKS_<PROVIDER>_BIN`, then `PATH`, then
 /// the bare name.
 pub fn resolve_spawn_binary(provider: &str, config: &Value) -> String {
@@ -130,7 +130,7 @@ fn provider_request(
     let provider = params["provider"].as_str().unwrap_or("");
     if !["codex", "copilot", "opencode", "pi", "antigravity"].contains(&provider) {
         anyhow::bail!(
-            "providers.listModels requires {{ provider: 'codex'|'copilot'|'opencode'|'pi'|'antigravity' }}"
+            "launch.models requires {{ provider: 'claude'|'codex'|'copilot'|'opencode'|'pi'|'antigravity' }}"
         );
     }
     let requested = params["cwd"].as_str().unwrap_or("");
@@ -220,6 +220,85 @@ pub fn check_all(config: &Value) -> Value {
         json!({"provider":provider,"found":resolved.is_some(),"resolvedPath":resolved,"customBin":custom,"source":chosen.tier.as_str()})
     }).collect())
 }
+type Engine = Option<claudemon::daemon::embedded::EmbeddedClient>;
+type Routing = Option<Arc<crate::services::usage::routing::RoutingService>>;
+
+/// `launch.models` for Claude: the alias catalog from config, plus the
+/// concrete models live sessions run and the aliases that resolved to them.
+async fn claude_models(engine: Engine, config: Value, routing: Routing) -> anyhow::Result<Value> {
+    let mut live = Vec::new();
+    let mut alias_runs = Vec::new();
+    if let Some(engine) = engine
+        && let Ok(rows) = engine.request(Command::Sessions).await
+        && let Some(rows) = rows.as_array()
+    {
+        for row in rows {
+            if let Some(model) = row["usage"]["model"].as_str() {
+                live.push(model.to_owned());
+                // What the session asked for, when it says.
+                if let Some(requested) = row["requested_selection"]["model"]
+                    .as_str()
+                    .or_else(|| row["requested_model"].as_str())
+                {
+                    alias_runs.push((requested.to_owned(), model.to_owned()));
+                }
+            }
+        }
+    }
+    let result = catalog(&config["claude"], &live, &alias_runs);
+    if let Some(routing) = routing {
+        let mut models: Vec<_> = result["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| json!({"id":a["value"],"label":a["label"]}))
+            .collect();
+        models.extend(
+            result["seen"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|id| json!({"id":id})),
+        );
+        routing.update_catalog("claude", Some(models));
+    }
+    Ok(result)
+}
+
+/// `launch.models` for any other provider: the engine asks that Provider
+/// CLI for its models in `cwd` and returns the typed rows.
+async fn provider_models(
+    engine: Engine,
+    config: Value,
+    routing: Routing,
+    home: Option<std::path::PathBuf>,
+    params: Value,
+) -> anyhow::Result<Value> {
+    let (provider, request) = provider_request(&params, &config, home.as_deref())?;
+    let Some(engine) = engine else {
+        if let Some(routing) = routing {
+            routing.update_catalog(&provider, None);
+        }
+        anyhow::bail!("Provider model discovery is unavailable: no execution engine is connected");
+    };
+    let response = engine.request(request).await;
+    let rows = response.as_ref().ok().cloned().and_then(provider_rows);
+    if let Some(routing) = routing {
+        // Keep upstream metadata used by routing, but never cache a
+        // response that failed the public typed-model contract.
+        routing.update_catalog(
+            &provider,
+            rows.as_ref()
+                .and_then(|_| response.as_ref().ok()?.get("models")?.as_array().cloned()),
+        );
+    }
+    response.map_err(|error| anyhow::anyhow!("Could not load {provider} models: {error}"))?;
+    let rows =
+        rows.ok_or_else(|| anyhow::anyhow!("{provider} returned an invalid model catalog"))?;
+    Ok(Value::Array(rows))
+}
+
 pub(crate) fn install(
     registrar: &mut crate::Registrar,
     services: &crate::services::Services,
@@ -228,94 +307,25 @@ pub(crate) fn install(
     let engine = services.host.engine.clone();
     let cfg = config.clone();
     let routing = services.routing.clone();
-    registrar.handler(methods::CLAUDE_LIST_MODELS, move |_, _| {
-        let engine = engine.clone();
-        let cfg = cfg.clone();
-        let routing = routing.clone();
-        async move {
-            let current = cfg.get();
-            let mut live = Vec::new();
-            let mut alias_runs = Vec::new();
-            if let Some(engine) = engine
-                && let Ok(rows) = engine.request(Command::Sessions).await
-                && let Some(rows) = rows.as_array()
-            {
-                for row in rows {
-                    if let Some(model) = row["usage"]["model"].as_str() {
-                        live.push(model.to_owned());
-                        // What the session asked for, when it says.
-                        if let Some(requested) = row["requested_selection"]["model"]
-                            .as_str()
-                            .or_else(|| row["requested_model"].as_str())
-                        {
-                            alias_runs.push((requested.to_owned(), model.to_owned()));
-                        }
-                    }
-                }
-            }
-            let result = catalog(&current["claude"], &live, &alias_runs);
-            if let Some(routing) = routing {
-                let mut models: Vec<_> = result["aliases"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|a| json!({"id":a["value"],"label":a["label"]}))
-                    .collect();
-                models.extend(
-                    result["seen"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(|id| json!({"id":id})),
-                );
-                routing.update_catalog("claude", Some(models));
-            }
-            Ok(result)
-        }
-    });
-    let engine = services.host.engine.clone();
-    let cfg = config.clone();
-    let routing = services.routing.clone();
     let home = services
         .host
         .home_dir
         .clone()
         .or_else(|| directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf()));
-    registrar.handler(methods::PROVIDERS_LIST_MODELS, move |_, params| {
-        let engine = engine.clone();
-        let cfg = cfg.clone();
-        let routing = routing.clone();
+    // One model catalog for every provider. Without `provider` (or with
+    // `claude`) it answers Claude's alias catalog object; for another
+    // provider, that Provider CLI's typed rows.
+    registrar.handler(methods::LAUNCH_MODELS, move |_, params| {
+        let (engine, config, routing) = (engine.clone(), cfg.get(), routing.clone());
         let home = home.clone();
         async move {
-            let (provider, request) = provider_request(&params, &cfg.get(), home.as_deref())?;
-            let Some(engine) = engine else {
-                if let Some(routing) = routing {
-                    routing.update_catalog(&provider, None);
-                }
-                anyhow::bail!(
-                    "Provider model discovery is unavailable: no execution engine is connected"
-                );
-            };
-            let response = engine.request(request).await;
-            let rows = response.as_ref().ok().cloned().and_then(provider_rows);
-            if let Some(routing) = routing {
-                // Keep upstream metadata used by routing, but never cache a
-                // response that failed the public typed-model contract.
-                routing.update_catalog(
-                    &provider,
-                    rows.as_ref()
-                        .and_then(|_| response.as_ref().ok()?.get("models")?.as_array().cloned()),
-                );
+            match params["provider"].as_str().unwrap_or("") {
+                "" | "claude" => claude_models(engine, config, routing).await,
+                _ => provider_models(engine, config, routing, home, params).await,
             }
-            response
-                .map_err(|error| anyhow::anyhow!("Could not load {provider} models: {error}"))?;
-            let rows = rows
-                .ok_or_else(|| anyhow::anyhow!("{provider} returned an invalid model catalog"))?;
-            Ok(Value::Array(rows))
         }
     });
-    registrar.handler(methods::PROVIDERS_CHECK_ALL, move |_, _| {
+    registrar.handler(methods::LAUNCH_PROVIDERS, move |_, _| {
         let cfg = config.clone();
         async move { tokio::task::spawn_blocking(move || Ok(check_all(&cfg.get()))).await? }
     });

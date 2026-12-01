@@ -1018,7 +1018,7 @@ pub struct SessionState {
     #[serde(default)]
     pub goal: Option<super::codex_controls::CodexGoal>,
     /// Codex: the thread's own name (`thread/name/updated`), set by the TUI's
-    /// `/rename`, its automatic title, or `agents.rename`. The hub uses it as
+    /// `/rename`, its automatic title, or `sessions.rename`. The hub uses it as
     /// the label of a session nobody named in Workspacer.
     #[serde(default)]
     pub thread_name: Option<String>,

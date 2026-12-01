@@ -84,6 +84,17 @@ impl Hub {
         .await
         .expect("expected protocol frame")
     }
+
+    /// The next `launch.models` call for `provider` (`None`: Claude's
+    /// catalog, which every connect also reads), skipping the others.
+    async fn models(&mut self, provider: Option<&str>) -> Frame {
+        loop {
+            let frame = self.frame("call", Some("launch.models")).await;
+            if frame.value["params"]["provider"].as_str() == provider {
+                return frame;
+            }
+        }
+    }
 }
 
 async fn serve_connection(stream: tokio::net::TcpStream, send: mpsc::Sender<Frame>) {
@@ -150,8 +161,10 @@ async fn bounded_calls_timeout_and_false_success_is_an_error() {
     let (client, events) = Client::start(hub.config.clone());
     connected(&events).await;
     let c = client.clone();
-    let call =
-        tokio::spawn(async move { c.call("agents.sendMessage", json!({"text":"hello"})).await });
+    let call = tokio::spawn(async move {
+        c.call("sessions.sendMessage", json!({"text":"hello"}))
+            .await
+    });
     let frame = hub.frame("call", None).await;
     frame
         .result(json!({"ok":false,"error":"session stopped"}))
@@ -164,7 +177,7 @@ async fn bounded_calls_timeout_and_false_success_is_an_error() {
             .contains("session stopped")
     );
     let c = client.clone();
-    let call = tokio::spawn(async move { c.call("agents.sendMessage", json!({})).await });
+    let call = tokio::spawn(async move { c.call("sessions.sendMessage", json!({})).await });
     let _frame = hub.frame("call", None).await;
     let error = call.await.unwrap().unwrap_err().to_string();
     assert!(error.contains("unknown"), "{error}");
@@ -176,12 +189,12 @@ async fn disconnect_fails_mutation_and_never_replays_it() {
     let (client, events) = Client::start(hub.config.clone());
     connected(&events).await;
     client
-        .topics(BTreeSet::from(["agent.snapshot".into()]))
+        .topics(BTreeSet::from(["sessions.snapshot".into()]))
         .await
         .unwrap();
     let c = client.clone();
     let call =
-        tokio::spawn(async move { c.call("agents.sendMessage", json!({"text":"once"})).await });
+        tokio::spawn(async move { c.call("sessions.sendMessage", json!({"text":"once"})).await });
     let frame = hub.frame("call", None).await;
     frame.send.send(Message::Close(None)).await.unwrap();
     assert!(
@@ -193,7 +206,7 @@ async fn disconnect_fails_mutation_and_never_replays_it() {
     );
     connected(&events).await;
     let subscription = hub.frame("subscribe", None).await;
-    assert_eq!(subscription.value["topics"], json!(["agent.snapshot"]));
+    assert_eq!(subscription.value["topics"], json!(["sessions.snapshot"]));
     let c = client.clone();
     let read = tokio::spawn(async move { c.call("sessions.snapshots", json!({})).await });
     let next = hub.frame("call", None).await;
@@ -474,7 +487,7 @@ async fn subagent_view_reads_the_child_ignores_parent_deltas_and_returns() {
     // Parent deltas while the child is shown never land in its transcript.
     child
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"session_id":"a","seq":6,"items":[{"kind":"assistant_text","text":"Parent moved on"}]}),
         )
         .await;
@@ -649,7 +662,7 @@ async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet
         .event(
-            "agent.snapshot",
+            "sessions.snapshot",
             json!({"sessionId":"a","label":"Fresh label"}),
         )
         .await;
@@ -658,7 +671,7 @@ async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
     assert_eq!(initial.value["params"]["sessionId"], "a");
     initial
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"seq":11,"items":[{"kind":"assistant_text","text":" world"}]}),
         )
         .await;
@@ -669,7 +682,7 @@ async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
 
     initial
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"seq":13,"items":[{"kind":"assistant_text","text":" gap"}]}),
         )
         .await;
@@ -685,7 +698,7 @@ async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
     resync.result(snapshot(13, "Stale session A")).await;
     changed
         .event(
-            "agent.conversation.b",
+            "sessions.conversation.b",
             json!({"seq":3,"items":[{"kind":"assistant_text","text":" stays selected"}]}),
         )
         .await;
@@ -710,7 +723,7 @@ async fn fleet_reads_keep_child_status_from_events_seen_while_pending() {
         {"id":"t1","status":"complete","startedAt":1000,"completedAt":2000},
         {"id":"t2","status":"running","startedAt":3000}
     ]);
-    fleet.event("agent.snapshot", newer).await;
+    fleet.event("sessions.snapshot", newer).await;
     let mut older = session("a");
     older["totalToolCalls"] = json!(2);
     older["workflows"] = json!([{ "runId":"w", "status":"running" }]);
@@ -748,7 +761,7 @@ async fn approval_contract_send_receipt_and_reconnect_reseed_use_real_websocket(
             action: Action::Approve(true, None),
         })
         .unwrap();
-    let approval = hub.frame("call", Some("claude.approve")).await;
+    let approval = hub.frame("call", Some("sessions.approve")).await;
     assert_eq!(
         approval.value["params"],
         json!({"sessionId":"a","decision":"yes"})
@@ -794,7 +807,7 @@ async fn decisions_carry_their_card_and_a_stale_card_is_reread_not_retried() {
             action: Action::Approve(true, card),
         })
         .unwrap();
-    let approval = hub.frame("call", Some("claude.approve")).await;
+    let approval = hub.frame("call", Some("sessions.approve")).await;
     assert_eq!(
         approval.value["params"],
         json!({"sessionId":"a","decision":"yes","requestId":"req-1"})
@@ -855,11 +868,11 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
         }))
     };
     controller.command(rewind("u-1", true)).unwrap();
-    let first = hub.frame("call", Some("claude.rewindFiles")).await;
+    let first = hub.frame("call", Some("sessions.rewindFiles")).await;
     assert_eq!(first.value["params"]["userMessageId"], "u-1");
     // The first preview never answers; another message's preview still goes.
     controller.command(rewind("u-2", true)).unwrap();
-    let second = hub.frame("call", Some("claude.rewindFiles")).await;
+    let second = hub.frame("call", Some("sessions.rewindFiles")).await;
     assert_eq!(second.value["params"]["userMessageId"], "u-2");
     assert_eq!(second.value["params"]["preview"], true);
     second
@@ -874,7 +887,7 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
     .await;
     // A real rewind in flight is not recalled by a later preview.
     controller.command(rewind("u-2", false)).unwrap();
-    let real = hub.frame("call", Some("claude.rewindFiles")).await;
+    let real = hub.frame("call", Some("sessions.rewindFiles")).await;
     assert_eq!(real.value["params"]["preview"], false);
     controller.command(rewind("u-1", true)).unwrap();
     let v = view(&controller, |v| v.sessions.rewind.is_loading()).await;
@@ -943,7 +956,7 @@ async fn reset_during_snapshot_requires_a_read_after_the_reset() {
     let first = hub.frame("call", Some("sessions.conversation")).await;
     first
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"reset":true,"seq":1,"items":[{"kind":"assistant_text","text":"reset start"}]}),
         )
         .await;
@@ -968,7 +981,7 @@ async fn readiness_closes_the_gap_after_the_initial_snapshot() {
     // No delta for seq2 reaches this client: it occurred before demand became
     // active, and the session is now idle. Ready must trigger recovery itself.
     first
-        .event("agent.conversation.a", json!({"ready":true}))
+        .event("sessions.conversation.a", json!({"ready":true}))
         .await;
     let after_ready = hub.frame("call", Some("sessions.conversation")).await;
     after_ready
@@ -989,7 +1002,7 @@ async fn readiness_during_an_inflight_read_queues_a_new_read() {
     fleet.result(json!([session("a")])).await;
     let first = hub.frame("call", Some("sessions.conversation")).await;
     first
-        .event("agent.conversation.a", json!({"ready":true}))
+        .event("sessions.conversation.a", json!({"ready":true}))
         .await;
     first
         .result(snapshot(1, "snapshot taken before demand"))
@@ -1010,7 +1023,7 @@ async fn a_reset_processed_after_a_completed_snapshot_cannot_overwrite_it() {
     view(&controller, |v| v.conversation.transcript.seq == Some(3)).await;
     first
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"reset":true,"seq":1,"items":[{"kind":"assistant_text","text":"older reset"}]}),
         )
         .await;
@@ -1088,7 +1101,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                     }
                     let method = f["method"].as_str().unwrap();
                     let result = match method {
-                        "agents.spawn" => json!({"sessionId":"disposable"}),
+                        "launch.spawn" => json!({"sessionId":"disposable"}),
                         "sessions.snapshots" => {
                             json!([session("aaa-existing"), session("disposable")])
                         }
@@ -1101,7 +1114,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                                 snapshot(1, "NATIVE_TEST_READY")
                             }
                         }
-                        "agents.sendMessage" => {
+                        "sessions.sendMessage" => {
                             mutations
                                 .lock()
                                 .unwrap()
@@ -1109,7 +1122,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                             followup.store(true, Ordering::SeqCst);
                             json!({"ok":true})
                         }
-                        "claude.signal" => {
+                        "sessions.signal" => {
                             assert_eq!(f["params"]["signal"], "SIGTERM");
                             mutations
                                 .lock()
@@ -1119,7 +1132,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                         }
                         "usage.report" => json!({"providers":[]}),
                         // The sidebar's install check, also read on connect.
-                        "providers.checkAll" => json!([]),
+                        "launch.providers" => json!([]),
                         // Read on every connect; archiving is never a mutation here.
                         "sessionArchive.get" => json!({"version":0,"archived":{}}),
                         // So is the shared open set (what reads as Paused).
@@ -1132,7 +1145,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                             json!({"ok":false,"error":"no provider for queue.targets"})
                         }
                         // Read on connect for the aliases' versions.
-                        "claude.listModels" => json!({"aliases":[]}),
+                        "launch.models" => json!({"aliases":[]}),
                         other => panic!("unexpected live harness method {other}"),
                     };
                     if ws
@@ -1160,8 +1173,8 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
     assert_eq!(
         *recorded.lock().unwrap(),
         vec![
-            ("agents.sendMessage".into(), json!("disposable")),
-            ("claude.signal".into(), json!("disposable"))
+            ("sessions.sendMessage".into(), json!("disposable")),
+            ("sessions.signal".into(), json!("disposable"))
         ]
     );
     server.abort();
@@ -1187,7 +1200,7 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     controller
         .command(Command::Create(launch_request()))
         .unwrap();
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     assert_eq!(
         spawn.value["params"],
         json!({"provider":"codex","cwd":"/work/project",
@@ -1222,7 +1235,7 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     assert_eq!(ready.selected_id(), Some("new"));
     assert!(ready.sessions.roster.iter().any(|s| s.id == "new"));
     while let Ok(frame) = hub.frames.try_recv() {
-        assert_ne!(frame.value["method"], "agents.spawn", "duplicate launch");
+        assert_ne!(frame.value["method"], "launch.spawn", "duplicate launch");
     }
 }
 
@@ -1239,7 +1252,7 @@ async fn unnamed_launch_requests_a_hub_title_and_shows_it_when_published() {
     let mut request = launch_request();
     request.label = "   ".into();
     controller.command(Command::Create(request)).unwrap();
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     assert_eq!(spawn.value["params"]["autoTitle"], true);
     assert!(spawn.value["params"].get("label").is_none());
     spawn
@@ -1247,7 +1260,7 @@ async fn unnamed_launch_requests_a_hub_title_and_shows_it_when_published() {
         .await;
     spawn
         .event(
-            "agent.snapshot",
+            "sessions.snapshot",
             json!({"sessionId":"new","provider":"codex","cwd":"/work/project","mode":"responding","autoTitle":{"state":"pending"}}),
         )
         .await;
@@ -1267,7 +1280,7 @@ async fn unnamed_launch_requests_a_hub_title_and_shows_it_when_published() {
     );
     spawn
         .event(
-            "agent.snapshot",
+            "sessions.snapshot",
             json!({"sessionId":"new","mode":"input","label":"Inspect the project","autoTitle":{"state":"titled","source":"model"}}),
         )
         .await;
@@ -1292,7 +1305,7 @@ async fn create_session_retains_unconfirmed_prompt_without_resending() {
     controller
         .command(Command::Create(launch_request()))
         .unwrap();
-    hub.frame("call", Some("agents.spawn"))
+    hub.frame("call", Some("launch.spawn"))
         .await
         .result(json!({"sessionId":"new","messageQueued":false}))
         .await;
@@ -1319,7 +1332,7 @@ async fn disconnected_spawn_is_reported_and_never_replayed() {
     controller
         .command(Command::Create(launch_request()))
         .unwrap();
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     spawn.send.send(Message::Close(None)).await.unwrap();
     let failed = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
     assert!(!failed.launch.creating);
@@ -1340,7 +1353,7 @@ async fn disconnected_spawn_is_reported_and_never_replayed() {
         .await;
     view(&controller, |v| v.shell.connected).await;
     while let Ok(frame) = hub.frames.try_recv() {
-        assert_ne!(frame.value["method"], "agents.spawn");
+        assert_ne!(frame.value["method"], "launch.spawn");
     }
 }
 
@@ -1369,7 +1382,7 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
     view(&controller, |v| v.shell.connected).await;
     // Every connect reads the Claude catalog once for its alias versions;
     // that read fills nothing the view shows.
-    hub.frame("call", Some("claude.listModels"))
+    hub.frame("call", Some("launch.models"))
         .await
         .result(json!({"aliases":[{"model":"haiku","label":"Haiku 5"}]}))
         .await;
@@ -1392,14 +1405,14 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
             refresh: false,
         })
         .unwrap();
-    let old = hub.frame("call", Some("claude.listModels")).await;
+    let old = hub.frame("call", Some("launch.models")).await;
     controller
         .command(Command::LoadModels {
             key: codex.clone(),
             refresh: false,
         })
         .unwrap();
-    let current = hub.frame("call", Some("providers.listModels")).await;
+    let current = hub.models(Some("codex")).await;
     assert_eq!(
         current.value["params"],
         json!({"provider":"codex","cwd":"/remote/project","useHomeDirectory":false})
@@ -1420,7 +1433,7 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
             refresh: true,
         })
         .unwrap();
-    let refresh = hub.frame("call", Some("providers.listModels")).await;
+    let refresh = hub.models(Some("codex")).await;
     refresh.result(json!([])).await;
     let failed = view(&controller, |v| v.launch.catalog.error.is_some()).await;
     assert_eq!(failed.launch.catalog.key, codex);
@@ -1432,7 +1445,7 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
             refresh: false,
         })
         .unwrap();
-    hub.frame("call", Some("claude.listModels"))
+    hub.frame("call", Some("launch.models"))
         .await
         .result(json!({"aliases":[{"model":"sonnet","contextWindow":200000}]}))
         .await;
@@ -1457,7 +1470,7 @@ async fn the_connect_seed_renames_a_claude_catalog_already_on_screen() {
     // The connect-time read is slow; the New Agent menu's own read, which
     // carries no versions, lands first. Fable: the alias table is
     // process-wide here, and no other test in this binary names Fable.
-    let seed = hub.frame("call", Some("claude.listModels")).await;
+    let seed = hub.frame("call", Some("launch.models")).await;
     controller
         .command(Command::LoadModels {
             key: CatalogKey {
@@ -1467,7 +1480,7 @@ async fn the_connect_seed_renames_a_claude_catalog_already_on_screen() {
             refresh: false,
         })
         .unwrap();
-    hub.frame("call", Some("claude.listModels"))
+    hub.frame("call", Some("launch.models"))
         .await
         .result(json!({"aliases":[{"model":"fable"},{"model":"fable[1m]"}]}))
         .await;
@@ -1505,7 +1518,7 @@ async fn model_discovery_allows_hub_home_before_project_and_rejects_relative_cod
             refresh: false,
         })
         .unwrap();
-    let initial = hub.frame("call", Some("providers.listModels")).await;
+    let initial = hub.models(Some("codex")).await;
     assert_eq!(initial.value["params"]["cwd"], "");
     assert_eq!(initial.value["params"]["useHomeDirectory"], true);
     initial
@@ -1540,7 +1553,7 @@ async fn model_discovery_allows_hub_home_before_project_and_rejects_relative_cod
         .unwrap();
     let next = hub.frame("call", None).await;
     assert_eq!(
-        next.value["method"], "agents.spawn",
+        next.value["method"], "launch.spawn",
         "invalid catalog cwd must not reach the hub"
     );
 }
@@ -1735,7 +1748,7 @@ async fn recent_session_can_be_read_without_launching_and_resume_is_explicit() {
     let mut resume = launch_request();
     resume.resume_session_id = Some("ended".into());
     controller.command(Command::Create(resume)).unwrap();
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     assert_eq!(spawn.value["params"]["resumeSessionId"], "ended");
     assert_eq!(spawn.value["params"]["permissionMode"], "ask");
 }
@@ -1764,7 +1777,7 @@ async fn end_model_and_question_controls_use_structured_contracts() {
             action: Action::Answers(vec!["One".into()], None),
         })
         .unwrap();
-    let answer = hub.frame("call", Some("claude.answer")).await;
+    let answer = hub.frame("call", Some("sessions.answer")).await;
     assert_eq!(answer.value["params"]["answers"], json!(["One"]));
     assert_eq!(answer.value["params"]["answerKinds"], json!(["text"]));
     answer.result(json!({"ok":true})).await;
@@ -1782,7 +1795,7 @@ async fn end_model_and_question_controls_use_structured_contracts() {
             },
         })
         .unwrap();
-    let model = hub.frame("call", Some("claude.setModel")).await;
+    let model = hub.frame("call", Some("sessions.setModel")).await;
     assert_eq!(model.value["params"]["contextWindow"], 1_000_000);
     assert!(
         model.value["params"].get("effort").is_none(),
@@ -1795,7 +1808,7 @@ async fn end_model_and_question_controls_use_structured_contracts() {
         v.shell.notice.contains("queued") && !v.shell.busy
     })
     .await;
-    // Model and effort together: the model call first, then claude.setEffort,
+    // Model and effort together: the model call first, then sessions.setEffort,
     // which the hub routes per provider (Claude's /effort, Codex's thread).
     controller
         .command(Command::Act {
@@ -1807,11 +1820,11 @@ async fn end_model_and_question_controls_use_structured_contracts() {
             },
         })
         .unwrap();
-    hub.frame("call", Some("claude.setModel"))
+    hub.frame("call", Some("sessions.setModel"))
         .await
         .result(json!({"ok":true,"model":"gpt-5.5"}))
         .await;
-    let effort = hub.frame("call", Some("claude.setEffort")).await;
+    let effort = hub.frame("call", Some("sessions.setEffort")).await;
     assert_eq!(effort.value["params"]["effort"], "high");
     assert_eq!(effort.value["params"]["sessionId"], "a");
     effort
@@ -1829,7 +1842,7 @@ async fn end_model_and_question_controls_use_structured_contracts() {
             action: Action::SetEffort("low".into()),
         })
         .unwrap();
-    let effort = hub.frame("call", Some("claude.setEffort")).await;
+    let effort = hub.frame("call", Some("sessions.setEffort")).await;
     assert_eq!(effort.value["params"]["effort"], "low");
     effort.result(json!({"ok":true,"effort":"low"})).await;
     view(&controller, |v| {
@@ -1846,7 +1859,7 @@ async fn end_model_and_question_controls_use_structured_contracts() {
             action: Action::Terminate,
         })
         .unwrap();
-    let end = hub.frame("call", Some("claude.signal")).await;
+    let end = hub.frame("call", Some("sessions.signal")).await;
     assert_eq!(end.value["params"]["signal"], "SIGTERM");
 }
 
@@ -1920,7 +1933,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
             action: Action::Send("again".into()),
         })
         .unwrap();
-    let send = hub.frame("call", Some("agents.sendMessage")).await;
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
     let pending = view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
     assert!(
         pending.sessions.pending_messages[0].steered,
@@ -1957,7 +1970,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
             action: Action::Send("again".into()),
         })
         .unwrap();
-    let second = hub.frame("call", Some("agents.sendMessage")).await;
+    let second = hub.frame("call", Some("sessions.sendMessage")).await;
     second.result(json!({"ok":true,"queued":true})).await;
     hub.frame("call",Some("sessions.conversation")).await.result(json!({"seq":2,"first_seq":1,"items":[{"kind":"user_message","text":"again"},{"kind":"assistant_text","text":"Working"}]})).await;
     view(&controller, |v| {
@@ -1966,7 +1979,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
     .await;
     reread
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"seq":3,"items":[{"kind":"user_message","text":"again"}]}),
         )
         .await;
@@ -1976,7 +1989,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
     .await;
     reread
         .event(
-            "agent.snapshot",
+            "sessions.snapshot",
             json!({"sessionId":"a","label":"after first echo"}),
         )
         .await;
@@ -1994,7 +2007,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
     );
     reread
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"seq":4,"items":[{"kind":"user_message","text":"again"}]}),
         )
         .await;
@@ -2037,7 +2050,7 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
             action: Action::SendNow("stop and look".into()),
         })
         .unwrap();
-    let send = hub.frame("call", Some("agents.sendMessage")).await;
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
     assert_eq!(send.value["params"]["delivery"], "now");
     assert_eq!(send.value["params"]["text"], "stop and look");
     let pending = view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
@@ -2114,7 +2127,7 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
             action: Action::SetEffort("high".into()),
         })
         .unwrap();
-    let effort = hub.frame("call", Some("claude.setEffort")).await;
+    let effort = hub.frame("call", Some("sessions.setEffort")).await;
     effort
         .result(json!({"ok":false,"error":"the CLI rejected the effort switch"}))
         .await;
@@ -2125,7 +2138,10 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
     .await;
     // A stopped session's queue can still be tidied, never added to.
     effort
-        .event("agent.snapshot", json!({"sessionId":"a","mode":"stopped"}))
+        .event(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"stopped"}),
+        )
         .await;
     view(&controller, |v| v.sessions.roster[0].stopped()).await;
     controller.command(op(Op::Add("refused".into()))).unwrap();
@@ -2218,7 +2234,7 @@ async fn ui_events_are_bounded_display_intents_and_terminal_requests_never_spawn
     tokio::time::sleep(Duration::from_millis(60)).await;
     while let Ok(frame) = hub.frames.try_recv() {
         assert_ne!(frame.value["method"], "terminals.create");
-        assert_ne!(frame.value["method"], "agents.spawn");
+        assert_ne!(frame.value["method"], "launch.spawn");
         assert_ne!(frame.value["method"], "sessions.terminalInput");
     }
     controller
@@ -2281,14 +2297,17 @@ async fn power_close_before_and_after_hello_requires_explicit_resume_and_never_r
             let client = client.clone();
             let pending = tokio::spawn(async move {
                 client
-                    .call("agents.sendMessage", json!({"sessionId":"a","text":"once"}))
+                    .call(
+                        "sessions.sendMessage",
+                        json!({"sessionId":"a","text":"once"}),
+                    )
                     .await
             });
             loop {
                 if let Some(Ok(Message::Text(text))) = socket.next().await {
                     let frame: Value = serde_json::from_str(&text).unwrap();
                     if frame["op"] == "call" {
-                        assert_eq!(frame["method"], "agents.sendMessage");
+                        assert_eq!(frame["method"], "sessions.sendMessage");
                         break;
                     }
                 }
@@ -2321,7 +2340,7 @@ async fn power_close_before_and_after_hello_requires_explicit_resume_and_never_r
         }
         assert!(client.call("fixture.read", json!({})).await.is_err());
         client
-            .topics(BTreeSet::from(["agent.snapshot".into()]))
+            .topics(BTreeSet::from(["sessions.snapshot".into()]))
             .await
             .unwrap();
         assert!(
@@ -2352,7 +2371,7 @@ async fn power_close_before_and_after_hello_requires_explicit_resume_and_never_r
         .await
         .unwrap();
         assert_eq!(frame["op"], "subscribe");
-        assert_eq!(frame["topics"], json!(["agent.snapshot"]));
+        assert_eq!(frame["topics"], json!(["sessions.snapshot"]));
         assert!(
             timeout(Duration::from_millis(80), socket.next())
                 .await
@@ -3140,7 +3159,7 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
         .await
         .unwrap();
     sender
-        .send(event("agent.snapshot", session("c")))
+        .send(event("sessions.snapshot", session("c")))
         .await
         .unwrap();
     let after = view(&controller, |v| {
@@ -3208,9 +3227,9 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
     );
 
     for method in [
-        "claude.signal",
-        "claude.gate",
-        "agents.close",
+        "sessions.signal",
+        "sessions.gate",
+        "sessions.close",
         "sessions.delete",
     ] {
         assert!(!called(&seen, method), "archive sent {method}");
@@ -3302,12 +3321,12 @@ fn assert_no_side_effects(hub: &mut Hub) {
         assert!(
             !matches!(
                 method,
-                "agents.spawn"
-                    | "agents.sendMessage"
-                    | "claude.signal"
-                    | "claude.handoffBrief"
-                    | "claude.handoffAgentBrief"
-                    | "claude.handoffSummaryBrief"
+                "launch.spawn"
+                    | "sessions.sendMessage"
+                    | "sessions.signal"
+                    | "launch.handoffBrief"
+                    | "launch.handoffAgentBrief"
+                    | "launch.handoffSummaryBrief"
                     | "sessions.resume"
             ),
             "unexpected {method}"
@@ -3322,7 +3341,7 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
     controller
         .command(Command::Handoff(handoff_request(Brief::Agent)))
         .unwrap();
-    let brief = hub.frame("call", Some("claude.handoffAgentBrief")).await;
+    let brief = hub.frame("call", Some("launch.handoffAgentBrief")).await;
     assert_eq!(brief.value["params"], json!({"sessionId":"src"}));
     let writing = view(&controller, |v| v.launch.handoff.is_some()).await;
     assert_eq!(
@@ -3350,7 +3369,7 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
         .result(json!({"ok":true,"path":path,"fallback":true,
             "error":"Source agent did not write the brief before the deadline"}))
         .await;
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     assert_eq!(
         spawn.value["params"],
         json!({"provider":"codex","cwd":"/work/repo-wt","transport":"stream",
@@ -3406,7 +3425,7 @@ async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the
     let mut request = handoff_request(Brief::Summary);
     request.successor.provider = "claude".into();
     controller.command(Command::Handoff(request)).unwrap();
-    let brief = hub.frame("call", Some("claude.handoffSummaryBrief")).await;
+    let brief = hub.frame("call", Some("launch.handoffSummaryBrief")).await;
     assert_eq!(brief.value["params"], json!({"sessionId":"src"}));
     let writing = view(&controller, |v| v.launch.handoff.is_some()).await;
     assert_eq!(
@@ -3420,7 +3439,7 @@ async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the
             "error":"The summary model did not answer in time",
             "summary":{"provider":"claude","model":"haiku"}}))
         .await;
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     assert_eq!(spawn.value["params"]["provider"], "claude");
     assert_eq!(spawn.value["params"]["cwd"], "/work/repo-wt");
     assert!(spawn.value["params"].get("resumeSessionId").is_none());
@@ -3492,7 +3511,7 @@ async fn handoff_failure_of_brief_or_launch_is_reported_and_never_a_false_succes
     controller
         .command(Command::Handoff(handoff_request(Brief::Mechanical)))
         .unwrap();
-    hub.frame("call", Some("claude.handoffBrief"))
+    hub.frame("call", Some("launch.handoffBrief"))
         .await
         .result(json!({"ok":false,"error":"conversation not found"}))
         .await;
@@ -3514,11 +3533,11 @@ async fn handoff_failure_of_brief_or_launch_is_reported_and_never_a_false_succes
     controller
         .command(Command::Handoff(handoff_request(Brief::Mechanical)))
         .unwrap();
-    hub.frame("call", Some("claude.handoffBrief"))
+    hub.frame("call", Some("launch.handoffBrief"))
         .await
         .result(json!({"ok":true,"path":"/home/u/.workspacer/handoffs/b.md","markdown":"#"}))
         .await;
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     spawn
         .send
         .send(Message::Text(
@@ -3824,7 +3843,7 @@ async fn a_fleet_read_omitting_the_selected_session_never_moves_selection() {
     ] {
         let starting = row["mode"] == "unknown";
         controller.command(Command::Select("b".into())).unwrap();
-        sender.send(event("agent.snapshot", row)).await.unwrap();
+        sender.send(event("sessions.snapshot", row)).await.unwrap();
         view(&controller, |v| {
             v.selected_id() == Some("b")
                 && v.sessions

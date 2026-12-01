@@ -82,7 +82,7 @@ pub async fn run(
     })
     .await??;
     let started = Instant::now();
-    let spawn = bus.call(methods::AGENTS_SPAWN,json!({"provider":provider,"transport":"stream","cwd":cwd,
+    let spawn = bus.call(methods::LAUNCH_SPAWN,json!({"provider":provider,"transport":"stream","cwd":cwd,
         "label":"Native client live test","skipPermissions":false,
         "message":"This is a disposable native-client integration test. Do not use tools or modify files. Reply with exactly NATIVE_TEST_READY."})).await?;
     let id = spawn["sessionId"]
@@ -117,7 +117,7 @@ pub async fn run(
     if !keep_open || result.is_err() {
         let cleanup = bus
             .call(
-                methods::CLAUDE_SIGNAL,
+                methods::SESSIONS_SIGNAL,
                 json!({"sessionId":id,"signal":"SIGTERM"}),
             )
             .await;

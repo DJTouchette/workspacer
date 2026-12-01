@@ -119,7 +119,7 @@ async fn backend_strips_legacy_hooks_without_writing_its_own_and_still_ingests_h
     let client = Client::connect(&owner.handle()).await.unwrap();
     assert!(
         client
-            .call("agents.list", json!({}))
+            .call("sessions.snapshots", json!({}))
             .await
             .unwrap()
             .is_array()

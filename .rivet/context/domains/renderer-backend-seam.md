@@ -92,7 +92,7 @@ because it can grow in place, and rebuilds after a backwards sequence.
 Sequence numbers and retained item positions are distinct. Preserve
 `first_seq`, conversation offsets and user offsets when changing retention.
 
-Local watched sessions subscribe to `agent.conversation.<id>`. Hub demand
+Local watched sessions subscribe to `sessions.conversation.<id>`. Hub demand
 tracking drives `services/hub/cmd/brain/conversation.go`, which forwards daemon
 deltas only for demanded sessions. A ready signal or first delta confirms push
 availability; until then, watched streaming/thinking sessions poll every

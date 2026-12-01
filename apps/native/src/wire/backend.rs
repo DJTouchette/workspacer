@@ -445,17 +445,16 @@ impl Backend {
     }
 
     pub async fn models(&self, key: &CatalogKey) -> Result<Value> {
-        let (method, params) = if key.provider.is_claude() {
-            (methods::CLAUDE_LIST_MODELS, json!({}))
+        // Claude's catalog is the hub's alias object; any other provider's
+        // is its Provider CLI's model rows for `cwd`.
+        let params = if key.provider.is_claude() {
+            json!({})
         } else {
-            (
-                methods::PROVIDERS_LIST_MODELS,
-                json!({"provider":key.provider,"cwd":key.cwd,
-                    "useHomeDirectory": matches!(key.provider, Provider::Codex | Provider::Antigravity) && key.cwd.is_empty()}),
-            )
+            json!({"provider":key.provider,"cwd":key.cwd,
+                "useHomeDirectory": matches!(key.provider, Provider::Codex | Provider::Antigravity) && key.cwd.is_empty()})
         };
         self.hub
-            .call_with_timeout(method, params, Duration::from_secs(60))
+            .call_with_timeout(methods::LAUNCH_MODELS, params, Duration::from_secs(60))
             .await
     }
 
@@ -486,7 +485,7 @@ impl Backend {
     pub async fn spawn(&self, params: Value) -> Result<Value> {
         // Never bypass facade injection, worktrees, skills, or owner registration.
         self.hub
-            .call_with_timeout(methods::AGENTS_SPAWN, params, Duration::from_secs(360))
+            .call_with_timeout(methods::LAUNCH_SPAWN, params, Duration::from_secs(360))
             .await
     }
 

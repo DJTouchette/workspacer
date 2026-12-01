@@ -14,7 +14,7 @@ cargo fmt --manifest-path tools/capability-source-check/Cargo.toml --check
 cargo test --locked --manifest-path tools/capability-source-check/Cargo.toml
 cargo run --locked --manifest-path tools/capability-source-check/Cargo.toml -- --root . --check
 # Diagnostics:
-cargo run --locked --manifest-path tools/capability-source-check/Cargo.toml -- --root . --method agents.spawn
+cargo run --locked --manifest-path tools/capability-source-check/Cargo.toml -- --root . --method launch.spawn
 cargo run --locked --manifest-path tools/capability-source-check/Cargo.toml -- --root . --summary
 ```
 
@@ -81,10 +81,20 @@ Known scalar conversions stop JSON-key provenance. The helper depth limit
 still fails rather than silently declaring an input inert. Runtime boundary
 and behavior tests remain necessary.
 
+The surface contract (`contracts/backend-capabilities.json`) records two kinds
+of intentional change. `droppedMethods` names original methods deleted with
+their feature: each needs a reason, no surface entry and no handler, and only
+then are its original bindings no longer required. A method merged into
+another says so with `mergedInto`, which must name a method on the surface. `renamedMethods` maps an old
+bus name to its new one (domain model, section 5a): the old name has no handler
+and no surface entry, the new one is on the surface, two old names never share
+one new name, and the policy decisions and original Go bindings recorded under
+the old name are required of the new one. The policy file keeps the old names.
+
 Spawn-key closure is checked separately from dangerous-parameter policy.
 `contracts/spawn-parameter-keys.json` is the runtime's authoritative spelling
 registry: it preserves all46 historical keys plus5 reviewed reservations and
-must cover every source-traced `agents.spawn` root. The historical Go vocabulary
+must cover every source-traced `launch.spawn` root. The historical Go vocabulary
 is unchanged. The desktop AST guard checks the same registry. Membership only
 reserves spelling; it does not authorize a parameter or enable an operation.
 

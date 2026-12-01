@@ -1,9 +1,9 @@
-//! Codex app-server extras on the bus: `agents.review`, `agents.setGoal`,
-//! `agents.clearGoal`, `agents.windowsSandboxSetup` and `agents.rename`.
+//! Codex app-server extras on the bus: `sessions.review`, `sessions.setGoal`,
+//! `sessions.clearGoal`, `sessions.windowsSandboxSetup` and `sessions.rename`.
 //!
 //! Each proxies one claudemon route that hands the request to the session's
 //! live codex driver (`claudemon::daemon::codex_extras_api`) and answers with
-//! Codex's own verdict. `agents.rename` is the one that is not Codex-only: it
+//! Codex's own verdict. `sessions.rename` is the one that is not Codex-only: it
 //! records the Workspacer label on the launch record (so every client shows
 //! it) and, for a live Codex session, also names the Codex thread.
 use super::Sessions;
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use workspacer_kernel::{Provider, SessionId, methods};
 
-/// Longest label `agents.rename` accepts.
+/// Longest label `sessions.rename` accepts.
 const MAX_NAME: usize = 200;
 
 /// The daemon's own error text, when it sent one, instead of the whole
@@ -45,7 +45,7 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<Option<&'a str>> {
     }
 }
 
-/// `agents.review` `target`: Codex's `ReviewTarget`, rebuilt from only the
+/// `sessions.review` `target`: Codex's `ReviewTarget`, rebuilt from only the
 /// fields its type names (claudemon re-validates).
 pub(super) fn review_target(target: &Value) -> Result<Value> {
     let field = |key: &str| -> Result<&str> {
@@ -76,7 +76,7 @@ pub(super) fn review_target(target: &Value) -> Result<Value> {
     })
 }
 
-/// `agents.review { sessionId, target, delivery? }`.
+/// `sessions.review { sessionId, target, delivery? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Review {
@@ -88,7 +88,7 @@ pub(super) struct Review {
     delivery: Value,
 }
 
-/// `agents.setGoal { sessionId, objective?, status?, tokenBudget? }`.
+/// `sessions.setGoal { sessionId, objective?, status?, tokenBudget? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct SetGoal {
@@ -103,7 +103,7 @@ pub(super) struct SetGoal {
     token_budget: Option<Value>,
 }
 
-/// `agents.windowsSandboxSetup { sessionId, mode? }`.
+/// `sessions.windowsSandboxSetup { sessionId, mode? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct WindowsSandboxSetup {
@@ -113,7 +113,7 @@ pub(super) struct WindowsSandboxSetup {
     mode: Value,
 }
 
-/// `agents.rename { sessionId, name }`.
+/// `sessions.rename { sessionId, name }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Rename {
@@ -143,9 +143,9 @@ impl Sessions {
         Ok(json!({"ok":true,"result":reply["result"].clone()}))
     }
 
-    /// `agents.review`.
+    /// `sessions.review`.
     pub(super) async fn review(self: Arc<Self>, params: Review) -> Result<Value> {
-        let id = self.codex_session(methods::AGENTS_REVIEW, &params.session_id)?;
+        let id = self.codex_session(methods::SESSIONS_REVIEW, &params.session_id)?;
         let target = review_target(&params.target)?;
         let body = json!({"target":target});
         // Inline only: detached delivery is deprecated (Codex 0.159)
@@ -160,9 +160,9 @@ impl Sessions {
             .await
     }
 
-    /// `agents.setGoal`.
+    /// `sessions.setGoal`.
     pub(super) async fn set_goal(self: Arc<Self>, params: SetGoal) -> Result<Value> {
-        let id = self.codex_session(methods::AGENTS_SET_GOAL, &params.session_id)?;
+        let id = self.codex_session(methods::SESSIONS_SET_GOAL, &params.session_id)?;
         let mut body = json!({});
         for (key, value) in [("objective", &params.objective), ("status", &params.status)] {
             if let Some(value) = text(value, key)? {
@@ -176,24 +176,24 @@ impl Sessions {
             Some(_) => bail!("tokenBudget must be a positive integer or null"),
         }
         if body.as_object().is_some_and(|b| b.is_empty()) {
-            bail!("agents.setGoal needs an objective, a status or a tokenBudget");
+            bail!("sessions.setGoal needs an objective, a status or a tokenBudget");
         }
         self.codex_extra(format!("/sessions/{id}/goal"), body).await
     }
 
-    /// `agents.clearGoal`.
+    /// `sessions.clearGoal`.
     pub(super) async fn clear_goal(self: Arc<Self>, params: Target) -> Result<Value> {
-        let id = self.codex_session(methods::AGENTS_CLEAR_GOAL, &params.session_id)?;
+        let id = self.codex_session(methods::SESSIONS_CLEAR_GOAL, &params.session_id)?;
         self.codex_extra(format!("/sessions/{id}/goal/clear"), json!({}))
             .await
     }
 
-    /// `agents.windowsSandboxSetup`.
+    /// `sessions.windowsSandboxSetup`.
     pub(super) async fn windows_sandbox_setup(
         self: Arc<Self>,
         params: WindowsSandboxSetup,
     ) -> Result<Value> {
-        let id = self.codex_session(methods::AGENTS_WINDOWS_SANDBOX_SETUP, &params.session_id)?;
+        let id = self.codex_session(methods::SESSIONS_WINDOWS_SANDBOX_SETUP, &params.session_id)?;
         let mut body = json!({});
         match text(&params.mode, "mode")? {
             None => {}
@@ -208,12 +208,12 @@ impl Sessions {
     /// Codex session, its thread (`thread/name/set`) — so `codex resume` and
     /// the Codex TUI show the same name.
     pub(super) async fn rename(self: Arc<Self>, params: Rename) -> Result<Value> {
-        let id = self.codex_session(methods::AGENTS_RENAME, &params.session_id)?;
+        let id = self.codex_session(methods::SESSIONS_RENAME, &params.session_id)?;
         let id = id.as_str();
         let name = text(&params.name, "name")?
             .map(str::trim)
             .filter(|n| !n.is_empty())
-            .ok_or_else(|| anyhow!("agents.rename requires {{ sessionId, name }}"))?;
+            .ok_or_else(|| anyhow!("sessions.rename requires {{ sessionId, name }}"))?;
         if name.len() > MAX_NAME || name.chars().any(char::is_control) {
             bail!("name must be one line of at most {MAX_NAME} bytes");
         }

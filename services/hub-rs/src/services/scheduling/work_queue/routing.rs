@@ -137,7 +137,7 @@ impl WorkQueue {
                 bail!("queue.submit of a shell item requires the server owner")
             }
             "spawn" if !may_spawn(caller) => {
-                bail!("queue.submit of a spawn item requires the authority to call agents.spawn")
+                bail!("queue.submit of a spawn item requires the authority to call launch.spawn")
             }
             _ => {}
         }

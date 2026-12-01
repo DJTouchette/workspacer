@@ -1,10 +1,10 @@
 //! The hub owner's `agents.binaries.<provider>` override, handed to the engine.
 //!
 //! The hub applies the override itself to every launch it plans (sessions,
-//! keep-warm, one-shot completions, `providers.checkAll`; see
+//! keep-warm, one-shot completions, `launch.providers`; see
 //! [`crate::services::launch::models`]). The engine also starts harness processes of its own,
 //! outside any launch the hub planned: the model-picker probe behind
-//! `providers.listModels` (and the routing sampler that reuses it) and the
+//! `launch.models` (and the routing sampler that reuses it) and the
 //! Claude account-usage probe. Those resolve the launcher inside claudemon,
 //! which deliberately never takes a binary from a request. This module gives
 //! claudemon the override through the engine owner's in-process client

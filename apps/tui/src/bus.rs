@@ -9,8 +9,8 @@
 //!
 //! This is the seam that lets the TUI stop talking to claudemon directly and
 //! mirror the desktop app: capability calls (spawn/message/approve/…) become
-//! `call`s, and live updates (`agent.snapshot`, `pty.bytes.<id>`,
-//! `agent.statusline`) arrive as events. Subscriptions are remembered and
+//! `call`s, and live updates (`sessions.snapshot`, `pty.bytes.<id>`,
+//! `sessions.statusline`) arrive as events. Subscriptions are remembered and
 //! re-sent on reconnect.
 
 use std::collections::HashMap;
@@ -32,7 +32,7 @@ pub struct BusEvent {
     /// Which peer hub the event came from, stamped on the ENVELOPE by the local
     /// hub's federation link (`hub: "<peerName>"`). `None` means local — the
     /// payload itself is never rewritten, so discriminating on this field is
-    /// the only way to tell a remote `agent.snapshot` from a local one.
+    /// the only way to tell a remote `sessions.snapshot` from a local one.
     pub hub: Option<String>,
 }
 
@@ -294,7 +294,7 @@ impl Driver {
         match (&self.bus, &self.hub) {
             (Some(b), _) => b
                 .call(
-                    &self.method(methods::AGENTS_SEND_MESSAGE),
+                    &self.method(methods::SESSIONS_SEND_MESSAGE),
                     json!({ "sessionId": sid, "text": text }),
                 )
                 .await
@@ -305,7 +305,7 @@ impl Driver {
     }
 
     pub async fn answer_text(&self, sid: &str, text: &str) -> Result<()> {
-        // Remote: `claude.answer` is not reliably available across federation
+        // Remote: `sessions.answer` is not reliably available across federation
         // (the peer's provider set varies) — the chosen text goes down the
         // ordinary message path instead, which every peer provides.
         if self.hub.is_some() {
@@ -314,7 +314,7 @@ impl Driver {
         match &self.bus {
             Some(b) => b
                 .call(
-                    methods::CLAUDE_ANSWER,
+                    methods::SESSIONS_ANSWER,
                     json!({ "sessionId": sid, "text": text }),
                 )
                 .await
@@ -324,7 +324,7 @@ impl Driver {
     }
 
     pub async fn answer_all(&self, sid: &str, answers: Vec<String>) -> Result<()> {
-        // Remote: no `claude.answer` — the collected answers travel as one
+        // Remote: no `sessions.answer` — the collected answers travel as one
         // message, newline-joined in question order (the caller has already
         // resolved digit picks to their labels; see `remote_answers`).
         if self.hub.is_some() {
@@ -333,7 +333,7 @@ impl Driver {
         match &self.bus {
             Some(b) => b
                 .call(
-                    methods::CLAUDE_ANSWER,
+                    methods::SESSIONS_ANSWER,
                     json!({ "sessionId": sid, "answers": answers }),
                 )
                 .await
@@ -344,7 +344,7 @@ impl Driver {
 
     pub async fn answer_option(&self, sid: &str, option: u64) -> Result<()> {
         // Remote pick-by-number needs the option's TEXT (there is no
-        // `claude.answer` across federation); the App resolves the label and
+        // `sessions.answer` across federation); the App resolves the label and
         // routes through `answer_text`, so reaching here remotely is a bug.
         if self.hub.is_some() {
             return Err(anyhow!(
@@ -354,7 +354,7 @@ impl Driver {
         match &self.bus {
             Some(b) => b
                 .call(
-                    methods::CLAUDE_ANSWER,
+                    methods::SESSIONS_ANSWER,
                     json!({ "sessionId": sid, "option": option }),
                 )
                 .await
@@ -370,7 +370,7 @@ impl Driver {
                 if let Some(r) = reason {
                     params["reason"] = json!(r);
                 }
-                b.call(&self.method(methods::CLAUDE_APPROVE), params)
+                b.call(&self.method(methods::SESSIONS_APPROVE), params)
                     .await
                     .map(|_| ())
             }
@@ -383,7 +383,7 @@ impl Driver {
         match (&self.bus, &self.hub) {
             (Some(b), _) => b
                 .call(
-                    &self.method(methods::CLAUDE_SIGNAL),
+                    &self.method(methods::SESSIONS_SIGNAL),
                     json!({ "sessionId": sid, "signal": signal }),
                 )
                 .await
@@ -429,11 +429,11 @@ impl Driver {
                         }
                     }
                 }
-                let res = b.call(methods::AGENTS_SPAWN, params).await?;
+                let res = b.call(methods::LAUNCH_SPAWN, params).await?;
                 res.get("sessionId")
                     .and_then(|s| s.as_str())
                     .map(String::from)
-                    .ok_or_else(|| anyhow!("agents.spawn returned no sessionId"))
+                    .ok_or_else(|| anyhow!("launch.spawn returned no sessionId"))
             }
             None if stream => {
                 let session_id = resume_session_id
@@ -495,7 +495,7 @@ impl Driver {
         }
     }
 
-    /// Live model/effort switch. On the bus this is `claude.setModel`, qualified
+    /// Live model/effort switch. On the bus this is `sessions.setModel`, qualified
     /// for remote sessions; REST otherwise. The canonical pair is derived by the
     /// same Rust contract as spawn while the marker stays in `model` only.
     pub async fn set_model(
@@ -521,7 +521,7 @@ impl Driver {
                     params["effort"] = json!(e);
                 }
                 let value = check_ok(
-                    b.call(&self.method(methods::CLAUDE_SET_MODEL), params)
+                    b.call(&self.method(methods::SESSIONS_SET_MODEL), params)
                         .await?,
                 )?;
                 Ok(crate::claudemon::ModelSwitchOutcome::from_wire(&value))
@@ -532,13 +532,13 @@ impl Driver {
     }
 
     /// Live permission-mode switch; returns the mode the daemon settled on. Bus
-    /// path is `claude.setPermissionMode`, REST otherwise.
+    /// path is `sessions.setPermissionMode`, REST otherwise.
     pub async fn set_permission_mode(&self, sid: &str, mode: &str) -> Result<String> {
         match &self.bus {
             Some(b) => {
                 let v = check_ok(
                     b.call(
-                        methods::CLAUDE_SET_PERMISSION_MODE,
+                        methods::SESSIONS_SET_PERMISSION_MODE,
                         json!({ "sessionId": sid, "mode": mode }),
                     )
                     .await?,
@@ -552,13 +552,13 @@ impl Driver {
         }
     }
 
-    /// Build a cross-provider handoff brief. Bus path is `claude.handoffBrief`,
+    /// Build a cross-provider handoff brief. Bus path is `launch.handoffBrief`,
     /// REST otherwise. Returns the markdown + persisted path.
     pub async fn handoff(&self, sid: &str) -> Result<crate::claudemon::HandoffBrief> {
         match &self.bus {
             Some(b) => {
                 let v = check_ok(
-                    b.call(methods::CLAUDE_HANDOFF_BRIEF, json!({ "sessionId": sid }))
+                    b.call(methods::LAUNCH_HANDOFF_BRIEF, json!({ "sessionId": sid }))
                         .await?,
                 )?;
                 Ok(crate::claudemon::HandoffBrief {
@@ -575,7 +575,7 @@ impl Driver {
     }
 
     /// Spawn a managed (Codex/OpenCode/Pi) session and return its id. On the bus
-    /// this rides `agents.spawn` with a `provider` param (which routes to the
+    /// this rides `launch.spawn` with a `provider` param (which routes to the
     /// managed spawn path); note the bus path forces approvals *on* — a remote
     /// caller can't auto-bypass, so `yolo` is honoured only over REST.
     pub async fn spawn_managed(
@@ -603,11 +603,11 @@ impl Driver {
                 if let Some(e) = effort {
                     params["effort"] = json!(e);
                 }
-                let res = check_ok(b.call(methods::AGENTS_SPAWN, params).await?)?;
+                let res = check_ok(b.call(methods::LAUNCH_SPAWN, params).await?)?;
                 res.get("sessionId")
                     .and_then(|s| s.as_str())
                     .map(String::from)
-                    .ok_or_else(|| anyhow!("agents.spawn returned no sessionId"))
+                    .ok_or_else(|| anyhow!("launch.spawn returned no sessionId"))
             }
             None => {
                 self.claudemon
@@ -657,7 +657,7 @@ mod tests {
                         let _ = write.send(Message::Text(reply.to_string())).await;
                     }
                     Some("subscribe") => {
-                        let ev = json!({ "op": "event", "event": { "type": "agent.snapshot", "data": { "session_id": "s1" } } });
+                        let ev = json!({ "op": "event", "event": { "type": "sessions.snapshot", "data": { "session_id": "s1" } } });
                         let _ = write.send(Message::Text(ev.to_string())).await;
                     }
                     _ => {}
@@ -675,14 +675,14 @@ mod tests {
         let (client, mut events) = BusClient::connect(format!("ws://{addr}/bus"), None);
 
         let res = client
-            .call("agents.list", json!({ "x": 1 }))
+            .call("sessions.snapshots", json!({ "x": 1 }))
             .await
             .expect("call should succeed");
         assert_eq!(res["ok"], json!(true));
         assert_eq!(res["echo"]["x"], json!(1));
 
         client
-            .subscribe(vec!["agent.snapshot".to_string()])
+            .subscribe(vec!["sessions.snapshot".to_string()])
             .unwrap();
         // The synthetic connect notification always precedes real events.
         let ev = tokio::time::timeout(Duration::from_secs(3), events.recv())
@@ -701,7 +701,7 @@ mod tests {
             .await
             .expect("event within 3s")
             .expect("event channel open");
-        assert_eq!(ev.topic, "agent.snapshot");
+        assert_eq!(ev.topic, "sessions.snapshot");
         assert_eq!(ev.data["session_id"], json!("s1"));
         assert_eq!(ev.hub, None, "no envelope stamp means local");
     }
@@ -721,7 +721,7 @@ mod tests {
             let (mut write, _read) = ws.split();
             let _ = write
                 .send(Message::Text(
-                    json!({ "op": "hello", "scope": "triage", "methods": ["agents.list"] })
+                    json!({ "op": "hello", "scope": "triage", "methods": ["sessions.snapshots"] })
                         .to_string(),
                 ))
                 .await;
@@ -802,7 +802,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "agents.sendMessage");
+        assert_eq!(method, "sessions.sendMessage");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["text"], json!("hello"));
     }
@@ -822,7 +822,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.approve");
+        assert_eq!(method, "sessions.approve");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["decision"], json!("yes"));
         assert_eq!(params["reason"], json!("reviewed"));
@@ -832,7 +832,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.answer");
+        assert_eq!(method, "sessions.answer");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["option"], json!(2));
 
@@ -844,7 +844,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.answer");
+        assert_eq!(method, "sessions.answer");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["answers"], json!(["2", "free text"]));
     }
@@ -872,7 +872,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "agents.spawn");
+        assert_eq!(method, "launch.spawn");
         assert_eq!(params["cwd"], json!("/tmp/proj"));
         assert_eq!(params["profileId"], json!("work"));
         assert_eq!(params["model"], json!("opus[1m]"));
@@ -895,7 +895,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.setModel");
+        assert_eq!(method, "sessions.setModel");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["model"], json!("gpt-5"));
         assert_eq!(params["modelIdentity"], json!("gpt-5"));
@@ -930,7 +930,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "hub:work/claude.setModel");
+        assert_eq!(method, "hub:work/sessions.setModel");
         assert_eq!(params["model"], json!("opus[1m]"));
         assert_eq!(params["modelIdentity"], json!("opus"));
         assert_eq!(params["contextWindow"], json!(1_000_000_u64));
@@ -965,7 +965,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.setPermissionMode");
+        assert_eq!(method, "sessions.setPermissionMode");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["mode"], json!("plan"));
     }
@@ -991,7 +991,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "agents.spawn");
+        assert_eq!(method, "launch.spawn");
         assert_eq!(params["transport"], json!("stream"));
         assert_eq!(params["cwd"], json!("/w"));
     }
@@ -1030,7 +1030,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.handoffBrief");
+        assert_eq!(method, "launch.handoffBrief");
         assert_eq!(params["sessionId"], json!("s1"));
     }
 
@@ -1050,7 +1050,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "agents.spawn");
+        assert_eq!(method, "launch.spawn");
         assert_eq!(params["provider"], json!("codex"));
         assert_eq!(params["cwd"], json!("/w"));
         assert_eq!(params["model"], json!("gpt-5"));
@@ -1095,7 +1095,7 @@ mod tests {
                 if v.get("op").and_then(|o| o.as_str()) == Some("subscribe") {
                     for hub in [json!("work"), json!(""), Value::Null] {
                         let ev = json!({ "op": "event", "event": {
-                            "id": "e1", "type": "agent.snapshot", "source": "hub",
+                            "id": "e1", "type": "sessions.snapshot", "source": "hub",
                             "hub": hub, "data": { "sessionId": "r1" }
                         }});
                         let _ = write.send(Message::Text(ev.to_string())).await;
@@ -1105,7 +1105,7 @@ mod tests {
         });
 
         let (client, mut events) = BusClient::connect(format!("ws://{addr}/bus"), None);
-        client.subscribe(vec!["agent.*".to_string()]).unwrap();
+        client.subscribe(vec!["sessions.*".to_string()]).unwrap();
 
         assert_eq!(next_event(&mut events).await.topic, TOPIC_BUS_CONNECTED);
         let stamped = next_event(&mut events).await;
@@ -1142,18 +1142,18 @@ mod tests {
         drv.signal("r1", "SIGINT").await.expect("signal ok");
 
         let (method, params) = next_call(&mut rx).await;
-        assert_eq!(method, "hub:work/agents.sendMessage");
+        assert_eq!(method, "hub:work/sessions.sendMessage");
         assert_eq!(params["sessionId"], json!("r1"));
         assert_eq!(params["text"], json!("hello"));
         let (method, params) = next_call(&mut rx).await;
-        assert_eq!(method, "hub:work/claude.approve");
+        assert_eq!(method, "hub:work/sessions.approve");
         assert_eq!(params["decision"], json!("yes"));
         let (method, params) = next_call(&mut rx).await;
-        assert_eq!(method, "hub:work/claude.signal");
+        assert_eq!(method, "hub:work/sessions.signal");
         assert_eq!(params["signal"], json!("SIGINT"));
     }
 
-    /// Across federation there is no `claude.answer`: answer text (and a
+    /// Across federation there is no `sessions.answer`: answer text (and a
     /// collected multi-answer set) rides the peer's message path instead.
     #[tokio::test]
     async fn remote_driver_answers_via_the_message_path() {
@@ -1171,13 +1171,13 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "hub:work/agents.sendMessage");
+        assert_eq!(method, "hub:work/sessions.sendMessage");
         assert_eq!(params["text"], json!("Option B"));
         let (method, params) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "hub:work/agents.sendMessage");
+        assert_eq!(method, "hub:work/sessions.sendMessage");
         assert_eq!(params["text"], json!("Option A\nfree text"));
 
         // Pick-by-number has no meaning in a chat message; the caller must
@@ -1219,19 +1219,19 @@ mod tests {
 
         let (client, _events) = BusClient::connect(format!("ws://{addr}/bus"), None);
         client
-            .subscribe(vec!["agent.snapshot".into(), "pty.bytes.s1".into()])
+            .subscribe(vec!["sessions.snapshot".into(), "pty.bytes.s1".into()])
             .expect("subscribe ok");
 
         let first = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("first subscribe within 3s")
             .expect("recorder open");
-        assert_eq!(first, vec!["agent.snapshot", "pty.bytes.s1"]);
+        assert_eq!(first, vec!["sessions.snapshot", "pty.bytes.s1"]);
 
         let second = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("re-subscribe within 3s")
             .expect("recorder open");
-        assert_eq!(second, vec!["agent.snapshot", "pty.bytes.s1"]);
+        assert_eq!(second, vec!["sessions.snapshot", "pty.bytes.s1"]);
     }
 }

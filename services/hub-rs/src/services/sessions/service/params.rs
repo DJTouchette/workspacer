@@ -5,13 +5,13 @@ use serde_json::Value;
 pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
     let texts: &[&str] = match method {
         "sessions.transcript" => &["cwd"],
-        "claude.approve" => &["reason", "alwaysOption", "requestId"],
-        "agents.sendMessage" => &["fromSessionId"],
-        "claude.answer" => &["text", "requestId"],
-        "claude.compact" => &["instructions"],
-        "claude.rewindFiles" => &["userMessageId"],
-        "claude.revert" => &["userMessageId", "beforeTurnId"],
-        "claude.mcpReconnect" => &["server"],
+        "sessions.approve" => &["reason", "alwaysOption", "requestId"],
+        "sessions.sendMessage" => &["fromSessionId"],
+        "sessions.answer" => &["text", "requestId"],
+        "sessions.compact" => &["instructions"],
+        "sessions.rewindFiles" => &["userMessageId"],
+        "sessions.revert" => &["userMessageId", "beforeTurnId"],
+        "sessions.mcpReconnect" => &["server"],
         _ => &[],
     };
     for key in texts {
@@ -24,7 +24,7 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
     }
     // An explicit always grant names the card it was offered on: the option
     // goes only with a plain "yes", and always with that card's `requestId`.
-    if method == "claude.approve"
+    if method == "sessions.approve"
         && params
             .get("alwaysOption")
             .is_some_and(|value| value.as_str().is_some_and(|v| !v.is_empty()))
@@ -40,7 +40,7 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
             bail!("alwaysOption requires the card's requestId");
         }
     }
-    if method == "agents.sendMessage"
+    if method == "sessions.sendMessage"
         && let Some(delivery) = params.get("delivery").filter(|value| !value.is_null())
         && !delivery
             .as_str()
@@ -48,7 +48,7 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
     {
         bail!("delivery must be \"steer\" or \"now\"");
     }
-    if method == "agents.sendMessage"
+    if method == "sessions.sendMessage"
         && let Some(images) = params.get("images").filter(|value| !value.is_null())
     {
         let Some(images) = images.as_array() else {
@@ -70,7 +70,7 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
     }
     let integer = match method {
         "sessions.conversation" => Some("sinceSeq"),
-        "claude.answer" => Some("option"),
+        "sessions.answer" => Some("option"),
         _ => None,
     };
     if let Some(key) = integer {
@@ -124,38 +124,38 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
     {
         bail!("resultChars must be a non-negative integer");
     }
-    if method == "claude.setFastMode" && !params.get("enabled").is_some_and(Value::is_boolean) {
+    if method == "sessions.setFastMode" && !params.get("enabled").is_some_and(Value::is_boolean) {
         bail!("enabled must be a boolean");
     }
-    if method == "claude.gate"
+    if method == "sessions.gate"
         && params
             .get("on")
             .is_some_and(|value| !value.is_null() && !value.is_boolean())
     {
         bail!("on must be a boolean");
     }
-    if method == "claude.rewindFiles"
+    if method == "sessions.rewindFiles"
         && params
             .get("preview")
             .is_some_and(|value| !value.is_null() && !value.is_boolean())
     {
         bail!("preview must be a boolean");
     }
-    if method == "claude.rewindFiles"
+    if method == "sessions.rewindFiles"
         && params["userMessageId"]
             .as_str()
             .is_none_or(|id| id.is_empty())
     {
-        bail!("claude.rewindFiles requires {{ sessionId, userMessageId }}");
+        bail!("sessions.rewindFiles requires {{ sessionId, userMessageId }}");
     }
-    if method == "claude.revert"
+    if method == "sessions.revert"
         && ["userMessageId", "beforeTurnId"]
             .iter()
             .all(|key| params[*key].as_str().is_none_or(|id| id.is_empty()))
     {
-        bail!("claude.revert requires {{ sessionId, userMessageId | beforeTurnId }}");
+        bail!("sessions.revert requires {{ sessionId, userMessageId | beforeTurnId }}");
     }
-    if method == "claude.answer" {
+    if method == "sessions.answer" {
         for key in ["answers", "answerKinds"] {
             if let Some(value) = params.get(key).filter(|value| !value.is_null()) {
                 let Some(values) = value.as_array() else {
@@ -198,7 +198,10 @@ mod tests {
             json!({"sessionId":"s","text":"hi","delivery":"now"}),
         ] {
             let mut params = ok.clone();
-            assert!(validate("agents.sendMessage", &mut params).is_ok(), "{ok}");
+            assert!(
+                validate("sessions.sendMessage", &mut params).is_ok(),
+                "{ok}"
+            );
         }
         for bad in [
             json!({"delivery":"later"}),
@@ -208,55 +211,61 @@ mod tests {
             json!({"delivery":["now"]}),
         ] {
             let mut params = bad.clone();
-            let error = validate("agents.sendMessage", &mut params).unwrap_err();
+            let error = validate("sessions.sendMessage", &mut params).unwrap_err();
             assert!(error.to_string().contains("delivery must be"), "{bad}");
         }
         // The field means nothing to other methods and is not policed there.
-        assert!(validate("claude.approve", &mut json!({"delivery":"later"})).is_ok());
+        assert!(validate("sessions.approve", &mut json!({"delivery":"later"})).is_ok());
     }
 
     #[test]
     fn history_controls_name_their_target_with_typed_ids() {
         for (method, ok) in [
-            ("claude.compact", json!({"sessionId":"s"})),
+            ("sessions.compact", json!({"sessionId":"s"})),
             (
-                "claude.compact",
+                "sessions.compact",
                 json!({"sessionId":"s","instructions":"keep the API notes"}),
             ),
             (
-                "claude.rewindFiles",
+                "sessions.rewindFiles",
                 json!({"sessionId":"s","userMessageId":"u"}),
             ),
             (
-                "claude.rewindFiles",
+                "sessions.rewindFiles",
                 json!({"sessionId":"s","userMessageId":"u","preview":true}),
             ),
             (
-                "claude.revert",
+                "sessions.revert",
                 json!({"sessionId":"s","userMessageId":"u"}),
             ),
-            ("claude.revert", json!({"sessionId":"s","beforeTurnId":"t"})),
+            (
+                "sessions.revert",
+                json!({"sessionId":"s","beforeTurnId":"t"}),
+            ),
         ] {
             assert!(validate(method, &mut ok.clone()).is_ok(), "{method} {ok}");
         }
         for (method, bad) in [
-            ("claude.compact", json!({"sessionId":"s","instructions":7})),
-            ("claude.rewindFiles", json!({"sessionId":"s"})),
             (
-                "claude.rewindFiles",
+                "sessions.compact",
+                json!({"sessionId":"s","instructions":7}),
+            ),
+            ("sessions.rewindFiles", json!({"sessionId":"s"})),
+            (
+                "sessions.rewindFiles",
                 json!({"sessionId":"s","userMessageId":""}),
             ),
             (
-                "claude.rewindFiles",
+                "sessions.rewindFiles",
                 json!({"sessionId":"s","userMessageId":3}),
             ),
             (
-                "claude.rewindFiles",
+                "sessions.rewindFiles",
                 json!({"sessionId":"s","userMessageId":"u","preview":"yes"}),
             ),
-            ("claude.revert", json!({"sessionId":"s"})),
+            ("sessions.revert", json!({"sessionId":"s"})),
             (
-                "claude.revert",
+                "sessions.revert",
                 json!({"sessionId":"s","beforeTurnId":["t"]}),
             ),
         ] {
@@ -270,9 +279,9 @@ mod tests {
     #[test]
     fn card_bindings_and_always_options_must_be_text() {
         for (method, key) in [
-            ("claude.approve", "alwaysOption"),
-            ("claude.approve", "requestId"),
-            ("claude.answer", "requestId"),
+            ("sessions.approve", "alwaysOption"),
+            ("sessions.approve", "requestId"),
+            ("sessions.answer", "requestId"),
         ] {
             for bad in [json!(3), json!(["x"]), json!({"id":"x"}), json!(true)] {
                 let error = validate(method, &mut json!({ key: bad })).unwrap_err();
@@ -290,7 +299,7 @@ mod tests {
     #[test]
     fn an_always_option_needs_a_yes_and_the_card_id() {
         let error = |params: serde_json::Value| {
-            validate("claude.approve", &mut params.clone())
+            validate("sessions.approve", &mut params.clone())
                 .unwrap_err()
                 .to_string()
         };
@@ -307,14 +316,14 @@ mod tests {
         }
         assert!(
             validate(
-                "claude.approve",
+                "sessions.approve",
                 &mut json!({"decision":"yes","alwaysOption":"r:0","requestId":"r"})
             )
             .is_ok()
         );
         // Without an option nothing changes: the legacy shapes still pass.
         for decision in ["yes", "no", "always"] {
-            assert!(validate("claude.approve", &mut json!({ "decision": decision })).is_ok());
+            assert!(validate("sessions.approve", &mut json!({ "decision": decision })).is_ok());
         }
     }
 
@@ -327,7 +336,7 @@ mod tests {
             json!({"text":"hi","images":[{"path":"/tmp/x/m-1-abcdef01.png"}]}),
         ] {
             assert!(
-                validate("agents.sendMessage", &mut ok.clone()).is_ok(),
+                validate("sessions.sendMessage", &mut ok.clone()).is_ok(),
                 "{ok}"
             );
         }
@@ -340,7 +349,7 @@ mod tests {
             json!({"images":vec![json!({"path":"/a"}); 9]}),
         ] {
             assert!(
-                validate("agents.sendMessage", &mut bad.clone()).is_err(),
+                validate("sessions.sendMessage", &mut bad.clone()).is_err(),
                 "{bad}"
             );
         }

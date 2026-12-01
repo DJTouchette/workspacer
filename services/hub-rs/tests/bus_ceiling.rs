@@ -37,7 +37,7 @@ async fn directory_ceiling_reaches_provider_as_safe_tuple_and_records_policy_rem
     provider.recv().await.unwrap();
     provider
         .send(Frame {
-            methods: vec!["agents.spawn".into(), "fixture.barrier".into()],
+            methods: vec!["launch.spawn".into(), "fixture.barrier".into()],
             ..Frame::op("register")
         })
         .unwrap();
@@ -47,7 +47,7 @@ async fn directory_ceiling_reaches_provider_as_safe_tuple_and_records_policy_rem
     let task = tokio::spawn(async move {
         while let Some(frame) = provider.recv().await {
             assert_eq!(frame.op, "call");
-            if frame.method == "agents.spawn" {
+            if frame.method == "launch.spawn" {
                 observed.fetch_add(1, Ordering::SeqCst);
             }
             provider
@@ -64,7 +64,7 @@ async fn directory_ceiling_reaches_provider_as_safe_tuple_and_records_policy_rem
         .unwrap();
     let original = json!({"cwd":current,"provider":"claude","capability":"frontier_plus","model":"fable","effort":"max","role":"judge","decisionId":"unchanged","toolScope":"operator"});
     assert_eq!(
-        client.call("agents.spawn", original.clone()).await.unwrap(),
+        client.call("launch.spawn", original.clone()).await.unwrap(),
         original
     );
     let mut paths = vec![
@@ -88,7 +88,7 @@ async fn directory_ceiling_reaches_provider_as_safe_tuple_and_records_policy_rem
         } else {
             params["cwd"] = cwd.clone();
         }
-        let result = client.call("agents.spawn", params.clone()).await.unwrap();
+        let result = client.call("launch.spawn", params.clone()).await.unwrap();
         assert_eq!(
             result["capability"],
             if index >= 4 { "balanced" } else { "cheap" }
@@ -146,7 +146,7 @@ async fn directory_ceiling_reaches_provider_as_safe_tuple_and_records_policy_rem
         params["decisionId"] = json!(id);
         assert!(
             client
-                .call("agents.spawn", params)
+                .call("launch.spawn", params)
                 .await
                 .unwrap_err()
                 .to_string()

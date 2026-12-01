@@ -10,7 +10,7 @@ use crate::requests::{LaunchRequest, Slot};
 pub struct LaunchState {
     pub catalog: Catalog,
     /// Whether each provider's CLI is installed on the hub's host, from
-    /// `providers.checkAll`. A provider missing here is unknown.
+    /// `launch.providers`. A provider missing here is unknown.
     pub installed: BTreeMap<String, bool>,
     pub creating: bool,
     pub spawn_receipt: Option<SpawnReceipt>,
@@ -60,7 +60,7 @@ impl LaunchState {
 /// the checked provider's readiness.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Setup {
-    /// `providers.checkAll`: (provider, found).
+    /// `launch.providers`: (provider, found).
     pub installed: Vec<(String, bool)>,
     /// `desktop.providerReadiness`'s state (`responding`, `unauthenticated`,
     /// ...); `None` when it was not answered.

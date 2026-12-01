@@ -37,7 +37,7 @@ export function mount(root, ctx) {
         <span class="ptag sm" style="color:${p.tint};background:color-mix(in srgb, ${p.tint} 22%, transparent)">${esc(p.tag)}</span>
         <div class="tx"><div class="n">${esc(p.name)}${p.running ? ` <span class="badge neutral">${p.running} running</span>` : ''}</div><div class="m mono">${esc(p.path)}</div></div>
         <button class="ibtn${p.pinned ? ' t-warning' : ''}" data-pin="${esc(p.path)}" data-on="${p.pinned ? 1 : 0}" aria-pressed="${p.pinned}" aria-label="${p.pinned ? 'Unpin' : 'Pin'} ${esc(p.name)}"${canPin() && !busy.has(p.path) ? '' : ' disabled'}>${ic('star', `s18${p.pinned ? ' filled' : ''}`)}</button>
-        <button class="ibtn" data-new="${esc(p.path)}" aria-label="New agent in ${esc(p.name)}"${can('agents.spawn') ? '' : ' disabled'}>${ic('plus', 's18')}</button>
+        <button class="ibtn" data-new="${esc(p.path)}" aria-label="New agent in ${esc(p.name)}"${can('launch.spawn') ? '' : ' disabled'}>${ic('plus', 's18')}</button>
       </div>`).join('')}</div>${canPin() ? '' : '<p class="muted small">Pinning changes the hub’s shared settings and needs an operator token.</p>'}`
       : `<div class="empty">${ic('folder', 's20 muted')}<b>No projects yet</b><p>Start an agent in a folder and it shows up here.</p></div>`;
   }

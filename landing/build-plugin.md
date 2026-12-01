@@ -68,7 +68,7 @@ A minimal webview manifest. `apiVersion` MUST be `"1"` (the loader rejects anyth
   "hotkeys": [
     { "id": "open-hello", "default": "ctrl+shift+h", "command": "open-pane:example.hello" }
   ],
-  "capabilities": ["agents.list"]
+  "capabilities": ["sessions.snapshots"]
 }
 ```
 
@@ -82,12 +82,12 @@ The host **auto-injects the Plugin SDK** into your served HTML, so `window.works
 await window.workspacer.ready;                     // resolves when connected
 
 // receive events (declare expected types in "consumes" for discovery)
-window.workspacer.on('agent.state_changed', (data) => {
+window.workspacer.on('sessions.stateChanged', (data) => {
   console.log('state', data.sessionId, data.mode);
 });
 
 // call a host capability
-const agents = await window.workspacer.call('agents.list');
+const agents = await window.workspacer.call('sessions.snapshots');
 document.body.textContent = `${agents.length} agent(s) running`;
 
 // publish an ordinary event (host-owned topics remain protected)
@@ -121,7 +121,7 @@ const ws = new WebSocket(`${url}?token=${encodeURIComponent(token)}`);
 
 ws.on('open', () => {
   // declared in "consumes"
-  ws.send(JSON.stringify({ op: 'subscribe', topics: ['agent.snapshot'] }));
+  ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.snapshot'] }));
 });
 ws.on('message', (buf) => {
   const f = JSON.parse(buf.toString());
@@ -143,7 +143,7 @@ And the matching sidecar manifest:
   "name": "Needs-You Watcher",
   "apiVersion": "1",
   "server": { "command": "node", "args": ["server.js"], "port": 8140, "health": "/health" },
-  "consumes": ["agent.snapshot"],
+  "consumes": ["sessions.snapshot"],
   "capabilities": ["notifications.post"],
   "install": ["npm", "install"]
 }
@@ -317,7 +317,7 @@ const wks = connect();
 
 (async () => {
   await wks.ready;
-  wks.on('agent.snapshot', async (a) => {
+  wks.on('sessions.snapshot', async (a) => {
     if (a.pendingApproval) {
       await wks.call('notifications.post', { title: 'Agent needs you', body: a.sessionId });
     }
@@ -401,14 +401,14 @@ Webviews should reach for the injected `window.workspacer` SDK (see your first p
 
 ```js
 // subscribe to events (topics you declared in "consumes")
-ws.send(JSON.stringify({ op: 'subscribe', topics: ['agent.*', 'ui.*'] }));
+ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.*', 'ui.*'] }));
 
 // publish an event (a type you declared in "emits")
 ws.send(JSON.stringify({ op: 'publish',
   event: { type: 'command.focus_agent', source: 'example.hello', data: { sessionId } } }));
 
 // call a capability (a method you declared in "capabilities"); reply comes back as op:'result'
-ws.send(JSON.stringify({ op: 'call', id: 'c1', method: 'agents.list', params: {} }));
+ws.send(JSON.stringify({ op: 'call', id: 'c1', method: 'sessions.snapshots', params: {} }));
 
 // register methods you answer (declared in "provides"); calls arrive as op:'call'
 ws.send(JSON.stringify({ op: 'register', methods: ['myplugin.status'] }));
@@ -428,7 +428,7 @@ The object form can document intended filesystem roots for host integrations, bu
 
 ```json
 "capabilities": [
-  "agents.list",
+  "sessions.snapshots",
   { "method": "fs.read",  "paths": ["${pluginDir}"] },
   { "method": "fs.write", "paths": ["${pluginDir}"] }
 ]
@@ -440,11 +440,11 @@ Path tokens such as `${pluginDir}` and `${agentCwd}` remain useful routing place
 
 The methods the host registers today are provided by the Rust hub itself, in the native app and under `workspacer serve` alike; the Electron app registers a few desktop-only ones on top. They are the same surface the MCP facade re-exposes as tools. The ones you'll reach for first:
 
-- `agents.list`, running agents with state / usage / pending asks.
-- `agents.sendMessage`, send a prompt to an agent (`{ sessionId, text }`).
-- `agents.spawn`, start a new agent (returns its sessionId). There is no `agents.kill`; terminate one with `claude.signal` (`{ sessionId, signal: 'SIGKILL' }`).
+- `sessions.snapshots`, running agents with state / usage / pending asks.
+- `sessions.sendMessage`, send a prompt to an agent (`{ sessionId, text }`).
+- `launch.spawn`, start a new agent (returns its sessionId). There is no `agents.kill`; terminate one with `sessions.signal` (`{ sessionId, signal: 'SIGKILL' }`).
 - `notifications.post`, notify the user (`{ title, body }` at minimum). What happens next depends on the host. In the Electron app every call lands in the in-app notification center (the bell in the top bar) and, unless the user disabled OS notifications or you pass `inAppOnly: true`, also shows a clickable desktop notification. Under the native app and `workspacer serve` the call succeeds and the hub writes the title and body to its log; nothing is shown yet, so do not make it your only signal there. Optional in the Electron app: `level` (`info`|`success`|`warn`|`error`), `source` (shown in the center, e.g. `"plugin:ci"`), a click target (`sessionId` to focus that agent, `paneType` to open your pane, or `url`), `key` (same-key replaces instead of stacking), `silent` (no toast, history only).
-- `claude.approve` / `claude.answer` / `claude.signal`, resolve an approval, answer an AskUserQuestion, send a signal.
+- `sessions.approve` / `sessions.answer` / `sessions.signal`, resolve an approval, answer an AskUserQuestion, send a signal.
 - `sessions.snapshot` / `sessions.transcript` / `sessions.conversation`, live session state and history.
 - `fs.read` / `fs.write` / `fs.watch` / `search.project`, host file I/O and search. Manifest paths document intended use but do not sandbox enabled code.
 
@@ -484,15 +484,15 @@ Events are fire-and-forget pub/sub (state changes, lifecycle, UI activity). Decl
 
 ### consume: events the fleet publishes to you
 
-- `agent.state_changed`, an agent's live state changed. This is the workhorse wake-up signal, bridged from claudemon: the sessionId, the triggering hook event, mode, and cwd. For context %, token/cost, and pending approvals, call `agents.list` or consume `agent.snapshot`. (There are no `agent.spawned` / `agent.done` / `agent.terminated` events today.)
-- `agent.snapshot`, a per-agent snapshot (state + usage), published by the hub. **The conversation on it is a bounded window, not the whole transcript**, because this fires on every flush of every session and shipping full history would push megabytes a second at every subscriber. You get the newest turns plus `conversationOffset`, the absolute index of the array's first turn (absolute index = `conversationOffset` + array index); tool-call and file-change lists are tailed and their payloads truncated the same way. Need only to know *that* something changed? Treat it as a wake-up and re-query `agents.list`, which is what the catalog's `fleet-radar` does, and it is immune to payload changes. Need the actual transcript? Call `sessions.conversation` with `{ sessionId, sinceSeq, limit }`, which returns the items after a sequence instead of the whole log; `limit` keeps only the newest N, and the reply's `window_first_seq` is greater than its `first_seq` while older items remain.
-- `agent.statusline`, the context % / cost / rate-limit status line for an agent.
+- `sessions.stateChanged`, an agent's live state changed. This is the workhorse wake-up signal, bridged from claudemon: the sessionId, the triggering hook event, mode, and cwd. For context %, token/cost, and pending approvals, call `sessions.snapshots` or consume `sessions.snapshot`. (There are no `agent.spawned` / `agent.done` / `agent.terminated` events today.)
+- `sessions.snapshot`, a per-agent snapshot (state + usage), published by the hub. **The conversation on it is a bounded window, not the whole transcript**, because this fires on every flush of every session and shipping full history would push megabytes a second at every subscriber. You get the newest turns plus `conversationOffset`, the absolute index of the array's first turn (absolute index = `conversationOffset` + array index); tool-call and file-change lists are tailed and their payloads truncated the same way. Need only to know *that* something changed? Treat it as a wake-up and re-query `sessions.snapshots`, which is what the catalog's `fleet-radar` does, and it is immune to payload changes. Need the actual transcript? Call `sessions.conversation` with `{ sessionId, sinceSeq, limit }`, which returns the items after a sequence instead of the whole log; `limit` keeps only the newest N, and the reply's `window_first_seq` is greater than its `first_seq` while older items remain.
+- `sessions.statusline`, the context % / cost / rate-limit status line for an agent.
 - `workflow.started` / `workflow.completed` / `workflow.failed`, a workflow run started, finished, or failed; `workflow.agent.finished`, one agent in a run reached done/failed.
 - `ui.pane.opened` / `ui.pane.focused` / `ui.tab.focused`, renderer activity naming which pane or tab the user is looking at (subscribe to `ui.*` to follow focus). Published by the Electron app and the web app only; the native app has no panes and sends none of these.
 - `fs.changed`, a file you're watching changed (paired with the `fs.watch` capability).
 - `sidecar.*` / `plugin.*`, plugin supervisor and lifecycle state (these back the health colors in the Electron app's Plugins Manager).
 
-Subscribing to a namespace (`agent.*`, `ui.*`, `sidecar.*`) is the easy way to catch a whole family without listing each type.
+Subscribing to a namespace (`sessions.*`, `ui.*`, `sidecar.*`) is the easy way to catch a whole family without listing each type.
 
 ### emit: events you publish
 

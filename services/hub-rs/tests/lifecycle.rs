@@ -218,10 +218,10 @@ fn matching_any_subscription_retains_the_reference_empty_set_behavior() {
 fn operation_budgets_match_the_legacy_provider_contract() {
     use workspacer_hub::protocol::provider_timeout;
     for (method, seconds) in [
-        ("agents.spawn", 360),
-        ("hub:worker/agents.spawn", 360),
-        ("claude.handoffAgentBrief", 180),
-        ("claude.handoffSummaryBrief", 150),
+        ("launch.spawn", 360),
+        ("hub:worker/launch.spawn", 360),
+        ("launch.handoffAgentBrief", 180),
+        ("launch.handoffSummaryBrief", 150),
         ("desktop.diagnose", 120),
         ("sessions.snapshots", 30),
     ] {

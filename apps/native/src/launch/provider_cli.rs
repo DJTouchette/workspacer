@@ -4,8 +4,8 @@
 //! (the same key `config.yaml` and the desktop app's Settings write). The hub
 //! reads it for every spawn, keep-warm launch and one-shot completion, and
 //! hands it to the engine for its own probes (the model picker's
-//! `providers.listModels`, account usage), all by one rule
-//! (`services/claudemon/src/harness_bin.rs`). `providers.checkAll` reports
+//! `launch.models`, account usage), all by one rule
+//! (`services/claudemon/src/harness_bin.rs`). `launch.providers` reports
 //! what that rule resolves to, and this module shows, probes and updates
 //! exactly that path (validated here first), never one it resolved itself.
 //! It also validates a path before it is saved, using the shared rule's `~/`
@@ -187,14 +187,14 @@ pub struct Resolution {
     pub error: Option<String>,
 }
 
-/// The `providers.checkAll` row for `provider`.
+/// The `launch.providers` row for `provider`.
 fn hub_row<'a>(checks: &'a Value, provider: &str) -> Option<&'a Value> {
     checks
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["provider"] == provider))
 }
 
-/// The override the hub holds, from its `providers.checkAll` row.
+/// The override the hub holds, from its `launch.providers` row.
 fn saved_override(row: Option<&Value>) -> &str {
     row.and_then(|row| row["customBin"].as_str())
         .map(str::trim)
@@ -223,7 +223,7 @@ fn hub_path(row: Option<&Value>) -> Option<&str> {
 }
 
 /// The binary a provider CLI runs, from the hub's own resolution (`row`, its
-/// `providers.checkAll` entry): the same rule its spawns follow, including
+/// `launch.providers` entry): the same rule its spawns follow, including
 /// `WKS_<PROVIDER>_BIN`. The reported path is validated here before anything
 /// shows its version or updates it; nothing is re-resolved against this
 /// process's `PATH`. A saved override that can't run is reported with the
@@ -850,7 +850,7 @@ fn minutes(limit: Duration) -> String {
     }
 }
 
-/// One Settings row per provider CLI. `checks` is the hub's `providers.checkAll`
+/// One Settings row per provider CLI. `checks` is the hub's `launch.providers`
 /// (its host's view, by its spawn rule); `local` says that host is this
 /// machine, so the binary it reports is validated, versioned and given an
 /// update plan here.
@@ -929,7 +929,7 @@ fn manual_json(provider: &str) -> Value {
 }
 
 /// Settings' Update for `provider`, on this machine: updates the binary the
-/// hub reports it runs (`checks`, its `providers.checkAll`), once that path
+/// hub reports it runs (`checks`, its `launch.providers`), once that path
 /// validates here, and reads the version again. `Err` is the sentence to show.
 pub async fn update(provider: &str, checks: &Value) -> Result<Value, String> {
     if !PROVIDERS.contains(&provider) {

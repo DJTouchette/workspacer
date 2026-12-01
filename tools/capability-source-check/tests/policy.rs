@@ -219,11 +219,24 @@ fn dropped_methods_need_a_reason_no_surface_entry_and_no_handler() {
     assert!(p.check(&r, &s, &v).errors.is_empty());
     r.methods.insert("gone.method".into(), Bound::default());
     s.dropped_methods.insert("actor.m0".into(), json!({}));
+    s.dropped_methods.insert(
+        "merged.method".into(),
+        json!({"reason":"merged","mergedInto":"actor.m1"}),
+    );
+    s.dropped_methods.insert(
+        "misdirected.method".into(),
+        json!({"reason":"merged","mergedInto":"nowhere.m1"}),
+    );
     let errors = p.check(&r, &s, &v).errors;
+    assert!(
+        !errors.iter().any(|e| e.contains("merged.method")),
+        "{errors:?}"
+    );
     for expected in [
         "dropped method still has a handler gone.method",
         "dropped method lacks a reason actor.m0",
         "dropped method is still on the surface actor.m0",
+        "merged method's target is not on the surface misdirected.method",
     ] {
         assert!(
             errors.iter().any(|e| e == expected),
@@ -298,5 +311,106 @@ fn validation_only_key_review_cannot_excuse_payload_storage_or_forwarding() {
             .errors
             .iter()
             .any(|s| s.contains("opaque caller path lacks decision"))
+    );
+}
+#[test]
+fn renamed_methods_carry_their_policy_and_leave_no_old_name_behind() {
+    let (p, mut s, v, mut r) = setup();
+    // actor.m0 becomes renamed.m0: its path decision follows the new name.
+    let bound = r.methods.remove("actor.m0").unwrap();
+    r.methods.insert("renamed.m0".into(), bound);
+    s.full[0] = "renamed.m0".into();
+    assert!(
+        p.check(&r, &s, &v)
+            .errors
+            .iter()
+            .any(|e| e == "unclassified capability renamed.m0")
+    );
+    s.renamed_methods
+        .insert("actor.m0".into(), "renamed.m0".into());
+    assert!(p.check(&r, &s, &v).errors.is_empty());
+    // The new name's binding still needs the old name's decision.
+    r.methods
+        .get_mut("renamed.m0")
+        .unwrap()
+        .fields
+        .insert("launchCommand".into());
+    assert!(
+        p.check(&r, &s, &v)
+            .errors
+            .iter()
+            .any(|e| e == "unreviewed dangerous spelling renamed.m0.launchCommand")
+    );
+    r.methods
+        .get_mut("renamed.m0")
+        .unwrap()
+        .fields
+        .remove("launchCommand");
+    // The old name keeps no handler and no surface entry, the new name is on
+    // the surface, and two methods never take one name.
+    r.methods.insert("actor.m0".into(), Bound::default());
+    s.full.push("actor.m0".into());
+    s.renamed_methods
+        .insert("actor.m3".into(), "renamed.m0".into());
+    s.renamed_methods
+        .insert("actor.m4".into(), "renamed.gone".into());
+    let errors = p.check(&r, &s, &v).errors;
+    for expected in [
+        "renamed method still has a handler actor.m0",
+        "renamed method is still on the surface actor.m0",
+        "renamed method has no single new name actor.m3",
+        "renamed method's new name is not on the surface renamed.gone",
+    ] {
+        assert!(
+            errors.iter().any(|e| e == expected),
+            "{expected}: {errors:?}"
+        );
+    }
+}
+#[test]
+fn renamed_original_method_is_checked_under_its_new_name() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let reference: Reference =
+        serde_json::from_slice(include_bytes!("../go-reference.json")).unwrap();
+    let mut r = Report::default();
+    for (method, b) in &reference.methods {
+        r.methods.insert(
+            method.clone(),
+            Bound {
+                fields: b.dangerous.iter().cloned().collect(),
+                ..Default::default()
+            },
+        );
+    }
+    let missing = |errors: Vec<String>| {
+        errors
+            .into_iter()
+            .filter(|s| s.starts_with("missing original Go caller binding"))
+            .collect::<Vec<_>>()
+    };
+    let none = Default::default();
+    let renamed = BTreeMap::from([(
+        "sessions.terminalInput".to_string(),
+        "renamed.terminalInput".to_string(),
+    )]);
+    // Under the old name only: the rename finds no handler.
+    assert!(
+        missing(reference.check_changed(&root, &r, &none, &renamed))
+            .iter()
+            .any(|s| s == "missing original Go caller binding renamed.terminalInput.bytesB64")
+    );
+    let bound = r.methods.remove("sessions.terminalInput").unwrap();
+    r.methods.insert("renamed.terminalInput".into(), bound);
+    assert!(missing(reference.check_changed(&root, &r, &none, &renamed)).is_empty());
+    // The new name must still carry each original binding.
+    r.methods
+        .get_mut("renamed.terminalInput")
+        .unwrap()
+        .fields
+        .remove("bytesB64");
+    assert!(
+        missing(reference.check_changed(&root, &r, &none, &renamed))
+            .iter()
+            .any(|s| s == "missing original Go caller binding renamed.terminalInput.bytesB64")
     );
 }

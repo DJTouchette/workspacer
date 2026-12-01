@@ -354,7 +354,6 @@ pub async fn run(scratch: &Path) -> Result<()> {
         for method in [
             "sessions.snapshot",
             "sessions.snapshots",
-            "agents.list",
             "sessions.conversation",
         ] {
             let state = callbacks.clone();

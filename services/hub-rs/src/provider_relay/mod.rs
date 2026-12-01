@@ -277,7 +277,7 @@ impl Relay {
             send(
                 socket,
                 &Frame {
-                    topics: vec!["agent.conversation.".into()],
+                    topics: vec!["sessions.conversation.".into()],
                     ..Frame::op("demand")
                 },
             )
@@ -291,7 +291,7 @@ impl Relay {
             {
                 if let Some(rows) = rows.as_array() {
                     for row in rows {
-                        let event = Event::new("agent.snapshot", "brain", row.clone());
+                        let event = Event::new("sessions.snapshot", "brain", row.clone());
                         send(
                             socket,
                             &Frame {
@@ -369,12 +369,12 @@ impl Relay {
      },
      "cancel"=>{if frame.caller_context_version!=1{bail!("invalid negotiated cancellation")};if let Some((_,task))=cancellations.remove(&frame.id){active_ids.remove(&frame.id);task.abort();}},
      "callerClosed"=>{if frame.caller_context_version!=1{bail!("invalid caller lifecycle frame")};let id=frame.id.parse::<u64>().map_err(|_|anyhow!("invalid caller lifecycle identity"))?;closed_callers.insert(id);callers.retain(|proof,caller|{if proof.connection_id==id{caller.client.close();false}else{true}});if closed_callers.len()>4096{closed_callers.pop_first();}},
-     "demand"=>{if frame.topic.starts_with("agent.conversation.")&&!frame.topic.contains('*')&&frame.topic.len()<=256&&accepted.contains("sessions.conversation"){if frame.demand{if demand.len()<256-base.len(){demand.insert(frame.topic);}}else{demand.remove(&frame.topic);}let mut topics=base.clone();topics.extend(demand.iter().cloned());events.topics(topics).await?;}},
+     "demand"=>{if frame.topic.starts_with("sessions.conversation.")&&!frame.topic.contains('*')&&frame.topic.len()<=256&&accepted.contains("sessions.conversation"){if frame.demand{if demand.len()<256-base.len(){demand.insert(frame.topic);}}else{demand.remove(&frame.topic);}let mut topics=base.clone();topics.extend(demand.iter().cloned());events.topics(topics).await?;}},
      "error"=>{},
      _=>{}
     }
    },
-   event=stream.recv()=>match event{Ok(event)=>{if event.hub.is_empty()&&methods::event_allowed(&event.topic,&accepted,&demand){send(socket,&Frame{event:Some(event),..Frame::op("publish")}).await?;}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{if accepted.contains("sessions.snapshots"){if let Ok(rows)=events.call(workspacer_kernel::methods::SESSIONS_SNAPSHOTS,Value::Null).await{if let Some(rows)=rows.as_array(){for row in rows{send(socket,&Frame{event:Some(Event::new("agent.snapshot","brain",row.clone())),..Frame::op("publish")}).await?;}}}}let mut topics=base.clone();topics.extend(demand.iter().cloned());events.topics(BTreeSet::new()).await?;events.topics(topics).await?;},Err(_)=>bail!("local provider event stream closed")},
+   event=stream.recv()=>match event{Ok(event)=>{if event.hub.is_empty()&&methods::event_allowed(&event.topic,&accepted,&demand){send(socket,&Frame{event:Some(event),..Frame::op("publish")}).await?;}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{if accepted.contains("sessions.snapshots"){if let Ok(rows)=events.call(workspacer_kernel::methods::SESSIONS_SNAPSHOTS,Value::Null).await{if let Some(rows)=rows.as_array(){for row in rows{send(socket,&Frame{event:Some(Event::new("sessions.snapshot","brain",row.clone())),..Frame::op("publish")}).await?;}}}}let mut topics=base.clone();topics.extend(demand.iter().cloned());events.topics(BTreeSet::new()).await?;events.topics(topics).await?;},Err(_)=>bail!("local provider event stream closed")},
    _=sweep.tick()=>callers.retain(|_,caller|caller.active.load(Ordering::Acquire)>0||caller.last.lock().unwrap().elapsed()<Duration::from_secs(60)),
   }}}.await;
         // Close cached identities even while active calls hold Arc clones. Local

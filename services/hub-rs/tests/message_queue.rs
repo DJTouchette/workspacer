@@ -199,7 +199,7 @@ async fn run(root: PathBuf) {
     let client = connect(&backend).await;
     let mut events = client.events();
     client
-        .topics(["agent.snapshot".into()].into())
+        .topics(["sessions.snapshot".into()].into())
         .await
         .unwrap();
     let published: Arc<Mutex<Vec<Value>>> = Default::default();
@@ -230,7 +230,7 @@ async fn run(root: PathBuf) {
 
     let receipt = client
         .call(
-            "agents.spawn",
+            "launch.spawn",
             json!({"cwd":project,"provider":"claude","transport":"stream","message":"first hold:first"}),
         )
         .await
@@ -252,7 +252,7 @@ async fn run(root: PathBuf) {
     );
 
     // 1. Added while busy: nothing is sent; the snapshot and the published
-    //    agent.snapshot carry the queue in send order.
+    //    sessions.snapshot carry the queue in send order.
     let first = client
         .call(
             "sessions.queueAdd",
@@ -378,7 +378,7 @@ async fn run(root: PathBuf) {
     assert_eq!(
         client
             .call(
-                "claude.mcpReconnect",
+                "sessions.mcpReconnect",
                 json!({"sessionId":id,"server":"fixture-mcp"})
             )
             .await
@@ -388,7 +388,7 @@ async fn run(root: PathBuf) {
     assert!(
         client
             .call(
-                "claude.mcpReconnect",
+                "sessions.mcpReconnect",
                 json!({"sessionId":id,"server":"not-listed"})
             )
             .await
@@ -396,7 +396,10 @@ async fn run(root: PathBuf) {
     );
     assert_eq!(
         client
-            .call("claude.setFastMode", json!({"sessionId":id,"enabled":true}))
+            .call(
+                "sessions.setFastMode",
+                json!({"sessionId":id,"enabled":true})
+            )
             .await
             .unwrap(),
         json!({"ok":true,"enabled":true})
@@ -404,7 +407,7 @@ async fn run(root: PathBuf) {
     assert!(
         client
             .call(
-                "claude.setFastMode",
+                "sessions.setFastMode",
                 json!({"sessionId":id,"enabled":"yes"})
             )
             .await
@@ -432,7 +435,7 @@ async fn run(root: PathBuf) {
     // 3. Answering ends that turn; the next entry goes once.
     client
         .call(
-            "claude.answer",
+            "sessions.answer",
             json!({"sessionId":id,"answers":["Yes"],"answerKinds":["text"]}),
         )
         .await

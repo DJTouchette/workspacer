@@ -282,14 +282,14 @@
     async function loadSessions() {
       setStatus('');
       let live = [];
-      try { live = (await call('agents.list')) || []; }
-      catch (e) { setStatus(`agents.list: ${e.message}`, true); }
+      try { live = (await call('sessions.snapshots')) || []; }
+      catch (e) { setStatus(`sessions.snapshots: ${e.message}`, true); }
       const liveIds = new Set(live.map((a) => a.sessionId));
       const cwds = [...new Set([paramCwd, ...live.map((a) => a.cwd)].filter(Boolean))];
       const history = [];
       for (const cwd of cwds) {
         try {
-          const list = (await call('claude.sessionsForDir', { cwd })) || [];
+          const list = (await call('sessions.sessionsForDir', { cwd })) || [];
           for (const s of list) {
             if (!liveIds.has(s.sessionId)) history.push({ ...s, cwd });
           }
@@ -635,7 +635,7 @@
 
     // refresh the Live group when agents come and go
     eventHandlers.add((ev) => {
-      if (ev.type === 'agent.state_changed') {
+      if (ev.type === 'sessions.stateChanged') {
         const d = ev.data || {};
         if (d.mode === 'stopped' || !sessions.some((s) => s.sessionId === d.sessionId)) loadSessions();
       }
@@ -643,7 +643,7 @@
 
     ws.onopen = () => {
       connEl.textContent = 'connected';
-      subscribe('agent.state_changed');
+      subscribe('sessions.stateChanged');
       loadSessions();
     };
     ws.onclose = () => { connEl.textContent = 'disconnected'; stopPoll(); };

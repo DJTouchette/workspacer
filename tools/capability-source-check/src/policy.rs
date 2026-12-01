@@ -3,7 +3,7 @@
 use crate::Report;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Policy {
     pub path_parameters: BTreeMap<String, String>,
@@ -19,7 +19,7 @@ pub struct Policy {
     #[serde(default)]
     pub source_parameter_decisions: BTreeMap<String, BTreeMap<String, Decision>>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Decision {
     pub kind: String,
     pub reason: String,
@@ -33,6 +33,11 @@ pub struct Surface {
     /// Methods deleted with a dropped feature: no handler, no surface entry.
     #[serde(default)]
     pub dropped_methods: BTreeMap<String, serde_json::Value>,
+    /// Methods renamed on the bus, old name to new. The new name carries the
+    /// old one's surface entry, policy decisions and original bindings; the
+    /// old name has no handler and no surface entry.
+    #[serde(default)]
+    pub renamed_methods: BTreeMap<String, String>,
 }
 #[derive(Debug, Serialize)]
 pub struct Check {
@@ -81,7 +86,32 @@ fn words(value: &str) -> Vec<String> {
     }
     result
 }
+/// `map` with each renamed method's entry also under its new name, unless the
+/// new name already has its own.
+fn carry<V: Clone>(map: &mut BTreeMap<String, V>, renamed: &BTreeMap<String, String>) {
+    for (old, new) in renamed {
+        if !map.contains_key(new)
+            && let Some(value) = map.get(old).cloned()
+        {
+            map.insert(new.clone(), value);
+        }
+    }
+}
 impl Policy {
+    /// This policy as it reads after `renamed` (old name to new): decisions
+    /// recorded under an old name apply to its new one. The policy file is
+    /// shared with the frozen desktop tests and keeps the old names.
+    pub fn renamed(&self, renamed: &BTreeMap<String, String>) -> Self {
+        let mut policy = self.clone();
+        carry(&mut policy.path_parameters, renamed);
+        carry(&mut policy.method_decisions, renamed);
+        carry(&mut policy.inert_methods, renamed);
+        carry(&mut policy.parameter_decisions, renamed);
+        carry(&mut policy.opaque_decisions, renamed);
+        carry(&mut policy.inspection_decisions, renamed);
+        carry(&mut policy.source_parameter_decisions, renamed);
+        policy
+    }
     fn classified(&self, method: &str) -> bool {
         self.path_parameters.contains_key(method)
             || self.method_decisions.contains_key(method)
@@ -122,6 +152,19 @@ impl Policy {
             })
     }
     pub fn check(
+        &self,
+        report: &Report,
+        surface: &Surface,
+        vocabulary: &serde_json::Value,
+    ) -> Check {
+        if surface.renamed_methods.is_empty() {
+            self.check_current(report, surface, vocabulary)
+        } else {
+            self.renamed(&surface.renamed_methods)
+                .check_current(report, surface, vocabulary)
+        }
+    }
+    fn check_current(
         &self,
         report: &Report,
         surface: &Surface,
@@ -175,6 +218,40 @@ impl Policy {
             if report.methods.contains_key(method) {
                 out.errors
                     .push(format!("dropped method still has a handler {method}"))
+            }
+            // A method merged into another names the one that answers it now.
+            if let Some(into) = evidence.get("mergedInto")
+                && !into
+                    .as_str()
+                    .is_some_and(|into| methods.contains(&into.to_string()))
+            {
+                out.errors.push(format!(
+                    "merged method's target is not on the surface {method}"
+                ))
+            }
+        }
+        let mut targets = BTreeSet::new();
+        for (old, new) in &surface.renamed_methods {
+            if old == new || !targets.insert(new) {
+                out.errors
+                    .push(format!("renamed method has no single new name {old}"))
+            }
+            if surface.dropped_methods.contains_key(old) {
+                out.errors
+                    .push(format!("renamed method is also dropped {old}"))
+            }
+            if methods.contains(old) {
+                out.errors
+                    .push(format!("renamed method is still on the surface {old}"))
+            }
+            if report.methods.contains_key(old) {
+                out.errors
+                    .push(format!("renamed method still has a handler {old}"))
+            }
+            if !methods.contains(new) {
+                out.errors.push(format!(
+                    "renamed method's new name is not on the surface {new}"
+                ))
             }
         }
         for method in methods {
@@ -347,8 +424,8 @@ pub fn check_spawn_keys(
             errors.push(format!("spawn key reservation lacks review: {key}"));
         }
     }
-    let Some(bound) = report.methods.get("agents.spawn") else {
-        errors.push("agents.spawn source binding missing".into());
+    let Some(bound) = report.methods.get("launch.spawn") else {
+        errors.push("launch.spawn source binding missing".into());
         return errors;
     };
     let roots: BTreeSet<_> = bound
@@ -358,14 +435,14 @@ pub fn check_spawn_keys(
         .collect();
     if roots.len() < 40 {
         errors.push(format!(
-            "agents.spawn source root population collapsed: {}",
+            "launch.spawn source root population collapsed: {}",
             roots.len()
         ));
     }
     for field in roots {
         if !keys.contains(field) {
             errors.push(format!(
-                "agents.spawn caller root missing canonical spelling: {field}"
+                "launch.spawn caller root missing canonical spelling: {field}"
             ));
         }
     }

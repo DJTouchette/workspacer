@@ -8,11 +8,11 @@ function healthy() {
     registeredMethods: [
       'git.stage', 'git.unstage', 'git.commit', 'git.push', 'git.commitDiff',
       'fs.watch', 'fs.unwatch', 'fleetWorkflows.request', 'files.receiveUpload',
-      'agents.spawn', 'plugins.manifests', 'federation.peers', 'remote.tailscaleServe',
+      'launch.spawn', 'plugins.manifests', 'federation.peers', 'remote.tailscaleServe',
       'ui.asset',
     ],
     launchReady: true,
-    probes: { 'providers.checkAll': { status: 'ok' }, 'sessions.snapshots': { status: 'ok' } },
+    probes: { 'launch.providers': { status: 'ok' }, 'sessions.snapshots': { status: 'ok' } },
     idle: { mode: 'stop', timeoutSeconds: 900 },
     http: { pluginsCount: 2, examplesCount: 2 },
     network: { available: true, serveActive: true, canServe: true },
@@ -36,20 +36,20 @@ test('legacy callback or advertised spawn cannot substitute for launch readiness
 });
 
 test('readiness alone cannot hide missing public spawn or plugin service', () => {
-  for (const method of ['agents.spawn', 'plugins.manifests']) {
+  for (const method of ['launch.spawn', 'plugins.manifests']) {
     const inventory = healthy();
     inventory.registeredMethods = inventory.registeredMethods.filter(value => value !== method);
     assert(validate(inventory).failures.includes('missing ' + method));
   }
   const malformed = healthy();
   malformed.registeredMethods = malformed.registeredMethods.join(',');
-  assert(validate(malformed).failures.includes('missing agents.spawn'));
+  assert(validate(malformed).failures.includes('missing launch.spawn'));
 });
 
 test('public capability, daemon, probe, plugin and deployment checks remain effective', () => {
   const cases = [
     [value => { value.registeredMethods = value.registeredMethods.filter(m => m !== 'fs.watch'); }, 'missing fs.watch'],
-    [value => { value.probes['providers.checkAll'].status = 'error'; }, 'providers.checkAll: error'],
+    [value => { value.probes['launch.providers'].status = 'error'; }, 'launch.providers: error'],
     [value => { delete value.http.pluginsCount; }, 'bundled plugins unavailable'],
     [value => { value.network.serveActive = false; }, 'network adapter unavailable'],
     [value => { value.idle.mode = 'observe'; }, 'idle stop policy changed'],

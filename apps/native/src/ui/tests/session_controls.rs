@@ -96,7 +96,7 @@ fn approvals_offer_each_always_option_in_its_own_words_bound_to_the_card(cx: &mu
                 card: card.clone(),
             }
             .wire("a");
-            assert_eq!(method, "claude.approve");
+            assert_eq!(method, "sessions.approve");
             assert_eq!(
                 params,
                 json!({"sessionId":"a","decision":"yes","alwaysOption":"req-1:0","requestId":"req-1"})
@@ -323,7 +323,7 @@ fn a_tier_without_the_calls_shows_no_history_controls(cx: &mut TestAppContext) {
         json!([{"kind":"user_message","text":"Refactor it","uuid":"u-1"}]),
         json!({}),
     );
-    limited.shell.methods = Some(Arc::new(vec!["agents.sendMessage".into()]));
+    limited.shell.methods = Some(Arc::new(vec!["sessions.sendMessage".into()]));
     show(&workspace, &mut visual, limited);
     assert!(visual.debug_bounds("message-receipt").is_none());
     assert!(visual.debug_bounds("undo-from-here").is_none());

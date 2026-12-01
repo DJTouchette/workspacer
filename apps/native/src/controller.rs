@@ -828,7 +828,7 @@ impl ControllerLoop {
                     self.terminal_bytes(shell, &data).await;
                     return;
                 }
-                if topic == events::AGENT_SNAPSHOT {
+                if topic == events::SESSIONS_SNAPSHOT {
                     // Snapshots repeat what is already held; only a change
                     // republishes (upsert marks the fleet).
                     self.upsert(&data);
@@ -859,7 +859,7 @@ impl ControllerLoop {
                     }
                 } else if self.view.sessions.child.is_none()
                     && self.view.sessions.selected.as_ref().is_some_and(|id| {
-                        topic == format!("{}{id}", events::AGENT_CONVERSATION_PREFIX)
+                        topic == format!("{}{id}", events::SESSIONS_CONVERSATION_PREFIX)
                     })
                 {
                     self.conversation_event(data);
@@ -1022,7 +1022,7 @@ impl ControllerLoop {
     /// Selected conversation, UI commands, and every shell being streamed.
     pub(crate) async fn subscribe(&mut self) {
         let mut topics = BTreeSet::from([
-            events::AGENT_SNAPSHOT.into(),
+            events::SESSIONS_SNAPSHOT.into(),
             events::SESSION_ARCHIVE_CHANGED.into(),
             events::SESSION_OPEN_CHANGED.into(),
             events::SESSION_SEEN_CHANGED.into(),
@@ -1041,7 +1041,7 @@ impl ControllerLoop {
             topics.insert("projects.*".into());
         }
         if let Some(id) = &self.view.sessions.selected {
-            topics.insert(format!("{}{id}", events::AGENT_CONVERSATION_PREFIX));
+            topics.insert(format!("{}{id}", events::SESSIONS_CONVERSATION_PREFIX));
         }
         let mut streaming = false;
         for shell in self.shells.values().filter(|s| s.wanted) {

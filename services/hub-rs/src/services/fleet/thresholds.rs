@@ -252,7 +252,7 @@ impl Thresholds {
     pub fn arm(&self, params: &Value, now: i64) -> Result<Value> {
         let id = text(params, "sessionId");
         if id.is_empty() {
-            bail!("agents.notifyWhen requires {{ sessionId }}");
+            bail!("fleet.notifyWhen requires {{ sessionId }}");
         }
         let numeric = |name: &str| -> Result<Option<f64>> {
             let Some(value) = params.get(name).filter(|v| !v.is_null()) else {
@@ -261,7 +261,7 @@ impl Thresholds {
             let value = value
                 .as_f64()
                 .filter(|v| v.is_finite() && *v > 0.)
-                .ok_or_else(|| anyhow!("agents.notifyWhen: {name} must be a positive number"))?;
+                .ok_or_else(|| anyhow!("fleet.notifyWhen: {name} must be a positive number"))?;
             Ok(Some(value))
         };
         let tokens = numeric("tokens")?;
@@ -270,31 +270,31 @@ impl Thresholds {
         let context_used_pct = numeric("contextUsedPct")?;
         if let Some(context) = context_used_pct {
             if context > 100. {
-                bail!("agents.notifyWhen: contextUsedPct must be a finite number in (0, 100]");
+                bail!("fleet.notifyWhen: contextUsedPct must be a finite number in (0, 100]");
             }
             if tokens.is_some() || usd.is_some() || idle_seconds.is_some() {
                 bail!(
-                    "agents.notifyWhen: contextUsedPct is a single-purpose health predicate and cannot be combined with tokens, usd, or idleSeconds"
+                    "fleet.notifyWhen: contextUsedPct is a single-purpose health predicate and cannot be combined with tokens, usd, or idleSeconds"
                 );
             }
         }
         if tokens.is_none() && usd.is_none() && idle_seconds.is_none() && context_used_pct.is_none()
         {
             bail!(
-                "agents.notifyWhen requires at least one threshold: tokens, usd, idleSeconds, or contextUsedPct"
+                "fleet.notifyWhen requires at least one threshold: tokens, usd, idleSeconds, or contextUsedPct"
             );
         }
         let target =
-            (self.lookup)(id).ok_or_else(|| anyhow!("agents.notifyWhen: no such session {id}"))?;
+            (self.lookup)(id).ok_or_else(|| anyhow!("fleet.notifyWhen: no such session {id}"))?;
         if ended(&target) {
-            bail!("agents.notifyWhen: session {id} has already ended — nothing left to watch");
+            bail!("fleet.notifyWhen: session {id} has already ended — nothing left to watch");
         }
         let owner = provider(text(&target, "provider"));
         let h = health(&target, now);
         if context_used_pct.is_some() {
             if unsupported(&owner) {
                 bail!(
-                    "agents.notifyWhen: contextUsedPct is unavailable for provider {owner}: it cannot emit a runtime context window"
+                    "fleet.notifyWhen: contextUsedPct is unavailable for provider {owner}: it cannot emit a runtime context window"
                 );
             }
             if !owner.is_empty()
@@ -302,7 +302,7 @@ impl Thresholds {
                 && h.is_none()
             {
                 bail!(
-                    "agents.notifyWhen: contextUsedPct cannot wait for unknown provider {owner} without a fresh runtime context sample"
+                    "fleet.notifyWhen: contextUsedPct cannot wait for unknown provider {owner} without a fresh runtime context sample"
                 );
             }
         }
@@ -314,12 +314,12 @@ impl Thresholds {
         };
         if watcher.is_empty() {
             bail!(
-                "agents.notifyWhen: no notifySessionId and the target has no parent session — pass your own session id as notifySessionId"
+                "fleet.notifyWhen: no notifySessionId and the target has no parent session — pass your own session id as notifySessionId"
             );
         }
         if (self.lookup)(watcher).is_none_or(|row| ended(&row)) {
             bail!(
-                "agents.notifyWhen: notifySessionId {watcher} is not a live session — a watch with no recipient would fire into nothing"
+                "fleet.notifyWhen: notifySessionId {watcher} is not a live session — a watch with no recipient would fire into nothing"
             );
         }
         let mut state = self.state.lock().unwrap();
@@ -331,7 +331,7 @@ impl Thresholds {
             >= 20
         {
             bail!(
-                "agents.notifyWhen: {watcher} already has 20 armed watches (max 20) — let some fire, or stop arming in a loop"
+                "fleet.notifyWhen: {watcher} already has 20 armed watches (max 20) — let some fire, or stop arming in a loop"
             );
         }
         state.sequence += 1;
@@ -448,7 +448,7 @@ pub(crate) fn install(
     Arc::get_mut(&mut service).unwrap().replacements = services.replacements.clone();
     let hub = services.handle.clone();
     let handler = service.clone();
-    registrar.handler(methods::AGENTS_NOTIFY_WHEN, move |_, params| {
+    registrar.handler(methods::FLEET_NOTIFY_WHEN, move |_, params| {
         let handler = handler.clone();
         async move { handler.arm(&params, chrono::Utc::now().timestamp_millis()) }
     });

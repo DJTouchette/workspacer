@@ -15,7 +15,7 @@ const ws = new WebSocket('ws://127.0.0.1:7895/bus?token='+encodeURIComponent(tok
 const timer = setTimeout(()=>{ console.error('spawn catalog check timed out'); process.exit(1); },30000);
 const output = {}; let remaining = 3;
 ws.onopen = () => {
-  for (const [id,method,params] of [['folders','fs.listDir',{path:''}],['projects','config.get',{}],['models','claude.listModels',{}]])
+  for (const [id,method,params] of [['folders','fs.listDir',{path:''}],['projects','config.get',{}],['models','launch.models',{}]])
     ws.send(JSON.stringify({op:'call',id,method,params}));
 };
 ws.onmessage = ({data}) => {

@@ -806,7 +806,7 @@ mod tests {
             "bus disconnected",
             "bus write failed",
             "requires host authority",
-            "no provider for agents.spawn",
+            "no provider for launch.spawn",
             "",
         ] {
             assert!(!is_registry_absent(real), "{real} is a real failure");

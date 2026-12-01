@@ -135,7 +135,7 @@ async fn malformed_decision_flags_refuse_before_delivery_or_budget_use_on_the_bu
         let (reports, sent, _) = fixture(false);
         let reports = Arc::new(reports);
         let hub = Hub::start(Options::default().handler(
-            "agents.reportProgress",
+            "fleet.reportProgress",
             move |_, params| {
                 let reports = reports.clone();
                 async move { reports.report(params, 0).await }
@@ -146,13 +146,13 @@ async fn malformed_decision_flags_refuse_before_delivery_or_budget_use_on_the_bu
         let client = Client::connect(&hub.handle()).await.unwrap();
         let refused = client
             .call(
-                "agents.reportProgress",
+                "fleet.reportProgress",
                 json!({"callerSessionId":"worker","note":"same note","needsDecision":bad}),
             )
             .await;
         let accepted = client
             .call(
-                "agents.reportProgress",
+                "fleet.reportProgress",
                 json!({"callerSessionId":"worker","note":"same note","needsDecision":null}),
             )
             .await;

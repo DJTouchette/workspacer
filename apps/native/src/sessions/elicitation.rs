@@ -10,7 +10,7 @@
 //!
 //! This module only recognises those shapes so the card can make the
 //! consent explicit; answers still go back as option labels through
-//! `claude.answer`.
+//! `sessions.answer`.
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -17,7 +17,7 @@ struct Params {
     #[serde(default)]
     data_base64: String,
 }
-/// The landing pad, shared with the daemon: `agents.sendMessage` accepts an
+/// The landing pad, shared with the daemon: `sessions.sendMessage` accepts an
 /// image only from here (`claudemon::session::images`).
 fn directory() -> PathBuf {
     claudemon::session::images::upload_dir()

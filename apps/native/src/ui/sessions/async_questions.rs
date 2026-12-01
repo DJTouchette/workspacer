@@ -2,7 +2,7 @@
 //! replies to them read back as answers rather than raw envelopes.
 //!
 //! The agent keeps working while a card waits, so nothing here blocks the
-//! composer. Answering sends one ordinary `agents.sendMessage` (steering a
+//! composer. Answering sends one ordinary `sessions.sendMessage` (steering a
 //! running turn, else starting one) whose text is Codex's own reply envelope
 //! (`wks_native::sessions::questions`). A card counts as answered once this window sent
 //! its reply, or once the transcript holds a reply naming its item; after a

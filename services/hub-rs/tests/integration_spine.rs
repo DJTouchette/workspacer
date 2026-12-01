@@ -72,7 +72,7 @@ async fn shipped_editor_pane_reads_ambient_paths_but_cannot_claim_host_authority
     }
     send(
         &mut socket,
-        json!({"op":"register","methods":["fs.read","agents.spawn"]}),
+        json!({"op":"register","methods":["fs.read","launch.spawn"]}),
     )
     .await;
     let refused = frame(&mut socket).await;
@@ -156,13 +156,17 @@ async fn external_sse_crosses_bridge_broker_and_websocket_with_stamped_envelope(
             .await
             .unwrap();
     assert_eq!(frame(&mut socket).await.op, "hello");
-    send(&mut socket, json!({"op":"subscribe","topics":["agent.*"]})).await;
+    send(
+        &mut socket,
+        json!({"op":"subscribe","topics":["sessions.*"]}),
+    )
+    .await;
     assert_eq!(frame(&mut socket).await.op, "subscribed");
     release.send_replace(true);
     let received = frame(&mut socket).await;
     assert_eq!(received.op, "event");
     let event = received.event.unwrap();
-    assert_eq!(event.topic, "agent.state_changed");
+    assert_eq!(event.topic, "sessions.stateChanged");
     assert_eq!(event.source, "claudemon");
     assert!(!event.id.is_empty());
     assert!(

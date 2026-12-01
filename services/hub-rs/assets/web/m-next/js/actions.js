@@ -14,7 +14,7 @@ const offline = (id) => { if (hubGone(id)) { notice('That hub is offline', 'warn
 export async function approve(id, decision) {
   if (offline(id)) return false;
   try {
-    await call(qualify(id, 'claude.approve'), { sessionId: id, decision });
+    await call(qualify(id, 'sessions.approve'), { sessionId: id, decision });
     notice(decision === 'no' ? 'Denied' : 'Allowed once', 'success');
     return true;
   } catch (e) { notice('Could not answer: ' + errText(e), 'error'); return false; }
@@ -27,7 +27,7 @@ export async function answer(id, answers, labels) {
   const questions = (s && s.pendingQuestions) || [];
   const anchorLen = s ? turnsOf(s).length : 0;
   try {
-    await call(qualify(id, 'claude.answer'), { sessionId: id, answers });
+    await call(qualify(id, 'sessions.answer'), { sessionId: id, answers });
     recordResolved(id, false, labels, questions, anchorLen);
     notice('Answer sent', 'success');
     changed(id);
@@ -39,21 +39,21 @@ export async function declineQuestion(id) {
   if (offline(id)) return;
   const s = sessions.get(id);
   recordResolved(id, true, null, (s && s.pendingQuestions) || [], s ? turnsOf(s).length : 0);
-  try { await call(qualify(id, 'claude.signal'), { sessionId: id, signal: 'SIGINT' }); notice('Declined'); }
+  try { await call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGINT' }); notice('Declined'); }
   catch (e) { notice('Could not decline: ' + errText(e), 'error'); }
   changed(id);
 }
 
 export async function interrupt(id) {
   if (offline(id)) return;
-  try { await call(qualify(id, 'claude.signal'), { sessionId: id, signal: 'SIGINT' }); notice('Interrupted'); }
+  try { await call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGINT' }); notice('Interrupted'); }
   catch (e) { notice('Could not interrupt: ' + errText(e), 'error'); }
 }
 
 /** SIGTERM: ends the process; the session stays and can be resumed. */
 export async function endSession(id) {
   if (offline(id)) return;
-  try { await call(qualify(id, 'claude.signal'), { sessionId: id, signal: 'SIGTERM' }); notice('Session ended'); }
+  try { await call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGTERM' }); notice('Session ended'); }
   catch (e) { notice('Could not end the session: ' + errText(e), 'error'); }
 }
 
@@ -61,7 +61,7 @@ export async function endSession(id) {
 export async function send(id, text) {
   if (offline(id)) return false;
   try {
-    await call(qualify(id, 'agents.sendMessage'), { sessionId: id, text });
+    await call(qualify(id, 'sessions.sendMessage'), { sessionId: id, text });
     return true;
   } catch (e) { notice('Not sent: ' + errText(e), 'error'); return false; }
 }
@@ -81,7 +81,7 @@ export const fullAccess = (mode) => mode === 'bypassPermissions' || mode === 'yo
 export async function resumeWith(id, text) {
   const s = sessions.get(id);
   if (!s || offline(id)) return false;
-  if (!can('agents.spawn')) { notice('Resuming needs an operator token', 'warning'); return false; }
+  if (!can('launch.spawn')) { notice('Resuming needs an operator token', 'warning'); return false; }
   const provider = providerOf(s) === 'codex' ? 'codex' : 'claude';
   const mode = accessWire(provider, permissionOf(s));
   if (fullAccess(mode) && !bus.scope.fullAccess) {
@@ -96,9 +96,9 @@ export async function resumeWith(id, text) {
   if (s.label) params.label = s.label;
   if (text) params.message = text;
   try {
-    const r = await call(qualify(id, 'agents.spawn'), params, 60000);
+    const r = await call(qualify(id, 'launch.spawn'), params, 60000);
     if (text && !(r && r.messageQueued) && r && r.sessionId) {
-      try { await call(qualify(r.sessionId, 'agents.sendMessage'), { sessionId: r.sessionId, text }); }
+      try { await call(qualify(r.sessionId, 'sessions.sendMessage'), { sessionId: r.sessionId, text }); }
       catch (e) { notice('Resumed, but the message was not sent: ' + errText(e), 'warning'); }
     }
     notice(isPaused(s) ? 'Picking up where it left off' : 'Resumed', 'success');
@@ -109,7 +109,7 @@ export async function resumeWith(id, text) {
 
 // ── live switches (model / effort / access) ──────────────────────────────
 let switchUnsupported = false;
-export const canSwitch = () => !switchUnsupported && can('claude.setModel');
+export const canSwitch = () => !switchUnsupported && can('sessions.setModel');
 function switchFailed(e) {
   const m = errText(e);
   if (/no provider|unknown method|not authorized/i.test(m)) switchUnsupported = true;
@@ -120,7 +120,7 @@ export async function setModel(id, model, identity, contextWindow) {
   if (identity) params.modelIdentity = identity;
   if (contextWindow != null) params.contextWindow = contextWindow;
   try {
-    const r = await call(qualify(id, 'claude.setModel'), params);
+    const r = await call(qualify(id, 'sessions.setModel'), params);
     if (r && r.ok === false) { notice(r.error || 'Model change refused', 'error'); return; }
     const queued = r && (r.queued === true || r.disposition === 'queued');
     const label = shortModel((r && (r.model || (r.requestedSelection && r.requestedSelection.model))) || model);
@@ -131,15 +131,15 @@ export async function setEffort(id, effort) {
   const s = sessions.get(id);
   try {
     const r = providerOf(s) === 'claude'
-      ? await call(qualify(id, 'claude.setEffort'), { sessionId: id, effort })
-      : await call(qualify(id, 'claude.setModel'), { sessionId: id, effort });
+      ? await call(qualify(id, 'sessions.setEffort'), { sessionId: id, effort })
+      : await call(qualify(id, 'sessions.setModel'), { sessionId: id, effort });
     if (r && r.ok === false) { notice(r.error || 'Effort change refused', 'error'); return; }
     notice('Effort: ' + effort, 'success');
   } catch (e) { switchFailed(e); }
 }
 export async function setAccess(id, mode) {
   try {
-    const r = await call(qualify(id, 'claude.setPermissionMode'), { sessionId: id, mode });
+    const r = await call(qualify(id, 'sessions.setPermissionMode'), { sessionId: id, mode });
     if (r && r.ok === false) { notice(r.error || 'Access change refused', 'error'); return; }
     notice('Access: ' + accessLabel(mode), 'success');
   } catch (e) { switchFailed(e); }
@@ -178,7 +178,7 @@ export function claudeModelWire(model, contextWindow) {
 export async function listModels(provider, cwd, sessionId) {
   const method = (m) => (sessionId ? qualify(sessionId, m) : m);
   if (provider === 'claude') {
-    const r = await call(method('claude.listModels'), {});
+    const r = await call(method('launch.models'), {});
     const rows = [
       ...((r && r.aliases) || []).map((a) => ({ value: a.model || a.value, cw: a.contextWindow ?? null, legacy: a.value, label: a.label })),
       ...((r && r.seen) || []).map((value) => ({ value, cw: null })),
@@ -199,7 +199,7 @@ export async function listModels(provider, cwd, sessionId) {
     }
     return out;
   }
-  const list = await call(method('providers.listModels'), { provider, cwd });
+  const list = await call(method('launch.models'), { provider, cwd });
   return (Array.isArray(list) ? list : []).filter((m) => m && typeof m.id === 'string')
     .map((m) => ({ id: m.id, legacy: m.id, contextWindow: m.contextWindow ?? null, label: m.label || m.id }));
 }
@@ -210,7 +210,7 @@ export const successorPrompt = (path) =>
   `You are taking over an in-progress session from another AI coding agent. First read the handoff brief at ${path}, ` +
   "then continue the work from where it left off — don't start over or redo completed steps. Reply with a one-paragraph " +
   'summary of the state and your next step.';
-export const BRIEF_METHOD = { agent: 'claude.handoffAgentBrief', summary: 'claude.handoffSummaryBrief', mechanical: 'claude.handoffBrief' };
+export const BRIEF_METHOD = { agent: 'launch.handoffAgentBrief', summary: 'launch.handoffSummaryBrief', mechanical: 'launch.handoffBrief' };
 
 /** Write a brief on the source's hub, then start the successor in the
  *  source's exact folder with no message sent. Resolves {sessionId, prompt}
@@ -231,7 +231,7 @@ export async function handoff(sourceId, { provider, brief, model, contextWindow,
   if (contextWindow != null) params.contextWindow = contextWindow;
   if (effort) params.effort = effort;
   try {
-    const r = await call(qualify(sourceId, 'agents.spawn'), params, 60000);
+    const r = await call(qualify(sourceId, 'launch.spawn'), params, 60000);
     const id = r && r.sessionId;
     if (!id) throw new Error('the hub returned no session');
     const who = brief === 'agent' ? 'The source agent' : brief === 'summary' ? 'The summary model' : 'The hub';

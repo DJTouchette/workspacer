@@ -16,7 +16,15 @@ use std::{
 use tokio::task::JoinSet;
 use workspacer_kernel::methods;
 
-pub const FORWARD_TOPICS: [&str; 4] = ["agent.*", "workflow.*", "host.*", "queue.*"];
+/// The session feed, hub-to-hub dispatch results, workflows and the host
+/// work queue. `agent.dispatch.*` keeps its name: older peers publish it.
+pub const FORWARD_TOPICS: [&str; 5] = [
+    "sessions.*",
+    "agent.dispatch.*",
+    "workflow.*",
+    "host.*",
+    "queue.*",
+];
 
 pub fn load_peers(path: &std::path::Path) -> Result<Vec<Peer>> {
     let bytes = match std::fs::read(path) {
@@ -519,7 +527,7 @@ mod tests {
     use super::*;
     #[test]
     fn forwarding_is_one_hop_and_excludes_remote_control_topics() {
-        let event = Event::new("agent.updated", "brain", json!({"cwd":"/remote/path"}));
+        let event = Event::new("sessions.updated", "brain", json!({"cwd":"/remote/path"}));
         let forwarded = forward_event("worker", event.clone()).unwrap();
         assert_eq!(forwarded.data, event.data);
         assert_eq!(forwarded.hub, "worker");
@@ -529,7 +537,13 @@ mod tests {
         // The forwarded set is pinned: a topic joins it only on purpose.
         assert_eq!(
             FORWARD_TOPICS,
-            ["agent.*", "workflow.*", "host.*", "queue.*"]
+            [
+                "sessions.*",
+                "agent.dispatch.*",
+                "workflow.*",
+                "host.*",
+                "queue.*"
+            ]
         );
         for topic in ["host.resources", "queue.changed"] {
             let forwarded = forward_event("worker", Event::new(topic, "queue", json!({}))).unwrap();
@@ -562,16 +576,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("peer".into(), "1".into())]
         );
-        assert_eq!(forwarding_budget("agents.spawn"), Duration::from_secs(355));
+        assert_eq!(forwarding_budget("launch.spawn"), Duration::from_secs(355));
         assert_eq!(
-            forwarding_budget("claude.handoffAgentBrief"),
+            forwarding_budget("launch.handoffAgentBrief"),
             Duration::from_secs(175)
         );
         assert_eq!(
-            forwarding_budget("claude.handoffSummaryBrief"),
+            forwarding_budget("launch.handoffSummaryBrief"),
             Duration::from_secs(145)
         );
-        assert_eq!(forwarding_budget("agents.list"), Duration::from_secs(25));
+        assert_eq!(
+            forwarding_budget("sessions.snapshots"),
+            Duration::from_secs(25)
+        );
     }
 
     #[tokio::test]

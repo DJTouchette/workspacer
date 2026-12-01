@@ -36,8 +36,8 @@
         "GET": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "the daemon event feed the hub bridges onto the bus. Downstream it becomes agent.state_changed / agent.snapshot, both classified open-by-decision, so the feed itself discloses what the view tier already receives",
-      "twin": "agent.snapshot",
+      "reason": "the daemon event feed the hub bridges onto the bus. Downstream it becomes sessions.stateChanged / sessions.snapshot, both classified open-by-decision, so the feed itself discloses what the view tier already receives",
+      "twin": "sessions.snapshot",
       "twinKind": "event-topic"
     },
     {
@@ -104,7 +104,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "raw hook events as SSE — the pre-mapping form of the same feed, carrying the tool inputs a hook reports before the state machine folds them into a snapshot",
-      "twin": "agent.state_changed",
+      "twin": "sessions.stateChanged",
       "twinKind": "event-topic"
     },
     {
@@ -132,7 +132,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "runs a one-shot agent invocation. Spawn-class with no scoped-tier equivalent at all, so it sits with /sessions/spawn behind the same loopback boundary",
-      "twin": "agents.spawn",
+      "twin": "launch.spawn",
       "twinKind": "bus-method"
     },
     {
@@ -147,7 +147,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "forks the resolved provider CLI (`opencode models`) in a caller-supplied cwd. The caller-supplied ?bin= is ignored — an earlier fix, still pinned — but the cwd is honoured, and as a simple GET this was reachable cross-site until origin_guard: no preflight fires, so CORS withheld the response while the process ran anyway",
-      "twin": "agents.spawn",
+      "twin": "launch.spawn",
       "twinKind": "bus-method"
     },
     {
@@ -161,8 +161,8 @@
         "GET": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "the full fleet listing. agents.list / sessions.snapshots are VIEW-tier on the bus, so this route grants no more than a scoped token already has — the confinement is the only difference, not the disposition",
-      "twin": "agents.list",
+      "reason": "the full fleet listing. sessions.snapshots is VIEW-tier on the bus, so this route grants no more than a scoped token already has — the confinement is the only difference, not the disposition",
+      "twin": "sessions.snapshots",
       "twinKind": "bus-method"
     },
     {
@@ -191,8 +191,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "answers an AskUserQuestion picker. claude.answer is TRIAGE-tier; its params are classified as the same PTY bytes sessions.terminalInput carries",
-      "twin": "claude.answer",
+      "reason": "answers an AskUserQuestion picker. sessions.answer is TRIAGE-tier; its params are classified as the same PTY bytes sessions.terminalInput carries",
+      "twin": "sessions.answer",
       "twinKind": "bus-method"
     },
     {
@@ -206,8 +206,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "resolves a parked permission prompt. claude.approve is TRIAGE-tier and is half of the one accepted composition pair, so the bus grants this to a scoped token too",
-      "twin": "claude.approve",
+      "reason": "resolves a parked permission prompt. sessions.approve is TRIAGE-tier and is half of the one accepted composition pair, so the bus grants this to a scoped token too",
+      "twin": "sessions.approve",
       "twinKind": "bus-method"
     },
     {
@@ -221,8 +221,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "summarizes the session's conversation now: claudemon hands it to that session's live driver, which sends the CLI's own /compact user message (Claude stream) or codex's thread/compact/start. claude.compact is FULL-tier on the bus; the only caller value besides the session is optional focus text for the summary, never a path, argv or policy value",
-      "twin": "claude.compact",
+      "reason": "summarizes the session's conversation now: claudemon hands it to that session's live driver, which sends the CLI's own /compact user message (Claude stream) or codex's thread/compact/start. sessions.compact is FULL-tier on the bus; the only caller value besides the session is optional focus text for the summary, never a path, argv or policy value",
+      "twin": "sessions.compact",
       "twinKind": "bus-method"
     },
     {
@@ -252,7 +252,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "records a decision on a parked prompt — the same approval surface as /approve, arriving through the decision-record path rather than the yes/no one",
-      "twin": "claude.approve",
+      "twin": "sessions.approve",
       "twinKind": "bus-method"
     },
     {
@@ -279,8 +279,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "arms or disarms the approval gate. claude.gate is deliberately OPERATOR-only and its exclusion from triage is pinned by composition_test — so this route hands a loopback caller a verb the bus refuses every scoped tier, and it is the sharpest asymmetry on this router after spawn",
-      "twin": "claude.gate",
+      "reason": "arms or disarms the approval gate. sessions.gate is deliberately OPERATOR-only and its exclusion from triage is pinned by composition_test — so this route hands a loopback caller a verb the bus refuses every scoped tier, and it is the sharpest asymmetry on this router after spawn",
+      "twin": "sessions.gate",
       "twinKind": "bus-method"
     },
     {
@@ -324,8 +324,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "turns Claude fast mode on or off through the CLI's own apply_flag_settings {fastMode} control request (applied from the next turn). claude.setFastMode is operator-tier like claude.setEffort; the only caller value is the boolean `enabled`",
-      "twin": "claude.setFastMode",
+      "reason": "turns Claude fast mode on or off through the CLI's own apply_flag_settings {fastMode} control request (applied from the next turn). sessions.setFastMode is operator-tier like sessions.setEffort; the only caller value is the boolean `enabled`",
+      "twin": "sessions.setFastMode",
       "twinKind": "bus-method"
     },
     {
@@ -339,8 +339,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "the settle+verify flush send path — injects a prompt into a running agent. agents.sendMessage is TRIAGE-tier, so a scoped credential can already do this over the bus",
-      "twin": "agents.sendMessage",
+      "reason": "the settle+verify flush send path — injects a prompt into a running agent. sessions.sendMessage is TRIAGE-tier, so a scoped credential can already do this over the bus",
+      "twin": "sessions.sendMessage",
       "twinKind": "bus-method"
     },
     {
@@ -354,8 +354,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "reconnects one MCP server the session already lists (Claude mcp_reconnect). Codex has no per-server reconnect, so there it reloads the whole MCP configuration (config/mcpServer/reload), which can start servers added to the config since launch. claude.mcpReconnect is therefore OPERATOR-tier, like claude.setFastMode",
-      "twin": "claude.mcpReconnect",
+      "reason": "reconnects one MCP server the session already lists (Claude mcp_reconnect). Codex has no per-server reconnect, so there it reloads the whole MCP configuration (config/mcpServer/reload), which can start servers added to the config since launch. sessions.mcpReconnect is therefore OPERATOR-tier, like sessions.setFastMode",
+      "twin": "sessions.mcpReconnect",
       "twinKind": "bus-method"
     },
     {
@@ -385,7 +385,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "owner boundary for live model switching: managed threads receive a structural update, while Claude PTY gets a daemon-built command only after model validation. PTY effort is refused as unapplied, and the response distinguishes queued delivery from accepted delivery. Model choice remains operator business on the bus and owner-authored requested_selection remains canonical",
-      "twin": "claude.setModel",
+      "twin": "sessions.setModel",
       "twinKind": "bus-method"
     },
     {
@@ -415,7 +415,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "live permission-mode switch. Both host and authenticated agent routes apply only provider vocabulary validation; Workspacer no longer maintains a separate bypass grant",
-      "twin": "claude.setPermissionMode",
+      "twin": "sessions.setPermissionMode",
       "twinKind": "bus-method"
     },
     {
@@ -444,8 +444,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "drops one turn and every later one from a Codex session's thread history through codex's own thread/revert (files are untouched). claude.revert is FULL-tier on the bus; the caller names a session and a message or turn id only",
-      "twin": "claude.revert",
+      "reason": "drops one turn and every later one from a Codex session's thread history through codex's own thread/revert (files are untouched). sessions.revert is FULL-tier on the bus; the caller names a session and a message or turn id only",
+      "twin": "sessions.revert",
       "twinKind": "bus-method"
     },
     {
@@ -459,8 +459,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "restores the files a Claude stream session's agent changed to their checkpoint at one of that session's own user messages, through the CLI's own rewind_files control request (the CLI refuses symlinks, hard links and parents that moved). claude.rewindFiles is FULL-tier on the bus; the caller names a session and a message id only, never a path",
-      "twin": "claude.rewindFiles",
+      "reason": "restores the files a Claude stream session's agent changed to their checkpoint at one of that session's own user messages, through the CLI's own rewind_files control request (the CLI refuses symlinks, hard links and parents that moved). sessions.rewindFiles is FULL-tier on the bus; the caller names a session and a message id only, never a path",
+      "twin": "sessions.rewindFiles",
       "twinKind": "bus-method"
     },
     {
@@ -474,8 +474,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "sends SIGINT / interrupt to the child. claude.signal is TRIAGE-tier on the bus",
-      "twin": "claude.signal",
+      "reason": "sends SIGINT / interrupt to the child. sessions.signal is TRIAGE-tier on the bus",
+      "twin": "sessions.signal",
       "twinKind": "bus-method"
     },
     {
@@ -534,7 +534,7 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "stops one background task through the CLI's own stop_task control request (no signal is sent). sessions.taskStop is TRIAGE-tier like claude.signal, and claudemon only forwards it for a task that session's live stream driver reports as running",
+      "reason": "stops one background task through the CLI's own stop_task control request (no signal is sent). sessions.taskStop is TRIAGE-tier like sessions.signal, and claudemon only forwards it for a task that session's live stream driver reports as running",
       "twin": "sessions.taskStop",
       "twinKind": "bus-method"
     },
@@ -564,8 +564,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "takes caller-supplied argv + cwd + env and pty::spawn()s it as the desktop user. Its bus twin agents.spawn NEVER lets the caller supply argv: the brain builds it from a vetted profile, forces skipPermissions=false, drops an escalating permissionMode and scrubs the profile's bypass extraArgs. This route is therefore strictly more powerful than the bus one, and nothing but the loopback boundary stands between them",
-      "twin": "agents.spawn",
+      "reason": "takes caller-supplied argv + cwd + env and pty::spawn()s it as the desktop user. Its bus twin launch.spawn NEVER lets the caller supply argv: the brain builds it from a vetted profile, forces skipPermissions=false, drops an escalating permissionMode and scrubs the profile's bypass extraArgs. This route is therefore strictly more powerful than the bus one, and nothing but the loopback boundary stands between them",
+      "twin": "launch.spawn",
       "twinKind": "bus-method"
     },
     {
@@ -580,7 +580,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "passes the provider-native permission mode through; Workspacer does not add a second child-grant clamp",
-      "twin": "agents.spawn",
+      "twin": "launch.spawn",
       "twinKind": "bus-method"
     },
     {
@@ -594,8 +594,8 @@
         "GET": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "statusline frames as SSE. agent.statusline is TopicGuardedBy sessions.snapshot on the bus AND filtered by the fleet-visibility rule before publication; this route applies no visibility filter, which is a second asymmetry the loopback boundary is carrying",
-      "twin": "agent.statusline",
+      "reason": "statusline frames as SSE. sessions.statusline is TopicGuardedBy sessions.snapshot on the bus AND filtered by the fleet-visibility rule before publication; this route applies no visibility filter, which is a second asymmetry the loopback boundary is carrying",
+      "twin": "sessions.statusline",
       "twinKind": "event-topic"
     },
     {
@@ -622,7 +622,7 @@
         "GET": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "the WHOLE usage picture, and the widest DISCLOSURE on this router: every provider and every configured login in one document — the account key (which IS the profile's absolute configDir path), its label and default flag, 5h/7d/monthly window percentages with reset times, cumulative spend in USD and nano-AIU, the input/cache-read/cache-write/output/reasoning token split, a per-model breakdown, per-account live-session counts, and a failure object that can carry needs_reauth. It answers from the store and from what the provider CLIs left on disk, so a just-booted daemon with no live session serves all of it. THE OTHER TWO PLANES AGREE ABOUT THESE BYTES, and both withhold them from every scoped tier: no bus capability returns account-level usage at any tier (the /usage row's sentence still holds — the usage-at-boot work added no method and no topic), the nearest account-IDENTITY read claude.profiles.list hands back the same configDir strings and is in NEITHER viewMethods nor triageMethods, and the nearest event twin agent.statusline — five_hour_pct and cost_usd for ONE session — is TopicGuardedBy sessions.snapshot and fleet-visibility filtered before publication. So this route grants strictly more than any bus tier and strictly more than its own sibling /usage (the default login's three percentages), and 127.0.0.1 + host_guard + origin_guard are the whole of what stands between an unauthenticated caller and every login's identity, spend and quota headroom on this machine"
+      "reason": "the WHOLE usage picture, and the widest DISCLOSURE on this router: every provider and every configured login in one document — the account key (which IS the profile's absolute configDir path), its label and default flag, 5h/7d/monthly window percentages with reset times, cumulative spend in USD and nano-AIU, the input/cache-read/cache-write/output/reasoning token split, a per-model breakdown, per-account live-session counts, and a failure object that can carry needs_reauth. It answers from the store and from what the provider CLIs left on disk, so a just-booted daemon with no live session serves all of it. THE OTHER TWO PLANES AGREE ABOUT THESE BYTES, and both withhold them from every scoped tier: no bus capability returns account-level usage at any tier (the /usage row's sentence still holds — the usage-at-boot work added no method and no topic), the nearest account-IDENTITY read claude.profiles.list hands back the same configDir strings and is in NEITHER viewMethods nor triageMethods, and the nearest event twin sessions.statusline — five_hour_pct and cost_usd for ONE session — is TopicGuardedBy sessions.snapshot and fleet-visibility filtered before publication. So this route grants strictly more than any bus tier and strictly more than its own sibling /usage (the default login's three percentages), and 127.0.0.1 + host_guard + origin_guard are the whole of what stands between an unauthenticated caller and every login's identity, spend and quota headroom on this machine"
     },
     {
       "server": "claudemon-api",
@@ -676,8 +676,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "ingests Claude Code hook events straight into the session state machine, the broadcast fanout and SQLite. On the bus, mayPublish refuses a non-trusted connection the agent.* topics this becomes (EventTopicIsHostOwned) — precisely because internal/push treats agent.snapshot as authoritative; over HTTP any loopback process forges them for free, and host_guard + origin_guard are what keep a browser out of that set",
-      "twin": "agent.state_changed",
+      "reason": "ingests Claude Code hook events straight into the session state machine, the broadcast fanout and SQLite. On the bus, mayPublish refuses a non-trusted connection the agent.* topics this becomes (EventTopicIsHostOwned) — precisely because internal/push treats sessions.snapshot as authoritative; over HTTP any loopback process forges them for free, and host_guard + origin_guard are what keep a browser out of that set",
+      "twin": "sessions.stateChanged",
       "twinKind": "event-topic"
     },
     {
@@ -692,7 +692,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "the same ingress with the event kind taken from the URL segment, overriding the body's own `event` field. Same forging reach as /hook",
-      "twin": "agent.state_changed",
+      "twin": "sessions.stateChanged",
       "twinKind": "event-topic"
     },
     {
@@ -706,8 +706,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "ingests statusline frames — model, cost, context and rate-limit percentages — into the same state machine. agent.statusline is capability-guarded on the bus; this is the write side of it",
-      "twin": "agent.statusline",
+      "reason": "ingests statusline frames — model, cost, context and rate-limit percentages — into the same state machine. sessions.statusline is capability-guarded on the bus; this is the write side of it",
+      "twin": "sessions.statusline",
       "twinKind": "event-topic"
     },
     {
@@ -1218,8 +1218,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "starts Codex's own reviewer (`review/start`) on that session's live app-server thread. agents.review is owner-tier; the target is rebuilt by both the hub and claudemon from only its typed fields (uncommittedChanges / baseBranch / commit / custom instructions), and no path or argv reaches Codex",
-      "twin": "agents.review",
+      "reason": "starts Codex's own reviewer (`review/start`) on that session's live app-server thread. sessions.review is owner-tier; the target is rebuilt by both the hub and claudemon from only its typed fields (uncommittedChanges / baseBranch / commit / custom instructions), and no path or argv reaches Codex",
+      "twin": "sessions.review",
       "twinKind": "bus-method"
     },
     {
@@ -1233,8 +1233,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "sets that Codex thread's persisted goal (`thread/goal/set`: objective text, a status from Codex's own vocabulary, a positive token budget). agents.setGoal is owner-tier; nothing here is a path, argv or policy value",
-      "twin": "agents.setGoal",
+      "reason": "sets that Codex thread's persisted goal (`thread/goal/set`: objective text, a status from Codex's own vocabulary, a positive token budget). sessions.setGoal is owner-tier; nothing here is a path, argv or policy value",
+      "twin": "sessions.setGoal",
       "twinKind": "bus-method"
     },
     {
@@ -1248,8 +1248,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "clears that Codex thread's persisted goal (`thread/goal/clear`). agents.clearGoal is owner-tier and takes nothing but the session id",
-      "twin": "agents.clearGoal",
+      "reason": "clears that Codex thread's persisted goal (`thread/goal/clear`). sessions.clearGoal is owner-tier and takes nothing but the session id",
+      "twin": "sessions.clearGoal",
       "twinKind": "bus-method"
     },
     {
@@ -1263,8 +1263,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "names that session's Codex thread (`thread/name/set`) with one bounded line of display text. agents.rename is owner-tier; the name is never a path, argv or policy value",
-      "twin": "agents.rename",
+      "reason": "names that session's Codex thread (`thread/name/set`) with one bounded line of display text. sessions.rename is owner-tier; the name is never a path, argv or policy value",
+      "twin": "sessions.rename",
       "twinKind": "bus-method"
     },
     {
@@ -1278,8 +1278,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "starts Codex's own Windows sandbox setup (`windowsSandbox/setupStart`) for that session's working directory, mode elevated|unelevated only. agents.windowsSandboxSetup is owner-tier; on any other host claudemon refuses it without contacting Codex",
-      "twin": "agents.windowsSandboxSetup",
+      "reason": "starts Codex's own Windows sandbox setup (`windowsSandbox/setupStart`) for that session's working directory, mode elevated|unelevated only. sessions.windowsSandboxSetup is owner-tier; on any other host claudemon refuses it without contacting Codex",
+      "twin": "sessions.windowsSandboxSetup",
       "twinKind": "bus-method"
     }
   ],

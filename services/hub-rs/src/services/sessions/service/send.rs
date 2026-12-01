@@ -1,4 +1,4 @@
-//! The one internal message-send path behind `agents.sendMessage` and the
+//! The one internal message-send path behind `sessions.sendMessage` and the
 //! hub-owned message queue. It reports a typed [`MessageOutcome`] so callers
 //! that must not replay an uncertain send (the queue) decide from structure,
 //! never from error wording.
@@ -30,7 +30,7 @@ pub(super) enum MessageOutcome {
 }
 
 impl MessageOutcome {
-    /// The `agents.sendMessage` wire result: the outcome's own error either way.
+    /// The `sessions.sendMessage` wire result: the outcome's own error either way.
     pub(super) fn into_result(self) -> anyhow::Result<Value> {
         match self {
             Self::Delivered(value) => Ok(value),
@@ -39,7 +39,7 @@ impl MessageOutcome {
     }
 }
 
-/// The `images` of an `agents.sendMessage`: `[{path}]` naming files this
+/// The `images` of an `sessions.sendMessage`: `[{path}]` naming files this
 /// host's `files.upload` wrote. Each path must be one of those uploads
 /// (confined by [`claudemon::session::images::confine`]: directly inside the
 /// private upload directory, under the hub-composed name, a regular file) —
@@ -96,7 +96,7 @@ impl Sessions {
     ) -> MessageOutcome {
         let Some(text) = text.filter(|s| !s.is_empty()) else {
             return MessageOutcome::Rejected(anyhow!(
-                "agents.sendMessage requires {{ sessionId, text }}"
+                "sessions.sendMessage requires {{ sessionId, text }}"
             ));
         };
         let from = from.filter(|s| !s.is_empty());
@@ -198,7 +198,7 @@ impl Sessions {
         }
         let resumed = async {
             let client = crate::client::Client::connect_service(&self.hub).await?;
-            client.call(methods::AGENTS_SPAWN, params).await
+            client.call(methods::LAUNCH_SPAWN, params).await
         }
         .await;
         Some(match resumed {

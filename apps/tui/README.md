@@ -4,7 +4,7 @@ A terminal client for [workspacer](../README.md). It monitors every live Claude
 agent and drives it from a terminal with no Electron window open.
 
 By default it's a thin client of the **hub bus**: driving (message / approve /
-answer / signal / spawn), the agent list (`agent.snapshot` / `agent.statusline`),
+answer / signal / spawn), the agent list (`sessions.snapshot` / `sessions.statusline`),
 and the live terminal (`pty.bytes`) all flow through the hub's headless **brain**
 provider — the same capabilities the desktop app and `/remote` web client use, so
 every client mirrors one source of truth. For a loopback bus it auto-spawns the

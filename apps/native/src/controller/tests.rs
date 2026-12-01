@@ -23,15 +23,15 @@ mod republish_tests {
     async fn repeated_snapshots_and_terminal_output_do_not_republish() {
         let mut ctl = controller_loop();
         let snapshot = json!({"sessionId":"a","label":"One","mode":"working"});
-        ctl.event(data("agent.snapshot", snapshot.clone())).await;
+        ctl.event(data("sessions.snapshot", snapshot.clone())).await;
         assert!(ctl.fleet_dirty);
         (ctl.dirty, ctl.fleet_dirty) = (false, false);
 
-        ctl.event(data("agent.snapshot", snapshot)).await;
+        ctl.event(data("sessions.snapshot", snapshot)).await;
         assert!(!ctl.dirty && !ctl.fleet_dirty, "same snapshot");
 
         ctl.event(data(
-            "agent.snapshot",
+            "sessions.snapshot",
             json!({"sessionId":"a","label":"Two"}),
         ))
         .await;
@@ -153,8 +153,8 @@ mod access_tests {
     #[test]
     fn hello_lists_methods_and_wildcards_match_whole_namespaces() {
         assert_eq!(
-            hello_methods(&json!({"op":"hello","methods":["agents.*","claude.approve",3]})),
-            Some(vec!["agents.*".to_owned(), "claude.approve".to_owned()])
+            hello_methods(&json!({"op":"hello","methods":["launch.*","sessions.approve",3]})),
+            Some(vec!["launch.*".to_owned(), "sessions.approve".to_owned()])
         );
         assert_eq!(hello_methods(&json!({"op":"hello"})), None);
         let view = |methods: Option<Vec<&str>>| View {
@@ -165,19 +165,19 @@ mod access_tests {
             ..Default::default()
         };
         assert!(
-            view(None).may_call("claude.compact"),
+            view(None).may_call("sessions.compact"),
             "unknown tier: offered"
         );
-        assert!(view(Some(vec!["*"])).may_call("agents.fork"));
-        let triage = view(Some(vec!["claude.approve", "agents.*"]));
-        assert!(triage.may_call("claude.approve"));
-        assert!(triage.may_call("agents.fork"));
-        assert!(!triage.may_call("agents"));
-        assert!(!triage.may_call("agentsx.fork"));
-        assert!(!triage.may_call("claude.compact"));
-        assert!(!view(Some(vec![])).may_call("claude.approve"));
+        assert!(view(Some(vec!["*"])).may_call("launch.fork"));
+        let triage = view(Some(vec!["sessions.approve", "launch.*"]));
+        assert!(triage.may_call("sessions.approve"));
+        assert!(triage.may_call("launch.fork"));
+        assert!(!triage.may_call("launch"));
+        assert!(!triage.may_call("launchx.fork"));
+        assert!(!triage.may_call("sessions.compact"));
+        assert!(!view(Some(vec![])).may_call("sessions.approve"));
         assert!(method_matches("git.*", "git.status"));
         assert!(!method_matches("git.*", "git."));
-        assert!(!method_matches("claude.approve*", "claude.approveAll"));
+        assert!(!method_matches("sessions.approve*", "sessions.approveAll"));
     }
 }

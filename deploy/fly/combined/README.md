@@ -229,7 +229,7 @@ image and its documented isolated `/data/hub/home` layout, not arbitrary
 Node-free standalone installations. It adds no runtime package.
 
 For the owned Rust backend, add `--expect-parity`: the verifier requires the
-public `agents.spawn` and `plugins.manifests` registrations **and** authenticated
+public `launch.spawn` and `plugins.manifests` registrations **and** authenticated
 health's `launchReady: true`, along with the existing plugin, network,
 idle-policy and capability checks. The Go provider callback
 `plugins.prepareLaunch` is retired; Rust launch preparation uses an opaque

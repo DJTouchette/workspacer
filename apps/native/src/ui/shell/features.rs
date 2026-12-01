@@ -1112,7 +1112,7 @@ impl Workspace {
             // where the hub offers it; the device name above stays either way.
             if !name.is_empty()
                 && self.view.shell.connected
-                && self.view.may_call(methods::AGENTS_RENAME)
+                && self.view.may_call(methods::SESSIONS_RENAME)
                 && self.selected_session().is_some_and(|s| s.label != name)
             {
                 self.act(Action::Rename(name), cx);

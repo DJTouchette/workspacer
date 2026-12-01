@@ -21,7 +21,7 @@
 //! persists, and publishes the whole document as `sessionOpen.changed`, so a
 //! client converges from either the event or a `sessionOpen.get`.
 //!
-//! Observation reads `agent.snapshot` on this hub's own bus, so it works the
+//! Observation reads `sessions.snapshot` on this hub's own bus, so it works the
 //! same whether rows come from an embedded engine or from desktop main as the
 //! session provider; the embedded sessions service also feeds every row it is
 //! about to publish, so its publish gate never races the bus. `ended` marks are
@@ -665,7 +665,7 @@ impl SessionOpen {
         }
     }
 
-    /// Start observing this hub's `agent.snapshot` stream. `rows` is the
+    /// Start observing this hub's `sessions.snapshot` stream. `rows` is the
     /// embedded engine's projection (empty when another process provides
     /// sessions), read for the upgrade seed.
     pub(crate) fn start(
@@ -697,7 +697,7 @@ impl SessionOpen {
         let client = crate::client::Client::connect_service(&hub).await?;
         let mut events = client.events();
         client
-            .topics(BTreeSet::from(["agent.snapshot".into()]))
+            .topics(BTreeSet::from(["sessions.snapshot".into()]))
             .await?;
         let shells = || {
             terminals
@@ -718,7 +718,7 @@ impl SessionOpen {
                 _ = stopping.changed() => { client.close(); return Ok(()); }
                 event = events.recv() => match event {
                     Ok(event) => {
-                        if event.topic == "agent.snapshot" && let Some(row) = event.data {
+                        if event.topic == "sessions.snapshot" && let Some(row) = event.data {
                             let open = self.clone();
                             let shells = shells();
                             tokio::task::spawn_blocking(move || open.observe(&row, &shells)).await?;

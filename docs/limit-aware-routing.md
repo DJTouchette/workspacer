@@ -2,7 +2,7 @@
 
 **Status:** built and wired. The hub reads each provider's remaining
 subscription capacity, resolves the work role a caller names into a concrete
-`(provider, model, effort)`, and clamps every bus `agents.spawn` to a
+`(provider, model, effort)`, and clamps every bus `launch.spawn` to a
 per-directory ceiling. Settings → Routing edits safe model-policy preferences
 on the connected hub. Host security policy remains in the trusted matrix file.
 
@@ -69,7 +69,7 @@ only after a shift would not support it.
 One bus method exposes it, `routing.select`, and it is read-only. Agents holding
 the workspacer tools at the operator tier see it as `select_model`. It decides
 nothing on its own: a caller passes the answer's provider, model and effort to
-`agents.spawn` itself. Nothing calls it on the caller's behalf, so a dispatch
+`launch.spawn` itself. Nothing calls it on the caller's behalf, so a dispatch
 that never asks gets no decision and appears nowhere in the decision log. The
 Fleet Manager doctrine is what makes the fleet ask; the desktop spawn dialog and
 the web resume paths do not, and are not routed.
@@ -114,7 +114,7 @@ load log, and so is every key that matches nothing in the defaults, which is
 usually a typo.
 
 Model ids are checked against the live provider catalogs (claudemon's
-`GET /providers/:provider/models` and `claude.listModels`), so an id your
+`GET /providers/:provider/models` and `launch.models`), so an id your
 installed CLI no longer serves is reported rather than discovered at spawn
 time. That check runs DEFERRED from the load itself, on the routing service's
 own tick, rather than inside the load: the hub does not bind its HTTP listener
@@ -203,7 +203,7 @@ results, and does not get the implementer's reasoning history. A reviewer that
 inherits the implementer's reasoning is not reviewing it.
 
 `fresh` is reported on the decision (`fresh: true` in the answer) and it is
-**enforced**. A bus `agents.spawn` that declares a `role` or a `capability`
+**enforced**. A bus `launch.spawn` that declares a `role` or a `capability`
 whose entry in the active profile carries `fresh: true` may not also carry a
 `resumeSessionId`. The hub refuses the call, and the error names the session the
 spawn would have inherited. It refuses rather than clamping because there is no
@@ -227,7 +227,7 @@ Which callers can reach the rule today, plainly. The MCP facade's `spawn_agent`
 is the only wire that carries `role` and `capability`, and it has no
 `resumeSessionId` field at all, so a Fleet Manager cannot ask for a resume and
 can never be refused one. The wires that do carry `resumeSessionId` are the
-desktop provider's `agents.spawn` (reached by the web `/app` and `/m` clients
+desktop provider's `launch.spawn` (reached by the web `/app` and `/m` clients
 over the bus) and the renderer's resume-a-recent-session path, and none of them
 declares a role or a capability, which the check correctly reads as no freshness
 claim. So the refusal is live code on a path nothing currently walks. It starts
@@ -711,7 +711,7 @@ There are **three** states, and the third one is the whole safety argument:
 |---|---|---|
 | available | the provider answered the catalog probe with at least one launchable model | usable |
 | unavailable | the provider's CLI ran and reported **zero** launchable models | unusable; the walk moves on and the reason names it |
-| unknown | the probe could not be made or did not succeed: claudemon unreachable, claudemon reachable and answering non-2xx for that provider, no peer to answer `claude.listModels`, or the provider was never probed | **used as normal**, exactly as before this existed |
+| unknown | the probe could not be made or did not succeed: claudemon unreachable, claudemon reachable and answering non-2xx for that provider, no peer to answer `launch.models`, or the provider was never probed | **used as normal**, exactly as before this existed |
 
 Collapsing unknown into unavailable would mean a hub that cannot reach claudemon
 for thirty seconds declares every provider dead and routes nowhere. That is
@@ -731,7 +731,7 @@ The list is short and worth reading before you rely on this.
   against "claudemon answered 502 Bad Gateway for codex's model catalog") so the
   validation issues an operator reads are actionable, and both still fail open.
 - **`claude` can never be marked unavailable.** Its catalog comes from
-  `claude.listModels`, which is assembled from alias names and ids seen in
+  `launch.models`, which is assembled from alias names and ids seen in
   transcripts rather than reported by a running CLI, so an empty answer there
   means "I do not know" rather than "nothing can be launched". The hub never
   marks that answer as answered, so claude is UNKNOWN or available and never the
@@ -787,7 +787,7 @@ resolved gets the `default` entry rather than no entry.
 The clamp is applied in `sanitizeSpawnParams`, the one piece of spawn-path code
 in this repo that is not a twin, and because `methodSanitizers` is the single
 dispatch table for both direct and federated calls, it covers the federated hop
-too. Every `agents.spawn` that arrives over the bus passes it: the remote
+too. Every `launch.spawn` that arrives over the bus passes it: the remote
 clients, the MCP facade, a hub job, a federated peer. A spawn asking for more is
 not refused outright. The excess is clamped, the caller is told what was taken in
 the spawn's own answer (`escalationScrubbed`), and the replacement model is
@@ -884,7 +884,7 @@ It has two row kinds joined by a `decisionId`:
   final capability, the provider, model and effort, the mode, the capacity
   picture it was judged against, the ceiling it was resolved under, and the
   reason list.
-- `kind: "spawn"` is one `agents.spawn` as the gate saw it: the role and
+- `kind: "spawn"` is one `launch.spawn` as the gate saw it: the role and
   capability declared, the canonical cwd the ceiling was looked up on, the
   provider, model and effort, plus legacy tool-scope metadata, the caller's tier and credential
   fingerprint (never the token), the ceiling verdict, and what was scrubbed.

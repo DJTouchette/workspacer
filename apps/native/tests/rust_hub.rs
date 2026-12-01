@@ -101,13 +101,13 @@ async fn native_backend_uses_in_memory_calls_and_events() {
     assert!(matches!(events.recv().await.unwrap(), Event::Connected));
     assert_eq!(backend.snapshots().await.unwrap(), json!([]));
     backend
-        .topics(["agent.snapshot".into()].into())
+        .topics(["sessions.snapshot".into()].into())
         .await
         .unwrap();
     backend.snapshots().await.unwrap(); // actor barrier after subscription
     hub.handle()
         .publish(workspacer_hub::protocol::Event::new(
-            "agent.snapshot",
+            "sessions.snapshot",
             "fixture",
             json!({"sessionId":"one"}),
         ))
@@ -117,7 +117,7 @@ async fn native_backend_uses_in_memory_calls_and_events() {
         .unwrap()
         .unwrap();
     assert!(
-        matches!(event,Event::Data {topic,data,..} if topic=="agent.snapshot" && data["sessionId"]=="one")
+        matches!(event,Event::Data {topic,data,..} if topic=="sessions.snapshot" && data["sessionId"]=="one")
     );
     hub.shutdown().unwrap();
     assert!(backend.snapshots().await.is_err());

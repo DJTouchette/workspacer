@@ -4,46 +4,6 @@
   "referenceSha256": "882b6d9cb4ab8181a1d3049e876a50c07a020172928c24d897c5dfe0f5b47e50",
   "overlaps": [
     {
-      "method": "agents.close",
-      "rationale": "Both close through the engine; adopted callers use the serving owner projection, not an immediate edit to Electron sidebar state.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "agents.list",
-      "rationale": "Both expose engine-backed agent snapshots; the serving owner applies its visibility/layout projection and the renderer can overlay local state.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "agents.notifyWhen",
-      "rationale": "Predicates observe the serving owner snapshots; desktop-only cached observations are not supplied to an adopted owner.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "agents.orphans",
-      "rationale": "Orphan detection uses parent lineage known to the serving owner, not an assumed shared Electron in-memory registry.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "agents.reparent",
-      "rationale": "Reparenting updates the serving owner lineage; this does not promise mutation of Electron local parent/wake caches.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "agents.reportProgress",
-      "rationale": "Progress is delivered using the serving owner tracked parent identity and bounds; it cannot infer desktop-only lineage.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "agents.sendMessage",
-      "rationale": "The serving owner submits messages to the same session engine and preserves acceptance versus queued acknowledgement.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "agents.spawn",
-      "rationale": "The serving owner performs real engine admission and returns owned launch identity; per-provider launch controls are reviewed separately.",
-      "requiresAdoptedNote": false
-    },
-    {
       "method": "analytics.recent",
       "rationale": "Rust uses its persistent headless analytics store; Electron has a separate session-history store. Current Rust is not the old all-zero/empty stub.",
       "requiresAdoptedNote": true
@@ -72,51 +32,6 @@
       "method": "brief.check",
       "rationale": "Document parsing is shared, but liveness comes from the serving owner snapshots; desktop-only rows cannot be inferred.",
       "requiresAdoptedNote": true
-    },
-    {
-      "method": "claude.answer",
-      "rationale": "Both forward an answer to the same engine-owned question endpoint, preserving session and request identity.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "claude.approve",
-      "rationale": "Both forward approval to the engine-owned prompt endpoint rather than maintaining independent permission state.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "claude.gate",
-      "rationale": "Both use the engine permission-gate operation; a UI local rendering layer is not the gate owner.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "claude.handoffAgentBrief",
-      "rationale": "Both use the same handoff instruction, bounded file completion and fallback contract on the serving host.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "claude.handoffBrief",
-      "rationale": "Both use the engine handoff result with its markdown/path instead of fabricating a local completion.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "claude.setEffort",
-      "rationale": "The engine receives the effort operation; Electron local optimistic effort notes are a separate projection.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "claude.setModel",
-      "rationale": "The owner distinguishes accepted versus queued model selection; desktop local optimistic cache behavior is not duplicated by the adopted owner.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "claude.setPermissionMode",
-      "rationale": "Both use the provider/engine permission operation; Electron local optimistic metadata is distinct from authoritative engine acknowledgement.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "claude.signal",
-      "rationale": "Both signal the selected engine-owned process; no separate unmanaged process is selected by the overlapping method.",
-      "requiresAdoptedNote": false
     },
     {
       "method": "fleetWorkflows.request",
@@ -197,16 +112,6 @@
       "method": "notifications.post",
       "rationale": "Full headless fallback logs instead of posting Electron in-app/OS notifications; default desktop hub-only composition deliberately leaves ownership to Electron.",
       "requiresAdoptedNote": true
-    },
-    {
-      "method": "providers.checkAll",
-      "rationale": "The serving host resolves configured provider executables. Environment differences are explicit host observations, not a guessed remote installation.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "providers.listModels",
-      "rationale": "The serving owner requests the selected provider catalog; unsupported/unavailable sources are not invented as launchable models.",
-      "requiresAdoptedNote": false
     },
     {
       "method": "search.project",

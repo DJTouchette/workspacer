@@ -3,7 +3,7 @@
 //! Any client (native, web `/m`, mobile) may queue messages for a session that
 //! is busy, edit, remove or reorder them, and ask for one to be sent now. The
 //! head entry is delivered (by the session service, through the ordinary
-//! `agents.sendMessage` path) once the session has finished a turn and is
+//! `sessions.sendMessage` path) once the session has finished a turn and is
 //! ready for input, and the next entry waits for the NEXT turn end.
 //!
 //! This module owns the entries, the per-session turn watch, limits, the
@@ -33,7 +33,7 @@ use std::{
 /// Entries one session may hold.
 pub const MAX_ENTRIES: usize = 50;
 /// Bytes of text one entry may hold. Queued entries ride on every
-/// `agent.snapshot` and `sessions.snapshots` row, so they are bounded well
+/// `sessions.snapshot` and `sessions.snapshots` row, so they are bounded well
 /// below the native client's 16 MiB frame.
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 /// Bytes of queued text one session may hold in total.

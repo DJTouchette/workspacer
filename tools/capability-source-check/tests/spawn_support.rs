@@ -52,7 +52,7 @@ fn current_support_has_exact_source_closure_and_inverse_exceptions() {
     let mut changed = report;
     changed
         .methods
-        .get_mut("agents.spawn")
+        .get_mut("launch.spawn")
         .unwrap()
         .fields
         .insert("futureField".into());

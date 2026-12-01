@@ -14,7 +14,7 @@ promoted: false
 # routing.decision decisionId is not spawn authority proof
 
 ## Observation
-routing.select creates a random decisionId and logs/publishes it, but agents.spawn treats decisionId as an ordinary caller-supplied metadata string. sanitizeSpawnParams does not include decisionId in SpawnCeilingRequest and does not verify it against a hub-owned decision record before enforcing ceilings.
+routing.select creates a random decisionId and logs/publishes it, but launch.spawn treats decisionId as an ordinary caller-supplied metadata string. sanitizeSpawnParams does not include decisionId in SpawnCeilingRequest and does not verify it against a hub-owned decision record before enforcing ceilings.
 
 ## Impact
 A requested-vs-routing-decided exemption based on decisionId would be forgeable or replayable unless backed by trusted state, freshness, cwd/caller/model/capability binding, and consumption semantics. As currently wired it cannot safely distinguish caller request from routing's own decision.

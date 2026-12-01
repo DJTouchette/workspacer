@@ -347,7 +347,7 @@ impl App {
         if self.blocked_by_offline_hub(&sid) {
             return;
         }
-        // `driver_for`: remote sessions signal via `hub:<peer>/claude.signal`.
+        // `driver_for`: remote sessions signal via `hub:<peer>/sessions.signal`.
         let drv = self.driver_for(&sid);
         let signal = signal.to_string();
         self.dispatch(ok, async move { drv.signal(&sid, &signal).await });
@@ -398,7 +398,7 @@ impl App {
             self.pending_echo = Some(text.clone());
             self.invalidate_transcript_cache();
         }
-        // `driver_for`: a remote chat sends via `hub:<peer>/agents.sendMessage`.
+        // `driver_for`: a remote chat sends via `hub:<peer>/sessions.sendMessage`.
         let drv = self.driver_for(sid.as_str());
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();
