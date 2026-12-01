@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
+use workspacer_kernel::SessionId;
 mod admission;
 mod directory;
 mod host;
@@ -173,7 +174,8 @@ impl Default for Limits {
 pub struct TaskStore {
     path: PathBuf,
     lock: Mutex<()>,
-    fresh: Mutex<BTreeMap<String, String>>,
+    /// When each admitted session was last observed, by session.
+    fresh: Mutex<BTreeMap<SessionId, String>>,
     observations: Mutex<BTreeMap<String, Value>>,
     limits: Limits,
 }
