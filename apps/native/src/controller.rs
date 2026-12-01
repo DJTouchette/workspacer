@@ -581,6 +581,25 @@ mod republish_tests {
         assert!(!worker.dirty && !worker.fleet_dirty, "terminal output");
     }
 
+    /// The window's wake loop holds the feed from the channel's first view,
+    /// published before any worker exists; the worker must queue into it.
+    #[tokio::test]
+    async fn worker_queues_output_into_the_feed_the_window_waits_on() {
+        let (controller, commands, updates) = Controller::channels();
+        let waited_on = controller.views.borrow().terminal_feed.clone();
+        let config = crate::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
+        let (sender, events) = async_channel::unbounded();
+        drop(sender);
+        // A closed event stream publishes once and stops.
+        Worker::new(Backend::connect(config).0)
+            .run(events, commands, updates)
+            .await;
+        assert!(Arc::ptr_eq(
+            &controller.views.borrow().terminal_feed,
+            &waited_on
+        ));
+    }
+
     /// Typing settles one input call per key; a delivered key, a resize and
     /// a keepalive leave the view alone, and a failed delivery still shows.
     #[tokio::test]
@@ -984,6 +1003,12 @@ impl Worker {
         mut commands: tokio::sync::mpsc::Receiver<Command>,
         updates: tokio::sync::watch::Sender<Arc<View>>,
     ) {
+        // The window waits on the feed it found in the channel, which it may
+        // have read before this worker's first publish (the embedded hub
+        // starts after the window opens). Queue output into that same feed,
+        // or the window only drains a terminal when something else
+        // republishes the view.
+        self.view.terminal_feed = updates.borrow().terminal_feed.clone();
         let mut frame = tokio::time::interval(FRAME_INTERVAL);
         frame.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut maintenance = tokio::time::interval(Duration::from_secs(1));
