@@ -155,13 +155,7 @@ impl TurnClock {
             }
             return;
         }
-        let waiting = session.approval.is_some()
-            || session.questions.is_some()
-            || matches!(
-                session.mode_str(),
-                "approval" | "question" | "waiting_approval" | "waiting_input"
-            );
-        if session.working() || (waiting && !session.stopped()) {
+        if session.working() || session.blocked() {
             let active = self.active.get_or_insert(ActiveTurn {
                 started_ms: now,
                 resolved_start: false,
@@ -203,8 +197,7 @@ impl TurnClock {
                 }
                 active.resolved_start = timestamp.is_some();
             }
-        } else if session.stopped() || matches!(session.mode_str(), "input" | "idle" | "background")
-        {
+        } else if session.stopped() || session.at_rest() {
             if let Some(active) = self.active.take() {
                 self.uncertain_completion = active.uncertain;
                 if !active.uncertain {

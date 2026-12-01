@@ -251,6 +251,9 @@ fn from_session(s: &Session) -> ChildAgent {
             "waiting_approval".into()
         } else if s.questions.is_some() {
             "waiting_input".into()
+        } else if s.stopped() {
+            // An `ended` status as well as a `stopped` mode.
+            "stopped".into()
         } else {
             s.mode_str().to_owned()
         },
@@ -509,7 +512,7 @@ pub fn clear_key_session(id: &str) -> String {
 /// or ended, nothing pending, and none of its own provider-native children
 /// still running.
 pub fn session_finished(session: &Session) -> bool {
-    matches!(session.mode_str(), "input" | "idle" | "stopped" | "ended")
+    (session.at_prompt() || session.stopped())
         && session.approval.is_none()
         && session.questions.is_none()
         && !session

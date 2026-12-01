@@ -631,15 +631,19 @@ impl Session {
                 ),
             );
         }
-        // The hub's lifecycle stamp. A row is stopped when its mode is
-        // `stopped` or its status is `ended`; the held mode folds that in, so
-        // a later row that names a live mode without a status resumes it.
+        // The hub's lifecycle stamp, kept beside the mode: a row is stopped
+        // when its mode is `stopped` or its status is `ended`. A later row
+        // that names a mode without a status is newer than an `ended` stamp
+        // (the engine is running the session again), so the stamp goes.
         if let Some(status) = value.get("status").and_then(Value::as_str) {
-            let status = SessionStatus::from(status);
-            if status.is_ended() {
-                self.mode = Some(SessionMode::Stopped);
-            }
-            self.session_status = Some(status);
+            self.session_status = Some(SessionStatus::from(status));
+        } else if text(&["mode", "ambientState"]).is_some_and(|m| !m.is_empty())
+            && self
+                .session_status
+                .as_ref()
+                .is_some_and(SessionStatus::is_ended)
+        {
+            self.session_status = None;
         }
         // A row without the key (a state-only reconciliation) keeps what the
         // last full one said; an explicit null clears it.

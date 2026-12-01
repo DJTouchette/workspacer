@@ -175,13 +175,8 @@ impl Workspace {
         {
             let old = self.view.sessions.roster.iter().find(|s| &s.id == id);
             let new = view.sessions.roster.iter().find(|s| &s.id == id);
-            if old.is_some_and(|s| {
-                !matches!(
-                    s.mode_str(),
-                    "idle" | "input" | "done" | "background" | "stopped"
-                )
-            }) && new
-                .is_some_and(|s| matches!(s.mode_str(), "idle" | "input" | "done" | "background"))
+            if old.is_some_and(|s| !s.stopped() && !s.at_rest())
+                && new.is_some_and(Session::at_rest)
             {
                 let rows = &view.conversation.transcript.rows;
                 let start = rows

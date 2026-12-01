@@ -663,8 +663,8 @@ impl Workspace {
                 || s.approval.is_some()
                 || s.questions.is_some()
                 || matches!(
-                    s.mode_str(),
-                    "approval" | "question" | "waiting_approval" | "waiting_input" | "background"
+                    s.display_state(Overlays::NONE),
+                    DisplayState::Approval | DisplayState::Question | DisplayState::Background
                 )
                 || marks
                     .get(&key)

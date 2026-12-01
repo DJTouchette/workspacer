@@ -183,6 +183,7 @@ impl Workspace {
                     let known = &live[ix];
                     if known.mode.is_some() {
                         session.mode = known.mode.clone();
+                        session.session_status = known.session_status.clone();
                     }
                     if session.model.is_empty() {
                         session.model = known.model.clone();

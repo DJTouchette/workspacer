@@ -17,9 +17,17 @@ impl Workspace {
     /// composer. A hub without the shared open set, or one whose set has not
     /// been read yet, pauses nothing.
     pub(in crate::ui) fn paused(&self, session: &Session) -> bool {
-        session.stopped()
-            && session.provider.launchable()
-            && self.view.sessions.is_paused(session.id.as_str())
+        self.display_state(session) == DisplayState::Paused
+    }
+
+    /// What this session shows, with the hub's open set (a launchable
+    /// session it lists as paused) and the archive this client keeps.
+    pub(in crate::ui) fn display_state<'a>(&self, session: &'a Session) -> DisplayState<'a> {
+        session.display_state(Overlays {
+            paused: session.provider.launchable()
+                && self.view.sessions.is_paused(session.id.as_str()),
+            archived: self.archived(session.id.as_str()),
+        })
     }
 
     /// The composer's next message resumes this stopped session: it is
@@ -79,12 +87,11 @@ impl Workspace {
             (Delegated::Agents.label(), p.busy)
         } else if self.view.shell.connected && self.finished_unseen(session) {
             ("Finished", p.success)
-        } else if self.paused(session) {
-            ("Paused", p.accent)
         } else if let Some(delegated) = delegated {
+            // Never a stopped (so never a paused) session.
             (delegated.label(), p.busy)
         } else {
-            session_status(session, p)
+            state_label(self.display_state(session), p)
         }
     }
 

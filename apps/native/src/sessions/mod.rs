@@ -5,6 +5,7 @@ pub mod background_tasks;
 pub mod child_agents;
 pub mod codex_extras;
 pub mod controls;
+pub mod display_state;
 pub mod elicitation;
 pub mod history;
 pub mod message_queue;
