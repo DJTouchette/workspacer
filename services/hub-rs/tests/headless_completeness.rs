@@ -2,7 +2,7 @@
 use claudemon::daemon::{ServeConfig, embedded::Options as EngineOptions};
 use serde_json::json;
 use std::{collections::BTreeSet, time::Duration};
-use workspacer_hub::{Options, backend::Backend, client::Client};
+use workspacer_hub::{Options, backend::Backend, client::Client, services::namespaces};
 
 #[tokio::test]
 async fn every_shipped_client_literal_has_a_registered_headless_provider() {
@@ -189,6 +189,30 @@ async fn production_registration_matches_the_vocabulary() {
     assert!(
         unlisted.is_empty(),
         "handlers missing from assets/hub-vocabulary.json: {unlisted:?}"
+    );
+}
+
+/// Every handler of the production composition was registered by the
+/// context that owns its namespace (`services::namespaces::OWNERS`), or is a
+/// listed exception (`EXCEPTIONS`, which only shrinks).
+#[tokio::test]
+async fn every_registered_method_belongs_to_the_context_that_installed_it() {
+    let _engine = ENGINE.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let owner = full_backend(&root).await;
+    let contexts = owner.handle().registered_contexts().await.unwrap();
+    let handlers = owner.handle().registered_handlers().await.unwrap();
+    owner.shutdown().await.unwrap();
+    assert_eq!(
+        contexts.keys().collect::<Vec<_>>(),
+        handlers.keys().collect::<Vec<_>>(),
+        "every handler has a recorded context"
+    );
+    let problems = namespaces::registration_violations(&contexts);
+    assert!(
+        problems.is_empty(),
+        "namespace ownership broken:\n{}",
+        problems.join("\n")
     );
 }
 

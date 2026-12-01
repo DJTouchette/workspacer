@@ -9,3 +9,17 @@
 //! as exceptions in `services::namespaces` until the bus rename.
 pub mod profile_accounts;
 pub mod profiles;
+
+use crate::{
+    Options,
+    services::{configured_dir, namespaces::Context},
+};
+
+/// Registers Accounts: the profiles store of a configured hub.
+pub(crate) fn install(options: Options) -> Options {
+    let mut options = options.enter(Context::Accounts);
+    if let Some(directory) = configured_dir(&options) {
+        options = profiles::install(options, directory);
+    }
+    options.leave()
+}
