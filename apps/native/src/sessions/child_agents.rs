@@ -9,7 +9,7 @@ pub enum ChildKind {
 
 /// A generic pending spawn has no provenance yet. Do not guess from its name
 /// when only the completed receipt distinguishes provider IDs from sessions.
-pub fn tool_kind(tool: &crate::transcript::Tool) -> Option<ChildKind> {
+pub fn tool_kind(tool: &crate::conversation::presentation::Tool) -> Option<ChildKind> {
     let name = tool.name.to_ascii_lowercase();
     if tool.spawned_session_id().is_some()
         || (name.starts_with("mcp__workspacer__")
@@ -50,7 +50,7 @@ fn text(v: &Value, names: &[&str]) -> String {
     names
         .iter()
         .find_map(|k| v[*k].as_str())
-        .map(|s| crate::transcript::head(s, 512))
+        .map(|s| crate::conversation::presentation::head(s, 512))
         .unwrap_or_default()
 }
 pub(crate) fn timestamp(v: &Value, names: &[&str]) -> Option<i64> {
@@ -129,7 +129,7 @@ impl Telemetry {
         {
             self.observed_model = model
                 .as_str()
-                .map(|s| crate::transcript::head(s, 512))
+                .map(|s| crate::conversation::presentation::head(s, 512))
                 .unwrap_or_default();
         }
         for (target, names) in [
@@ -215,7 +215,7 @@ fn from_session(s: &Session) -> ChildAgent {
     ChildAgent {
         id: format!("session:{}", s.id),
         session_id: Some(s.id.clone()),
-        label: crate::transcript::head(s.title(), 512),
+        label: crate::conversation::presentation::head(s.title(), 512),
         status: if s.approval.is_some() {
             "waiting_approval".into()
         } else if s.questions.is_some() {
@@ -514,7 +514,7 @@ pub fn delegated(session: &Session, fleet: &[Session]) -> Option<Delegated> {
     delegated_within(session, fleet, MAX_DELEGATION_DEPTH)
 }
 fn delegated_within(session: &Session, fleet: &[Session], depth: usize) -> Option<Delegated> {
-    use crate::background_tasks::Kind;
+    use crate::sessions::background_tasks::Kind;
     if session.stopped()
         || session.working()
         || session.starting()
@@ -523,7 +523,7 @@ fn delegated_within(session: &Session, fleet: &[Session], depth: usize) -> Optio
     {
         return None;
     }
-    let agent_task = |task: &crate::background_tasks::Task| {
+    let agent_task = |task: &crate::sessions::background_tasks::Task| {
         task.running()
             && matches!(
                 task.kind,
@@ -550,7 +550,9 @@ fn delegated_within(session: &Session, fleet: &[Session], depth: usize) -> Optio
     };
     if subagent || session.tasks.iter().any(agent_task) || spawned() {
         Some(Delegated::Agents)
-    } else if session.background_tasks > 0 || crate::background_tasks::running(&session.tasks) > 0 {
+    } else if session.background_tasks > 0
+        || crate::sessions::background_tasks::running(&session.tasks) > 0
+    {
         Some(Delegated::Tasks)
     } else {
         None
@@ -574,7 +576,7 @@ pub fn remember_clear(marks: &mut BTreeMap<String, ClearMark>, key: String, mark
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript::Tool;
+    use crate::conversation::presentation::Tool;
     #[test]
     fn delegated_work_is_agents_before_tasks_and_never_a_session_that_speaks_for_itself() {
         let session = |id: &str, parent: &str, state: &str| Session {
@@ -612,7 +614,7 @@ mod tests {
         let mut tasks = idle.clone();
         tasks.background_tasks = 1;
         assert_eq!(delegated(&tasks, &[]), Some(Delegated::Tasks));
-        tasks.tasks = crate::background_tasks::parse(&serde_json::json!([
+        tasks.tasks = crate::sessions::background_tasks::parse(&serde_json::json!([
             {"id":"t1","taskType":"local_bash","status":"running"},
             {"id":"t2","taskType":"local_workflow","status":"running"}
         ]));

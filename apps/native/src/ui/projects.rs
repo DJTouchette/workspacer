@@ -4,7 +4,9 @@
 use super::*;
 use gpui_component::input::{MoveDown, MoveUp};
 use wks_native::features::Request;
-use wks_native::projects::{self, GitSettings, Identity, Inspection, KnownProject, Patch, Source};
+use wks_native::workspace::projects::{
+    self, GitSettings, Identity, Inspection, KnownProject, Patch, Source,
+};
 
 /// Rows the picker offers, in keyboard order.
 #[derive(Clone, Debug, PartialEq)]
@@ -1772,11 +1774,11 @@ impl Workspace {
                 match (value["provider"].as_str(), value["repo"].as_str()) {
                     (Some(provider), Some(repo)) if candidates > 1 => format!(
                         "Uses {} ({repo}). This repository also has a remote on another service; choose one to pin it.",
-                        wks_native::pull_requests::provider_label(provider)
+                        wks_native::workspace::pull_requests::provider_label(provider)
                     ),
                     (Some(provider), Some(repo)) => format!(
                         "Uses {} ({repo}).",
-                        wks_native::pull_requests::provider_label(provider)
+                        wks_native::workspace::pull_requests::provider_label(provider)
                     ),
                     _ => value["problem"]
                         .as_str()

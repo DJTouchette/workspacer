@@ -4,7 +4,7 @@
 use super::*;
 use gpui_component::{Disableable, switch::Switch};
 use wks_native::features::Request;
-use wks_native::remote::{Action as RemoteAction, Remote, SCOPES};
+use wks_native::topology::remote::{Action as RemoteAction, Remote, SCOPES};
 
 /// Settings-local choices that are not worth persisting.
 pub(super) struct RemoteUi {
@@ -104,7 +104,7 @@ impl Workspace {
                         IconName::ExternalLink,
                         true,
                     )
-                    .on_click(|_, _, cx| cx.open_url(wks_native::remote::TAILSCALE_DOWNLOAD)),
+                    .on_click(|_, _, cx| cx.open_url(wks_native::topology::remote::TAILSCALE_DOWNLOAD)),
                 ),
             Some(remote) => self.render_serve_switch(remote, busy, cx),
         };
@@ -123,7 +123,7 @@ impl Workspace {
         let serving = remote.serving;
         let enabled = remote.can_serve && !busy;
         let confirm = self.remote.confirm_reset;
-        let hint_link = wks_native::remote::hint_link(&remote.hint).map(str::to_owned);
+        let hint_link = wks_native::topology::remote::hint_link(&remote.hint).map(str::to_owned);
         div()
             .flex()
             .flex_col()
@@ -396,7 +396,9 @@ impl Workspace {
                                 div()
                                     .text_size(px(scale::BODY))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(wks_native::remote::scope_label(&pairing.scope)),
+                                    .child(wks_native::topology::remote::scope_label(
+                                        &pairing.scope,
+                                    )),
                             )
                             .when(!created.is_empty(), |d| {
                                 d.child(self.note(created, p.muted))
@@ -435,7 +437,7 @@ impl Workspace {
 
 /// Black modules on a white quiet zone so it scans in every theme.
 fn qr_code(text: &str) -> Div {
-    let Some(rows) = wks_native::remote::qr_modules(text) else {
+    let Some(rows) = wks_native::topology::remote::qr_modules(text) else {
         return div();
     };
     let module = px((176. / rows.len() as f32).floor().max(2.));

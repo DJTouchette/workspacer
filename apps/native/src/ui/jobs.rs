@@ -2,15 +2,15 @@
 //! approving. There is deliberately no form: agents write jobs (the
 //! `scheduled-jobs` skill and `propose_job`), and here the user approves a
 //! proposal, pauses, resumes, runs or removes one. The model and the writes
-//! live in `wks_native::jobs`.
+//! live in `wks_native::fleet::jobs`.
 //!
 //! A Runs tab shows every job's runs together, newest first and grouped by
 //! day, each opening to its full output; each job row carries a strip of its
 //! last runs so a failing job stands out without opening it.
 use super::*;
+use wks_native::conversation::timing::now_ms;
 use wks_native::features::{JobAction, Request};
-use wks_native::jobs::{self, Job, Run};
-use wks_native::timing::now_ms;
+use wks_native::fleet::jobs::{self, Job, Run};
 
 pub(super) const JOBS_DESCRIPTION: &str =
     "Work the hub runs on a schedule, even while this window is closed.";

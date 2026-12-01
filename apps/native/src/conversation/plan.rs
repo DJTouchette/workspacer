@@ -62,7 +62,7 @@ impl Plan {
             steps,
             updated_at: value["updatedAt"]
                 .as_str()
-                .and_then(crate::timing::parse_timestamp),
+                .and_then(crate::conversation::timing::parse_timestamp),
         })
     }
 }
@@ -81,13 +81,13 @@ pub fn parse(value: &Value) -> Vec<Step> {
                 .map(str::trim)
                 .filter(|c| !c.is_empty())?;
             Some(Step {
-                content: crate::transcript::head(content, MAX_STEP_BYTES),
+                content: crate::conversation::presentation::head(content, MAX_STEP_BYTES),
                 status: Status::from_wire(step["status"].as_str().unwrap_or("")),
                 active_form: step["activeForm"]
                     .as_str()
                     .map(str::trim)
                     .filter(|a| !a.is_empty())
-                    .map(|a| crate::transcript::head(a, MAX_STEP_BYTES)),
+                    .map(|a| crate::conversation::presentation::head(a, MAX_STEP_BYTES)),
             })
         })
         .take(MAX_STEPS)

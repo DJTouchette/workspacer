@@ -1,7 +1,7 @@
 //! Tall windows: the rail, its flyout, Ctrl+K, and panels docked below.
 use super::*;
 use crate::ui::portrait::Peek;
-use wks_native::navigation::WindowLayout;
+use wks_native::shell::navigation::WindowLayout;
 
 /// A portrait monitor's maximized window (1080×1920 less the taskbar).
 const TALL: (f32, f32) = (1080., 1880.);

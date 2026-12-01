@@ -1,47 +1,17 @@
-//! UI-independent protocol, bounded transcript state, and hub connection.
-pub mod appearance;
+//! UI-independent protocol, bounded transcript state, and hub connection,
+//! grouped by bounded context (see `docs/architecture/domain-model.md`).
 pub mod backend;
-pub mod background_tasks;
 pub mod bus;
-pub mod child_agents;
-pub mod codex_extras;
 pub mod controller;
-pub mod data_dir;
+pub mod conversation;
 pub mod dev;
-pub mod diagnose;
-pub mod diff;
-pub mod document;
-pub mod elicitation;
 pub mod embedded;
 pub mod features;
-pub mod handoff;
-pub mod history;
-pub mod hosts;
-pub mod instance;
-pub mod jobs;
+pub mod fleet;
 pub mod launch;
-pub mod links;
 pub mod model;
-pub mod navigation;
-pub mod path_detect;
-pub mod perf;
-pub mod plan;
-pub mod project_groups;
-pub mod project_links;
-pub mod projects;
-pub mod provider_status;
-pub mod pull_requests;
-pub mod questions;
-pub mod queue;
-pub mod quotes;
-pub mod reading;
-pub mod remote;
-pub mod session_controls;
-pub mod terminal;
-pub mod transcript;
-
-pub mod timing;
-pub mod tool_preview;
-pub mod ui_requests;
-pub mod updates;
+pub mod sessions;
+pub mod shell;
+pub mod topology;
 pub mod usage;
+pub mod workspace;

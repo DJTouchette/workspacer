@@ -734,7 +734,10 @@ async fn decisions_carry_their_card_and_a_stale_card_is_reread_not_retried() {
         v.receipt.as_ref().is_some_and(|r| r.error.is_some())
     })
     .await;
-    assert_eq!(v.notice, wks_native::session_controls::STALE_NOTICE);
+    assert_eq!(
+        v.notice,
+        wks_native::sessions::session_controls::STALE_NOTICE
+    );
     // The current card is read again; nothing is resent.
     let reread = hub.frame("call", Some("sessions.snapshots")).await;
     let mut row = session("a");
@@ -1909,7 +1912,7 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
         session: "a".into(),
         action: Action::Queue(op),
     };
-    use wks_native::queue::Op;
+    use wks_native::sessions::message_queue::Op;
     controller
         .command(op(Op::Add("after this turn".into())))
         .unwrap();
@@ -2039,7 +2042,7 @@ async fn native_card_diffs_use_the_owner_validated_desktop_service() {
 
 #[tokio::test]
 async fn ui_events_are_bounded_display_intents_and_terminal_requests_never_spawn_headlessly() {
-    use wks_native::ui_requests::{Intent, MAX_PENDING};
+    use wks_native::shell::ui_requests::{Intent, MAX_PENDING};
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     let subscription = loop {
@@ -2053,7 +2056,7 @@ async fn ui_events_are_bounded_display_intents_and_terminal_requests_never_spawn
             break frame;
         }
     };
-    for topic in wks_native::ui_requests::TOPICS {
+    for topic in wks_native::shell::ui_requests::TOPICS {
         assert!(
             subscription.value["topics"]
                 .as_array()
@@ -2112,7 +2115,7 @@ async fn foreign_ui_requests_cannot_navigate_the_local_workspace() {
     let v = view(&controller, |v| !v.ui_requests.is_empty()).await;
     assert_eq!(v.ui_requests.len(), 1);
     assert!(
-        matches!(&v.ui_requests[0].intent,wks_native::ui_requests::Intent::OpenPane{pane_type,..} if pane_type=="settings")
+        matches!(&v.ui_requests[0].intent,wks_native::shell::ui_requests::Intent::OpenPane{pane_type,..} if pane_type=="settings")
     );
 }
 
@@ -2301,8 +2304,8 @@ async fn controller_pauses_all_host_reads_until_user_refresh() {
 async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
     use base64::Engine;
     use wks_native::{
+        conversation::links::{FileKind, Link, classify},
         features::Request,
-        links::{FileKind, Link, classify},
     };
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
@@ -2442,7 +2445,7 @@ fn save_config(state: &mut Value, patch: &Value) {
 /// others while all three report success.
 #[tokio::test]
 async fn overlapping_project_writes_queue_and_every_change_survives() {
-    use wks_native::{features::Request, projects::Patch};
+    use wks_native::{features::Request, workspace::projects::Patch};
     let mut hub = Hub::shared().await;
     let a = Controller::start(hub.config.clone());
     let b = Controller::start(hub.config.clone());
@@ -2546,7 +2549,7 @@ async fn overlapping_project_writes_queue_and_every_change_survives() {
 /// removal is reported as refused, not as "Removed".
 #[tokio::test]
 async fn skipped_legacy_only_removal_is_reported_as_refused() {
-    use wks_native::{features::Request, projects::Patch};
+    use wks_native::{features::Request, workspace::projects::Patch};
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
@@ -2584,7 +2587,7 @@ async fn skipped_legacy_only_removal_is_reported_as_refused() {
 /// pending. Exercise each visible mutation, including imported-key removal.
 #[tokio::test]
 async fn registry_refresh_waits_for_pin_unpin_and_remove_transactions() {
-    use wks_native::{features::Request, projects::Patch};
+    use wks_native::{features::Request, workspace::projects::Patch};
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
@@ -2649,13 +2652,13 @@ async fn registry_refresh_waits_for_pin_unpin_and_remove_transactions() {
             state["projects"]
         );
         assert_eq!(state["projects"]["/keep"]["workflowId"], "wf");
-        wks_native::projects::verify(&state, "/web", &change).unwrap();
+        wks_native::workspace::projects::verify(&state, "/web", &change).unwrap();
     }
 }
 
 #[tokio::test]
 async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
-    use wks_native::{features::Request, projects::Patch};
+    use wks_native::{features::Request, workspace::projects::Patch};
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
@@ -3079,8 +3082,10 @@ fn handoff_source(extra: Value) -> Value {
     row
 }
 
-fn handoff_request(brief: wks_native::handoff::Brief) -> wks_native::handoff::Request {
-    wks_native::handoff::Request {
+fn handoff_request(
+    brief: wks_native::launch::handoff::Brief,
+) -> wks_native::launch::handoff::Request {
+    wks_native::launch::handoff::Request {
         source: "src".into(),
         brief,
         successor: wks_native::controller::NewSession {
@@ -3127,7 +3132,7 @@ fn assert_no_side_effects(hub: &mut Hub) {
 
 #[tokio::test]
 async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder() {
-    use wks_native::handoff::{Brief, Stage};
+    use wks_native::launch::handoff::{Brief, Stage};
     let (mut hub, controller) = handoff_hub(handoff_source(json!({}))).await;
     controller
         .command(Command::Handoff(handoff_request(Brief::Agent)))
@@ -3181,7 +3186,7 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
     assert_eq!(launched.session.as_deref(), Some("succ"));
     assert_eq!(
         launched.unsent_message.as_deref(),
-        Some(wks_native::handoff::successor_prompt(path).as_str())
+        Some(wks_native::launch::handoff::successor_prompt(path).as_str())
     );
     let receipt = done.handoff_receipt.as_ref().unwrap();
     assert_eq!(receipt.source, "src");
@@ -3203,7 +3208,7 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
 
 #[tokio::test]
 async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the_source() {
-    use wks_native::handoff::{Brief, Stage};
+    use wks_native::launch::handoff::{Brief, Stage};
     let (mut hub, controller) = handoff_hub(handoff_source(json!({"mode":"stopped"}))).await;
     let mut request = handoff_request(Brief::Summary);
     request.successor.provider = "claude".into();
@@ -3241,7 +3246,7 @@ async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the
             .unwrap()
             .unsent_message
             .as_deref(),
-        Some(wks_native::handoff::successor_prompt(path).as_str())
+        Some(wks_native::launch::handoff::successor_prompt(path).as_str())
     );
     assert!(
         done.notice
@@ -3283,7 +3288,7 @@ async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the
 
 #[tokio::test]
 async fn handoff_failure_of_brief_or_launch_is_reported_and_never_a_false_success() {
-    use wks_native::handoff::Brief;
+    use wks_native::launch::handoff::Brief;
     let (mut hub, controller) = handoff_hub(handoff_source(json!({}))).await;
     controller
         .command(Command::Handoff(handoff_request(Brief::Mechanical)))
@@ -3336,7 +3341,7 @@ async fn handoff_failure_of_brief_or_launch_is_reported_and_never_a_false_succes
 
 #[tokio::test]
 async fn manager_and_mismatched_handoffs_are_refused_before_the_hub() {
-    use wks_native::handoff::Brief;
+    use wks_native::launch::handoff::Brief;
     let (mut hub, controller) = handoff_hub(handoff_source(json!({"isWakeTarget":true}))).await;
     controller
         .command(Command::Handoff(handoff_request(Brief::Agent)))
@@ -3378,7 +3383,7 @@ async fn manager_and_mismatched_handoffs_are_refused_before_the_hub() {
 /// unreadable setting fails the start instead of guessing a shell.
 #[tokio::test]
 async fn agent_terminals_start_the_hubs_configured_default_shell() {
-    use wks_native::terminal::{Command as T, Status};
+    use wks_native::sessions::terminal::{Command as T, Status};
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
@@ -3474,14 +3479,14 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
     let read = |offset| Request::TaskOutput {
         session: "a".into(),
         task: "t1".into(),
-        source: wks_native::background_tasks::Source::Task,
+        source: wks_native::sessions::background_tasks::Source::Task,
         offset,
     };
     controller.command(Command::Request(read(None))).unwrap();
     let call = hub.frame("call", Some("sessions.taskOutput")).await;
     assert_eq!(
         call.value["params"],
-        json!({"sessionId":"a","taskId":"t1","maxBytes":wks_native::background_tasks::READ_BYTES})
+        json!({"sessionId":"a","taskId":"t1","maxBytes":wks_native::sessions::background_tasks::READ_BYTES})
     );
     call.result(
         json!({"session_id":"a","task_id":"t1","offset":0,"next_offset":6,"size":6,
@@ -3519,7 +3524,7 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
         .command(Command::Request(Request::TaskOutput {
             session: "a".into(),
             task: "t1".into(),
-            source: wks_native::background_tasks::Source::Redirect,
+            source: wks_native::sessions::background_tasks::Source::Redirect,
             offset: None,
         }))
         .unwrap();
@@ -3527,7 +3532,7 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
     assert_eq!(
         call.value["params"],
         json!({"sessionId":"a","taskId":"t1","source":"redirect",
-            "maxBytes":wks_native::background_tasks::READ_BYTES})
+            "maxBytes":wks_native::sessions::background_tasks::READ_BYTES})
     );
     call.result(
         json!({"session_id":"a","task_id":"t1","source":"redirect","offset":0,"next_offset":7,

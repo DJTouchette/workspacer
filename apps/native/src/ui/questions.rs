@@ -4,7 +4,7 @@ use super::*;
 use gpui::AnyElement;
 use gpui_component::scroll::ScrollableElement;
 use serde_json::Value;
-use wks_native::elicitation::{Elicitation, Kind};
+use wks_native::sessions::elicitation::{Elicitation, Kind};
 
 /// The questions in a pending set, whether sent bare or under `questions`.
 pub(super) fn question_list(value: &Value) -> Vec<Value> {
@@ -147,7 +147,7 @@ impl Workspace {
     pub(super) fn pending_elicitation(&self) -> Option<Elicitation> {
         let session = self.selected_session()?;
         let list = session.questions.as_ref().map(question_list)?;
-        wks_native::elicitation::detect(&list, session.elicitation_server.as_deref())
+        wks_native::sessions::elicitation::detect(&list, session.elicitation_server.as_deref())
     }
 
     /// A question that may be left blank: an MCP form's optional field (the
@@ -325,7 +325,7 @@ impl Workspace {
                                     this.answer_with_option(0, 0, window, cx);
                                     if let Some((signature, _)) = &this.extras.answer_submission
                                         && *signature == this.extras.question_signature
-                                        && wks_native::elicitation::web_url(&open)
+                                        && wks_native::sessions::elicitation::web_url(&open)
                                     {
                                         this.tools.open_after =
                                             Some((signature.clone(), open.clone()));
@@ -455,7 +455,7 @@ impl Workspace {
         let pad = px(if compact { 8. } else { 12. });
         let body_max = window.viewport_size().height * if compact { 0.4 } else { 0.46 };
         let elicitation =
-            wks_native::elicitation::detect(&list, session.elicitation_server.as_deref());
+            wks_native::sessions::elicitation::detect(&list, session.elicitation_server.as_deref());
         let header = div()
             .flex()
             .items_center()
@@ -633,8 +633,10 @@ impl Workspace {
         // decline is sent.
         let label: SharedString = match &elicitation {
             Some(e) => match answers.last().map(String::as_str) {
-                Some(wks_native::elicitation::SUBMIT) => format!("Submit to {}", e.server).into(),
-                Some(wks_native::elicitation::DECLINE) => "Send decline".into(),
+                Some(wks_native::sessions::elicitation::SUBMIT) => {
+                    format!("Submit to {}", e.server).into()
+                }
+                Some(wks_native::sessions::elicitation::DECLINE) => "Send decline".into(),
                 _ => "Submit or decline".into(),
             },
             None if total > 1 => "Send answers".into(),

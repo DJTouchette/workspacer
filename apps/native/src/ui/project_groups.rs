@@ -1,7 +1,7 @@
 //! Projects as named groups of folders (`docs/features/projects.md`): the
 //! Projects page's project cards and editor, the sidebar filter for a whole
 //! project. The model and the membership rules live in
-//! `wks_native::project_groups`.
+//! `wks_native::workspace::project_groups`.
 //!
 //! A group filter is held in `project_filter` as `group:<id>`, so every
 //! screen that already follows the sidebar's project keeps working; the
@@ -9,7 +9,7 @@
 use super::chrome::interactive_control;
 use super::*;
 use wks_native::features::Request;
-use wks_native::project_groups::{self, Draft, Group, Groups};
+use wks_native::workspace::project_groups::{self, Draft, Group, Groups};
 
 const GROUP_FILTER: &str = "group:";
 /// Folders offered as one-click additions in the editor.
@@ -106,7 +106,7 @@ impl Workspace {
                     .of_session(sessions, ix, self.worktree_root())
                     .is_some_and(|g| g.id == id)
             }
-            Some(path) => wks_native::projects::same_dir(&sessions[ix].cwd, path),
+            Some(path) => wks_native::workspace::projects::same_dir(&sessions[ix].cwd, path),
         }
     }
 
@@ -601,7 +601,7 @@ impl Workspace {
                     Some(&g.id) != draft.id.as_ref()
                         && g.folders
                             .iter()
-                            .any(|f| wks_native::projects::same_dir(f, path))
+                            .any(|f| wks_native::workspace::projects::same_dir(f, path))
                 })
                 .map(|g| g.name.clone())
         };
@@ -613,7 +613,7 @@ impl Workspace {
                 !draft
                     .folders
                     .iter()
-                    .any(|f| wks_native::projects::same_dir(f, &k.path))
+                    .any(|f| wks_native::workspace::projects::same_dir(f, &k.path))
             })
             .filter(|k| other_group(&k.path).is_none())
             .map(|k| k.path)

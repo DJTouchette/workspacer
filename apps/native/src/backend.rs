@@ -27,7 +27,7 @@ pub struct Backend {
 /// on the same bus URL must still queue behind the first: each write replaces
 /// `config.projects` wholesale, so two overlapping read-patch-save rounds
 /// would silently drop one change. Weak entries free a lock with its last
-/// backend. Other processes are outside this lock (see `crate::projects`).
+/// backend. Other processes are outside this lock (see `crate::workspace::projects`).
 static PROJECT_WRITES: LazyLock<Mutex<HashMap<String, Weak<tokio::sync::Mutex<u64>>>>> =
     LazyLock::new(Default::default);
 
@@ -262,7 +262,7 @@ impl Backend {
     /// Cancel a queued item on `host` (`local` or a peer).
     pub async fn queue_cancel(&self, id: &str, host: &str) -> Result<Value> {
         let mut params = json!({"id": id});
-        if !host.is_empty() && host != crate::hosts::LOCAL {
+        if !host.is_empty() && host != crate::topology::hosts::LOCAL {
             params["host"] = json!(host);
         }
         self.call("queue.cancel", params).await
@@ -392,7 +392,7 @@ impl Backend {
         ))
     }
 
-    /// Account usage windows for every provider; see [`crate::usage`].
+    /// Account usage windows for every provider; see [`crate::usage::accounts`].
     pub async fn usage_report(&self) -> Result<Value> {
         self.hub.call("usage.report", json!({})).await
     }
@@ -462,12 +462,16 @@ impl Backend {
     /// 150 s for the source's own brief, so this outlives the usual budget
     /// (the hub's own forwarding budget for it is 180 s); the summary tier
     /// gives its model 100 s inside a 150 s hub budget. A refusal is an
-    /// `ok:false` reply, read by [`crate::handoff::written`], not an error.
-    pub async fn handoff_brief(&self, id: &str, brief: crate::handoff::Brief) -> Result<Value> {
+    /// `ok:false` reply, read by [`crate::launch::handoff::written`], not an error.
+    pub async fn handoff_brief(
+        &self,
+        id: &str,
+        brief: crate::launch::handoff::Brief,
+    ) -> Result<Value> {
         let wait = match brief {
-            crate::handoff::Brief::Agent => 180,
-            crate::handoff::Brief::Summary => 150,
-            crate::handoff::Brief::Mechanical => 90,
+            crate::launch::handoff::Brief::Agent => 180,
+            crate::launch::handoff::Brief::Summary => 150,
+            crate::launch::handoff::Brief::Mechanical => 90,
         };
         self.hub
             .call_with_timeout(
@@ -514,10 +518,11 @@ impl Backend {
         }
         // Send again: the text is queued anew first, and only then is the
         // may-have-been-sent record dismissed, so a refused add keeps it.
-        if let Action::Queue(crate::queue::Op::Resend { uncertain, .. }) = action
+        if let Action::Queue(crate::sessions::message_queue::Op::Resend { uncertain, .. }) = action
             && reply["ok"] != false
         {
-            let (method, params) = crate::queue::Op::Remove(uncertain.clone()).wire(id);
+            let (method, params) =
+                crate::sessions::message_queue::Op::Remove(uncertain.clone()).wire(id);
             let dismissed = match self.call(method, params).await {
                 Ok(value) if value["ok"] != false => return Ok(value),
                 Ok(value) => value["error"].as_str().unwrap_or("refused").to_owned(),

@@ -41,7 +41,7 @@ pub struct Session {
     /// switch); empty when it never named one (the provider default).
     pub effort: String,
     pub context: ContextUsage,
-    pub telemetry: crate::child_agents::Telemetry,
+    pub telemetry: crate::sessions::child_agents::Telemetry,
     pub approval: Option<Value>,
     pub questions: Option<Value>,
     /// The hub marks a Fleet Manager with `isWakeTarget`. Its role (journal,
@@ -54,8 +54,8 @@ pub struct Session {
     /// Background tasks the daemon counts as live (any transport).
     pub background_tasks: u32,
     /// What those tasks are, newest work first; Claude stream sessions only
-    /// (PTY sessions report the count alone). See [`crate::background_tasks`].
-    pub tasks: Vec<crate::background_tasks::Task>,
+    /// (PTY sessions report the count alone). See [`crate::sessions::background_tasks`].
+    pub tasks: Vec<crate::sessions::background_tasks::Task>,
     /// When the session's prompt cache expires, as the daemon derives it
     /// (`session::prompt_cache` in claudemon). `None` until it has seen a
     /// request, or for a provider whose caching it cannot describe.
@@ -63,11 +63,11 @@ pub struct Session {
     /// The account's usage windows as the session's status line reports them.
     pub limits: UsageWindows,
     /// Messages the hub holds for this session until its turn ends; see
-    /// [`crate::queue`].
-    pub queue: crate::queue::Queue,
+    /// [`crate::sessions::message_queue`].
+    pub queue: crate::sessions::message_queue::Queue,
     /// The task list the row reports (absent from older daemons); the
     /// transcript's `Plan` rows carry the same plan as it streams.
-    pub plan: Option<crate::plan::Plan>,
+    pub plan: Option<crate::conversation::plan::Plan>,
     /// The id of the card on screen (`pendingRequestId`, or the approval's
     /// `requestId`): echoed on a decision or answer so it can never land on
     /// a newer card. `None` for hook approvals and older daemons.
@@ -87,19 +87,19 @@ pub struct Session {
     pub last_compact_at: Option<i64>,
     /// Codex: the thread's goal, its own name, Windows sandbox readiness and
     /// collaboration mode (`plan` / `default`; absent while plan mode is
-    /// unavailable). See [`crate::codex_extras`].
-    pub goal: Option<crate::codex_extras::Goal>,
+    /// unavailable). See [`crate::sessions::codex_extras`].
+    pub goal: Option<crate::sessions::codex_extras::Goal>,
     pub thread_name: String,
-    pub windows_sandbox: Option<crate::codex_extras::Sandbox>,
+    pub windows_sandbox: Option<crate::sessions::codex_extras::Sandbox>,
     pub collaboration_mode: Option<String>,
     /// Receipts, MCP servers, hooks and fast mode as the provider reports
-    /// them; see [`crate::provider_status`].
-    pub status: crate::provider_status::Status,
+    /// them; see [`crate::sessions::provider_status`].
+    pub status: crate::sessions::provider_status::Status,
     /// What the composer offers on `/` (the hub's `slashCommands`): Claude's
     /// commands and skills, Codex's skills. Kept when a row omits it.
     pub slash_commands: Vec<SlashCommand>,
     /// The pull request this session is linked to (the hub's `pullRequest`).
-    pub pull_request: Option<crate::pull_requests::Link>,
+    pub pull_request: Option<crate::workspace::pull_requests::Link>,
 }
 
 /// One entry of the composer's `/` menu.
@@ -288,8 +288,8 @@ impl SlashCommand {
                 (token(name) && token(&insert) && insert.starts_with(['/', '$'])).then(|| Self {
                     name: name.to_owned(),
                     insert,
-                    description: crate::transcript::head(description, 200),
-                    kind: crate::transcript::head(kind, 16),
+                    description: crate::conversation::presentation::head(description, 200),
+                    kind: crate::conversation::presentation::head(kind, 16),
                 })
             })
             .take(MAX_SLASH_COMMANDS)
@@ -341,7 +341,7 @@ impl UsageWindows {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|w| !w.is_empty())
-            .map(|w| crate::transcript::head(w, 240));
+            .map(|w| crate::conversation::presentation::head(w, 240));
     }
 }
 
@@ -538,7 +538,7 @@ impl Session {
         self.status.merge(value, full);
         self.merge_extras(value, full);
         if let Some(plan) = value.get("plan") {
-            self.plan = crate::plan::Plan::from_row(plan);
+            self.plan = crate::conversation::plan::Plan::from_row(plan);
         }
         for (target, names) in [
             (&mut self.id, &["sessionId", "session_id"][..]),
@@ -605,7 +605,7 @@ impl Session {
             .or_else(|| value.get("effort"))
             .and_then(Value::as_str)
         {
-            self.effort = crate::transcript::head(effort.trim(), 32);
+            self.effort = crate::conversation::presentation::head(effort.trim(), 32);
         }
         if let Some(model) = [
             "/statusLine/modelDisplay",
@@ -616,7 +616,7 @@ impl Session {
         .find_map(|path| value.pointer(path).and_then(Value::as_str))
         .map(str::trim)
         .filter(|m| !m.is_empty())
-        .map(|m| crate::transcript::head(m, 128))
+        .map(|m| crate::conversation::presentation::head(m, 128))
         .filter(|m| *m != self.stale_runtime_model)
         {
             self.stale_runtime_model.clear();
@@ -677,12 +677,12 @@ impl Session {
                         .and_then(Value::as_object)
                     {
                         let old = Value::Object(previous.clone());
-                        let stamp = crate::child_agents::timestamp;
+                        let stamp = crate::sessions::child_agents::timestamp;
                         let before = stamp(&old, &["startedAt"]);
                         let incoming = stamp(row, &["startedAt"]);
                         let older_run = matches!((before, incoming), (Some(a), Some(b)) if b < a);
                         let older_finish = before == incoming
-                            && crate::child_agents::provider_terminal(
+                            && crate::sessions::child_agents::provider_terminal(
                                 row["status"].as_str().unwrap_or(""),
                             )
                             && matches!((stamp(&old, &["completedAt"]), stamp(row, &["completedAt"])), (Some(a), Some(b)) if b < a);
@@ -697,7 +697,9 @@ impl Session {
                                 .or_insert_with(|| value.clone());
                         }
                     }
-                    if crate::child_agents::provider_active(row["status"].as_str().unwrap_or("")) {
+                    if crate::sessions::child_agents::provider_active(
+                        row["status"].as_str().unwrap_or(""),
+                    ) {
                         row["completedAt"] = Value::Null;
                         row["durationMs"] = Value::Null;
                     }
@@ -717,7 +719,7 @@ impl Session {
             }
         }
         if let Some(list) = value.get("background_task_list") {
-            self.tasks = crate::background_tasks::parse(list);
+            self.tasks = crate::sessions::background_tasks::parse(list);
         }
         if let Some(items) = value.get("workflows") {
             replace_shared(
@@ -759,7 +761,7 @@ impl Session {
             .map(str::trim)
             .filter(|mode| !mode.is_empty())
         {
-            self.permission_mode = crate::transcript::head(mode, 32);
+            self.permission_mode = crate::conversation::presentation::head(mode, 32);
         }
         for (target, name) in [
             (&mut self.approval, "pendingApproval"),
@@ -808,7 +810,7 @@ impl Session {
             .flatten()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| crate::transcript::head(s, 128));
+            .map(|s| crate::conversation::presentation::head(s, 128));
         }
         if self.approval.is_none() && self.questions.is_none() {
             self.pending_request_id = None;
@@ -822,7 +824,7 @@ impl Session {
     fn merge_extras(&mut self, value: &Value, full: bool) {
         let field = |names: &[&str]| names.iter().find_map(|name| value.get(*name));
         let text = |v: &Value, limit: usize| {
-            crate::transcript::head(v.as_str().unwrap_or("").trim(), limit)
+            crate::conversation::presentation::head(v.as_str().unwrap_or("").trim(), limit)
         };
         if let Some(compacting) = field(&["compacting"]).and_then(Value::as_bool) {
             self.compacting = compacting;
@@ -848,7 +850,7 @@ impl Session {
             None => {}
         }
         match field(&["goal"]) {
-            Some(goal) => self.goal = crate::codex_extras::Goal::parse(goal),
+            Some(goal) => self.goal = crate::sessions::codex_extras::Goal::parse(goal),
             None if full => self.goal = None,
             None => {}
         }
@@ -858,12 +860,14 @@ impl Session {
             None => {}
         }
         match field(&["windowsSandbox", "windows_sandbox"]) {
-            Some(sandbox) => self.windows_sandbox = crate::codex_extras::Sandbox::parse(sandbox),
+            Some(sandbox) => {
+                self.windows_sandbox = crate::sessions::codex_extras::Sandbox::parse(sandbox)
+            }
             None if full => self.windows_sandbox = None,
             None => {}
         }
         match field(&["pullRequest"]) {
-            Some(link) => self.pull_request = crate::pull_requests::Link::parse(link),
+            Some(link) => self.pull_request = crate::workspace::pull_requests::Link::parse(link),
             None if full => self.pull_request = None,
             None => {}
         }
@@ -1001,7 +1005,7 @@ impl Session {
 }
 
 fn prioritized_children(value: &Value, previous: &Value) -> Value {
-    use crate::child_agents::{MAX_PROVIDER_CHILDREN, provider_terminal};
+    use crate::sessions::child_agents::{MAX_PROVIDER_CHILDREN, provider_terminal};
     let Some(rows) = value.as_array() else {
         return Value::Array(Vec::new());
     };
@@ -1073,7 +1077,7 @@ fn inventory_from(value: &Value, skip: usize, fields: &[&str]) -> Value {
                     if let Some(text) = item[*field].as_str() {
                         projected.insert(
                             (*field).into(),
-                            Value::String(crate::transcript::head(text, 512)),
+                            Value::String(crate::conversation::presentation::head(text, 512)),
                         );
                     }
                     if item[*field].is_number() {
@@ -1116,7 +1120,7 @@ pub struct Item {
     #[serde(default)]
     pub args: Option<String>,
     /// Non-blocking questions on an `assistant_text` item (Codex's async
-    /// user input); see [`crate::questions`].
+    /// user input); see [`crate::sessions::questions`].
     #[serde(default)]
     pub questions: Vec<Value>,
     #[serde(default, rename = "async")]
@@ -1151,7 +1155,7 @@ impl Item {
             "reasoning" => ("Thinking", self.text),
             "compaction" => (
                 "Compaction",
-                crate::session_controls::compaction_label(
+                crate::sessions::session_controls::compaction_label(
                     self.trigger.as_deref(),
                     self.pre_tokens,
                     self.post_tokens,
@@ -1228,10 +1232,10 @@ pub struct Row {
     pub truncated: bool,
     pub timestamp: Option<String>,
     pub timestamp_ms: Option<i64>,
-    pub tool: Option<crate::transcript::Tool>,
+    pub tool: Option<crate::conversation::presentation::Tool>,
     pub result_id: String,
     /// A `Questions` row's questions, and the provider item they belong to.
-    pub questions: Vec<crate::questions::AsyncQuestion>,
+    pub questions: Vec<crate::sessions::questions::AsyncQuestion>,
     /// A `Questions` row's provider item, or the `Thinking` block it folds.
     pub item_id: String,
     /// A `You` row's provider uuid (see [`Item::uuid`]); empty when unknown.
@@ -1270,14 +1274,17 @@ impl Row {
             .map(|t| t.id.clone())
             .filter(|id| !id.is_empty())
             .or_else(|| self.timestamp.clone())
-            .unwrap_or_else(|| crate::transcript::head(&self.text, 64));
+            .unwrap_or_else(|| crate::conversation::presentation::head(&self.text, 64));
         format!("{}:{identity}", self.role)
     }
     pub fn bytes(&self) -> usize {
         self.text.len()
             + self.timestamp.as_ref().map_or(0, String::len)
             + self.result_id.len()
-            + self.tool.as_ref().map_or(0, crate::transcript::Tool::bytes)
+            + self
+                .tool
+                .as_ref()
+                .map_or(0, crate::conversation::presentation::Tool::bytes)
             + self.item_id.len()
             + self.uuid.len()
             + self
@@ -1529,11 +1536,11 @@ impl Transcript {
         let timestamp_ms = item
             .timestamp
             .as_deref()
-            .and_then(crate::timing::parse_timestamp);
+            .and_then(crate::conversation::timing::parse_timestamp);
         let timestamp = item
             .timestamp
             .clone()
-            .map(|s| crate::transcript::head(&s, 128));
+            .map(|s| crate::conversation::presentation::head(&s, 128));
         let result_id = if item.tool_use_id.len() <= 512 {
             item.tool_use_id.clone()
         } else {
@@ -1562,7 +1569,7 @@ impl Transcript {
             return;
         }
         let tool = (item.kind == "tool_use").then(|| {
-            let mut tool = crate::transcript::Tool::from_item(&item);
+            let mut tool = crate::conversation::presentation::Tool::from_item(&item);
             if self.history {
                 tool.input = serde_json::to_string(&item.input).unwrap_or_default();
                 tool.clipped = false;
@@ -1574,14 +1581,15 @@ impl Transcript {
         let empty_error = item.is_error
             && ((item.kind == "tool_result" && item.content.is_empty())
                 || (item.kind == "command_output" && item.output.is_empty()));
-        let questions = crate::questions::parse(&item.questions);
-        let item_id = crate::transcript::head(&item.item_id, 256);
-        let uuid =
-            if item.kind == "user_message" && crate::session_controls::usable_uuid(&item.uuid) {
-                item.uuid.clone()
-            } else {
-                String::new()
-            };
+        let questions = crate::sessions::questions::parse(&item.questions);
+        let item_id = crate::conversation::presentation::head(&item.item_id, 256);
+        let uuid = if item.kind == "user_message"
+            && crate::sessions::session_controls::usable_uuid(&item.uuid)
+        {
+            item.uuid.clone()
+        } else {
+            String::new()
+        };
         let Some((role, text)) = item.display() else {
             return;
         };
@@ -2075,7 +2083,7 @@ pub fn remember_alias_versions(path: std::path::PathBuf) -> anyhow::Result<()> {
 
 /// Where the saved versions live: beside `native-settings.json`.
 pub fn alias_versions_path() -> Option<std::path::PathBuf> {
-    Some(crate::appearance::preference_path()?.with_file_name("native-model-versions.json"))
+    Some(crate::shell::appearance::preference_path()?.with_file_name("native-model-versions.json"))
 }
 
 /// `200K`, `1M`: a context window as model names and pickers show it.
@@ -3644,7 +3652,7 @@ mod tests {
         );
         assert_eq!(
             t.rows[0].timestamp_ms,
-            crate::timing::parse_timestamp(start)
+            crate::conversation::timing::parse_timestamp(start)
         );
         t.push(
             Item {
@@ -3668,11 +3676,11 @@ mod tests {
         );
         assert_eq!(
             t.rows[1].timestamp_ms,
-            crate::timing::parse_timestamp(start)
+            crate::conversation::timing::parse_timestamp(start)
         );
         assert_eq!(
             t.rows[1].tool.as_ref().unwrap().completed_at_ms,
-            crate::timing::parse_timestamp(end)
+            crate::conversation::timing::parse_timestamp(end)
         );
         let missing: Item =
             serde_json::from_value(json!({"kind":"user_message","text":"legacy"})).unwrap();

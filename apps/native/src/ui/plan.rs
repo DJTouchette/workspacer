@@ -2,18 +2,18 @@
 //! open, and quiet one-line markers in the transcript where it changed.
 //!
 //! The pinned card shows the newest plan (TodoWrite, Claude's Task tools or
-//! Codex's plan tool; see `wks_native::plan`) with progress and the running
+//! Codex's plan tool; see `wks_native::conversation::plan`) with progress and the running
 //! step, and folds to one line. A finished list starts folded; the reader's
 //! own choice holds until the plan's shape (its steps) changes. Transcript
 //! markers keep the history of how the list moved, expanding to the list as
 //! it was then.
 use super::*;
 use std::rc::Rc;
-use wks_native::plan::{self as task_plan, Status, Step};
+use wks_native::conversation::plan::{self as task_plan, Status, Step};
 
 /// What the pinned plan was worked out from: session, transcript (by its stamp)
 /// and the row's own plan.
-type PlanSource = (String, u64, Option<wks_native::plan::Plan>);
+type PlanSource = (String, u64, Option<wks_native::conversation::plan::Plan>);
 /// A worked-out pinned plan and what it came from.
 type PinnedPlan = (PlanSource, Option<Rc<Vec<Step>>>);
 

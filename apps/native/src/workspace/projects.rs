@@ -494,7 +494,7 @@ pub fn list(
             continue;
         }
         let home = if in_worktree(&session.cwd) {
-            crate::navigation::ancestors(sessions, at)
+            crate::shell::navigation::ancestors(sessions, at)
                 .into_iter()
                 .map(|a| sessions[a].cwd.as_str())
                 .find(|cwd| !cwd.is_empty() && !in_worktree(cwd))

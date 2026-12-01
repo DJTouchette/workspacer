@@ -153,7 +153,7 @@ impl Client {
     ) -> Result<Value> {
         let started = Instant::now();
         let result = self.call_inner(method, params, deadline).await;
-        crate::perf::hub_call(method, started.elapsed(), result.is_ok());
+        crate::shell::perf::hub_call(method, started.elapsed(), result.is_ok());
         result
     }
 

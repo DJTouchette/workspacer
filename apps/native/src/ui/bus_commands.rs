@@ -1,7 +1,7 @@
 //! Navigation requests are consumed only by the visible workspace. Unsupported
 //! panes remain explicit; an event never substitutes an invisible backend job.
 use super::*;
-use wks_native::ui_requests::{Effect, Intent, TerminalRequest, effect};
+use wks_native::shell::ui_requests::{Effect, Intent, TerminalRequest, effect};
 #[derive(Default)]
 pub(super) struct UiState {
     seen: u64,
@@ -135,7 +135,7 @@ impl Workspace {
                         // The full ID stays in the copyable request payload.
                         self.ui_bus.notice = format!(
                             "Requested session {} is unavailable on this hub.",
-                            wks_native::transcript::head(&id, 8)
+                            wks_native::conversation::presentation::head(&id, 8)
                         );
                     }
                 }
@@ -296,7 +296,7 @@ impl Workspace {
         }
         if !input.bytes.is_empty() {
             self.command(
-                Command::Terminal(wks_native::terminal::Command::Input {
+                Command::Terminal(wks_native::sessions::terminal::Command::Input {
                     agent: target,
                     bytes: input.bytes,
                 }),

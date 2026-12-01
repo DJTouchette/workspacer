@@ -7,10 +7,10 @@ use super::*;
 use gpui::AnyElement;
 use gpui_component::tooltip::Tooltip;
 use wks_native::{
-    codex_extras::{GoalChange, ReviewTarget},
     features::Request,
     model::Row,
-    session_controls::{GoBack, Rewind, refusal, usable_uuid},
+    sessions::codex_extras::{GoalChange, ReviewTarget},
+    sessions::session_controls::{GoBack, Rewind, refusal, usable_uuid},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1217,7 +1217,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let token_budget = match wks_native::codex_extras::parse_budget(&budget) {
+        let token_budget = match wks_native::sessions::codex_extras::parse_budget(&budget) {
             Ok(budget) => budget,
             Err(why) => {
                 self.extras.notice = why.into();

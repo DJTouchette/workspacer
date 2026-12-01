@@ -22,7 +22,7 @@ mod windows {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
-    use wks_native::updates::{InstallerHelper, Timeouts, hand_off};
+    use wks_native::shell::updates::{InstallerHelper, Timeouts, hand_off};
 
     const VERSION: &str = "9.9.9";
     const PREVIOUS: &str = "9.9.8";
@@ -497,7 +497,7 @@ mod windows {
             hand_off(&missing)
                 .err()
                 .unwrap()
-                .is::<wks_native::updates::MissingInstaller>()
+                .is::<wks_native::shell::updates::MissingInstaller>()
         );
         handoff.powershell = case.root.join("missing").join("powershell.exe");
         assert!(hand_off(&handoff).is_err(), "a missing helper is an error");

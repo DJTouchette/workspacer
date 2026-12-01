@@ -11,9 +11,9 @@ use gpui::{AnyElement, KeyDownEvent, ListHorizontalSizingBehavior, StyledText};
 use gpui_component::Sizable;
 use std::collections::BTreeSet;
 use wks_native::{
-    diff::{self, Kind},
+    conversation::diff::{self, Kind},
+    conversation::links,
     features::{GitAction, Request, RequestState},
-    links,
 };
 
 const EXPLORER_WIDTH: f32 = 300.;
@@ -1612,7 +1612,7 @@ impl Workspace {
         }
         // `git log` is newest first, so the first `ahead` are not pushed.
         let ahead = self.review_status().map_or(0, |s| s.ahead as usize);
-        let now = wks_native::timing::now_ms();
+        let now = wks_native::conversation::timing::now_ms();
         uniform_list(
             "review-commits",
             commits.len(),
@@ -1680,7 +1680,7 @@ impl Workspace {
                             .text_color(rgb(if active { p.accent } else { p.muted }))
                             .child(hash.to_owned()),
                     )
-                    .child(wks_native::history::age(at, now))
+                    .child(wks_native::sessions::history::age(at, now))
                     .when(unpushed, |d| {
                         d.child(div().text_color(rgb(p.warning)).child("not pushed"))
                     }),

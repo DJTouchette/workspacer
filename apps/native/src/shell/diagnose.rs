@@ -6,7 +6,7 @@
 //! the caps and the credential masking. This side only gathers what the user
 //! is already looking at; nothing leaves the machine except that call, and the
 //! issue is a pre-filled page the user reviews and submits themselves.
-use crate::background_tasks::{Log, Task};
+use crate::sessions::background_tasks::{Log, Task};
 use serde_json::{Value, json};
 
 /// Where issues for this app are filed.
@@ -96,8 +96,10 @@ impl Subject {
         add(
             "Panel reading",
             match log.source {
-                crate::background_tasks::Source::Redirect => "the file the command redirects to",
-                crate::background_tasks::Source::Task => "the CLI's task log",
+                crate::sessions::background_tasks::Source::Redirect => {
+                    "the file the command redirects to"
+                }
+                crate::sessions::background_tasks::Source::Task => "the CLI's task log",
             },
         );
         add(
@@ -282,7 +284,7 @@ fn tail<S: AsRef<str>>(lines: &[S], count: usize, chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::background_tasks::{Kind, Source};
+    use crate::sessions::background_tasks::{Kind, Source};
 
     fn shell() -> Task {
         Task {

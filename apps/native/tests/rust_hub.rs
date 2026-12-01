@@ -198,7 +198,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         controller::{Command, View},
         embedded::{EmbeddedBackend, Mode, RustOptions},
         features::Request,
-        terminal::{self, Status},
+        sessions::terminal::{self, Status},
     };
     let root = std::env::temp_dir().join(format!(
         "wks-native-editor-{}-{}",

@@ -2,18 +2,18 @@
 use super::*;
 use gpui_component::tooltip::Tooltip;
 use std::collections::BTreeMap;
-use wks_native::child_agents::{ChildAgent, ClearMark, clear_key_provider, clear_key_session};
+use wks_native::sessions::child_agents::{
+    ChildAgent, ClearMark, clear_key_provider, clear_key_session,
+};
 
 const CLEAR_CHILD: &str = "Clear · hide this finished child here on this device · not archived or stopped · still in Session history";
 const CLEAR_SUBAGENT: &str = "Clear · hide this finished subagent here on this device · nothing is stopped · the parent chat keeps its record";
 const CLEAR_FINISHED: &str = "Clear finished children · hide them here on this device · running children stay · nothing is archived or stopped";
 
 fn child_limit_note(session: &Session) -> &'static str {
-    if session
-        .subagents
-        .as_array()
-        .is_some_and(|children| children.len() == wks_native::child_agents::MAX_PROVIDER_CHILDREN)
-    {
+    if session.subagents.as_array().is_some_and(|children| {
+        children.len() == wks_native::sessions::child_agents::MAX_PROVIDER_CHILDREN
+    }) {
         "\nChild list capped at 32. Open the parent conversation for full child activity."
     } else {
         ""
@@ -174,7 +174,7 @@ fn initials(title: &str) -> String {
 pub(super) enum SidebarRow {
     /// A group's heading, with how many sessions it holds.
     Header {
-        section: wks_native::navigation::SessionSection,
+        section: wks_native::shell::navigation::SessionSection,
         count: usize,
     },
     Session {
@@ -183,7 +183,7 @@ pub(super) enum SidebarRow {
     },
     Provider {
         parent: String,
-        child: Box<wks_native::child_agents::ChildAgent>,
+        child: Box<wks_native::sessions::child_agents::ChildAgent>,
         depth: usize,
     },
 }
@@ -235,7 +235,7 @@ impl Workspace {
             held.clear();
         }
         let children = std::rc::Rc::new(
-            wks_native::child_agents::project(parent, &[], std::iter::empty()).unanchored,
+            wks_native::sessions::child_agents::project(parent, &[], std::iter::empty()).unanchored,
         );
         held.insert(
             parent.id.clone(),
@@ -299,11 +299,11 @@ impl Workspace {
     /// session rows around it read as one group.
     fn render_sidebar_header(
         &self,
-        section: wks_native::navigation::SessionSection,
+        section: wks_native::shell::navigation::SessionSection,
         count: usize,
         ix: usize,
     ) -> Div {
-        use wks_native::navigation::SessionSection;
+        use wks_native::shell::navigation::SessionSection;
         let p = self.palette();
         let color = if section == SessionSection::NeedsYou {
             p.warning
@@ -328,7 +328,7 @@ impl Workspace {
     fn render_sidebar_provider(
         &self,
         parent: &str,
-        child: &wks_native::child_agents::ChildAgent,
+        child: &wks_native::sessions::child_agents::ChildAgent,
         depth: usize,
         ix: usize,
         rail: bool,
@@ -508,7 +508,7 @@ impl Workspace {
                                         p.error
                                     } else if child.settled() {
                                         p.success
-                                    } else if wks_native::child_agents::provider_active(
+                                    } else if wks_native::sessions::child_agents::provider_active(
                                         &child.status,
                                     ) {
                                         p.warning
@@ -546,7 +546,7 @@ impl Workspace {
     /// A finished Workspacer child session the user cleared.
     pub(super) fn session_cleared(&self, session: &Session) -> bool {
         !session.parent_session_id.is_empty()
-            && wks_native::child_agents::session_finished(session)
+            && wks_native::sessions::child_agents::session_finished(session)
             && self
                 .child_clears()
                 .and_then(|marks| marks.get(&clear_key_session(&session.id)))
@@ -567,10 +567,10 @@ impl Workspace {
             s.parent_session_id == parent.id
                 && s.id != parent.id
                 && !self.archived(&s.id)
-                && wks_native::child_agents::session_finished(s)
+                && wks_native::sessions::child_agents::session_finished(s)
                 && !self.session_cleared(s)
         });
-        let native = wks_native::child_agents::project(parent, &[], std::iter::empty());
+        let native = wks_native::sessions::child_agents::project(parent, &[], std::iter::empty());
         sessions
             .map(|s| (clear_key_session(&s.id), ClearMark::session(s, now)))
             .chain(
@@ -617,7 +617,7 @@ impl Workspace {
             .entry(self.project_scope.clone())
             .or_default();
         for (key, mark) in marks {
-            wks_native::child_agents::remember_clear(scope, key, mark);
+            wks_native::sessions::child_agents::remember_clear(scope, key, mark);
         }
         self.save_settings(cx);
     }
@@ -649,7 +649,7 @@ impl Workspace {
             let key = clear_key_session(&s.id);
             if s.working()
                 || s.subagents.as_array().into_iter().flatten().any(|child| {
-                    wks_native::child_agents::provider_active(
+                    wks_native::sessions::child_agents::provider_active(
                         child["status"].as_str().unwrap_or(""),
                     )
                 })
@@ -665,7 +665,9 @@ impl Workspace {
             {
                 working.insert(key);
             }
-            for child in wks_native::child_agents::project(s, &[], std::iter::empty()).unanchored {
+            for child in
+                wks_native::sessions::child_agents::project(s, &[], std::iter::empty()).unanchored
+            {
                 let key = clear_key_provider(&s.id, &child.id);
                 if child.running()
                     || matches!(
@@ -1045,7 +1047,7 @@ impl Workspace {
         div()
             .id("sidebar")
             .relative()
-            .w(px(wks_native::navigation::sidebar_width(
+            .w(px(wks_native::shell::navigation::sidebar_width(
                 self.settings.sidebar_width,
                 unzoom(window.viewport_size().width),
             )))
@@ -1159,7 +1161,7 @@ impl Workspace {
                     None => (
                         self.known_projects()
                             .into_iter()
-                            .find(|k| wks_native::projects::same_dir(&k.path, &filter)),
+                            .find(|k| wks_native::workspace::projects::same_dir(&k.path, &filter)),
                         self.project_name(&filter),
                     ),
                 };
@@ -1320,7 +1322,7 @@ impl Workspace {
                                 // Nested, finished children offer Clear (this
                                 // device's child view) in place of Archive.
                                 let finished_child = depth > 0
-                                    && wks_native::child_agents::session_finished(session);
+                                    && wks_native::sessions::child_agents::session_finished(session);
                                 let clearable = this.clearable_children(session);
                                 let badge = chrome::model_badge(session, p, 11.);
                                 let context = session
@@ -1692,7 +1694,7 @@ impl Workspace {
                                 this.sidebar_drag = None;
                                 this.save_settings(cx);
                             } else {
-                                let width = wks_native::navigation::sidebar_width(
+                                let width = wks_native::shell::navigation::sidebar_width(
                                     this.settings.sidebar_width,
                                     unzoom(window.viewport_size().width),
                                 );
@@ -1719,7 +1721,7 @@ impl Workspace {
                                     let _ = moving.update(cx, |this, cx| {
                                         if let Some((start, width)) = this.sidebar_drag {
                                             this.settings.sidebar_width =
-                                                wks_native::navigation::sidebar_width(
+                                                wks_native::shell::navigation::sidebar_width(
                                                     width + unzoom(event.position.x - start),
                                                     unzoom(window.viewport_size().width),
                                                 );
@@ -1917,7 +1919,7 @@ impl Workspace {
             None => (
                 self.known_projects()
                     .into_iter()
-                    .find(|k| wks_native::projects::same_dir(&k.path, &filter)),
+                    .find(|k| wks_native::workspace::projects::same_dir(&k.path, &filter)),
                 self.project_name(&filter),
             ),
         };

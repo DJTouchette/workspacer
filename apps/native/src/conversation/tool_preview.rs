@@ -176,7 +176,7 @@ impl ToolPreview {
     fn patch(&mut self, fallback_path: &str, patch: &str) {
         // Use the same file boundaries as History and the changed-files footer,
         // including unified deletions whose new path is /dev/null.
-        let tool = crate::transcript::Tool {
+        let tool = crate::conversation::presentation::Tool {
             name: "apply_patch".into(),
             input: serde_json::json!({"file_path":fallback_path,"diff":patch}).to_string(),
             ..Default::default()
@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn grouping_stops_at_prose_and_dispatches() {
-        use crate::{model::Row, transcript::Tool};
+        use crate::{conversation::presentation::Tool, model::Row};
         use std::{collections::VecDeque, sync::Arc};
         let tool = |name: &str| {
             Arc::new(Row {
@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn merged_turns_carry_notes_between_calls_only() {
-        use crate::{model::Row, transcript::Tool};
+        use crate::{conversation::presentation::Tool, model::Row};
         use std::{collections::VecDeque, sync::Arc};
         let tool = |name: &str| {
             Arc::new(Row {
@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn work_summary_counts_like_the_desktop_card() {
-        use crate::{model::Row, transcript::Tool};
+        use crate::{conversation::presentation::Tool, model::Row};
         let row = |name: &str, input: serde_json::Value, at: i64, done: Option<i64>| Row {
             timestamp_ms: Some(at),
             tool: Some(Tool {

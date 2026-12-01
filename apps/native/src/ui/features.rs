@@ -19,15 +19,17 @@ const SETUP_INFO: &str = "Checking a connection sends a small test request and m
 
 /// Starts the installer helper; returns once it is waiting for the app.
 pub(super) trait UpdateStarter:
-    Fn(&wks_native::updates::InstallerHelper) -> anyhow::Result<wks_native::updates::ReadyHelper>
+    Fn(
+        &wks_native::shell::updates::InstallerHelper,
+    ) -> anyhow::Result<wks_native::shell::updates::ReadyHelper>
     + Send
     + Sync
 {
 }
 impl<
     F: Fn(
-            &wks_native::updates::InstallerHelper,
-        ) -> anyhow::Result<wks_native::updates::ReadyHelper>
+            &wks_native::shell::updates::InstallerHelper,
+        ) -> anyhow::Result<wks_native::shell::updates::ReadyHelper>
         + Send
         + Sync,
 > UpdateStarter for F
@@ -72,7 +74,7 @@ pub(super) struct Extras {
     /// The `host-action` number when it was sent; only a newer one settles it.
     pub limits_after: u64,
     /// Where the New Agent form launches (`Local` is today's direct spawn).
-    pub launch_host: wks_native::hosts::HostChoice,
+    pub launch_host: wks_native::topology::hosts::HostChoice,
     /// "Queue if busy" for This machine: submit through the queue instead.
     pub launch_queue: bool,
     /// The project folder chosen on a peer (from its target's `cwds`).
@@ -101,7 +103,7 @@ pub(super) struct Extras {
     pub job_run_open: Option<(String, i64)>,
     /// The project editor's draft (folders live here; the text fields in
     /// the inputs below until Save).
-    pub group_draft: Option<wks_native::project_groups::Draft>,
+    pub group_draft: Option<wks_native::workspace::project_groups::Draft>,
     pub group_confirm_delete: bool,
     pub group_error: String,
     /// A save or delete is on its way; the editor closes when it lands.
@@ -175,7 +177,7 @@ pub(super) struct Extras {
     pub update_handing_off: bool,
     /// An accepted helper, retained even if it later fails: never start a
     /// competing installer after an ambiguous handoff.
-    pub update_helper_ready: Option<wks_native::updates::ReadyHelper>,
+    pub update_helper_ready: Option<wks_native::shell::updates::ReadyHelper>,
     /// Hand-off progress, failures and the last update's outcome.
     pub update_notice: String,
     /// Starts the installer helper (tests substitute a recorder).
@@ -242,7 +244,7 @@ pub(super) struct Extras {
     /// Device-only archives already offered to the hub this run.
     pub archive_migrating: std::collections::BTreeSet<String>,
     /// Who writes the brief on Continue with…
-    pub handoff_brief: wks_native::handoff::Brief,
+    pub handoff_brief: wks_native::launch::handoff::Brief,
     /// The successor is a fresh agent of the source's own provider ("Start
     /// fresh from a summary") rather than the other provider.
     pub handoff_fresh: bool,
@@ -256,7 +258,7 @@ pub(super) struct Extras {
     /// Session history's search, groups and keyboard cursor.
     pub recent: super::recent::RecentUi,
     /// The error the Diagnose panel is open on (see `super::diagnose`).
-    pub diagnosis: Option<wks_native::diagnose::Subject>,
+    pub diagnosis: Option<wks_native::shell::diagnose::Subject>,
 }
 impl Extras {
     pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
@@ -308,7 +310,7 @@ impl Extras {
             job_expanded: None,
             hosts_poll: None,
             limits_open: false,
-            limit_inputs: wks_native::hosts::LIMITS
+            limit_inputs: wks_native::topology::hosts::LIMITS
                 .iter()
                 .map(|_| cx.new(|cx| InputState::new(window, cx)))
                 .collect(),
@@ -375,7 +377,7 @@ impl Extras {
             update_handing_off: false,
             update_helper_ready: None,
             update_notice: String::new(),
-            update_starter: std::sync::Arc::new(wks_native::updates::hand_off),
+            update_starter: std::sync::Arc::new(wks_native::shell::updates::hand_off),
             model_base: None,
             child_access: None,
             child_access_receipt: 0,
@@ -528,7 +530,7 @@ impl Workspace {
     pub fn configure_electron_import(&mut self, offer: Option<(std::path::PathBuf, bool)>) {
         self.extras.electron_import_requested = offer.as_ref().is_some_and(|(directory, _)| {
             directory
-                .join(wks_native::data_dir::IMPORT_REQUEST_FILE)
+                .join(wks_native::shell::data_dir::IMPORT_REQUEST_FILE)
                 .is_file()
         });
         self.extras.electron_import = offer;
@@ -539,7 +541,7 @@ impl Workspace {
         let Some((directory, _)) = &self.extras.electron_import else {
             return;
         };
-        let request = directory.join(wks_native::data_dir::IMPORT_REQUEST_FILE);
+        let request = directory.join(wks_native::shell::data_dir::IMPORT_REQUEST_FILE);
         let result = if wanted {
             std::fs::write(&request, "")
         } else {
@@ -1375,7 +1377,7 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        if let Some(target) = wks_native::handoff::target(s)
+        if let Some(target) = wks_native::launch::handoff::target(s)
             .ok()
             .filter(|_| self.view.connected)
         {
@@ -1384,7 +1386,7 @@ impl Workspace {
                     "handoff-session",
                     format!(
                         "Continue with {}…",
-                        wks_native::handoff::provider_name(target)
+                        wks_native::launch::handoff::provider_name(target)
                     ),
                     !busy,
                 )
@@ -1399,7 +1401,7 @@ impl Workspace {
         }
         // A same-provider successor from a cheap summary: for a session too
         // long or too cold to resume cheaply.
-        if wks_native::handoff::targets(s).is_ok() && self.view.connected {
+        if wks_native::launch::handoff::targets(s).is_ok() && self.view.connected {
             let fresh = s.clone();
             carry_on.push(
                 self.button("fresh-session", "Start fresh from a summary…", !busy)

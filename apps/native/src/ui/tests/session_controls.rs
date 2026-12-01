@@ -3,7 +3,7 @@
 //! context/Codex/MCP cards and the title capsule's status chips.
 use super::*;
 use serde_json::json;
-use wks_native::codex_extras::{GoalChange, ReviewTarget};
+use wks_native::sessions::codex_extras::{GoalChange, ReviewTarget};
 
 const UUID: &str = "6f1c2e1a-0b5e-4bd8-9f7e-2d6a8a1b9c3d";
 
@@ -861,5 +861,5 @@ fn a_confirmed_delivery_is_shown_with_dismiss(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("queue-confirmed").is_some());
     tap(&mut visual, "queue-confirmed-dismiss");
     assert!(matches!(acts(&mut commands).as_slice(),
-        [Action::Queue(wks_native::queue::Op::Remove(id))] if id == "q-9"));
+        [Action::Queue(wks_native::sessions::message_queue::Op::Remove(id))] if id == "q-9"));
 }

@@ -30,7 +30,7 @@ pub struct Link {
 }
 
 fn text(value: &Value, key: &str, limit: usize) -> String {
-    crate::transcript::head(value[key].as_str().unwrap_or("").trim(), limit)
+    crate::conversation::presentation::head(value[key].as_str().unwrap_or("").trim(), limit)
 }
 
 impl Link {

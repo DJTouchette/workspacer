@@ -204,10 +204,10 @@ impl Workspace {
         let root = root.trim_end_matches(['/', '\\']).to_owned();
         self.explorer
             .dirs_mut()
-            .retain(|path, _| !wks_native::links::within(&root, path));
+            .retain(|path, _| !wks_native::conversation::links::within(&root, path));
         self.explorer
             .queue
-            .retain(|path| !wks_native::links::within(&root, path));
+            .retain(|path| !wks_native::conversation::links::within(&root, path));
         self.explore(&root, cx);
     }
 

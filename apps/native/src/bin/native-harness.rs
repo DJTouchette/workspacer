@@ -221,7 +221,7 @@ async fn main() -> Result<()> {
             );
             let rows: Vec<_> = (0..tools)
                 .map(|index| {
-                    let mut tool = wks_native::transcript::Tool::from_item(&Item {
+                    let mut tool = wks_native::conversation::presentation::Tool::from_item(&Item {
                         name: "Edit".into(),
                         input: json!({"file_path":format!("/fixture/file-{}.rs",index%20),
                         "old_string":"old source line\n".repeat(lines),
@@ -235,7 +235,8 @@ async fn main() -> Result<()> {
                     }
                 })
                 .collect();
-            let run = || wks_native::transcript::turn_changes(black_box(rows.iter()));
+            let run =
+                || wks_native::conversation::presentation::turn_changes(black_box(rows.iter()));
             for _ in 0..5 {
                 black_box(run());
             }

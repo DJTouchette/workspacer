@@ -5,7 +5,7 @@
 //! and keeps the delivered text one disclosure away.
 use super::*;
 use gpui_component::tooltip::Tooltip;
-use wks_native::transcript::{Fleet, FleetEntry, FleetKind};
+use wks_native::conversation::presentation::{Fleet, FleetEntry, FleetKind};
 
 /// How the card reads at a glance: overline, icon and tone.
 fn kind_face(kind: FleetKind, p: Palette) -> (&'static str, Icon, u32) {

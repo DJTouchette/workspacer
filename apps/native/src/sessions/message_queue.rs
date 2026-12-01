@@ -84,8 +84,11 @@ impl Queue {
             .filter_map(|entry| {
                 let id = entry["id"].as_str().filter(|id| !id.is_empty())?;
                 Some(Entry {
-                    id: crate::transcript::head(id, 128),
-                    text: crate::transcript::head(entry["text"].as_str()?, MAX_TEXT_BYTES),
+                    id: crate::conversation::presentation::head(id, 128),
+                    text: crate::conversation::presentation::head(
+                        entry["text"].as_str()?,
+                        MAX_TEXT_BYTES,
+                    ),
                     created_at: entry["createdAt"].as_i64(),
                 })
             })
@@ -96,21 +99,30 @@ impl Queue {
             .as_str()
             .map(str::trim)
             .filter(|error| !error.is_empty())
-            .map(|error| crate::transcript::head(error, MAX_ERROR_BYTES));
+            .map(|error| crate::conversation::presentation::head(error, MAX_ERROR_BYTES));
         self.uncertain = row.get("queueUncertain").and_then(|value| {
             let id = value["id"].as_str().filter(|id| !id.is_empty())?;
             Some(Uncertain {
-                id: crate::transcript::head(id, 128),
-                text: crate::transcript::head(value["text"].as_str().unwrap_or(""), 4 * 1024),
+                id: crate::conversation::presentation::head(id, 128),
+                text: crate::conversation::presentation::head(
+                    value["text"].as_str().unwrap_or(""),
+                    4 * 1024,
+                ),
                 at: value["at"].as_i64(),
             })
         });
         self.confirmed = row.get("queueConfirmed").and_then(|value| {
             let id = value["id"].as_str().filter(|id| !id.is_empty())?;
             Some(Confirmed {
-                id: crate::transcript::head(id, 128),
-                text: crate::transcript::head(value["text"].as_str().unwrap_or(""), 4 * 1024),
-                delivery: crate::transcript::head(value["delivery"].as_str().unwrap_or(""), 32),
+                id: crate::conversation::presentation::head(id, 128),
+                text: crate::conversation::presentation::head(
+                    value["text"].as_str().unwrap_or(""),
+                    4 * 1024,
+                ),
+                delivery: crate::conversation::presentation::head(
+                    value["delivery"].as_str().unwrap_or(""),
+                    32,
+                ),
                 at: value["at"].as_i64(),
             })
         });

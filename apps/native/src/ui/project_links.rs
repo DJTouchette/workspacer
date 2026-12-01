@@ -5,11 +5,13 @@
 //! the one folder with the same git remote), suggestions to accept, or the
 //! peer's folders to link by hand. The owner's refusal shows in the cell.
 //!
-//! The model lives in `wks_native::project_links`. The section re-reads on
+//! The model lives in `wks_native::workspace::project_links`. The section re-reads on
 //! `projects.linksChanged` (watched with the Hosts view) and after a write.
 use super::*;
 use wks_native::features::{LinkAction, Request};
-use wks_native::project_links::{CellState, CellView, Directory, PeerCell, Project, Snapshot};
+use wks_native::workspace::project_links::{
+    CellState, CellView, Directory, PeerCell, Project, Snapshot,
+};
 
 const DESCRIPTION: &str = "The same project on each peer, under that machine's own path. Launches on a peer use the folder shown here.";
 
@@ -94,7 +96,7 @@ impl Workspace {
         &self,
         row: usize,
         project: &Project,
-        links: &[wks_native::project_links::Link],
+        links: &[wks_native::workspace::project_links::Link],
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();

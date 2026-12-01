@@ -1561,7 +1561,7 @@ fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mu
 #[gpui::test]
 fn fresh_forms_drop_resumed_context_and_stale_folder_checks(cx: &mut TestAppContext) {
     use wks_native::features::{Request, RequestState};
-    use wks_native::projects::Inspection;
+    use wks_native::workspace::projects::Inspection;
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

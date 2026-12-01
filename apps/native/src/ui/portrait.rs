@@ -97,7 +97,10 @@ impl Workspace {
         let sidebar = if self.sidebar_collapsed {
             RAIL_WIDTH
         } else {
-            wks_native::navigation::sidebar_width(self.settings.sidebar_width, viewport_width)
+            wks_native::shell::navigation::sidebar_width(
+                self.settings.sidebar_width,
+                viewport_width,
+            )
         };
         sidebar + 8.
     }
@@ -113,8 +116,9 @@ impl Workspace {
             if room < MIN_DOCK_BELOW {
                 return None;
             }
-            let share =
-                wks_native::navigation::portrait_dock_share(self.settings.portrait_dock_share);
+            let share = wks_native::shell::navigation::portrait_dock_share(
+                self.settings.portrait_dock_share,
+            );
             return Some(Dock::Below {
                 width: available,
                 height: (height * share).clamp(MIN_DOCK_BELOW, room),
@@ -181,13 +185,13 @@ impl Workspace {
                         cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                             if event.click_count == 2 {
                                 this.settings.portrait_dock_share =
-                                    wks_native::navigation::PORTRAIT_DOCK_SHARE;
+                                    wks_native::shell::navigation::PORTRAIT_DOCK_SHARE;
                                 this.layout.dock_drag = None;
                                 this.save_settings(cx);
                             } else {
                                 this.layout.dock_drag = Some((
                                     event.position.y,
-                                    wks_native::navigation::portrait_dock_share(
+                                    wks_native::shell::navigation::portrait_dock_share(
                                         this.settings.portrait_dock_share,
                                     ),
                                 ));
@@ -220,7 +224,9 @@ impl Workspace {
                                 // Dragging up grows the panel.
                                 let moved = f32::from(start - event.position.y) / height;
                                 this.settings.portrait_dock_share =
-                                    wks_native::navigation::portrait_dock_share(share + moved);
+                                    wks_native::shell::navigation::portrait_dock_share(
+                                        share + moved,
+                                    );
                                 cx.stop_propagation();
                                 cx.notify();
                             }

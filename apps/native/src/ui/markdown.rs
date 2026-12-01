@@ -251,7 +251,8 @@ fn result_literal(key: &str, text: &str, window: &mut Window, cx: &mut App) -> T
         SharedString::from(format!("result-text-{key}")),
         format!(
             "<div>{}</div>",
-            wks_native::transcript::escape_native_html_text(text).replace('\n', "<br>")
+            wks_native::conversation::presentation::escape_native_html_text(text)
+                .replace('\n', "<br>")
         ),
         window,
         cx,
@@ -294,7 +295,7 @@ fn result_value(value: &serde_json::Value) -> String {
 /// File path, commit and reference detection for chat and tool output.
 pub(super) fn linkify() -> Arc<gpui_component::text::LinkifyFn> {
     use gpui_component::text::LinkifySource;
-    use wks_native::path_detect::{Source, links};
+    use wks_native::conversation::path_detect::{Source, links};
     Arc::new(|text, source| {
         links(
             text,

@@ -74,7 +74,7 @@ impl Workspace {
         move |selection, at, _, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 let pick = selection
-                    .and_then(wks_native::quotes::clean)
+                    .and_then(wks_native::conversation::quotes::clean)
                     .filter(|_| this.can_quote())
                     .map(|text| QuotePick {
                         owner: this.chat_owner(),

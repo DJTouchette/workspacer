@@ -106,7 +106,7 @@ pub struct Task {
 fn text(value: &Value, key: &str) -> String {
     value[key]
         .as_str()
-        .map(|s| crate::transcript::head(s.trim(), MAX_TEXT))
+        .map(|s| crate::conversation::presentation::head(s.trim(), MAX_TEXT))
         .unwrap_or_default()
 }
 
@@ -146,7 +146,7 @@ impl Task {
             redirect_file: value["redirectFile"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .map(|s| crate::transcript::head(s, 200)),
+                .map(|s| crate::conversation::presentation::head(s, 200)),
             command: text(value, "command"),
             subagent_id: id(value, "subagentId"),
             tool_use_id: id(value, "toolUseId"),
@@ -342,7 +342,7 @@ impl Log {
         }
         if let Some(reason) = reply["waiting"].as_str().filter(|r| !r.is_empty()) {
             let before = (self.waiting.clone(), self.running, self.status.clone());
-            self.waiting = Some(crate::transcript::head(reason, 400));
+            self.waiting = Some(crate::conversation::presentation::head(reason, 400));
             self.running = reply["running"].as_bool().unwrap_or(true);
             self.status = reply["status"].as_str().unwrap_or("").to_owned();
             return (self.waiting.clone(), self.running, self.status.clone()) != before;

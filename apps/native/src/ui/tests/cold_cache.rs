@@ -230,7 +230,7 @@ fn the_cold_note_offers_to_start_fresh_from_a_summary(cx: &mut TestAppContext) {
         assert!(this.extras.handoff_fresh, "a same-provider fresh start");
         assert_eq!(
             this.extras.handoff_brief,
-            wks_native::handoff::Brief::Summary
+            wks_native::launch::handoff::Brief::Summary
         );
     });
 }

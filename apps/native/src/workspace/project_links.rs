@@ -374,7 +374,7 @@ impl Snapshot {
 
     /// The hub predates project links.
     pub fn unsupported(&self) -> bool {
-        matches!(&self.matrix, Err(e) if crate::hosts::unsupported(e))
+        matches!(&self.matrix, Err(e) if crate::topology::hosts::unsupported(e))
     }
 
     /// The saved links, empty when they could not be read.

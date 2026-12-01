@@ -77,7 +77,7 @@ pub fn detect(questions: &[Value], marked: Option<&str>) -> Option<Elicitation> 
         .any(|k| last[*k].as_bool() == Some(true));
     if options == [SUBMIT, DECLINE] && !multiple {
         return Some(Elicitation {
-            server: crate::transcript::head(server, 128),
+            server: crate::conversation::presentation::head(server, 128),
             kind: Kind::Form,
         });
     }
@@ -88,7 +88,7 @@ pub fn detect(questions: &[Value], marked: Option<&str>) -> Option<Elicitation> 
             .trim();
         if web_url(url) {
             return Some(Elicitation {
-                server: crate::transcript::head(server, 128),
+                server: crate::conversation::presentation::head(server, 128),
                 kind: Kind::Url(url.to_owned()),
             });
         }

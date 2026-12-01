@@ -3,13 +3,13 @@
 //! like a written Markdown link. Text and inline code port the desktop's
 //! `lib/filePathDetect.ts`; keep the two in step. Commit hashes (`9a1b2c3`)
 //! and issue references (`#123`) link too, to the review view and the
-//! session's repository (see [`crate::links::COMMIT_SCHEME`]).
+//! session's repository (see [`crate::conversation::links::COMMIT_SCHEME`]).
 //!
 //! Precision beats recall: a false positive turns prose into a dead link, so
 //! prose needs a separator (absolute, `./`-relative, or several segments
 //! ending in a file-like name), and only a whole code span with a well-known
 //! code extension or file name may be a single segment. Detection is lexical;
-//! [`crate::links::classify`] resolves the span (and its `:line[:col]`) on
+//! [`crate::conversation::links::classify`] resolves the span (and its `:line[:col]`) on
 //! click, and the hub's read decides whether the file exists.
 use std::ops::Range;
 
@@ -81,7 +81,7 @@ pub enum Target {
 }
 
 /// Each span with the link it opens: a path as written, or a
-/// [`crate::links`] commit/reference link.
+/// [`crate::conversation::links`] commit/reference link.
 pub fn links(text: &str, source: Source) -> Vec<(Range<usize>, String)> {
     detect(text, source)
         .into_iter()
@@ -89,8 +89,12 @@ pub fn links(text: &str, source: Source) -> Vec<(Range<usize>, String)> {
             let span = &text[range.clone()];
             let url = match target {
                 Target::Path => span.to_owned(),
-                Target::Commit => format!("{}:{span}", crate::links::COMMIT_SCHEME),
-                Target::Reference => format!("{}:{}", crate::links::REFERENCE_SCHEME, &span[1..]),
+                Target::Commit => format!("{}:{span}", crate::conversation::links::COMMIT_SCHEME),
+                Target::Reference => format!(
+                    "{}:{}",
+                    crate::conversation::links::REFERENCE_SCHEME,
+                    &span[1..]
+                ),
             };
             (range, url)
         })

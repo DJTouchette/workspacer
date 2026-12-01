@@ -5,7 +5,7 @@
 //! (`terminals.shells`), not on this machine. Read and verified like the
 //! other hub settings; the controller reads it fresh for each new shell.
 use super::*;
-use wks_native::{features::Request, terminal::ShellChoice};
+use wks_native::{features::Request, sessions::terminal::ShellChoice};
 
 impl Workspace {
     /// Read the hub's setting and its host's shells for Settings.
@@ -99,7 +99,7 @@ impl Workspace {
         let writable = self.terminal_shell_writable();
         let value = self.extras.terminal_shell.as_ref();
         let choices = value
-            .map(wks_native::terminal::shell_choices)
+            .map(wks_native::sessions::terminal::shell_choices)
             .unwrap_or_default();
         let selected = value
             .and_then(|v| v["shell"].as_str())

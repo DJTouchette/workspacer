@@ -3,7 +3,7 @@
 use super::super::queue::{Edit, Problem};
 use super::*;
 use wks_native::controller::PendingMessage;
-use wks_native::queue::{Entry, Op, Queue, UNCERTAIN_PREVIEW_CHARS, Uncertain};
+use wks_native::sessions::message_queue::{Entry, Op, Queue, UNCERTAIN_PREVIEW_CHARS, Uncertain};
 
 /// Session "a" mid-turn.
 fn working() -> View {

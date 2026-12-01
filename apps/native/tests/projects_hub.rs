@@ -8,7 +8,7 @@ use wks_native::{
     controller::{Command, Controller, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
     features::{HubChange, Request, RequestState},
-    projects::{self, Inspection, Patch},
+    workspace::projects::{self, Inspection, Patch},
 };
 
 async fn settle(controller: &Controller, key: &'static str, after: u64) -> RequestState {

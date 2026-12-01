@@ -6,7 +6,7 @@ use super::chrome::{Tone, card, notice_line};
 use super::*;
 use gpui::AnyElement;
 use gpui_component::switch::Switch;
-use wks_native::appearance::TOKENS;
+use wks_native::shell::appearance::TOKENS;
 
 /// Width of the gallery's content column.
 const GALLERY_WIDTH: f32 = 960.;

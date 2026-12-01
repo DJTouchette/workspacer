@@ -12,7 +12,7 @@
 //! are folded into [`Live`], an overlay over the last snapshot: a resource
 //! sample replaces an older one, and an item replaces the listed one unless
 //! the list already shows it in a later state (queued → running → finished).
-use crate::project_links::{Directory, Suggestion, Via};
+use crate::workspace::project_links::{Directory, Suggestion, Via};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -429,7 +429,7 @@ impl Item {
             ),
         };
         match at {
-            Some(at) => format!("{verb} {}", crate::jobs::since(at, now)),
+            Some(at) => format!("{verb} {}", crate::fleet::jobs::since(at, now)),
             None => verb.to_owned(),
         }
     }

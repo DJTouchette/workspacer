@@ -27,8 +27,11 @@ impl Goal {
         }
         let int = |names: &[&str]| names.iter().find_map(|n| value[*n].as_i64());
         Some(Self {
-            objective: crate::transcript::head(objective, 4_000),
-            status: crate::transcript::head(value["status"].as_str().unwrap_or("active"), 32),
+            objective: crate::conversation::presentation::head(objective, 4_000),
+            status: crate::conversation::presentation::head(
+                value["status"].as_str().unwrap_or("active"),
+                32,
+            ),
             token_budget: int(&["tokenBudget", "token_budget"]),
             tokens_used: int(&["tokensUsed", "tokens_used"]),
             time_used_seconds: int(&["timeUsedSeconds", "time_used_seconds"]),
@@ -49,7 +52,7 @@ impl Goal {
 
     /// `12k of 50k tokens · 4m`, from what Codex reported.
     pub fn usage(&self) -> String {
-        let tokens = |n: i64| crate::session_controls::tokens_short(n.max(0) as u64);
+        let tokens = |n: i64| crate::sessions::session_controls::tokens_short(n.max(0) as u64);
         let mut parts = Vec::new();
         match (self.tokens_used, self.token_budget) {
             (Some(used), Some(budget)) => {
@@ -84,12 +87,15 @@ impl Sandbox {
         let ready = value["ready"].as_bool()?;
         Some(Self {
             ready,
-            status: crate::transcript::head(value["status"].as_str().unwrap_or(""), 32),
+            status: crate::conversation::presentation::head(
+                value["status"].as_str().unwrap_or(""),
+                32,
+            ),
             detail: value["detail"]
                 .as_str()
                 .map(str::trim)
                 .filter(|d| !d.is_empty())
-                .map(|d| crate::transcript::head(d, 500)),
+                .map(|d| crate::conversation::presentation::head(d, 500)),
         })
     }
 
@@ -164,7 +170,10 @@ impl ReviewTarget {
             Self::Uncommitted => "uncommitted changes".into(),
             Self::BaseBranch(branch) => format!("changes against {}", branch.trim()),
             Self::Commit { sha, .. } => {
-                format!("commit {}", crate::transcript::head(sha.trim(), 12))
+                format!(
+                    "commit {}",
+                    crate::conversation::presentation::head(sha.trim(), 12)
+                )
             }
             Self::Custom(_) => "your instructions".into(),
         }

@@ -1,6 +1,6 @@
 use super::*;
 use gpui_component::{scroll::ScrollableElement, select::SelectItem};
-use wks_native::hosts::{self, HostChoice};
+use wks_native::topology::hosts::{self, HostChoice};
 
 /// One row of a launch dropdown ([`chrome::dropdown`] and the effort menu)
 /// or of the title-model menu. `label` is what the row and the closed menu
@@ -631,7 +631,10 @@ impl Workspace {
                     .child(if folder.is_empty() {
                         format!("Pick a folder on {peer}")
                     } else {
-                        format!("{} on {peer}", wks_native::projects::basename(folder))
+                        format!(
+                            "{} on {peer}",
+                            wks_native::workspace::projects::basename(folder)
+                        )
                     })
                     .into_any_element()
             }
@@ -699,7 +702,10 @@ impl Workspace {
                     if folder.is_empty() {
                         peer.to_owned()
                     } else {
-                        format!("{} on {peer}", wks_native::projects::basename(folder))
+                        format!(
+                            "{} on {peer}",
+                            wks_native::workspace::projects::basename(folder)
+                        )
                     },
                 )
             }
@@ -708,7 +714,7 @@ impl Workspace {
                 project
                     .as_ref()
                     .map(|p| p.title().to_owned())
-                    .unwrap_or_else(|| wks_native::projects::basename(&cwd).to_owned()),
+                    .unwrap_or_else(|| wks_native::workspace::projects::basename(&cwd).to_owned()),
             ),
         };
         div()
@@ -964,14 +970,14 @@ impl Workspace {
             Some(peer) => (!self.extras.launch_host_cwd.is_empty()).then(|| {
                 format!(
                     "{} on {peer}",
-                    wks_native::projects::basename(&self.extras.launch_host_cwd)
+                    wks_native::workspace::projects::basename(&self.extras.launch_host_cwd)
                 )
             }),
             None => (!self.projects.cwd.is_empty()).then(|| {
                 self.known_project(&self.projects.cwd)
                     .map(|p| p.title().to_owned())
                     .unwrap_or_else(|| {
-                        wks_native::projects::basename(&self.projects.cwd).to_owned()
+                        wks_native::workspace::projects::basename(&self.projects.cwd).to_owned()
                     })
             }),
         };
@@ -1978,7 +1984,7 @@ impl Workspace {
             .filter(|_| for_local && resolved.is_none())
             .map(|t| t.suggestions.clone())
             .unwrap_or_default();
-        let local_name = wks_native::projects::basename(&self.projects.cwd).to_owned();
+        let local_name = wks_native::workspace::projects::basename(&self.projects.cwd).to_owned();
         let linking = self.extras.link_use.is_some();
         let mut list = div().flex().flex_col().gap_1();
         for (ix, dir) in dirs.iter().enumerate() {

@@ -100,7 +100,7 @@ fn runs_tab_lists_every_jobs_runs_and_opens_one_to_its_output(cx: &mut TestAppCo
         "opening the page reads every job's runs"
     );
     request_state(&workspace, &mut visual, Request::Jobs, 1, listed());
-    let now = wks_native::timing::now_ms();
+    let now = wks_native::conversation::timing::now_ms();
     request_state(
         &workspace,
         &mut visual,
@@ -192,7 +192,7 @@ fn job_sessions_are_marked_and_open_from_their_run(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("sidebar-job-0").is_some(), "job chip");
     assert!(visual.debug_bounds("sidebar-job-1").is_none());
     request_state(&workspace, &mut visual, Request::Jobs, 1, listed());
-    let now = wks_native::timing::now_ms();
+    let now = wks_native::conversation::timing::now_ms();
     request_state(
         &workspace,
         &mut visual,

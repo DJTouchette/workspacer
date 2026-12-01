@@ -2,7 +2,7 @@
 //! in Needs you as Finished, and looking at it on a focused window clears the
 //! mark once.
 use super::*;
-use wks_native::{features::Request, navigation::SessionSection};
+use wks_native::{features::Request, shell::navigation::SessionSection};
 
 fn unseen(version: i64, ids: &[&str]) -> Option<Arc<serde_json::Value>> {
     let unseen: serde_json::Map<_, _> = ids

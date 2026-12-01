@@ -89,7 +89,7 @@ fn text(value: &Value, names: &[&str]) -> Option<String> {
         .find_map(|name| value.get(*name).and_then(Value::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| crate::transcript::head(s, MAX_TEXT))
+        .map(|s| crate::conversation::presentation::head(s, MAX_TEXT))
 }
 
 fn field<'a>(row: &'a Value, names: &[&str]) -> Option<&'a Value> {
@@ -144,7 +144,11 @@ impl Status {
             None => {}
         }
         match field(row, &["fastMode", "fast_mode"]) {
-            Some(mode) => self.fast_mode = mode.as_str().map(|m| crate::transcript::head(m, 32)),
+            Some(mode) => {
+                self.fast_mode = mode
+                    .as_str()
+                    .map(|m| crate::conversation::presentation::head(m, 32))
+            }
             None if full => self.fast_mode = None,
             None => {}
         }
@@ -228,7 +232,7 @@ impl Interrupt {
                 .flatten()
                 .filter_map(Value::as_str)
                 .take(64)
-                .map(|s| crate::transcript::head(s, 128))
+                .map(|s| crate::conversation::presentation::head(s, 128))
                 .collect()
         };
         Some(Self {
@@ -246,7 +250,12 @@ impl Interrupt {
         }
         let quote = |uuid: &String| {
             text_of(uuid)
-                .map(|t| format!("“{}”", crate::transcript::head(t.trim(), 60)))
+                .map(|t| {
+                    format!(
+                        "“{}”",
+                        crate::conversation::presentation::head(t.trim(), 60)
+                    )
+                })
                 .unwrap_or_else(|| "a message you sent".into())
         };
         let mut parts = vec!["Stopped.".to_owned()];

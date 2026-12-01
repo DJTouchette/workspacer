@@ -4,10 +4,10 @@ use base64::Engine;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use wks_native::{
+    conversation::presentation::{self as content, AssistantBlock, CardAction, FileChange},
+    conversation::reading::Anchor,
     features::Request,
     model::Row,
-    reading::Anchor,
-    transcript::{self as content, AssistantBlock, CardAction, FileChange},
 };
 
 #[derive(Default)]
@@ -304,7 +304,11 @@ impl Workspace {
         let Some(row) = rows.get(ix) else {
             return div().into_any_element();
         };
-        let group = wks_native::tool_preview::group_span(rows, ix, self.settings.merge_turn_tools);
+        let group = wks_native::conversation::tool_preview::group_span(
+            rows,
+            ix,
+            self.settings.merge_turn_tools,
+        );
         // Preserve raw list indices for bookmarks and selection. The final slot
         // owns the group, so the existing tail probe still tracks its painted end.
         if group.as_ref().is_some_and(|span| ix + 1 < span.end) {
@@ -901,7 +905,7 @@ impl Workspace {
                     .child(format!(
                         "{} · {} · {}",
                         tool.category(),
-                        wks_native::tool_preview::overview(&tool.name, &tool.input),
+                        wks_native::conversation::tool_preview::overview(&tool.name, &tool.input),
                         if tool.is_error {
                             "Failed"
                         } else if tool.complete {
@@ -1035,7 +1039,7 @@ impl Workspace {
                     if !marker.is_empty() {
                         text = text.replace(&marker, "");
                     }
-                    let link = wks_native::links::tool_file(&cwd, &path, None);
+                    let link = wks_native::conversation::links::tool_file(&cwd, &path, None);
                     let owner = session.clone();
                     body = body.child(
                         div()
@@ -1066,12 +1070,12 @@ impl Workspace {
         self.schedule_previews(cx);
         if row.role == "You" {
             // A reply to the agent's async questions reads as its answers.
-            let body = match wks_native::questions::parse_reply(&row.text) {
+            let body = match wks_native::sessions::questions::parse_reply(&row.text) {
                 Some(replies) => body.child(super::async_questions::render_reply(&replies, p)),
                 None => {
                     // Quotes the message opened with read as quotes, and
                     // only its own words stay literal.
-                    let (quotes, own) = wks_native::quotes::split(&text);
+                    let (quotes, own) = wks_native::conversation::quotes::split(&text);
                     let body = if quotes.is_empty() {
                         body
                     } else {
@@ -1150,15 +1154,15 @@ impl Workspace {
                         .map(|(i, action)| {
                             let owner = session.clone();
                             let (icon, effect) = match &action {
-                                wks_native::transcript::CardAction::OpenWorker { .. } => (
+                                wks_native::conversation::presentation::CardAction::OpenWorker { .. } => (
                                     "lucide/user-round.svg",
                                     "Opens that worker's conversation.",
                                 ),
-                                wks_native::transcript::CardAction::ViewDiff { .. } => (
+                                wks_native::conversation::presentation::CardAction::ViewDiff { .. } => (
                                     "lucide/file-diff.svg",
                                     "Shows the file's changes inside this project.",
                                 ),
-                                wks_native::transcript::CardAction::FillComposer { .. } => (
+                                wks_native::conversation::presentation::CardAction::FillComposer { .. } => (
                                     "lucide/message-square-plus.svg",
                                     "Puts this text in the composer for you to read and send. Nothing is sent.",
                                 ),
@@ -1223,19 +1227,19 @@ impl Workspace {
     pub(super) fn file_button(
         &self,
         key: &str,
-        link: wks_native::links::Link,
+        link: wks_native::conversation::links::Link,
         label: &str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let owner = self.view.selected.clone().unwrap_or_default();
         let p = self.palette();
         let label = match &link {
-            wks_native::links::Link::File(target) => target.path.clone(),
+            wks_native::conversation::links::Link::File(target) => target.path.clone(),
             _ => label.to_owned(),
         };
         let image = matches!(
             &link,
-            wks_native::links::Link::File(t) if t.kind == wks_native::links::FileKind::Image
+            wks_native::conversation::links::Link::File(t) if t.kind == wks_native::conversation::links::FileKind::Image
         );
         chrome::interactive_control(
             div().id(SharedString::from(key.to_owned())),
@@ -1490,7 +1494,7 @@ impl Workspace {
             .filter(|p| Some(&p.session) == self.view.selected.as_ref())
             .map(|pending| {
                 let status = pending_status(pending);
-                let content = match wks_native::questions::parse_reply(&pending.text) {
+                let content = match wks_native::sessions::questions::parse_reply(&pending.text) {
                     Some(replies) => super::async_questions::render_reply(&replies, p),
                     None => div().child(literal(
                         format!("pending-{}", pending.number),

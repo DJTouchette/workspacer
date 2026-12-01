@@ -277,7 +277,7 @@ pub fn state_dir() -> Result<PathBuf> {
     let base = directories::BaseDirs::new().context("Cannot locate the local data directory")?;
     // Updates are recorded wherever the app's data lives: the preview
     // folder until the app has been able to rename it.
-    let root = crate::data_dir::located(base.data_local_dir());
+    let root = crate::shell::data_dir::located(base.data_local_dir());
     Ok(root.join("updates"))
 }
 

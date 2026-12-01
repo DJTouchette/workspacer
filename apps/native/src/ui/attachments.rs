@@ -221,7 +221,8 @@ impl Workspace {
                     .map(|(ix, (name, path, preview))| {
                         match preview {
                             Some(Some(image)) => {
-                                let link = wks_native::links::tool_file(cwd, &path, None);
+                                let link =
+                                    wks_native::conversation::links::tool_file(cwd, &path, None);
                                 let owner = self.view.selected.clone().unwrap_or_default();
                                 div()
                                     .id(("attachment", ix))
@@ -363,7 +364,7 @@ impl Workspace {
     }
 
     /// The text a send carries: the draft's quotes
-    /// ([`wks_native::quotes::prefix`]), a line per attachment, then the draft. A
+    /// ([`wks_native::conversation::quotes::prefix`]), a line per attachment, then the draft. A
     /// real image ([`Self::attachment_images`]) is only named, so the
     /// transcript shows it was attached; anything else is a path marker the
     /// agent reads the file by.
@@ -378,7 +379,7 @@ impl Workspace {
             .extras
             .quotes
             .get(id)
-            .map(|quotes| wks_native::quotes::prefix(quotes))
+            .map(|quotes| wks_native::conversation::quotes::prefix(quotes))
             .unwrap_or_default();
         for (name, path) in self.extras.attachments.get(id).into_iter().flatten() {
             if images.contains(path) {

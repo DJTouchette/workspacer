@@ -5,7 +5,7 @@ use super::chrome::{Tone, notice_line};
 use super::*;
 use gpui::AnyElement;
 use gpui_component::input::InputEvent;
-use wks_native::appearance::{
+use wks_native::shell::appearance::{
     Corners, CustomThemes, TOKENS, contrast_checks, custom_themes_path, parse_hex,
 };
 
@@ -228,7 +228,7 @@ impl Workspace {
 
     fn edit_custom_theme(
         &mut self,
-        edit: impl FnOnce(&mut wks_native::appearance::CustomTheme),
+        edit: impl FnOnce(&mut wks_native::shell::appearance::CustomTheme),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

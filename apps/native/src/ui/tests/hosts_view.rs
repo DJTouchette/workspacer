@@ -191,7 +191,7 @@ fn a_launch_on_a_peer_submits_to_its_queue_and_opens_hosts(cx: &mut TestAppConte
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
             this.extras.launch_host,
-            wks_native::hosts::HostChoice::Local
+            wks_native::topology::hosts::HostChoice::Local
         )
     });
 

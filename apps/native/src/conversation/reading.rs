@@ -18,7 +18,7 @@ impl Anchor {
             role: row.role.clone(),
             timestamp: row.timestamp.clone(),
             tool_id: row.tool.as_ref().map(|t| t.id.clone()).unwrap_or_default(),
-            prefix: crate::transcript::head(&row.text, 64),
+            prefix: crate::conversation::presentation::head(&row.text, 64),
             occurrence: 0,
         };
         anchor.occurrence = rows.iter().take(ix).filter(|r| anchor.matches(r)).count();

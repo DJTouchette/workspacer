@@ -5,7 +5,7 @@
 use super::*;
 use gpui::{AnyElement, MouseButton, Pixels, Point, WeakEntity, relative};
 use gpui_component::text::{LinkHoverFn, LinkMenuFn};
-use wks_native::links::{self, Link};
+use wks_native::conversation::links::{self, Link};
 
 #[derive(Default)]
 pub(super) struct LinkUi {
@@ -82,7 +82,7 @@ pub(super) fn actions(link: &Link, on_this_computer: bool) -> Vec<Action> {
 /// selected session's, read when the link is used.
 fn resolve_cwd(this: &Workspace, cwd: &Option<String>) -> String {
     match cwd {
-        Some(cwd) if wks_native::transcript::absolute(cwd) => cwd.clone(),
+        Some(cwd) if wks_native::conversation::presentation::absolute(cwd) => cwd.clone(),
         _ => this
             .selected_session()
             .map(|s| s.cwd.clone())

@@ -5,7 +5,7 @@ use super::*;
 use gpui::AnyElement;
 use gpui_component::{Icon, IconName};
 use std::ops::Range;
-use wks_native::{model::Row, tool_preview, transcript::Tool};
+use wks_native::{conversation::presentation::Tool, conversation::tool_preview, model::Row};
 
 /// Older steps beyond this stay behind an "earlier steps" toggle.
 const VISIBLE_STEPS: usize = 6;

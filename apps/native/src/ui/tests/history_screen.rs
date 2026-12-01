@@ -408,11 +408,11 @@ fn history_groups_fold_and_show_more_instead_of_truncating(cx: &mut TestAppConte
 
 #[test]
 fn history_rows_name_only_where_they_differ_from_their_group() {
-    let group = wks_native::history::Group {
+    let group = wks_native::sessions::history::Group {
         key: String::new(),
         name: "Shop".into(),
         path: "/work/shop".into(),
-        kind: wks_native::history::GroupKind::Project,
+        kind: wks_native::sessions::history::GroupKind::Project,
         entries: Vec::new(),
         total: 0,
         updated_at: 0,

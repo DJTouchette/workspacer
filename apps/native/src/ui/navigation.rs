@@ -50,8 +50,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let percent = percent.clamp(
-            wks_native::navigation::INTERFACE_SCALES[0],
-            *wks_native::navigation::INTERFACE_SCALES.last().unwrap(),
+            wks_native::shell::navigation::INTERFACE_SCALES[0],
+            *wks_native::shell::navigation::INTERFACE_SCALES
+                .last()
+                .unwrap(),
         );
         if percent == self.settings.interface_scale {
             return;
@@ -92,11 +94,14 @@ impl Workspace {
     }
 
     /// The sidebar's sessions, grouped and ordered as it draws them; see
-    /// [`wks_native::navigation::session_sections`].
+    /// [`wks_native::shell::navigation::session_sections`].
     pub(super) fn session_sections(
         &self,
         cx: &App,
-    ) -> Vec<(wks_native::navigation::SessionSection, Vec<(usize, usize)>)> {
+    ) -> Vec<(
+        wks_native::shell::navigation::SessionSection,
+        Vec<(usize, usize)>,
+    )> {
         if self.archive_loading() {
             return Vec::new();
         }
@@ -108,7 +113,7 @@ impl Workspace {
             .navigation_selected
             .as_ref()
             .or(self.view.selected.as_ref());
-        let cleared = wks_native::navigation::cleared_hidden(
+        let cleared = wks_native::shell::navigation::cleared_hidden(
             sessions,
             |ix| !self.archived(&sessions[ix].id),
             |ix| Some(&sessions[ix].id) != open && self.session_cleared(&sessions[ix]),
@@ -116,12 +121,12 @@ impl Workspace {
         // Project and search each match a lineage, so workers in their own
         // worktrees stay nested under a manager the filter matched.
         let groups = self.project_groups();
-        let in_project = wks_native::navigation::lineage_filter(
+        let in_project = wks_native::shell::navigation::lineage_filter(
             sessions,
             |ix| !self.archived(&sessions[ix].id) && !cleared[ix],
             |ix| self.filter_holds(&groups, ix),
         );
-        let visible = wks_native::navigation::lineage_filter(
+        let visible = wks_native::shell::navigation::lineage_filter(
             sessions,
             |ix| in_project.binary_search(&ix).is_ok(),
             |ix| {
@@ -131,10 +136,10 @@ impl Workspace {
             },
         );
         // A turn that only handed work to agents is not waiting on you yet.
-        wks_native::navigation::session_sections(&self.view.sessions, &visible, |ix| {
+        wks_native::shell::navigation::session_sections(&self.view.sessions, &visible, |ix| {
             self.finished_unseen(&sessions[ix])
                 && self.delegated(&sessions[ix])
-                    != Some(wks_native::child_agents::Delegated::Agents)
+                    != Some(wks_native::sessions::child_agents::Delegated::Agents)
         })
     }
 
@@ -156,7 +161,7 @@ impl Workspace {
                 .position(|s| Some(&s.id) == self.view.selected.as_ref())
                 .is_some_and(|ix| {
                     std::iter::once(ix)
-                        .chain(wks_native::navigation::ancestors(sessions, ix))
+                        .chain(wks_native::shell::navigation::ancestors(sessions, ix))
                         .any(|ix| self.filter_holds(&groups, ix))
                 })
         } {
@@ -313,7 +318,7 @@ impl Workspace {
             .view
             .sessions
             .iter()
-            .find(|s| wks_native::projects::same_dir(&s.cwd, &path))
+            .find(|s| wks_native::workspace::projects::same_dir(&s.cwd, &path))
         {
             let id = session.id.clone();
             self.show_screen(Screen::Conversation, window, cx);
@@ -370,7 +375,11 @@ impl Workspace {
             return;
         }
         self.settings_error.clear();
-        self.set_project_pin(wks_native::projects::project_key(&path), true, cx);
+        self.set_project_pin(
+            wks_native::workspace::projects::project_key(&path),
+            true,
+            cx,
+        );
         self.project_path
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.search
@@ -486,13 +495,17 @@ impl Workspace {
             .on_action(cx.listener(Self::slash_close))
             .on_action(cx.listener(Self::composer_enter))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
-                let next =
-                    wks_native::navigation::step_interface_scale(this.settings.interface_scale, 1);
+                let next = wks_native::shell::navigation::step_interface_scale(
+                    this.settings.interface_scale,
+                    1,
+                );
                 this.set_interface_scale(next, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
-                let next =
-                    wks_native::navigation::step_interface_scale(this.settings.interface_scale, -1);
+                let next = wks_native::shell::navigation::step_interface_scale(
+                    this.settings.interface_scale,
+                    -1,
+                );
                 this.set_interface_scale(next, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
@@ -962,7 +975,7 @@ impl Workspace {
         let can_write = self.can_write_projects();
         let can_spawn = self.view.connected && !self.demo;
         let pinned = project.favourite;
-        let on_device = project.source == wks_native::projects::Source::Device;
+        let on_device = project.source == wks_native::workspace::projects::Source::Device;
         let live = project.live_sessions;
         let ended = project.sessions.saturating_sub(live);
         // What runs there, plainly; the whole card is the way in.
@@ -985,7 +998,7 @@ impl Workspace {
             .find(|g| {
                 g.folders
                     .iter()
-                    .any(|f| wks_native::projects::same_dir(f, &project.path))
+                    .any(|f| wks_native::workspace::projects::same_dir(f, &project.path))
             })
             .map(|g| g.name.clone());
         let pill = |color: u32, alpha: f32| {

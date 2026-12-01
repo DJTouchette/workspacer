@@ -3,12 +3,12 @@
 //! brief, for the open session. The settings reuse the New Agent pickers
 //! (catalog models, effort, access); the folder is the source's own and is
 //! not offered as a choice. The controller writes the brief, then starts the
-//! successor; see `wks_native::handoff`.
+//! successor; see `wks_native::launch::handoff`.
 use super::*;
 use gpui::AnyElement;
 use wks_native::{
     features::Request,
-    handoff::{self, Brief, Stage},
+    launch::handoff::{self, Brief, Stage},
 };
 
 impl Workspace {
@@ -632,8 +632,8 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext, size};
     use wks_native::{
         controller::SpawnReceipt,
-        handoff::{HandoffReceipt, Written},
         launch::Permission,
+        launch::handoff::{HandoffReceipt, Written},
         model::Session,
     };
 
@@ -798,7 +798,7 @@ mod tests {
 
         // The controller's success: the successor is selected with its
         // takeover message staged, and the source keeps its own draft.
-        let prompt = wks_native::handoff::successor_prompt("/h/.workspacer/handoffs/b.md");
+        let prompt = wks_native::launch::handoff::successor_prompt("/h/.workspacer/handoffs/b.md");
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut next = view(vec![
@@ -1018,7 +1018,7 @@ mod tests {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut next = (*this.view).clone();
-                next.handoff = Some(wks_native::handoff::Progress {
+                next.handoff = Some(wks_native::launch::handoff::Progress {
                     number: 3,
                     source: "a".into(),
                     provider: "claude".into(),

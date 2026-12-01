@@ -133,7 +133,7 @@ fn projects_with_running_agents_can_start_another(cx: &mut TestAppContext) {
 fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut TestAppContext) {
     use base64::Engine;
     use wks_native::features::{Request, RequestState};
-    use wks_native::projects::{Identity, Patch};
+    use wks_native::workspace::projects::{Identity, Patch};
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let registry = |projects: serde_json::Value, revision: u64| RequestState {
         number: revision,
@@ -290,7 +290,7 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
 #[gpui::test]
 fn project_bookmark_can_be_saved_without_launching_an_agent(cx: &mut TestAppContext) {
     use wks_native::features::{Request, RequestState};
-    use wks_native::projects::Patch;
+    use wks_native::workspace::projects::Patch;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -394,7 +394,7 @@ fn project_bookmark_can_be_saved_without_launching_an_agent(cx: &mut TestAppCont
 fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAppContext) {
     use wks_native::{
         features::{Request, RequestState},
-        projects::Patch,
+        workspace::projects::Patch,
     };
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let (other, mut second, _commands2, _updates2) = fixture(cx);

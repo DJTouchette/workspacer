@@ -1,6 +1,6 @@
 //! Session history: every session the hub knows about, grouped by project
 //! and searchable from the page itself. Grouping, ordering and matching live
-//! in `wks_native::history`; this is the page, its keyboard cursor and the
+//! in `wks_native::sessions::history`; this is the page, its keyboard cursor and the
 //! per-group collapse and "Show more" state.
 use super::*;
 use gpui::AnyElement;
@@ -8,8 +8,8 @@ use gpui_component::input::{InputEvent, MoveDown, MoveUp};
 use serde_json::Value;
 use std::collections::HashSet;
 use wks_native::features::Request;
-use wks_native::history::{self, Entry, Group, GroupKind};
-use wks_native::projects;
+use wks_native::sessions::history::{self, Entry, Group, GroupKind};
+use wks_native::workspace::projects;
 
 const CLEARED_TOOLTIP: &str =
     "Cleared from the sidebar on this device · show it under its parent again";
@@ -200,7 +200,7 @@ impl Workspace {
                             || projects::worktree_repo(cwd, root).is_some()
                     };
                     if tree(&session.cwd) {
-                        home = wks_native::navigation::ancestors(live, ix)
+                        home = wks_native::shell::navigation::ancestors(live, ix)
                             .into_iter()
                             .map(|a| live[a].cwd.as_str())
                             .find(|cwd| !cwd.is_empty() && !tree(cwd))
@@ -424,7 +424,7 @@ impl Workspace {
             .min(page.rows.len().saturating_sub(1));
         let cursor_row = page.rows.get(cursor).copied();
         let known = self.known_projects();
-        let now = wks_native::timing::now_ms();
+        let now = wks_native::conversation::timing::now_ms();
         let mut items: Vec<AnyElement> = Vec::new();
         let toolbar = div()
             .flex()

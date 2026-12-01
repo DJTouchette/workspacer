@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GEN = os.path.join(ROOT, "scripts/gen-mobile-tokens.py")
-SOURCE = os.path.join(ROOT, "apps/native/src/appearance.rs")
+SOURCE = os.path.join(ROOT, "apps/native/src/shell/appearance.rs")
 
 
 def check(source):

@@ -10,8 +10,8 @@ use clap::Parser;
 use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};
 use gpui_component::Root;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
-use wks_native::appearance::{Appearance, preference_path};
-use wks_native::navigation::{Settings, settings_path};
+use wks_native::shell::appearance::{Appearance, preference_path};
+use wks_native::shell::navigation::{Settings, settings_path};
 use wks_native::{
     bus::Config,
     embedded::{EmbeddedBackend, Mode},
@@ -187,7 +187,7 @@ async fn termination_signals(tx: async_channel::Sender<()>) -> std::io::Result<(
 /// `--rust-local-dir` override, so two instances never rotate one log),
 /// replaced each launch with the previous run kept as `wks-native.log.1`.
 /// `RUST_LOG` overrides the default filter. `perf.jsonl` beside it samples
-/// what the app and its agents cost the machine (see `wks_native::perf`).
+/// what the app and its agents cost the machine (see `wks_native::shell::perf`).
 fn log_to_file(data_dir: Option<PathBuf>) {
     use tracing_subscriber::EnvFilter;
     let Some(directory) =
@@ -212,7 +212,7 @@ fn log_to_file(data_dir: Option<PathBuf>) {
         .with_ansi(false)
         .with_writer(std::sync::Mutex::new(file))
         .try_init();
-    wks_native::perf::start(directory);
+    wks_native::shell::perf::start(directory);
 }
 
 /// The update helper starts in its own process group, which makes Windows
@@ -473,15 +473,15 @@ fn main() -> Result<()> {
     // One app per data folder: a second launch brings the first forward.
     #[cfg(feature = "rust-hub")]
     let raise_requests = match &mode {
-        Mode::Rust(options) => match wks_native::instance::claim(&options.directory) {
-            wks_native::instance::Claim::Running if args.import_electron => anyhow::bail!(
+        Mode::Rust(options) => match wks_native::shell::instance::claim(&options.directory) {
+            wks_native::shell::instance::Claim::Running if args.import_electron => anyhow::bail!(
                 "Workspacer is already running. Quit it, then run --import-electron again."
             ),
-            wks_native::instance::Claim::Running => {
+            wks_native::shell::instance::Claim::Running => {
                 eprintln!("Workspacer is already running; its window was brought forward.");
                 return Ok(());
             }
-            wks_native::instance::Claim::Owner(requests) => Some(requests),
+            wks_native::shell::instance::Claim::Owner(requests) => Some(requests),
         },
         _ => None,
     };

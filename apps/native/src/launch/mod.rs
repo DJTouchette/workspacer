@@ -1,5 +1,6 @@
 //! Native launch choices. Catalogs come from the connected hub, never local CLIs.
 //! [`provider_cli`] resolves, probes and updates the installed provider CLIs.
+pub mod handoff;
 pub mod provider_cli;
 
 use anyhow::{Result, ensure};

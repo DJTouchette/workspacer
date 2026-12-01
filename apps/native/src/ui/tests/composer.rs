@@ -654,7 +654,7 @@ fn response_actions_preserve_drafts_and_validate_worker_ownership(cx: &mut TestA
                 .update(cx, |input, cx| input.set_value("My draft", window, cx));
             this.card_action(
                 "a",
-                &wks_native::transcript::CardAction::FillComposer {
+                &wks_native::conversation::presentation::CardAction::FillComposer {
                     label: "Continue".into(),
                     text: "Proposed follow-up".into(),
                 },
@@ -667,7 +667,7 @@ fn response_actions_preserve_drafts_and_validate_worker_ownership(cx: &mut TestA
             );
             this.card_action(
                 "a",
-                &wks_native::transcript::CardAction::OpenWorker {
+                &wks_native::conversation::presentation::CardAction::OpenWorker {
                     label: "Unrelated".into(),
                     session_id: "b".into(),
                 },
@@ -923,7 +923,7 @@ fn a_spent_usage_window_offers_the_other_agent_or_waiting(cx: &mut TestAppContex
         });
         visual.run_until_parked();
     };
-    let reset = wks_native::timing::now_ms() / 1000 + 2 * 3600 + 600;
+    let reset = wks_native::conversation::timing::now_ms() / 1000 + 2 * 3600 + 600;
     show(
         &mut visual,
         serde_json::json!({"fiveHourPct": 100.0, "fiveHourResetsAt": reset}),
@@ -1129,7 +1129,7 @@ fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppCo
     assert!(
         matches!(
             &queued[..],
-            [Action::Queue(wks_native::queue::Op::Add(text))] if text == "$review-pr now"
+            [Action::Queue(wks_native::sessions::message_queue::Op::Add(text))] if text == "$review-pr now"
         ),
         "{queued:?}"
     );

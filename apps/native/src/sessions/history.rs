@@ -17,7 +17,7 @@
 //! Anything else is grouped by its own folder. Groups and their rows are
 //! ordered by most recent activity.
 use crate::model::Session;
-use crate::projects::{self, KnownProject, Source, WorktreeRepo};
+use crate::workspace::projects::{self, KnownProject, Source, WorktreeRepo};
 
 /// One history row as the screen shows it.
 #[derive(Clone, Debug, Default, PartialEq)]

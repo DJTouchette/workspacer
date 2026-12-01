@@ -615,7 +615,7 @@ impl Workspace {
         // The card the user is deciding on, sent with the decision so it can
         // never land on a newer one.
         let card = self.selected_session().and_then(Session::card);
-        let always = wks_native::session_controls::always_options(approval);
+        let always = wks_native::sessions::session_controls::always_options(approval);
         div()
             .debug_selector(|| "approval-card".into())
             .occlude()
@@ -917,8 +917,11 @@ impl Workspace {
         };
         let when = resets_at
             .map(|at| {
-                let now = wks_native::timing::now_ms() / 1000;
-                format!(" · resets in {}", wks_native::usage::resets_in(at, now))
+                let now = wks_native::conversation::timing::now_ms() / 1000;
+                format!(
+                    " · resets in {}",
+                    wks_native::usage::accounts::resets_in(at, now)
+                )
             })
             .unwrap_or_default();
         let other = if provider == "Codex" {

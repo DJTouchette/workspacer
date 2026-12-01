@@ -1,11 +1,11 @@
 //! The Diagnose panel: what the hub's diagnose harness says about an error
-//! on screen (see `wks_native::diagnose`). It floats over the window so the
+//! on screen (see `wks_native::shell::diagnose`). It floats over the window so the
 //! error stays visible behind it; Copy and Report issue act on the answer.
 use super::*;
 use chrome::Tone;
 use gpui::{AnyElement, ClipboardItem, FontWeight, relative};
-use wks_native::diagnose::{self, Subject};
 use wks_native::features::Request;
+use wks_native::shell::diagnose::{self, Subject};
 
 impl Workspace {
     /// Whether this connection can ask for a diagnosis at all.

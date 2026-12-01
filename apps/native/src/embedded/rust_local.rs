@@ -1,5 +1,5 @@
 use super::*;
-use crate::data_dir::{PREVIEW_DATA_FOLDER, adopt_preview_directory};
+use crate::shell::data_dir::{PREVIEW_DATA_FOLDER, adopt_preview_directory};
 use std::path::PathBuf;
 
 /// Backend stores are isolated from an existing Go stack. Provider accounts

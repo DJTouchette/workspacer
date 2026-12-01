@@ -2,7 +2,7 @@
 //! hub will send when the turn ends, with edit, reorder, remove and send now,
 //! the paused state and its reason, and a send that may have gone out.
 //!
-//! The hub owns the queue (see `wks_native::queue`); every control here is
+//! The hub owns the queue (see `wks_native::sessions::message_queue`); every control here is
 //! one `sessions.queue*` call, and the panel redraws from the next snapshot
 //! row. Nothing is ever resent on the user's behalf: a may-have-been-sent
 //! message offers Send again (or, when the hub's preview may be cut, copies
@@ -15,7 +15,7 @@
 //! save, or an entry that left the queue while being edited, keeps the typed
 //! text with Queue as new / Copy to composer.
 use super::*;
-use wks_native::queue::{Entry, Op, Queue};
+use wks_native::sessions::message_queue::{Entry, Op, Queue};
 
 /// Characters of an entry shown before it needs expanding.
 const PREVIEW_CHARS: usize = 140;
@@ -417,7 +417,7 @@ impl Workspace {
 
     fn render_queue_uncertain(
         &self,
-        uncertain: &wks_native::queue::Uncertain,
+        uncertain: &wks_native::sessions::message_queue::Uncertain,
         tidy: bool,
         live: bool,
         cx: &mut Context<Self>,
@@ -508,7 +508,7 @@ impl Workspace {
     /// queue still waits for Resume.
     fn render_queue_confirmed(
         &self,
-        confirmed: &wks_native::queue::Confirmed,
+        confirmed: &wks_native::sessions::message_queue::Confirmed,
         paused: bool,
         tidy: bool,
         cx: &mut Context<Self>,

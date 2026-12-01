@@ -2,9 +2,9 @@
 use super::*;
 use gpui_component::tooltip::Tooltip;
 use wks_native::{
-    child_agents::{ChildAgent, ChildAgents},
     features::Request,
     model::Row,
+    sessions::child_agents::{ChildAgent, ChildAgents},
 };
 
 #[derive(Default)]
@@ -62,19 +62,25 @@ impl Workspace {
             return groups;
         }
         for child in &agents.unanchored {
-            let ix =
-                wks_native::child_agents::overview_anchor(child, rows.iter().map(AsRef::as_ref))
-                    .or_else(|| {
-                        let key = *self
-                            .child_ui
-                            .pinned
-                            .entry(child.id.clone())
-                            .or_insert(rows.back().map_or(0, |r| r.key));
-                        rows.iter().position(|r| r.key == key)
-                    })
-                    .unwrap_or(rows.len() - 1);
-            let ix = wks_native::tool_preview::group_span(rows, ix, self.settings.merge_turn_tools)
-                .map_or(ix, |span| span.end - 1);
+            let ix = wks_native::sessions::child_agents::overview_anchor(
+                child,
+                rows.iter().map(AsRef::as_ref),
+            )
+            .or_else(|| {
+                let key = *self
+                    .child_ui
+                    .pinned
+                    .entry(child.id.clone())
+                    .or_insert(rows.back().map_or(0, |r| r.key));
+                rows.iter().position(|r| r.key == key)
+            })
+            .unwrap_or(rows.len() - 1);
+            let ix = wks_native::conversation::tool_preview::group_span(
+                rows,
+                ix,
+                self.settings.merge_turn_tools,
+            )
+            .map_or(ix, |span| span.end - 1);
             groups.entry(ix).or_default().push(child.clone());
         }
         groups
@@ -86,7 +92,7 @@ impl Workspace {
             .iter()
             .find(|s| Some(&s.id) == view.selected.as_ref())
             .map(|parent| {
-                wks_native::child_agents::project(
+                wks_native::sessions::child_agents::project(
                     parent,
                     &view.sessions,
                     view.transcript.rows.iter().map(AsRef::as_ref),
@@ -607,7 +613,8 @@ impl Workspace {
             .iter()
             .find(|s| s.id == target.parent)?
             .clone();
-        let projected = wks_native::child_agents::project(&parent, &[], std::iter::empty());
+        let projected =
+            wks_native::sessions::child_agents::project(&parent, &[], std::iter::empty());
         let child = projected
             .unanchored
             .into_iter()

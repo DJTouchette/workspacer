@@ -134,7 +134,7 @@ fn preview_state(
     workspace: &Entity<Workspace>,
     visual: &mut VisualTestContext,
     session: &str,
-    target: wks_native::links::FileTarget,
+    target: wks_native::conversation::links::FileTarget,
     number: u64,
     loading: bool,
     error: Option<&str>,
@@ -160,9 +160,9 @@ fn preview_state(
     visual.run_until_parked();
 }
 
-fn file_target(raw: &str) -> wks_native::links::FileTarget {
-    match wks_native::links::classify("/", raw) {
-        wks_native::links::Link::File(target) => target,
+fn file_target(raw: &str) -> wks_native::conversation::links::FileTarget {
+    match wks_native::conversation::links::classify("/", raw) {
+        wks_native::conversation::links::Link::File(target) => target,
         other => panic!("{raw} is not a file: {other:?}"),
     }
 }
@@ -228,7 +228,7 @@ fn archive_effects(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<C
             !project_read(c)
                 && !matches!(
                     c,
-                    Command::Terminal(wks_native::terminal::Command::Resize { .. })
+                    Command::Terminal(wks_native::sessions::terminal::Command::Resize { .. })
                 )
         })
         .collect()
@@ -323,7 +323,7 @@ fn effects(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Command> 
         .filter(|c| {
             !matches!(
                 c,
-                Command::Terminal(wks_native::terminal::Command::Resize { .. })
+                Command::Terminal(wks_native::sessions::terminal::Command::Resize { .. })
             )
         })
         .collect()

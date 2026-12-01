@@ -19,8 +19,8 @@ use gpui_component::input::{Input, InputEvent, InputState, Position};
 use gpui_component::text::{LinkClickFn, TextViewHandle};
 use std::collections::BTreeSet;
 use wks_native::{
+    conversation::links::{self, DocumentLink, FileKind, FileTarget, Link},
     features::{Request, RequestState},
-    links::{self, DocumentLink, FileKind, FileTarget, Link},
 };
 
 const KEY: &str = "file-preview";
@@ -120,7 +120,7 @@ pub(super) struct PreviewPane {
     /// The next redraw for a loading spinner on screen.
     loop_ticker: motion::Ticker,
     /// The document as the renderer takes it (front matter and footnotes
-    /// rewritten; see `wks_native::document`), with the text it was made from.
+    /// rewritten; see `wks_native::conversation::document`), with the text it was made from.
     rendered: (SharedString, SharedString),
     /// A link asked for a heading of another document: its path and slug,
     /// scrolled to once that document has been parsed.
@@ -395,7 +395,8 @@ impl PreviewPane {
                 self.contents = contents.clone().into();
                 self.base = self.contents.clone();
                 if self.renderable {
-                    self.pictures.wanted = wks_native::document::images(&target.path, &contents);
+                    self.pictures.wanted =
+                        wks_native::conversation::document::images(&target.path, &contents);
                     if !self.pictures.wanted.is_empty() {
                         let paths = self
                             .pictures
@@ -973,12 +974,12 @@ impl PreviewPane {
             return;
         }
         let headings = document.headings(cx);
-        if slug == wks_native::document::FOOTNOTES_ANCHOR {
+        if slug == wks_native::conversation::document::FOOTNOTES_ANCHOR {
             // The list the preview appends; the last heading of that name.
             if let Some((block, ..)) = headings
                 .iter()
                 .rev()
-                .find(|(_, _, text)| text == wks_native::document::FOOTNOTES_HEADING)
+                .find(|(_, _, text)| text == wks_native::conversation::document::FOOTNOTES_HEADING)
             {
                 document.scroll_to_block(*block, cx);
             }
@@ -1123,10 +1124,11 @@ impl PreviewPane {
         }
         if let Some(style) = style {
             if self.rendered.0 != self.contents {
-                let rendered = match wks_native::document::render_source(&self.contents) {
-                    std::borrow::Cow::Borrowed(_) => self.contents.clone(),
-                    std::borrow::Cow::Owned(text) => text.into(),
-                };
+                let rendered =
+                    match wks_native::conversation::document::render_source(&self.contents) {
+                        std::borrow::Cow::Borrowed(_) => self.contents.clone(),
+                        std::borrow::Cow::Owned(text) => text.into(),
+                    };
                 self.rendered = (self.contents.clone(), rendered);
             }
             let view = TextView::markdown(
@@ -2143,7 +2145,7 @@ impl Workspace {
     /// request's repository.
     pub(super) fn reference_url(&self, number: u64) -> Option<String> {
         let link = self.selected_session()?.pull_request.as_ref()?;
-        wks_native::pull_requests::reference_url(link, number)
+        wks_native::workspace::pull_requests::reference_url(link, number)
     }
 
     /// Ask the connected hub to read a file of `owner`'s session. The
@@ -2729,7 +2731,7 @@ pub(super) fn output_link_handler(
             let Some(owner) = this.view.selected.clone() else {
                 return;
             };
-            let cwd = if wks_native::transcript::absolute(&cwd) {
+            let cwd = if wks_native::conversation::presentation::absolute(&cwd) {
                 cwd.clone()
             } else {
                 this.selected_session()

@@ -450,7 +450,7 @@ impl Workspace {
             Layout::Block,
             self.segmented(
                 "interface-size",
-                wks_native::navigation::INTERFACE_SCALES
+                wks_native::shell::navigation::INTERFACE_SCALES
                     .into_iter()
                     .map(|pct| (pct, format!("{pct}%")))
                     .collect(),
@@ -468,7 +468,7 @@ impl Workspace {
             Layout::Row,
             self.segmented(
                 "window-layout",
-                wks_native::navigation::WindowLayout::ALL
+                wks_native::shell::navigation::WindowLayout::ALL
                     .into_iter()
                     .map(|layout| (layout, layout.label().to_owned()))
                     .collect(),
@@ -1787,7 +1787,7 @@ impl Workspace {
         let sidebar = if self.sidebar_collapsed {
             56.
         } else {
-            wks_native::navigation::sidebar_width(self.settings.sidebar_width, viewport)
+            wks_native::shell::navigation::sidebar_width(self.settings.sidebar_width, viewport)
         };
         let tight = viewport - sidebar < 820.;
         let query = self.settings_search.read(cx).value().trim().to_owned();

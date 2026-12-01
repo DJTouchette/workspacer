@@ -1,5 +1,5 @@
 //! Client-local settings and exact-path project grouping. No hub mutations.
-use crate::{appearance::preference_path, model::Session};
+use crate::{model::Session, shell::appearance::preference_path};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -107,14 +107,15 @@ pub struct Settings {
     /// Follow the system's light or dark setting: `system_light` while it is
     /// light and `system_dark` while it is dark.
     pub match_system: bool,
-    pub system_light: crate::appearance::Appearance,
-    pub system_dark: crate::appearance::Appearance,
+    pub system_light: crate::shell::appearance::Appearance,
+    pub system_dark: crate::shell::appearance::Appearance,
     /// Client-local session organization, scoped by hub identity.
     pub names: BTreeMap<String, BTreeMap<String, String>>,
     pub archived: BTreeMap<String, Vec<String>>,
     /// Finished children cleared from the sidebar, by hub identity. Separate
     /// from the shared archive: this device's child view only.
-    pub cleared_children: BTreeMap<String, BTreeMap<String, crate::child_agents::ClearMark>>,
+    pub cleared_children:
+        BTreeMap<String, BTreeMap<String, crate::sessions::child_agents::ClearMark>>,
     /// Legacy: sessions this device once tracked as open, by hub identity.
     /// The hub's shared open set (`sessionOpen`) replaced it; native neither
     /// reads nor changes it. It is still loaded and saved back untouched so
@@ -148,8 +149,8 @@ impl Default for Settings {
             reduce_motion: false,
             tool_rail: true,
             match_system: false,
-            system_light: crate::appearance::Appearance::Light,
-            system_dark: crate::appearance::Appearance::Dark,
+            system_light: crate::shell::appearance::Appearance::Light,
+            system_dark: crate::shell::appearance::Appearance::Dark,
             names: BTreeMap::new(),
             archived: BTreeMap::new(),
             cleared_children: BTreeMap::new(),
@@ -914,7 +915,12 @@ mod sidebar_tests {
         let project = lineage_filter(
             &sessions,
             |_| true,
-            |ix| crate::projects::same_dir(&sessions[ix].cwd, "/home/u/Work/worky/workspacer"),
+            |ix| {
+                crate::workspace::projects::same_dir(
+                    &sessions[ix].cwd,
+                    "/home/u/Work/worky/workspacer",
+                )
+            },
         );
         assert_eq!(
             session_tree(&sessions, &project),

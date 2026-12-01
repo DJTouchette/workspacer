@@ -2,11 +2,11 @@
 //! agent's folder on the hub's machine, docked under the conversation or
 //! popped out into a window of its own. Hiding it keeps the shell running;
 //! reopening the agent's terminal attaches to the same shell and replays its
-//! screen. See `wks_native::terminal`.
+//! screen. See `wks_native::sessions::terminal`.
 use super::*;
 use gpui::{AnyElement, FontStyle, FontWeight, Keystroke, Pixels, TextRun, UnderlineStyle};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
-use wks_native::terminal::{self as term, Emulator, Status};
+use wks_native::sessions::terminal::{self as term, Emulator, Status};
 
 /// Panel height as a share of the window, normal and enlarged.
 const PANEL_SHARE: f32 = 0.4;
@@ -270,7 +270,7 @@ fn ansi(index: u8, p: Palette) -> u32 {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _timer = wks_native::perf::TERMINAL_RENDER.time();
+        let _timer = wks_native::shell::perf::TERMINAL_RENDER.time();
         let family = gpui_component::Theme::global(cx).mono_font_family.clone();
         let p = cx.global::<TerminalPalette>().0;
         let font = gpui::font(family.clone());

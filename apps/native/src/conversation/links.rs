@@ -285,12 +285,14 @@ fn local(cwd: &str, path: &str, line: Option<u32>, column: Option<u32>) -> Link 
         ));
     }
     let cwd = cwd.trim();
-    if !crate::transcript::absolute(path) && !crate::transcript::absolute(cwd) {
+    if !crate::conversation::presentation::absolute(path)
+        && !crate::conversation::presentation::absolute(cwd)
+    {
         return Link::Refused(format!(
             "“{path}” is relative and this session has no working directory to resolve it against."
         ));
     }
-    let path = normalize(&crate::transcript::resolve_path(cwd, path));
+    let path = normalize(&crate::conversation::presentation::resolve_path(cwd, path));
     let kind = if image(&path) {
         FileKind::Image
     } else {
@@ -355,7 +357,7 @@ fn file_url(cwd: &str, raw: &str) -> Link {
     if bytes.len() > 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
         path.remove(0);
     }
-    if !crate::transcript::absolute(&path) {
+    if !crate::conversation::presentation::absolute(&path) {
         return Link::Refused("This file link has no absolute path and was not opened.".into());
     }
     let (line, column) = fragment.and_then(fragment_location).unzip();
@@ -488,14 +490,16 @@ pub fn join_within(root: &str, relative: &str) -> Option<String> {
     let relative = relative.trim();
     if root.trim().is_empty()
         || relative.is_empty()
-        || crate::transcript::absolute(relative)
+        || crate::conversation::presentation::absolute(relative)
         || relative.contains(['\0', '\n', '\r'])
         || relative.split(['/', '\\']).any(|part| part == "..")
     {
         return None;
     }
     let root = normalize(root);
-    let joined = normalize(&crate::transcript::resolve_path(&root, relative));
+    let joined = normalize(&crate::conversation::presentation::resolve_path(
+        &root, relative,
+    ));
     within(&root, &joined).then_some(joined)
 }
 
@@ -546,7 +550,7 @@ pub fn language(path: &str) -> &'static str {
         "erb" => "erb",
         "ejs" => "ejs",
         "mts" | "cts" => "typescript",
-        _ => crate::tool_preview::language(name),
+        _ => crate::conversation::tool_preview::language(name),
     }
 }
 

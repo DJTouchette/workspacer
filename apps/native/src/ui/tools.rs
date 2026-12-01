@@ -2,7 +2,7 @@ use super::*;
 use gpui::{AnyElement, WeakEntity};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, IconName};
-use wks_native::{model::Row, tool_preview};
+use wks_native::{conversation::tool_preview, model::Row};
 
 pub(super) fn identity(row: &Row) -> String {
     row.tool
@@ -37,7 +37,7 @@ pub(super) fn card(
 ) -> AnyElement {
     let p = appearance.0;
     let tool = row.tool.as_ref().expect("tool row");
-    let origin = wks_native::child_agents::tool_kind(tool);
+    let origin = wks_native::sessions::child_agents::tool_kind(tool);
     let mut preview = tool_preview::parse(
         &tool.name,
         &tool.input,
@@ -83,7 +83,7 @@ pub(super) fn card(
     };
     let lead = match origin {
         Some(origin) => {
-            let managed = origin == wks_native::child_agents::ChildKind::Workspacer;
+            let managed = origin == wks_native::sessions::child_agents::ChildKind::Workspacer;
             div()
                 .id(SharedString::from(format!("{element_key}-origin")))
                 .flex_shrink_0()
@@ -305,7 +305,7 @@ pub(super) fn card(
 /// own working directory when it reported one.
 pub(super) fn details(
     preview: &tool_preview::ToolPreview,
-    tool: &wks_native::transcript::Tool,
+    tool: &wks_native::conversation::presentation::Tool,
     element_key: &str,
     appearance: (Palette, bool),
     workspace: WeakEntity<Workspace>,

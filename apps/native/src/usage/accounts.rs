@@ -145,7 +145,7 @@ pub fn accounts(report: &Value, now: i64) -> Vec<Account> {
                     continue;
                 };
                 windows.push(Window {
-                    label: crate::transcript::head(name, 24),
+                    label: crate::conversation::presentation::head(name, 24),
                     pct,
                     resets_at,
                     pace: None,
@@ -161,7 +161,7 @@ pub fn accounts(report: &Value, now: i64) -> Vec<Account> {
             let failure_detail = account["failure"]["detail"]
                 .as_str()
                 .filter(|d| !d.is_empty())
-                .map(|d| crate::transcript::head(d, 200));
+                .map(|d| crate::conversation::presentation::head(d, 200));
             let unmeasured = if windows.is_empty() {
                 let states = WINDOWS
                     .iter()
@@ -179,7 +179,7 @@ pub fn accounts(report: &Value, now: i64) -> Vec<Account> {
                         .iter()
                         .find(|w| w["state"] != "unavailable")
                         .and_then(|w| w["reason"].as_str())
-                        .map(|r| crate::transcript::head(r, 200))
+                        .map(|r| crate::conversation::presentation::head(r, 200))
                         .unwrap_or_else(|| {
                             "The hub has no current reading for this account.".into()
                         })

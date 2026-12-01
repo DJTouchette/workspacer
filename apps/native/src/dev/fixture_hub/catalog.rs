@@ -10,7 +10,7 @@
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::projects::{self, same_dir};
+use crate::workspace::projects::{self, same_dir};
 
 pub const WORKSPACER: &str = "/home/dev/src/workspacer";
 pub const NATIVE: &str = "/home/dev/src/workspacer/apps/native";
@@ -697,7 +697,7 @@ impl Catalog {
         if let [only] = same_remote.as_slice() {
             return (Some((text(only, "path").to_owned(), "remote")), Vec::new());
         }
-        let name = crate::project_links::basename(cwd);
+        let name = crate::workspace::project_links::basename(cwd);
         let mut suggestions: Vec<Value> = choices
             .iter()
             .filter(|c| c["name"] == name.as_str())
@@ -1537,7 +1537,7 @@ mod tests {
     fn groups_parse_and_save_remove_in_memory() {
         let mut catalog = Catalog::new(wall_now());
         let list = catalog.call("projectGroups.list", &json!({}), &[]).unwrap();
-        let groups = crate::project_groups::parse(&list).unwrap();
+        let groups = crate::workspace::project_groups::parse(&list).unwrap();
         assert_eq!(groups.revision, 3);
         let shape: Vec<_> = groups
             .groups
@@ -1566,7 +1566,7 @@ mod tests {
         );
 
         // A save the editor would send: new project with a free folder.
-        let mut draft = crate::project_groups::Draft {
+        let mut draft = crate::workspace::project_groups::Draft {
             name: "Notes".into(),
             color: "#E0A84F".into(),
             icon: "📝".into(),
@@ -1597,7 +1597,7 @@ mod tests {
                 .contains("Workspacer")
         );
         // Renaming keeps the id; removing drops it.
-        let mut rename = crate::project_groups::Draft::of(workspacer);
+        let mut rename = crate::workspace::project_groups::Draft::of(workspacer);
         rename.name = "Workspacer stack".into();
         let renamed = catalog
             .call("projectGroups.save", &rename.params(4).unwrap(), &[])
@@ -1612,14 +1612,14 @@ mod tests {
             .unwrap();
         assert_eq!(removed, json!({"removed": true, "revision": 6}));
         let list = catalog.call("projectGroups.list", &json!({}), &[]).unwrap();
-        let groups = crate::project_groups::parse(&list).unwrap();
+        let groups = crate::workspace::project_groups::parse(&list).unwrap();
         assert_eq!(groups.groups.len(), 2);
         assert!(groups.groups.iter().any(|g| g.name == "Workspacer stack"));
     }
 
     #[test]
     fn hosts_fixture_serves_the_whole_contract() {
-        use crate::hosts::{self, Snapshot, Support};
+        use crate::topology::hosts::{self, Snapshot, Support};
         let mut catalog = Catalog::new(wall_now());
         let mut call = |method: &str, params: Value| catalog.call(method, &params, &[]).unwrap();
         let snapshot = Snapshot::parse(&json!({
@@ -1662,8 +1662,8 @@ mod tests {
 
     #[test]
     fn project_links_fixture_resolves_like_the_contract() {
-        use crate::hosts;
-        use crate::project_links::{CellState, CellView, Snapshot, Via};
+        use crate::topology::hosts;
+        use crate::workspace::project_links::{CellState, CellView, Snapshot, Via};
         let mut catalog = Catalog::new(wall_now());
         let mut call = |method: &str, params: Value| catalog.call(method, &params, &[]).unwrap();
 
@@ -1754,7 +1754,12 @@ mod tests {
             json!({"localPath": WORKSPACER, "peer": PEER_MAC,
             "peerPath": "/Users/dev/code/workspacer"}),
         );
-        assert_eq!(crate::project_links::parse_links(&saved).unwrap().len(), 2);
+        assert_eq!(
+            crate::workspace::project_links::parse_links(&saved)
+                .unwrap()
+                .len(),
+            2
+        );
         let snapshot = matrix(&mut call);
         assert!(matches!(cell(&snapshot, 0, 1).state, CellState::Linked(_)));
         let submitted = call(
@@ -1782,7 +1787,9 @@ mod tests {
             json!({"localPath": WORKSPACER, "peer": PEER_MAC}),
         );
         assert_eq!(
-            crate::project_links::parse_links(&removed).unwrap().len(),
+            crate::workspace::project_links::parse_links(&removed)
+                .unwrap()
+                .len(),
             1
         );
     }
@@ -1790,7 +1797,8 @@ mod tests {
     #[test]
     fn jobs_mix_states_and_history_pages_by_job() {
         let mut catalog = Catalog::new(wall_now());
-        let jobs = crate::jobs::parse_list(&catalog.call("jobs.list", &json!({}), &[]).unwrap());
+        let jobs =
+            crate::fleet::jobs::parse_list(&catalog.call("jobs.list", &json!({}), &[]).unwrap());
         assert_eq!(jobs.len(), 4);
         assert!(jobs[0].proposal(), "proposals list first");
         assert_eq!(jobs.iter().filter(|j| j.enabled).count(), 2);
@@ -1809,10 +1817,11 @@ mod tests {
                 .is_none()
         );
 
-        let all = crate::jobs::parse_runs(&catalog.call("jobs.history", &json!({}), &[]).unwrap());
+        let all =
+            crate::fleet::jobs::parse_runs(&catalog.call("jobs.history", &json!({}), &[]).unwrap());
         assert_eq!(all.len(), 10);
         assert!(all.windows(2).all(|w| w[0].started_at >= w[1].started_at));
-        let one = crate::jobs::parse_runs(
+        let one = crate::fleet::jobs::parse_runs(
             &catalog
                 .call("jobs.history", &json!({"id": JOB_HEALTH}), &[])
                 .unwrap(),
@@ -1837,7 +1846,8 @@ mod tests {
         catalog
             .call("jobs.remove", &json!({"id": JOB_AUDIT}), &[])
             .unwrap();
-        let jobs = crate::jobs::parse_list(&catalog.call("jobs.list", &json!({}), &[]).unwrap());
+        let jobs =
+            crate::fleet::jobs::parse_list(&catalog.call("jobs.list", &json!({}), &[]).unwrap());
         assert_eq!(jobs.len(), 3);
         assert!(jobs.iter().all(|j| !j.proposal()));
         assert!(jobs.iter().find(|j| j.id == JOB_PRUNE).unwrap().enabled);

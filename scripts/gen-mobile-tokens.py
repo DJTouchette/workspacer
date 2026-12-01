@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the /m-next design tokens from the native client's palettes.
 
-`apps/native/src/appearance.rs` is the single source of truth for every theme
+`apps/native/src/shell/appearance.rs` is the single source of truth for every theme
 the native client ships. The mobile web client consumes the same colours as
 CSS custom properties, so this renders:
 
@@ -30,7 +30,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SOURCE = os.path.join(ROOT, "apps/native/src/appearance.rs")
+SOURCE = os.path.join(ROOT, "apps/native/src/shell/appearance.rs")
 SYNTAX = os.path.join(ROOT, "apps/native/src/ui/syntax.rs")
 OUT = os.path.join(ROOT, "services/hub-rs/assets/web/m-next")
 

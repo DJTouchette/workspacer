@@ -50,7 +50,7 @@ pub enum Action {
         now: bool,
     },
     /// A change to the session's hub-owned message queue.
-    Queue(crate::queue::Op),
+    Queue(crate::sessions::message_queue::Op),
     /// Allow once or deny, for the card the user saw (its `requestId`; see
     /// [`PendingRequestId`]).
     Approve(bool, PendingRequestId),
@@ -82,9 +82,9 @@ pub enum Action {
         posture: String,
     },
     /// Codex review of changes (`agents.review`), inline in this thread.
-    Review(crate::codex_extras::ReviewTarget),
+    Review(crate::sessions::codex_extras::ReviewTarget),
     /// Set, pause/resume/complete or clear the thread's goal.
-    Goal(crate::codex_extras::GoalChange),
+    Goal(crate::sessions::codex_extras::GoalChange),
     /// Codex on Windows: set its sandbox up (`agents.windowsSandboxSetup`).
     SandboxSetup,
     /// Name the session on the hub (`agents.rename`), for every client and,
@@ -261,7 +261,7 @@ impl Action {
     /// or a draft put on the queue.
     pub fn draft_text(&self) -> Option<&str> {
         match self {
-            Self::Queue(crate::queue::Op::Add(text)) => Some(text),
+            Self::Queue(crate::sessions::message_queue::Op::Add(text)) => Some(text),
             other => other.sent_text(),
         }
     }
@@ -365,14 +365,14 @@ pub enum Command {
     /// or return to its parent with `None`.
     ViewChild(Option<ChildTarget>),
     Create(NewSession),
-    /// Continue a session with the other provider; see [`crate::handoff`].
-    Handoff(crate::handoff::Request),
+    /// Continue a session with the other provider; see [`crate::launch::handoff`].
+    Handoff(crate::launch::handoff::Request),
     LoadModels {
         key: CatalogKey,
         refresh: bool,
     },
-    /// An agent's interactive shell; see [`crate::terminal`].
-    Terminal(crate::terminal::Command),
+    /// An agent's interactive shell; see [`crate::sessions::terminal`].
+    Terminal(crate::sessions::terminal::Command),
     /// The Hosts view opened (`true`) or closed: while open, `host.*` and
     /// `queue.*` events are watched and folded into `View::hosts_live`, and
     /// a reconnect re-reads the snapshot. The view reads it itself.
@@ -410,7 +410,7 @@ pub struct PendingMessage {
     pub accepted: bool,
     /// The uuid the hub stamped on it (`messageUuid`, Claude stream).
     pub uuid: Option<String>,
-    pub before: Option<crate::reading::Anchor>,
+    pub before: Option<crate::conversation::reading::Anchor>,
 }
 
 /// A completed archive/restore, including failures, so the UI can settle the
@@ -435,7 +435,7 @@ pub struct ProjectTouchReceipt {
 
 #[derive(Clone, Debug, Default)]
 pub struct View {
-    pub ui_requests: Vec<crate::ui_requests::Request>,
+    pub ui_requests: Vec<crate::shell::ui_requests::Request>,
     pub ui_request_warning: String,
     pub catalog: Catalog,
     pub requests: BTreeMap<&'static str, crate::features::RequestState>,
@@ -486,22 +486,22 @@ pub struct View {
     pub creating: bool,
     pub spawn_receipt: Option<SpawnReceipt>,
     /// The handoff in flight (at most one per connection).
-    pub handoff: Option<crate::handoff::Progress>,
+    pub handoff: Option<crate::launch::handoff::Progress>,
     /// The latest finished handoff, including refusals and failures.
-    pub handoff_receipt: Option<crate::handoff::HandoffReceipt>,
+    pub handoff_receipt: Option<crate::launch::handoff::HandoffReceipt>,
     /// Each agent's shell, by agent session id. Shell sessions themselves
     /// never appear in `sessions`.
-    pub terminals: BTreeMap<String, crate::terminal::Terminal>,
+    pub terminals: BTreeMap<String, crate::sessions::terminal::Terminal>,
     /// Shell output waiting for the window (shared, not snapshotted).
-    pub terminal_feed: Arc<crate::terminal::Feed>,
+    pub terminal_feed: Arc<crate::sessions::terminal::Feed>,
     /// The bus methods this connection may call, as the hub's hello listed
     /// them (`*` = all, the owner). `None` when the hub did not say (an
     /// in-process backend, older hubs): everything is offered and the hub
     /// still refuses what the caller may not do.
     pub methods: Option<Arc<Vec<String>>>,
     /// `host.resources` and `queue.changed` events since the last Hosts
-    /// snapshot, local and forwarded from peers; see [`crate::hosts::Live`].
-    pub hosts_live: crate::hosts::Live,
+    /// snapshot, local and forwarded from peers; see [`crate::topology::hosts::Live`].
+    pub hosts_live: crate::topology::hosts::Live,
 }
 
 impl View {
@@ -793,7 +793,7 @@ enum Completion {
     /// The Claude catalog read at connect: its (alias, label) version guesses.
     ModelSeed(u64, Result<Vec<(String, String)>>),
     Spawn(u64, NewSession, Option<HandoffSpawn>, Result<Value>),
-    HandoffBrief(u64, crate::handoff::Request, Result<Value>),
+    HandoffBrief(u64, crate::launch::handoff::Request, Result<Value>),
     Fleet(u64, Result<Value>),
     Usage(u64, Result<Value>),
     Installed(u64, Result<Value>),
@@ -807,7 +807,7 @@ enum Completion {
 /// A successor launch's handoff: whose work it continues and its brief.
 struct HandoffSpawn {
     source: String,
-    brief: crate::handoff::Written,
+    brief: crate::launch::handoff::Written,
 }
 
 enum ShellStep {
@@ -1014,14 +1014,14 @@ impl ControllerLoop {
             tokio::select! {
                 command = commands.recv() => match command {
                     Some(command) => {
-                        let _timer = crate::perf::COMMAND.time();
+                        let _timer = crate::shell::perf::COMMAND.time();
                         self.handle_command(command).await
                     }
                     None => break,
                 },
                 event = events.recv() => match event {
                     Ok(event) => {
-                        let _timer = crate::perf::EVENT.time();
+                        let _timer = crate::shell::perf::EVENT.time();
                         self.event(event).await
                     }
                     Err(_) => {
@@ -1036,15 +1036,15 @@ impl ControllerLoop {
                     }
                 },
                 Some(result) = self.in_flight.next(), if !self.in_flight.is_empty() => {
-                    let _timer = crate::perf::COMPLETION.time();
+                    let _timer = crate::shell::perf::COMPLETION.time();
                     self.complete(result).await
                 }
                 _ = frame.tick(), if self.dirty || self.fleet_dirty => {
-                    let _timer = crate::perf::PUBLISH.time();
+                    let _timer = crate::shell::perf::PUBLISH.time();
                     self.publish(&updates)
                 }
                 _ = maintenance.tick() => {
-                    let _timer = crate::perf::MAINTAIN.time();
+                    let _timer = crate::shell::perf::MAINTAIN.time();
                     self.maintain()
                 }
             }
@@ -1285,7 +1285,7 @@ impl ControllerLoop {
                 // Retain the consumed boundary across frames. Otherwise a second
                 // identical queued send could reuse the first send's echo later.
                 if let Some(ix) = consumed_through {
-                    pending.before = crate::reading::Anchor::at(rows, ix);
+                    pending.before = crate::conversation::reading::Anchor::at(rows, ix);
                 }
                 true
             }
@@ -2053,7 +2053,7 @@ impl ControllerLoop {
                     if let Some(shell) = data["sessionId"].as_str() {
                         self.terminal_signal(shell, topic == "pty.exit").await;
                     }
-                } else if crate::ui_requests::TOPICS.contains(&topic.as_str()) {
+                } else if crate::shell::ui_requests::TOPICS.contains(&topic.as_str()) {
                     self.queue_ui_request(&topic, &data);
                 } else if topic == "sessionArchive.changed" {
                     self.apply_archive(&data);
@@ -2082,16 +2082,18 @@ impl ControllerLoop {
     /// A UI request from the bus, queued for the window, or a warning when
     /// it cannot be.
     fn queue_ui_request(&mut self, topic: &str, data: &Value) {
-        match crate::ui_requests::parse(topic, data) {
+        match crate::shell::ui_requests::parse(topic, data) {
             Ok(Some((intent, payload)))
-                if self.view.ui_requests.len() < crate::ui_requests::MAX_PENDING =>
+                if self.view.ui_requests.len() < crate::shell::ui_requests::MAX_PENDING =>
             {
                 self.action_number += 1;
-                self.view.ui_requests.push(crate::ui_requests::Request {
-                    number: self.action_number,
-                    intent,
-                    payload,
-                });
+                self.view
+                    .ui_requests
+                    .push(crate::shell::ui_requests::Request {
+                        number: self.action_number,
+                        intent,
+                        payload,
+                    });
             }
             Ok(Some(_)) => {
                 self.view.ui_request_warning =
@@ -2257,14 +2259,15 @@ impl ControllerLoop {
                         // Only an option the card on screen offered, on that card.
                         Action::AlwaysAllow { option, .. } => {
                             s.approval.as_ref().is_some_and(|a| {
-                                crate::session_controls::always_options(a)
+                                crate::sessions::session_controls::always_options(a)
                                     .iter()
                                     .any(|o| &o.id == option)
                             })
                         }
                         Action::Compact(instructions) => instructions.len() <= 4000,
                         Action::Revert(uuid) => {
-                            s.provider_id() == "codex" && crate::session_controls::usable_uuid(uuid)
+                            s.provider_id() == "codex"
+                                && crate::sessions::session_controls::usable_uuid(uuid)
                         }
                         Action::SetPlanMode { posture, .. } => {
                             s.plan_mode_available() && matches!(posture.as_str(), "ask" | "yolo")
@@ -2304,7 +2307,8 @@ impl ControllerLoop {
                                 && s.takes_images()
                         }
                         Action::Queue(op) => op.text().is_none_or(|text| {
-                            !text.trim().is_empty() && text.len() <= crate::queue::MAX_TEXT_BYTES
+                            !text.trim().is_empty()
+                                && text.len() <= crate::sessions::message_queue::MAX_TEXT_BYTES
                         }),
                         Action::Stop | Action::Terminate => true,
                         Action::Answers(answers, _) => {
@@ -2350,7 +2354,7 @@ impl ControllerLoop {
                 let before = rows
                     .iter()
                     .rposition(|r| r.role == "You")
-                    .and_then(|ix| crate::reading::Anchor::at(rows, ix));
+                    .and_then(|ix| crate::conversation::reading::Anchor::at(rows, ix));
                 let steered = self.sessions.get(&session).is_some_and(Session::busy)
                     || self
                         .view
@@ -2427,7 +2431,7 @@ impl ControllerLoop {
     /// Start a handoff: the brief first, then (in `complete`) the successor.
     /// One at a time and never beside a launch, so a repeated click or a
     /// second window cannot start a second successor.
-    fn handoff(&mut self, request: crate::handoff::Request) {
+    fn handoff(&mut self, request: crate::launch::handoff::Request) {
         self.action_number += 1;
         let number = self.action_number;
         // Refused with a receipt rather than dropped, so the asking window
@@ -2457,11 +2461,11 @@ impl ControllerLoop {
             );
             return;
         }
-        self.view.handoff = Some(crate::handoff::Progress {
+        self.view.handoff = Some(crate::launch::handoff::Progress {
             number,
             source: request.source.clone(),
             provider: request.successor.provider.clone(),
-            stage: crate::handoff::Stage::Brief(request.brief),
+            stage: crate::launch::handoff::Stage::Brief(request.brief),
         });
         let backend = self.backend.clone();
         self.push_in_flight(Box::pin(async move {
@@ -2476,7 +2480,7 @@ impl ControllerLoop {
         number: u64,
         (source, provider): (&str, &str),
         successor: Option<String>,
-        brief: Option<crate::handoff::Written>,
+        brief: Option<crate::launch::handoff::Written>,
         error: Option<String>,
     ) {
         if self
@@ -2487,7 +2491,7 @@ impl ControllerLoop {
         {
             self.view.handoff = None;
         }
-        let receipt = crate::handoff::HandoffReceipt {
+        let receipt = crate::launch::handoff::HandoffReceipt {
             number,
             source: source.to_owned(),
             provider: provider.to_owned(),
@@ -2547,7 +2551,7 @@ impl ControllerLoop {
                 }
                 // A fresh Hosts snapshot already shows what events reported.
                 if matches!(key, "hosts" | "host-action") && error.is_none() {
-                    let snapshot = crate::hosts::Snapshot::parse(&value);
+                    let snapshot = crate::topology::hosts::Snapshot::parse(&value);
                     self.view.hosts_live.settle(&snapshot);
                 }
                 // A saved or removed link changes what the matrix resolves.
@@ -2664,20 +2668,21 @@ impl ControllerLoop {
                 {
                     return;
                 }
-                let brief =
-                    match result.and_then(|reply| crate::handoff::written(&reply, request.brief)) {
-                        Ok(brief) => brief,
-                        Err(error) => {
-                            self.finish_handoff(
-                                number,
-                                (&request.source, &request.successor.provider),
-                                None,
-                                None,
-                                Some(error.to_string()),
-                            );
-                            return;
-                        }
-                    };
+                let brief = match result
+                    .and_then(|reply| crate::launch::handoff::written(&reply, request.brief))
+                {
+                    Ok(brief) => brief,
+                    Err(error) => {
+                        self.finish_handoff(
+                            number,
+                            (&request.source, &request.successor.provider),
+                            None,
+                            None,
+                            Some(error.to_string()),
+                        );
+                        return;
+                    }
+                };
                 // Launch checks again: the connection may have dropped while
                 // the source agent was writing.
                 let params = request.successor.params().and_then(|params| {
@@ -2697,7 +2702,7 @@ impl ControllerLoop {
                     }
                     Ok(params) => {
                         if let Some(progress) = &mut self.view.handoff {
-                            progress.stage = crate::handoff::Stage::Starting;
+                            progress.stage = crate::launch::handoff::Stage::Starting;
                         }
                         self.view.creating = true;
                         let backend = self.backend.clone();
@@ -2725,9 +2730,9 @@ impl ControllerLoop {
                         // A handoff's takeover message is staged for review,
                         // never sent on the user's behalf.
                         let unsent_message = match &handoff {
-                            Some(handoff) => {
-                                Some(crate::handoff::successor_prompt(&handoff.brief.path))
-                            }
+                            Some(handoff) => Some(crate::launch::handoff::successor_prompt(
+                                &handoff.brief.path,
+                            )),
                             None => (!request.message.trim().is_empty()
                                 && value["messageQueued"] != true)
                                 .then(|| request.message.clone()),
@@ -2840,7 +2845,10 @@ impl ControllerLoop {
                     Ok(report) => (Some(report), None),
                     Err(error) => (
                         self.view.usage.as_deref().cloned(),
-                        Some(crate::transcript::head(&error.to_string(), 200)),
+                        Some(crate::conversation::presentation::head(
+                            &error.to_string(),
+                            200,
+                        )),
                     ),
                 };
                 if usage.as_ref() != self.view.usage.as_deref()
@@ -3040,7 +3048,7 @@ impl ControllerLoop {
                     .is_ok_and(|v| v["queued"] == true || v["disposition"] == "queued");
                 // After Stop: which of the user's messages still run.
                 let interrupt = match (&action, &result) {
-                    (Action::Stop, Ok(reply)) => crate::provider_status::Interrupt::parse(reply)
+                    (Action::Stop, Ok(reply)) => crate::sessions::provider_status::Interrupt::parse(reply)
                         .map(|interrupt| {
                             interrupt.notice(|uuid| {
                                 self.view
@@ -3063,7 +3071,7 @@ impl ControllerLoop {
                             reply["interruptError"].as_str().map(|e| {
                                 format!(
                                     "Stopped. The agent did not say which of your messages still run: {}",
-                                    crate::transcript::head(e, 300)
+                                    crate::conversation::presentation::head(e, 300)
                                 )
                             })
                         }),
@@ -3075,7 +3083,7 @@ impl ControllerLoop {
                     .as_ref()
                     .ok()
                     .and_then(|v| v["messageUuid"].as_str())
-                    .filter(|u| crate::session_controls::usable_uuid(u))
+                    .filter(|u| crate::sessions::session_controls::usable_uuid(u))
                     .map(str::to_owned);
                 // The hub could only hand the images over as file paths
                 // (held for later, or a session without image input).
@@ -3110,8 +3118,10 @@ impl ControllerLoop {
                     _ if error.starts_with("The model change was accepted") => error,
                     // The card moved on: never retried; the refreshed row
                     // below shows the current one.
-                    _ if action.card().is_some() && crate::session_controls::stale_card(&error) => {
-                        crate::session_controls::STALE_NOTICE.into()
+                    _ if action.card().is_some()
+                        && crate::sessions::session_controls::stale_card(&error) =>
+                    {
+                        crate::sessions::session_controls::STALE_NOTICE.into()
                     }
                     Action::SetPlanMode { .. } => format!("Plan mode change refused: {error}"),
                     Action::Compact(_) => format!("Compaction refused: {error}"),
@@ -3166,7 +3176,7 @@ impl ControllerLoop {
                             Action::Review(target) => {
                                 format!("Review started: {}", target.label())
                             }
-                            Action::Goal(crate::codex_extras::GoalChange::Clear) => {
+                            Action::Goal(crate::sessions::codex_extras::GoalChange::Clear) => {
                                 "Goal cleared".into()
                             }
                             Action::Goal(_) => "Goal saved".into(),
@@ -3217,7 +3227,11 @@ impl ControllerLoop {
             "sessionOpen.changed".into(),
             "sessionSeen.changed".into(),
         ]);
-        topics.extend(crate::ui_requests::TOPICS.iter().map(|s| s.to_string()));
+        topics.extend(
+            crate::shell::ui_requests::TOPICS
+                .iter()
+                .map(|s| s.to_string()),
+        );
         if self.groups_watch {
             topics.insert("projectGroups.changed".into());
         }
@@ -3243,12 +3257,16 @@ impl ControllerLoop {
         let _ = self.backend.topics(topics).await;
     }
 
-    fn set_terminal(&mut self, agent: &str, f: impl FnOnce(&mut crate::terminal::Terminal)) {
+    fn set_terminal(
+        &mut self,
+        agent: &str,
+        f: impl FnOnce(&mut crate::sessions::terminal::Terminal),
+    ) {
         let entry = self
             .view
             .terminals
             .entry(agent.to_owned())
-            .or_insert_with(|| crate::terminal::Terminal {
+            .or_insert_with(|| crate::sessions::terminal::Terminal {
                 agent: agent.to_owned(),
                 ..Default::default()
             });
@@ -3262,8 +3280,8 @@ impl ControllerLoop {
         }
     }
 
-    async fn terminal(&mut self, command: crate::terminal::Command) {
-        use crate::terminal::{Command as T, Status};
+    async fn terminal(&mut self, command: crate::sessions::terminal::Command) {
+        use crate::sessions::terminal::{Command as T, Status};
         match command {
             T::Adopt(known) => {
                 for (agent, id) in known {
@@ -3282,7 +3300,10 @@ impl ControllerLoop {
                             generation: self.shell_generation,
                             input: Vec::new(),
                             input_busy: false,
-                            size: (crate::terminal::DEFAULT_COLS, crate::terminal::DEFAULT_ROWS),
+                            size: (
+                                crate::sessions::terminal::DEFAULT_COLS,
+                                crate::sessions::terminal::DEFAULT_ROWS,
+                            ),
                             resize_pending: false,
                             resize_busy: false,
                             last_keepalive: Instant::now(),
@@ -3425,7 +3446,7 @@ impl ControllerLoop {
     }
 
     fn create_shell(&mut self, agent: &str) {
-        use crate::terminal::Status;
+        use crate::sessions::terminal::Status;
         self.shell_generation += 1;
         let generation = self.shell_generation;
         let Some(shell) = self.shells.get_mut(agent) else {
@@ -3453,8 +3474,8 @@ impl ControllerLoop {
             // An unreadable setting fails the start rather than guessing a shell.
             let result = match backend.call("config.get", json!({})).await {
                 Ok(config) => {
-                    let shell = crate::terminal::configured_shell(&config);
-                    let params = crate::terminal::create_params(&cwd, cols, rows, &shell);
+                    let shell = crate::sessions::terminal::configured_shell(&config);
+                    let params = crate::sessions::terminal::create_params(&cwd, cols, rows, &shell);
                     backend.call("terminals.create", params).await
                 }
                 Err(error) => Err(error),
@@ -3464,7 +3485,7 @@ impl ControllerLoop {
     }
 
     async fn attach_shell(&mut self, agent: &str) {
-        use crate::terminal::Status;
+        use crate::sessions::terminal::Status;
         let Some(shell) = self.shells.get_mut(agent) else {
             return;
         };
@@ -3599,9 +3620,10 @@ impl ControllerLoop {
             // Only a status change republishes; the bytes wake the window
             // through the feed.
             match self.view.terminals.get(&agent).map(|t| t.status) {
-                Some(crate::terminal::Status::Attaching) => {
-                    self.set_terminal(&agent, |t| t.status = crate::terminal::Status::Live)
-                }
+                Some(crate::sessions::terminal::Status::Attaching) => self
+                    .set_terminal(&agent, |t| {
+                        t.status = crate::sessions::terminal::Status::Live
+                    }),
                 None => self.set_terminal(&agent, |_| {}),
                 Some(_) => {}
             }
@@ -3631,14 +3653,14 @@ impl ControllerLoop {
         }
         self.retired_shells.insert(id.to_owned());
         self.set_terminal(agent, |t| {
-            t.status = crate::terminal::Status::Exited;
+            t.status = crate::sessions::terminal::Status::Exited;
             t.shell = None;
         });
         self.subscribe().await;
     }
 
     async fn terminal_done(&mut self, agent: String, generation: u64, step: ShellStep) {
-        use crate::terminal::Status;
+        use crate::sessions::terminal::Status;
         if self
             .shells
             .get(&agent)
@@ -3747,7 +3769,7 @@ impl ControllerLoop {
                 .view
                 .terminals
                 .get(&agent)
-                .is_none_or(|t| t.status != crate::terminal::Status::Exited)
+                .is_none_or(|t| t.status != crate::sessions::terminal::Status::Exited)
             {
                 self.create_shell(&agent);
             }
@@ -3755,7 +3777,7 @@ impl ControllerLoop {
     }
 
     fn terminals_disconnected(&mut self) {
-        use crate::terminal::Status;
+        use crate::sessions::terminal::Status;
         let mut changed = Vec::new();
         for (agent, shell) in &mut self.shells {
             shell.attached = false;

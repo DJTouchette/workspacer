@@ -1,9 +1,9 @@
 //! Account usage: a one-bar-per-account strip in the sidebar, the full card on
 //! hover, and a detail modal on click. Data comes from `usage.report` via
-//! `wks_native::usage`.
+//! `wks_native::usage::accounts`.
 use super::*;
 use gpui::{AnyView, deferred};
-use wks_native::usage::{self, Account, Window as UsageWindow};
+use wks_native::usage::accounts::{self as usage, Account, Window as UsageWindow};
 
 fn color(window: &UsageWindow, p: Palette) -> u32 {
     if window.pct >= 90. {

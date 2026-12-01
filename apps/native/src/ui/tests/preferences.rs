@@ -324,7 +324,7 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
-            this.settings.default_provider = wks_native::navigation::Provider::Codex;
+            this.settings.default_provider = wks_native::shell::navigation::Provider::Codex;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
             this.settings_section = settings::SettingsSection::Providers;
@@ -699,7 +699,7 @@ fn available_update_shows_a_pill_and_installs_from_about(cx: &mut TestAppContext
 fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext) {
     use wks_native::features::Request;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
-    let started: Arc<std::sync::Mutex<Vec<wks_native::updates::InstallerHelper>>> =
+    let started: Arc<std::sync::Mutex<Vec<wks_native::shell::updates::InstallerHelper>>> =
         Default::default();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let helper_alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -712,9 +712,9 @@ fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext)
                 anyhow::bail!("helper exited before it was ready")
             }
             let alive = helper_alive.clone();
-            Ok(wks_native::updates::ReadyHelper::for_test(move || {
-                Ok(alive.load(std::sync::atomic::Ordering::SeqCst))
-            }))
+            Ok(wks_native::shell::updates::ReadyHelper::for_test(
+                move || Ok(alive.load(std::sync::atomic::Ordering::SeqCst)),
+            ))
         });
     });
     visual.update(|window, cx| {
@@ -849,7 +849,7 @@ fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext)
     workspace.update(&mut visual, |this, _| {
         this.extras.update_helper_ready = None;
         this.extras.update_starter =
-            Arc::new(|_| Err(wks_native::updates::MissingInstaller.into()));
+            Arc::new(|_| Err(wks_native::shell::updates::MissingInstaller.into()));
     });
     visual.update(|window, cx| workspace.update(cx, |this, cx| this.install_update(window, cx)));
     visual.run_until_parked();
@@ -910,7 +910,7 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     visual.simulate_click(create.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     assert!(sent(&mut commands).iter().any(|r| matches!(r,
-        wks_native::features::Request::RemoteAction(wks_native::remote::Action::Pair(scope)) if scope == "triage")));
+        wks_native::features::Request::RemoteAction(wks_native::topology::remote::Action::Pair(scope)) if scope == "triage")));
 
     visual.update(|_, cx| {
         workspace.update(cx, |this, cx| {
@@ -934,7 +934,7 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     visual.simulate_click(revoke.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     assert!(sent(&mut commands).iter().any(|r| matches!(r,
-        wks_native::features::Request::RemoteAction(wks_native::remote::Action::Revoke(token)) if token == "t-view")));
+        wks_native::features::Request::RemoteAction(wks_native::topology::remote::Action::Revoke(token)) if token == "t-view")));
 }
 
 /// Settings → Custom themes: a new theme forks the one in use, a typed hex
@@ -942,7 +942,7 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
 /// choosing a built-in leaves the custom theme. The gallery then opens.
 #[gpui::test]
 fn custom_theme_editor_repaints_live_and_falls_back_to_built_ins(cx: &mut TestAppContext) {
-    use wks_native::appearance::Corners;
+    use wks_native::shell::appearance::Corners;
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -1104,12 +1104,12 @@ fn match_system_keeps_a_theme_for_light_and_one_for_dark(cx: &mut TestAppContext
 
 #[test]
 fn settings_written_before_match_system_load_with_it_off() {
-    let old: wks_native::navigation::Settings =
+    let old: wks_native::shell::navigation::Settings =
         serde_json::from_str(r#"{"text_size":16,"reduce_motion":true}"#).unwrap();
     assert!(!old.match_system);
     assert_eq!(old.system_light, Appearance::Light);
     assert_eq!(old.system_dark, Appearance::Dark);
-    let saved = serde_json::to_value(wks_native::navigation::Settings {
+    let saved = serde_json::to_value(wks_native::shell::navigation::Settings {
         match_system: true,
         system_dark: Appearance::TokyoNight,
         ..Default::default()

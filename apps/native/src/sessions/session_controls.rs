@@ -73,9 +73,12 @@ pub fn always_options(approval: &Value) -> Vec<AlwaysOption> {
                 .map(str::trim)
                 .filter(|l| !l.is_empty())?;
             (option["scope"].as_str().unwrap_or("session") == "session").then(|| AlwaysOption {
-                id: crate::transcript::head(id, 256),
-                label: crate::transcript::head(label, 240),
-                kind: crate::transcript::head(option["kind"].as_str().unwrap_or(""), 64),
+                id: crate::conversation::presentation::head(id, 256),
+                label: crate::conversation::presentation::head(label, 240),
+                kind: crate::conversation::presentation::head(
+                    option["kind"].as_str().unwrap_or(""),
+                    64,
+                ),
             })
         })
         .take(MAX_ALWAYS_OPTIONS)
@@ -105,7 +108,10 @@ pub fn tokens_short(tokens: u64) -> String {
 pub fn compaction_label(trigger: Option<&str>, pre: Option<u64>, post: Option<u64>) -> String {
     let mut label = "Context compacted".to_owned();
     if let Some(trigger) = trigger.map(str::trim).filter(|t| !t.is_empty()) {
-        label.push_str(&format!(" ({})", crate::transcript::head(trigger, 24)));
+        label.push_str(&format!(
+            " ({})",
+            crate::conversation::presentation::head(trigger, 24)
+        ));
     }
     match (pre, post) {
         (Some(pre), Some(post)) => label.push_str(&format!(
@@ -143,7 +149,7 @@ impl Rewind {
                 .iter()
                 .filter_map(Value::as_str)
                 .take(200)
-                .map(|f| crate::transcript::head(f, 512))
+                .map(|f| crate::conversation::presentation::head(f, 512))
                 .collect(),
             _ => Vec::new(),
         };
@@ -153,7 +159,7 @@ impl Rewind {
                 .as_str()
                 .map(str::trim)
                 .filter(|e| !e.is_empty())
-                .map(|e| crate::transcript::head(e, 2_000)),
+                .map(|e| crate::conversation::presentation::head(e, 2_000)),
             files,
             insertions: result["insertions"].as_u64(),
             deletions: result["deletions"].as_u64(),

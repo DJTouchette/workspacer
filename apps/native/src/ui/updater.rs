@@ -12,9 +12,9 @@ impl Workspace {
     /// they make no network requests and read no update state.
     pub fn start_update_checks(&mut self, cx: &mut Context<Self>) {
         // What the previous update did, reported once after the relaunch.
-        if let Some(outcome) = wks_native::updates::state_dir()
+        if let Some(outcome) = wks_native::shell::updates::state_dir()
             .ok()
-            .and_then(|dir| wks_native::updates::take_outcome(&dir))
+            .and_then(|dir| wks_native::shell::updates::take_outcome(&dir))
         {
             self.extras.update_notice = outcome_notice(&outcome);
         }
@@ -108,15 +108,17 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let handoff =
-            match wks_native::updates::InstallerHelper::current(installer.into(), &version) {
-                Ok(handoff) => handoff,
-                Err(error) => {
-                    self.extras.update_notice = format!("Update could not start: {error:#}");
-                    cx.notify();
-                    return;
-                }
-            };
+        let handoff = match wks_native::shell::updates::InstallerHelper::current(
+            installer.into(),
+            &version,
+        ) {
+            Ok(handoff) => handoff,
+            Err(error) => {
+                self.extras.update_notice = format!("Update could not start: {error:#}");
+                cx.notify();
+                return;
+            }
+        };
         self.extras.update_handing_off = true;
         self.extras.update_notice = "Starting the installer…".into();
         cx.notify();
@@ -134,7 +136,7 @@ impl Workspace {
                         this.quit_for_update(&version, window, cx);
                     }
                     Err(error) => {
-                        if error.is::<wks_native::updates::MissingInstaller>() {
+                        if error.is::<wks_native::shell::updates::MissingInstaller>() {
                             this.extras.update_installer = None;
                         }
                         this.extras.update_notice = format!("Update could not start: {error:#}");
@@ -173,7 +175,7 @@ impl Workspace {
     pub(super) fn render_update_card(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let installed = wks_native::features::installed_version();
-        let channel = wks_native::updates::Channel::of(&installed);
+        let channel = wks_native::shell::updates::Channel::of(&installed);
         let checking = self.view.requests.get("updates").is_some_and(|s| s.loading);
         let downloading = self
             .view
@@ -230,11 +232,13 @@ impl Workspace {
                             .px_2()
                             .rounded_full()
                             .bg(rgb(p.selected))
-                            .text_color(rgb(if channel == wks_native::updates::Channel::Nightly {
-                                p.busy
-                            } else {
-                                p.text
-                            }))
+                            .text_color(rgb(
+                                if channel == wks_native::shell::updates::Channel::Nightly {
+                                    p.busy
+                                } else {
+                                    p.text
+                                },
+                            ))
                             .child(channel.label()),
                     ),
             )

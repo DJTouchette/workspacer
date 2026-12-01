@@ -533,7 +533,7 @@ pub fn escape_native_html_text(text: &str) -> String {
 /// Convert response HTML into inert native text/table layout. No style,
 /// scripts, forms or event handlers cross into the GPUI text parser. The only
 /// attributes kept are link destinations the app itself routes on click
-/// (`crate::links`): `a href` to a web page or file, and `img src` naming an
+/// (`crate::conversation::links`): `a href` to a web page or file, and `img src` naming an
 /// image file on the session's machine, which renders as a label and is never
 /// loaded. Any other scheme or a remote image is dropped, keeping its text.
 /// The result must be rendered with an app link callback.
@@ -652,15 +652,15 @@ pub fn native_card_html(html: &str) -> String {
     /// Only destinations the link router opens survive; relative paths
     /// resolve against the session cwd at click time, not here.
     fn routed(raw: &str, image: bool) -> bool {
-        match crate::links::classify("/", raw) {
-            crate::links::Link::Web(_) => !image,
-            crate::links::Link::File(target) => {
-                !image || target.kind == crate::links::FileKind::Image
+        match crate::conversation::links::classify("/", raw) {
+            crate::conversation::links::Link::Web(_) => !image,
+            crate::conversation::links::Link::File(target) => {
+                !image || target.kind == crate::conversation::links::FileKind::Image
             }
-            crate::links::Link::Anchor
-            | crate::links::Link::Refused(_)
-            | crate::links::Link::Commit(_)
-            | crate::links::Link::Reference(_) => false,
+            crate::conversation::links::Link::Anchor
+            | crate::conversation::links::Link::Refused(_)
+            | crate::conversation::links::Link::Commit(_)
+            | crate::conversation::links::Link::Reference(_) => false,
         }
     }
     /// The component's minifier decodes attribute values and re-escapes them
@@ -1448,9 +1448,10 @@ mod tests {
     /// mobile agree on) parses into the same entry fields here.
     #[test]
     fn fleet_wakes_parse_every_contract_case() {
-        let contract: Value =
-            serde_json::from_str(include_str!("../../../contracts/fleet-message-cases.json"))
-                .unwrap();
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../../contracts/fleet-message-cases.json"
+        ))
+        .unwrap();
         let text = |v: &Value| v.as_str().map(str::to_owned);
         for case in contract["cases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
@@ -1568,8 +1569,8 @@ mod tests {
         assert_eq!(sub.category(), "Subagent");
         assert_eq!(sub.target(), "Codebase Researcher");
         assert_eq!(
-            crate::child_agents::tool_kind(&sub),
-            Some(crate::child_agents::ChildKind::Provider)
+            crate::sessions::child_agents::tool_kind(&sub),
+            Some(crate::sessions::child_agents::ChildKind::Provider)
         );
     }
 }

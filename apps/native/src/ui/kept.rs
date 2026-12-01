@@ -6,7 +6,7 @@
 //! not, and reads Paused. This device keeps no list of its own and reads
 //! nothing back by id. See docs/session-roster.md.
 use super::*;
-use wks_native::child_agents::Delegated;
+use wks_native::sessions::child_agents::Delegated;
 
 /// Prefix of the notice a failed resume leaves on the conversation.
 pub(super) const RESUME_FAILED: &str = "Could not resume this session: ";
@@ -107,7 +107,7 @@ impl Workspace {
     pub(super) fn delegated(&self, session: &Session) -> Option<Delegated> {
         self.view
             .connected
-            .then(|| wks_native::child_agents::delegated(session, &self.view.sessions))
+            .then(|| wks_native::sessions::child_agents::delegated(session, &self.view.sessions))
             .flatten()
     }
 

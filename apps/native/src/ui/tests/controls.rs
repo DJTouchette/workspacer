@@ -40,7 +40,11 @@ impl Render for HoverControls {
                     workspace
                         .file_button(
                             "file",
-                            wks_native::links::tool_file("/repo", "src/main.rs", None),
+                            wks_native::conversation::links::tool_file(
+                                "/repo",
+                                "src/main.rs",
+                                None,
+                            ),
                             "src/main.rs",
                             cx,
                         )

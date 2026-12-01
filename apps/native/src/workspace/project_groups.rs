@@ -2,7 +2,7 @@
 //!
 //! The hub owns them in `<configDir>/project-groups.json` and serves them
 //! through `projectGroups.list/save/remove`; the per-folder registry
-//! (`crate::projects`, `config.yaml` `projects:`) is untouched and still
+//! (`crate::workspace::projects`, `config.yaml` `projects:`) is untouched and still
 //! carries each folder's own identity and settings. A folder belongs to at
 //! most one group, and a folder in no group is still shown as a one-folder
 //! project, so nothing a user had before changes until they make a group.
@@ -14,7 +14,7 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
 use crate::model::Session;
-use crate::projects::{
+use crate::workspace::projects::{
     self, KnownProject, MAX_ICON_CHARS, MAX_LABEL_CHARS, Source, WorktreeRepo, project_key,
     same_dir,
 };
@@ -187,7 +187,7 @@ impl Groups {
         {
             return Some(group);
         }
-        crate::navigation::ancestors(sessions, at)
+        crate::shell::navigation::ancestors(sessions, at)
             .into_iter()
             .map(|a| sessions[a].cwd.as_str())
             .filter(|cwd| !cwd.is_empty())

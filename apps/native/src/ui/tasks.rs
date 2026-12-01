@@ -16,8 +16,8 @@ use super::*;
 use chrome::{Tone, interactive_control};
 use gpui::{AnyElement, ListHorizontalSizingBehavior, ScrollStrategy, ScrollWheelEvent, deferred};
 use gpui_component::tooltip::Tooltip;
-use wks_native::background_tasks::{self as bg, Kind, Log, Source};
 use wks_native::features::Request;
+use wks_native::sessions::background_tasks::{self as bg, Kind, Log, Source};
 
 /// Same slide as the file viewer.
 const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
@@ -317,7 +317,12 @@ impl Workspace {
         let lines: Vec<SharedString> = log
             .lines()
             .into_iter()
-            .map(|l| SharedString::from(wks_native::transcript::head(l, MAX_LINE_CHARS)))
+            .map(|l| {
+                SharedString::from(wks_native::conversation::presentation::head(
+                    l,
+                    MAX_LINE_CHARS,
+                ))
+            })
             .collect();
         self.tasks.widest = lines
             .iter()
@@ -889,7 +894,7 @@ impl Workspace {
         let task = self
             .task_session()
             .and_then(|s| s.tasks.iter().find(|t| t.id == log.task));
-        let subject = wks_native::diagnose::Subject::task(
+        let subject = wks_native::shell::diagnose::Subject::task(
             task,
             log,
             &self.tasks.lines,

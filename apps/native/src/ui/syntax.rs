@@ -11,9 +11,9 @@ use gpui_component::highlighter::{
 };
 use std::ops::Range;
 use std::sync::Arc;
-use wks_native::appearance::Appearance;
-use wks_native::diff::{self, Kind};
-use wks_native::links;
+use wks_native::conversation::diff::{self, Kind};
+use wks_native::conversation::links;
+use wks_native::shell::appearance::Appearance;
 
 /// Tree-sitter capture → color for each appearance. Captures left out render
 /// in the editor foreground, as plain identifiers do in the desktop chat.

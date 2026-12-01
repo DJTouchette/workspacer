@@ -4,12 +4,12 @@
 //! The agent keeps working while a card waits, so nothing here blocks the
 //! composer. Answering sends one ordinary `agents.sendMessage` (steering a
 //! running turn, else starting one) whose text is Codex's own reply envelope
-//! (`wks_native::questions`). A card counts as answered once this window sent
+//! (`wks_native::sessions::questions`). A card counts as answered once this window sent
 //! its reply, or once the transcript holds a reply naming its item; after a
 //! reload with that reply outside the window it shows as unanswered again.
 use super::*;
 use std::rc::Rc;
-use wks_native::questions::{self as aq, AsyncQuestion, Reply};
+use wks_native::sessions::questions::{self as aq, AsyncQuestion, Reply};
 
 /// `(question, answer)` pairs, in question order.
 type Answers = Vec<(String, String)>;

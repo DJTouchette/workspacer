@@ -124,13 +124,13 @@ use gpui_component::{
 use launch::{PickerItem, model_items};
 use navigation::Screen;
 use std::{collections::HashMap, sync::Arc};
-use wks_native::appearance::{Appearance, Palette, preference_path};
 use wks_native::controller::{Action, Command, Controller, NewSession, View};
+use wks_native::conversation::timing::{self, TurnClock};
 use wks_native::launch::{CatalogKey, ModelChoice, Permission};
 use wks_native::model::Session;
-use wks_native::navigation::{Provider, Settings};
-use wks_native::projects::KnownProject;
-use wks_native::timing::{self, TurnClock};
+use wks_native::shell::appearance::{Appearance, Palette, preference_path};
+use wks_native::shell::navigation::{Provider, Settings};
+use wks_native::workspace::projects::KnownProject;
 
 const CHAT_WIDTH: f32 = 900.;
 
@@ -291,7 +291,7 @@ type DurationLabelsKey = (RowsSignature, Option<(usize, Option<i64>)>);
 /// A session's sidebar children and the subagents inventory they came from.
 type SidebarChildren = (
     Arc<serde_json::Value>,
-    std::rc::Rc<Vec<wks_native::child_agents::ChildAgent>>,
+    std::rc::Rc<Vec<wks_native::sessions::child_agents::ChildAgent>>,
 );
 
 fn rows_signature(view: &View) -> RowsSignature {
@@ -691,7 +691,7 @@ pub struct Workspace {
     /// (syntax colors and light/dark mode follow it).
     appearance: Appearance,
     /// Custom themes on this device; the active one overrides the palette.
-    custom_themes: wks_native::appearance::CustomThemes,
+    custom_themes: wks_native::shell::appearance::CustomThemes,
     /// Where custom themes are saved; set when they are loaded at startup
     /// (tests leave it empty, so they never write the user's config).
     custom_themes_path: Option<std::path::PathBuf>,
@@ -726,9 +726,9 @@ pub struct Workspace {
     loop_ticker: motion::Ticker,
     /// Work-card summaries, step previews and turn file lists, derived from
     /// rows that rarely change between the frames that draw them.
-    work_summaries: memo::RowMemo<wks_native::tool_preview::WorkSummary>,
-    step_previews: memo::RowMemo<wks_native::tool_preview::ToolPreview>,
-    turn_files: memo::RowMemo<Vec<wks_native::transcript::FileChange>>,
+    work_summaries: memo::RowMemo<wks_native::conversation::tool_preview::WorkSummary>,
+    step_previews: memo::RowMemo<wks_native::conversation::tool_preview::ToolPreview>,
+    turn_files: memo::RowMemo<Vec<wks_native::conversation::presentation::FileChange>>,
     /// The text each Markdown view last drew, shared rather than copied
     /// on every frame.
     markdown_sources: std::cell::RefCell<HashMap<String, SharedString>>,
@@ -1395,7 +1395,7 @@ impl Workspace {
                         && self.extras.answers_sent
                         && card == self.extras.question_signature
                         && self.tools.opened.as_ref() != Some(&card)
-                        && wks_native::elicitation::web_url(&url)
+                        && wks_native::sessions::elicitation::web_url(&url)
                     {
                         self.tools.opened = Some(card);
                         cx.open_url(&url);
@@ -1726,7 +1726,7 @@ impl Workspace {
         }
         let now = kind == Submit::Now && self.composer_busy();
         let action = match kind {
-            Submit::Queue => Action::Queue(wks_native::queue::Op::Add(text)),
+            Submit::Queue => Action::Queue(wks_native::sessions::message_queue::Op::Add(text)),
             _ if !images.is_empty() => Action::SendImages { text, images, now },
             _ if now => Action::SendNow(text),
             Submit::Send | Submit::Now => Action::Send(text),
@@ -2074,7 +2074,7 @@ impl Render for MainView {
 
 impl Workspace {
     fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let _timer = wks_native::perf::RENDER.time();
+        let _timer = wks_native::shell::perf::RENDER.time();
         motion::reduce_loops(self.settings.reduce_motion);
         self.loop_ticker
             .arm(window, cx, |this| &mut this.loop_ticker);

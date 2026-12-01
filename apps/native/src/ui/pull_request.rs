@@ -7,7 +7,7 @@ use gpui::Subscription;
 use gpui_component::input::{Input, InputEvent};
 use wks_native::{
     features::{PrAction, Request},
-    pull_requests::{self, Link, Thread, Threads},
+    workspace::pull_requests::{self, Link, Thread, Threads},
 };
 
 pub(super) const DESCRIPTION: &str = "Review comments from the pull request this session works on. Replies and resolutions are posted as you.";

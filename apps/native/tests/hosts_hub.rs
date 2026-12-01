@@ -7,8 +7,8 @@ use wks_native::{
     controller::{Command, Controller, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
     features::{HostAction, LinkAction, Request, RequestState},
-    hosts::{self, Snapshot, Support},
-    project_links,
+    topology::hosts::{self, Snapshot, Support},
+    workspace::project_links,
 };
 
 async fn run(controller: &Controller, request: Request) -> RequestState {

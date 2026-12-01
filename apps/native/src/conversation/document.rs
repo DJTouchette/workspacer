@@ -23,7 +23,7 @@ pub const MAX_IMAGE_WIDTH: u32 = 1600;
 /// opening a document must not fetch anything from the network. Code is
 /// skipped, repeats are listed once, and at most [`MAX_IMAGES`] are returned.
 pub fn images(document: &str, source: &str) -> Vec<(String, String)> {
-    use crate::links::{DocumentLink, FileKind, Link, classify_in_document};
+    use crate::conversation::links::{DocumentLink, FileKind, Link, classify_in_document};
     let mut found: Vec<(String, String)> = Vec::new();
     let mut open: Option<(char, usize)> = None;
     for line in source.lines() {

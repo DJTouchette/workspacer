@@ -210,7 +210,7 @@ impl Workspace {
             .into_iter()
             .map(|ix| self.view.sessions[ix].id.clone())
             .collect();
-        let next = wks_native::navigation::next_after_removal(&before, &after, id);
+        let next = wks_native::shell::navigation::next_after_removal(&before, &after, id);
         let on_chat = matches!(self.screen, Screen::Conversation | Screen::Session);
         match next {
             Some(next) => {

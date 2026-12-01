@@ -1,17 +1,17 @@
 //! The Hosts page: every host's resources, slots, gate and work queue, this
 //! hub first and then its federation peers (`docs/host-work-queue.md`). The
 //! owner cancels queued work here and tunes this hub's limits. The model,
-//! parsing and live overlay live in `wks_native::hosts`.
+//! parsing and live overlay live in `wks_native::topology::hosts`.
 //!
 //! While the page is open the controller watches `host.*` and `queue.*`
 //! (see `Command::WatchHosts`) and the page re-reads every 10s as a
 //! fallback for events a peer did not forward.
 use super::*;
+use wks_native::conversation::timing::now_ms;
 use wks_native::features::{HostAction, Request};
-use wks_native::hosts::{
+use wks_native::topology::hosts::{
     self, Card, HostChoice, Item, QueueLimits, Resources, Snapshot, State, Support,
 };
-use wks_native::timing::now_ms;
 
 pub(super) const HOSTS_DESCRIPTION: &str =
     "What each machine has free, and the work waiting for it.";
@@ -385,7 +385,10 @@ impl Workspace {
                                     format!("disk {}", r.disk_free()),
                                     r.sampled_at
                                         .map(|at| {
-                                            format!("sampled {}", wks_native::jobs::since(at, now))
+                                            format!(
+                                                "sampled {}",
+                                                wks_native::fleet::jobs::since(at, now)
+                                            )
                                         })
                                         .unwrap_or_default(),
                                 ]

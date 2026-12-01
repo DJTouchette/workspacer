@@ -43,7 +43,7 @@ pub fn parse(value: &[Value]) -> Vec<AsyncQuestion> {
                 .map(str::trim)
                 .filter(|t| !t.is_empty())?;
             Some(AsyncQuestion {
-                title: crate::transcript::head(title, MAX_TEXT_BYTES),
+                title: crate::conversation::presentation::head(title, MAX_TEXT_BYTES),
                 options: q["options"]
                     .as_array()
                     .into_iter()
@@ -51,7 +51,7 @@ pub fn parse(value: &[Value]) -> Vec<AsyncQuestion> {
                     .filter_map(|o| o.as_str().or_else(|| o["label"].as_str()))
                     .map(str::trim)
                     .filter(|o| !o.is_empty())
-                    .map(|o| crate::transcript::head(o, MAX_TEXT_BYTES))
+                    .map(|o| crate::conversation::presentation::head(o, MAX_TEXT_BYTES))
                     .take(MAX_OPTIONS)
                     .collect(),
             })
