@@ -115,11 +115,6 @@ fn push_directory(selected: &Path, explicit: Option<&Path>) -> PathBuf {
     }
     selected.to_path_buf()
 }
-fn discover_webapp() -> Option<PathBuf> {
-    let binary = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let directory = binary.parent()?;
-    super::launcher_paths::webapp(directory)
-}
 fn discover_examples() -> Option<PathBuf> {
     if let Ok(executable) = std::env::current_exe().and_then(|path| path.canonicalize()) {
         if let Some(parent) = executable.parent() {
@@ -371,11 +366,6 @@ pub(super) async fn run(
     } else {
         serve.trusted_host.clone()
     };
-    options.webapp_dir = super::launcher_paths::select_webapp(
-        serve.webapp_dir.as_deref(),
-        std::env::var_os("WORKSPACER_WEBAPP_DIR"),
-        discover_webapp,
-    );
     options.push_dir = Some(push_directory(&plan.config, serve.push_dir.as_deref()));
     options.plugin_examples_dir = match &serve.examples_dir {
         Some(path) => (!path.as_os_str().is_empty()).then(|| path.clone()),

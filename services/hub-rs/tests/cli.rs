@@ -523,6 +523,10 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
         CommandLine::try_parse_from(["workspacer", "serve", "--tokens-file", ""]).is_err(),
         "owned launcher must not disable its session credential store implicitly"
     );
+    assert!(
+        CommandLine::try_parse_from(["workspacer", "serve", "--webapp-dir", "web"]).is_err(),
+        "the full web client and its directory option were removed"
+    );
     for (origin_override, expected_origin) in [
         (None, "https://environment.fixture:8443"),
         (Some(""), ""),
@@ -541,12 +545,11 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
                 std::fs::write(config.join(name), "invalid default must not be read").unwrap();
             }
         }
+        // The full web client (/app) is gone: a leftover environment setting
+        // that used to point at it must not serve anything.
         let env_web = root.path().join("env-web");
-        let explicit_web = root.path().join("explicit-web");
         std::fs::create_dir(&env_web).unwrap();
-        std::fs::create_dir(&explicit_web).unwrap();
         std::fs::write(env_web.join("index.html"), "environment web fixture").unwrap();
-        std::fs::write(explicit_web.join("index.html"), "explicit web fixture").unwrap();
         // An empty examples path must not become a relative CWD seed source.
         std::fs::create_dir(root.path().join("editor")).unwrap();
         std::fs::write(
@@ -594,11 +597,6 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
             .stderr(Stdio::piped());
         if let Some(origin) = origin_override {
             command.arg("--plugin-origin").arg(origin);
-            command.arg("--webapp-dir").arg(if origin.is_empty() {
-                std::path::Path::new("")
-            } else {
-                &explicit_web
-            });
         }
         if origin_override == Some("") {
             for flag in [
@@ -666,25 +664,8 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
             .get(format!("http://127.0.0.1:{port}/app/"))
             .send()
             .unwrap();
-        if origin_override == Some("") {
-            assert_eq!(anonymous_app.status(), reqwest::StatusCode::NOT_FOUND);
-            assert_eq!(
-                app.status(),
-                reqwest::StatusCode::NOT_FOUND,
-                "explicit empty webapp must suppress the environment selection"
-            );
-        } else {
-            assert_eq!(anonymous_app.status(), reqwest::StatusCode::UNAUTHORIZED);
-            assert_eq!(app.status(), reqwest::StatusCode::OK);
-            assert_eq!(
-                app.text().unwrap(),
-                if origin_override.is_none() {
-                    "environment web fixture"
-                } else {
-                    "explicit web fixture"
-                }
-            );
-        }
+        assert_eq!(anonymous_app.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(app.status(), reqwest::StatusCode::NOT_FOUND);
         if origin_override.is_none() {
             assert_eq!(
                 client

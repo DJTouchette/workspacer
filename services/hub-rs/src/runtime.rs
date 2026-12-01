@@ -50,7 +50,7 @@ type Handler = Arc<dyn Fn(Caller, Value) -> BoxFuture<'static, Result<Value>> + 
 /// A fixture's hook into startup: it runs once every context has installed,
 /// before the runtime starts their work or admission opens, and may register
 /// more handlers or swap a shared service.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub type AfterServices = Arc<dyn Fn(&mut Registrar, &mut crate::services::Services) + Send + Sync>;
 
 pub(crate) mod params;
@@ -64,7 +64,7 @@ pub use registrar::Registrar;
 /// services from it once (`services::Services::build`) and then installs
 /// every context's handlers on a [`Registrar`].
 pub struct Options {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(crate) test_after_services: Option<AfterServices>,
     /// None starts an entirely in-memory hub: no listener or token required.
     pub listen: Option<SocketAddr>,
@@ -101,7 +101,6 @@ pub struct Options {
     /// Proxy names this hub trusted at its owner's request (Tailscale Serve),
     /// reloaded at start and rewritten when sharing changes.
     pub trusted_hosts_file: Option<std::path::PathBuf>,
-    pub webapp_dir: Option<std::path::PathBuf>,
     pub push_dir: Option<std::path::PathBuf>,
     pub nodes_file: Option<std::path::PathBuf>,
     pub nodes_keep_failed_wakes_running: bool,
@@ -132,7 +131,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             test_after_services: None,
             listen: None,
             mcp_listen: None,
@@ -161,7 +160,6 @@ impl Default for Options {
             plugin_origin: String::new(),
             trusted_hosts: Vec::new(),
             trusted_hosts_file: None,
-            webapp_dir: None,
             push_dir: None,
             nodes_file: None,
             nodes_keep_failed_wakes_running: false,
@@ -601,16 +599,6 @@ impl Handle {
         result
             .await
             .map_err(|_| anyhow!("hub stopped while connecting"))?
-    }
-    #[cfg(feature = "test-support")]
-    pub(crate) async fn test_receiver(
-        &self,
-    ) -> Result<Option<Arc<crate::services::topology::remote_dispatch::Receiver>>> {
-        let (reply, result) = oneshot::channel();
-        self.submit(Command::TestReceiver(reply))?;
-        result
-            .await
-            .map_err(|_| anyhow!("hub stopped before fixture inspection"))
     }
     pub async fn health(&self) -> Result<Value> {
         let (reply, result) = oneshot::channel();
@@ -1250,10 +1238,6 @@ enum ConnectMode {
     EphemeralFacade(crate::mcp::access::Lease),
 }
 enum Command {
-    #[cfg(feature = "test-support")]
-    TestReceiver(
-        oneshot::Sender<Option<Arc<crate::services::topology::remote_dispatch::Receiver>>>,
-    ),
     LiveStream(crate::services::sessions::live_streams::Delivery),
     ProviderConnection(String, oneshot::Sender<Option<u64>>),
     EvictProvider(String, u64, oneshot::Sender<bool>),
@@ -2288,12 +2272,12 @@ async fn run(
     let trusted_hosts = crate::server::policy::TrustedHosts::parse(&options.trusted_hosts)?;
     let mut registrar = std::mem::take(&mut options.registrar);
     let plugin_tokens = std::mem::take(&mut options.plugins);
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     let after_services = options.test_after_services.take();
     // Every shared service is built once, in data-flow order; then each
     // context installs its handlers on the registrar (see `services`), before
     // admission opens.
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_mut))]
+    #[cfg_attr(not(test), allow(unused_mut))]
     let mut services = crate::services::Services::build(
         options,
         handle.clone(),
@@ -2305,7 +2289,7 @@ async fn run(
         prepared.external_claudemon,
     )?;
     let running = crate::services::install(&mut registrar, &services).await?;
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     if let Some(configure) = after_services {
         configure(&mut registrar, &mut services);
     }
@@ -2467,7 +2451,6 @@ async fn run(
             .await
         })
     });
-    let webapp_dir = options.webapp_dir.clone();
     let mut server = listener.map(|listener| {
         let token = options.token.clone();
         let handle = handle.clone();
@@ -2480,7 +2463,6 @@ async fn run(
                 token,
                 scoped_tokens,
                 plugins,
-                webapp_dir,
                 trusted_hosts,
             )
             .await
@@ -2684,8 +2666,6 @@ async fn run(
                     let _ = reply.send(Ok(Connection { close_code,network,close_done,id, handle: handle.clone(), reliable: rx, events: erx, desynced,
                         desync_frames: VecDeque::new(), closed: closing, release: release.clone() }));
                 }
-                #[cfg(feature = "test-support")]
-                Command::TestReceiver(reply)=>{let _=reply.send(core.remote.receiver.clone());}
                 Command::ProviderConnection(method,reply)=>{let _=reply.send(core.providers.get(&method).copied());}
                 Command::EvictProvider(method,expected,reply)=>{
                     let matched=core.providers.get(&method).copied()==Some(expected);
