@@ -68,7 +68,7 @@ impl App {
             let msg = match choice {
                 CleanupChoice::Snooze => {
                     match bus
-                        .call("sessionOpen.snoozeCleanup", serde_json::json!({}))
+                        .call(methods::SESSION_OPEN_SNOOZE_CLEANUP, serde_json::json!({}))
                         .await
                     {
                         Ok(doc) => match crate::open_sessions::OpenSessions::from_document(&doc) {
@@ -84,7 +84,7 @@ impl App {
                     } else {
                         serde_json::json!({})
                     };
-                    match bus.call("sessionOpen.cleanup", params).await {
+                    match bus.call(methods::SESSION_OPEN_CLEANUP, params).await {
                         Ok(r) => AppMsg::CleanupDone(hidden_ids(&r)),
                         Err(e) => AppMsg::Toast(format!("cleanup failed: {e}")),
                     }
@@ -125,7 +125,7 @@ impl App {
         tokio::spawn(async move {
             let n = ids.len();
             let params = serde_json::json!({ "sessionIds": ids, "archived": false });
-            let msg = match bus.call("sessionArchive.setMany", params).await {
+            let msg = match bus.call(methods::SESSION_ARCHIVE_SET_MANY, params).await {
                 Ok(_) => format!("restored {n} session{}", if n == 1 { "" } else { "s" }),
                 Err(e) => format!("undo failed: {e}"),
             };

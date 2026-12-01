@@ -9,7 +9,7 @@ impl App {
     pub(in crate::app) fn target_session(&self) -> Option<String> {
         match &self.view {
             View::Agent { .. } => self.chat_session_id(),
-            View::List => self.selected_agent().map(|a| a.session_id.clone()),
+            View::List => self.selected_agent().map(|a| a.session_id.to_string()),
         }
     }
 
@@ -34,21 +34,23 @@ impl App {
             return;
         }
         let sid = agent.session_id.clone();
-        if self.blocked_by_offline_hub(&sid) {
+        if self.blocked_by_offline_hub(sid.as_str()) {
             return;
         }
         // `driver_for`: a remote session's approve goes hub-qualified
         // (`hub:<peer>/claude.approve`) over the federation link.
-        let drv = self.driver_for(&sid);
+        let drv = self.driver_for(sid.as_str());
         let decision = decision.to_string();
-        self.dispatch(ok, async move { drv.approve(&sid, &decision, None).await });
+        self.dispatch(ok, async move {
+            drv.approve(sid.as_str(), &decision, None).await
+        });
     }
 
     /// The target's pending questions as `(session id, questions)`, when any.
     pub(in crate::app) fn target_questions(&self) -> Option<(String, Vec<crate::types::Question>)> {
         let agent = self.target_agent()?;
         let qs = agent.questions().filter(|q| !q.is_empty())?;
-        Some((agent.session_id.clone(), qs.to_vec()))
+        Some((agent.session_id.to_string(), qs.to_vec()))
     }
 
     /// The index of the question currently on screen (the flow's position, or

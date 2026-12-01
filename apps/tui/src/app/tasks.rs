@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
+use workspacer_kernel::methods;
 
 use crate::bus::BusClient;
 use crate::claudemon::Claudemon;
@@ -35,7 +36,7 @@ pub(super) async fn fetch_agents(cm: &Claudemon, tx: &UnboundedSender<AppMsg>) {
 pub(super) async fn fetch_projects(bus: &BusClient, tx: &UnboundedSender<AppMsg>) {
     // `{}` rather than null: `config.get` takes no params, and an empty object
     // is what every other client on this bus sends for a no-param capability.
-    let Ok(doc) = bus.call("config.get", serde_json::json!({})).await else {
+    let Ok(doc) = bus.call(methods::CONFIG_GET, serde_json::json!({})).await else {
         return;
     };
     let _ = tx.send(AppMsg::Projects(crate::projects::from_config(&doc)));
@@ -71,10 +72,10 @@ pub(super) async fn fetch_search_index(
     tx: &UnboundedSender<AppMsg>,
     session_id: String,
     name: String,
-    transport: String,
+    transport: crate::types::Transport,
 ) {
     let lines = match cm.conversation(&session_id).await {
-        Ok(v) => search_lines(&turns_from_conversation(&v, &transport)),
+        Ok(v) => search_lines(&turns_from_conversation(&v, transport.as_str())),
         Err(_) => Vec::new(),
     };
     let _ = tx.send(AppMsg::SearchEntries {

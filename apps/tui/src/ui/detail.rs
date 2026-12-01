@@ -52,7 +52,7 @@ pub(super) fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             );
         }
     }
-    let stats = derive_stats(a, app.status_lines.get(&a.session_id));
+    let stats = derive_stats(a, app.status_lines.get(a.session_id.as_str()));
     if let Some(m) = &stats.model {
         lines.push(kv(t, "model", m));
     }
@@ -66,7 +66,7 @@ pub(super) fn render_detail(f: &mut Frame, area: Rect, app: &App) {
     }
     // Prompt cache, when the provider reported it. A provider that itemizes
     // nothing gets no line at all rather than a row of zeros.
-    if let Some(cache) = cache_report(a, app.status_lines.get(&a.session_id)) {
+    if let Some(cache) = cache_report(a, app.status_lines.get(a.session_id.as_str())) {
         let mut parts = vec![format!("{} fresh", fmt_tokens(cache.fresh))];
         if let Some(w) = cache.write {
             parts.push(format!("{} written", fmt_tokens(w)));
@@ -78,7 +78,7 @@ pub(super) fn render_detail(f: &mut Frame, area: Rect, app: &App) {
         lines.push(kv(t, "cache", &parts.join(" · ")));
     }
     // Account-wide rate-limit windows, when Claude reports them (Pro/Max).
-    if let Some(sl) = app.status_lines.get(&a.session_id) {
+    if let Some(sl) = app.status_lines.get(a.session_id.as_str()) {
         // The key is the window's own length where it is known, so the reader
         // learns how long the window is, not just which slot it fills.
         if let Some(p) = sl.five_hour_pct {
@@ -110,7 +110,7 @@ pub(super) fn render_detail(f: &mut Frame, area: Rect, app: &App) {
         lines.push(kv(t, "event", ev));
     }
     // The agent's own checklist, when it has published one.
-    if let Some(plan) = app.plan_for(&a.session_id) {
+    if let Some(plan) = app.plan_for(a.session_id.as_str()) {
         lines.push(Line::raw(""));
         lines.extend(plan_lines(t, plan, area.width.saturating_sub(2), false));
     }
@@ -294,7 +294,7 @@ pub(super) fn ask_lines(
         let n = qs.len();
         // The stepper's flow only applies when it tracks this exact set
         // (same session, length, AND content — not a superseded look-alike).
-        let flow = flow.filter(|f| f.tracks(&a.session_id, qs));
+        let flow = flow.filter(|f| f.tracks(a.session_id.as_str(), qs));
         let idx = flow.map(|f| f.idx.min(n - 1)).unwrap_or(0);
         let q = &qs[idx];
 

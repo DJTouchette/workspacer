@@ -427,6 +427,6 @@ impl App {
             return;
         };
         self.set_toast("Resuming…");
-        self.spawn_agent_in(cwd, profile, None, Some(session_id));
+        self.spawn_agent_in(cwd, profile, None, Some(session_id.into_string()));
     }
 }

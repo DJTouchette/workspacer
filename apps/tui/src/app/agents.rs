@@ -46,19 +46,21 @@ impl App {
         // so it never lists or marks a peer's row.
         let open = self.open_sessions.as_ref();
         let on_sidebar =
-            |a: &Agent| !a.is_remote() && open.is_some_and(|o| o.contains(&a.session_id));
+            |a: &Agent| !a.is_remote() && open.is_some_and(|o| o.contains(a.session_id.as_str()));
         for a in &mut list {
             if !a.is_stopped() {
-                self.seen_live.insert(a.session_id.clone());
+                self.seen_live.insert(a.session_id.to_string());
             }
             a.paused = a.is_stopped()
                 && !a.is_remote()
-                && open.is_some_and(|o| o.is_paused(&a.session_id));
+                && open.is_some_and(|o| o.is_paused(a.session_id.as_str()));
         }
         let total = list.len();
         if !self.show_all_sessions {
             let seen = &self.seen_live;
-            list.retain(|a| !a.is_stopped() || on_sidebar(a) || seen.contains(&a.session_id));
+            list.retain(|a| {
+                !a.is_stopped() || on_sidebar(a) || seen.contains(a.session_id.as_str())
+            });
         }
         self.hidden_count = total - list.len();
 
@@ -73,7 +75,7 @@ impl App {
         let live: HashSet<String> = self
             .all_agents
             .iter()
-            .map(|a| a.session_id.clone())
+            .map(|a| a.session_id.to_string())
             .collect();
         self.prune_terminals(&live);
         self.no_terminal.retain(|sid| live.contains(sid));
@@ -132,7 +134,7 @@ impl App {
             .iter()
             // Hide TUI-spawned shells — they live inside their agent's tab bar,
             // not as their own sidebar rows — and apply the `/` filter.
-            .filter(|a| !self.is_shell_session(&a.session_id))
+            .filter(|a| !self.is_shell_session(a.session_id.as_str()))
             .filter(|a| match &needle {
                 Some(q) => self.agent_matches(a, q),
                 None => true,
@@ -242,15 +244,15 @@ impl App {
     /// session-list refresh that carries it — and for daemons too old to emit
     /// `provider`. The map only ever holds non-Claude entries (managed spawns),
     /// so a wire `"claude"` defers to it; anything unknown resolves to
-    /// `"claude"`.
-    pub fn provider_for(&self, sid: &str) -> String {
+    /// Claude.
+    pub fn provider_for(&self, sid: &str) -> Provider {
         self.all_agents
             .iter()
             .find(|a| a.session_id == sid)
             .map(|a| a.provider.clone())
-            .filter(|p| p != "claude")
+            .filter(|p| !p.is_claude())
             .or_else(|| self.managed_providers.get(sid).cloned())
-            .unwrap_or_else(|| "claude".to_string())
+            .unwrap_or_default()
     }
 
     // ── async actions (fire-and-forget; results arrive as AppMsg) ───────────

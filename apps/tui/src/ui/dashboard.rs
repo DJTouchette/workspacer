@@ -15,7 +15,7 @@ pub(super) fn render_dashboard(f: &mut Frame, area: Rect, app: &App) {
     let fleet = || {
         app.all_agents
             .iter()
-            .filter(|a| !app.is_shell_session(&a.session_id))
+            .filter(|a| !app.is_shell_session(a.session_id.as_str()))
     };
     let total = fleet().count();
     // Tombstones (hub offline) can't be acted on: they count as neither
@@ -25,7 +25,7 @@ pub(super) fn render_dashboard(f: &mut Frame, area: Rect, app: &App) {
     let busy = fleet().filter(|a| a.is_busy() && !a.hub_offline).count();
     let idle = total.saturating_sub(waiting + busy + offline);
     let cost: f64 = fleet()
-        .filter_map(|a| derive_stats(a, app.status_lines.get(&a.session_id)).cost)
+        .filter_map(|a| derive_stats(a, app.status_lines.get(a.session_id.as_str())).cost)
         .sum();
     // Rate limits are account-wide (identical across sessions) — show the first
     // session that reports them.
@@ -131,7 +131,7 @@ pub(super) fn render_dashboard(f: &mut Frame, area: Rect, app: &App) {
     for a in app
         .all_agents
         .iter()
-        .filter(|a| !app.is_shell_session(&a.session_id))
+        .filter(|a| !app.is_shell_session(a.session_id.as_str()))
     {
         let marker = if a.hub_offline {
             Span::styled("○ ", Style::default().fg(t.dim))
@@ -165,7 +165,7 @@ pub(super) fn render_dashboard(f: &mut Frame, area: Rect, app: &App) {
             ),
             Span::styled(format!("{state_txt:<10}"), state_style),
         ];
-        let stats = derive_stats(a, app.status_lines.get(&a.session_id));
+        let stats = derive_stats(a, app.status_lines.get(a.session_id.as_str()));
         if let Some(p) = stats.context_pct {
             row.push(Span::styled(
                 format!(" {p:.0}%"),

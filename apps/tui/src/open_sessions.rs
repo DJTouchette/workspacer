@@ -13,9 +13,10 @@
 
 use serde_json::Value;
 use std::collections::HashSet;
+use workspacer_kernel::events;
 
 /// The topic the hub publishes the whole document on after every change.
-pub const TOPIC_CHANGED: &str = "sessionOpen.changed";
+pub const TOPIC_CHANGED: &str = events::SESSION_OPEN_CHANGED;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenSessions {

@@ -1119,7 +1119,7 @@ mod tests {
             };
             eprintln!(
                 "  {} [{}] {} — {extra}",
-                &a.session_id[..8.min(a.session_id.len())],
+                &a.session_id.as_str()[..8.min(a.session_id.as_str().len())],
                 a.state(),
                 a.cwd_str()
             );

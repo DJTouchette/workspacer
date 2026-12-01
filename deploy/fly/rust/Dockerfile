@@ -10,6 +10,7 @@ FROM ${RUST_IMAGE} AS rustbuild
 WORKDIR /src
 COPY services/hub-rs/ services/hub-rs/
 COPY services/claudemon/ services/claudemon/
+COPY crates/workspacer-kernel/ crates/workspacer-kernel/
 COPY contracts/ contracts/
 COPY vendor/portable-pty/ vendor/portable-pty/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

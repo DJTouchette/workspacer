@@ -4,6 +4,9 @@
 !services/hub-rs/**
 !services/claudemon
 !services/claudemon/**
+!crates
+!crates/workspacer-kernel
+!crates/workspacer-kernel/**
 !plugins
 !plugins/examples
 !plugins/examples/**

@@ -19,6 +19,7 @@
 
 use serde_json::json;
 use tokio::sync::mpsc::UnboundedSender;
+use workspacer_kernel::methods;
 
 use crate::app::AppMsg;
 use crate::bus::BusClient;
@@ -66,7 +67,7 @@ pub fn offered<'a>(installed: Option<&[String]>, keep: Option<&str>) -> Vec<&'a 
 /// Silent on failure: a hub that doesn't serve the capability, or a scope that
 /// can't reach it, leaves the app's list untouched (still `None` = offer all).
 pub async fn probe(bus: BusClient, tx: UnboundedSender<AppMsg>) {
-    if let Ok(v) = bus.call("providers.checkAll", json!({})).await {
+    if let Ok(v) = bus.call(methods::PROVIDERS_CHECK_ALL, json!({})).await {
         let _ = tx.send(AppMsg::InstalledProviders(installed_from_rows(&v)));
     }
 }

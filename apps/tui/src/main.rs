@@ -47,6 +47,7 @@ use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use tokio::sync::mpsc;
+use workspacer_kernel::events;
 
 use app::{App, AppMsg};
 use claudemon::DaemonEvent;
@@ -152,15 +153,15 @@ async fn main() -> Result<()> {
         Some(url) => {
             let (client, events) = bus::BusClient::connect(url.clone(), bus_token.clone());
             let _ = client.subscribe(vec![
-                "agent.snapshot".into(),
-                "agent.statusline".into(),
-                "pty.bytes.*".into(),
+                events::AGENT_SNAPSHOT.into(),
+                events::AGENT_STATUSLINE.into(),
+                format!("{}*", events::PTY_BYTES_PREFIX),
                 // Federation: peer hubs' lifecycle. Their agent.* events arrive
                 // on the subscriptions above, hub-stamped on the envelope.
                 "hub.peer.*".into(),
                 // Remote worker nodes: follow a wake without polling. The hub
                 // publishes only on a real change (see `crate::nodes`).
-                "node.state_changed".into(),
+                events::NODE_STATE_CHANGED.into(),
                 // The hub's shared open set: which stopped sessions are Paused.
                 open_sessions::TOPIC_CHANGED.into(),
             ]);

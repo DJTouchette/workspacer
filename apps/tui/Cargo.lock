@@ -1560,6 +1560,14 @@ dependencies = [
  "tui-term",
  "unicode-width 0.2.0",
  "uuid",
+ "workspacer-kernel",
+]
+
+[[package]]
+name = "workspacer-kernel"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

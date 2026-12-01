@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use serde_json::Value;
+pub use workspacer_kernel::{Provider, SessionId, SessionMode, Transport};
 
 // TWIN: `DRIFT_TOLERANCE` in desktop modelContextWindows.ts and the
 // numerator/denominator pair in claudemon session/windows.rs.
@@ -288,46 +289,6 @@ pub fn derive_stats(agent: &Agent, sl: Option<&StatusLine>) -> DerivedStats {
     }
 }
 
-/// The mode a Claude session can be in, mirroring claudemon's `SessionMode`.
-///
-/// Uses `#[serde(rename_all = "snake_case")]` to match the wire format claudemon
-/// emits (e.g. `"input"`, `"approval"`). The `Unknown` catch-all variant absorbs
-/// any future values so deserialization never fails on unknown modes.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentMode {
-    /// No hook has fired yet, or the mode field was absent.
-    #[default]
-    Unknown,
-    /// Chat prompt is up — waiting for the user to send a message.
-    Input,
-    /// Claude is actively producing a turn (streaming, thinking, or tool use).
-    Responding,
-    /// Paused waiting for a tool-permission yes/no/always decision.
-    Approval,
-    /// Claude asked the user a structured question via `AskUserQuestion`.
-    Question,
-    /// Session has ended.
-    Stopped,
-    /// A mode this client doesn't recognise yet — forward-compat catch-all.
-    #[serde(other)]
-    Other,
-}
-
-/// Serde default for [`Agent::provider`] — claudemon's un-managed PTY path is
-/// Claude, and older daemons omit the field entirely, so an absent value means
-/// Claude. Mirrors claudemon's own `default_provider`.
-fn default_provider() -> String {
-    "claude".to_string()
-}
-
-/// Serde default for [`Agent::transport`] — sessions are PTY-backed unless the
-/// daemon says otherwise (it serializes `"stream"` for headless stream-json
-/// sessions; older daemons omit the field entirely).
-fn default_transport() -> String {
-    "pty".to_string()
-}
-
 /// Read-only host projection. Missing metadata means an old peer, not readiness.
 // Preserve the complete wire projection; the TUI currently checks its presence.
 #[allow(dead_code)]
@@ -345,26 +306,30 @@ pub struct ExecutionEngineMetadata {
 pub struct Agent {
     #[serde(default, alias = "executionEngine")]
     pub execution_engine: Option<ExecutionEngineMetadata>,
-    pub session_id: String,
+    pub session_id: SessionId,
     #[serde(default)]
     pub cwd: Option<String>,
     /// Which agent backend owns this session, straight from claudemon's session
-    /// list (`"claude"` | `"codex"` | `"copilot"` | `"opencode"` | `"pi"`). Authoritative over
-    /// the TUI's local managed-spawn map — see [`App::provider_for`]. Serde
-    /// defaults to `"claude"` so older daemons deserialize unchanged.
-    #[serde(default = "default_provider")]
-    pub provider: String,
+    /// list (`"claude"` | `"codex"` | `"copilot"` | `"opencode"` | `"pi"` | …).
+    /// Authoritative over the TUI's local managed-spawn map — see
+    /// [`App::provider_for`]. Absent means Claude (the kernel default, matching
+    /// claudemon's own `default_provider`), so older daemons deserialize
+    /// unchanged; an id this build does not know is kept as
+    /// [`Provider::Unknown`].
+    #[serde(default)]
+    pub provider: Provider,
     /// How the daemon talks to the session: `"pty"` (a real terminal we can
     /// stream and type into) or `"stream"` (a headless stream-json adapter —
-    /// no PTY exists, so the TUI renders the transcript only). Serde defaults
-    /// to `"pty"` so older daemons deserialize unchanged.
-    #[serde(default = "default_transport")]
-    pub transport: String,
-    /// The current session mode. Defaults to `AgentMode::Unknown` when the
-    /// field is absent, and falls back to `AgentMode::Other` for unrecognised
-    /// values so deserialization never panics on future daemon versions.
+    /// no PTY exists, so the TUI renders the transcript only). Absent means
+    /// PTY (the kernel default), so older daemons deserialize unchanged.
     #[serde(default)]
-    pub mode: AgentMode,
+    pub transport: Transport,
+    /// The current session mode (claudemon's `SessionMode`). Defaults to
+    /// [`SessionMode::Unknown`] when the field is absent, and lands in
+    /// [`SessionMode::Other`] for unrecognised values so deserialization never
+    /// fails on future daemon versions.
+    #[serde(default)]
+    pub mode: SessionMode,
     /// What Claude is blocked on, if anything. `skip_deserializing` on the
     /// daemon means it can be absent; we tolerate that.
     #[serde(default)]
@@ -507,15 +472,12 @@ pub fn question_fingerprint(qs: &[Question]) -> u64 {
 }
 
 impl Agent {
+    /// The mode's wire name; any mode this build does not recognise reads
+    /// `other`.
     pub fn state(&self) -> &str {
         match &self.mode {
-            AgentMode::Unknown => "unknown",
-            AgentMode::Input => "input",
-            AgentMode::Responding => "responding",
-            AgentMode::Approval => "approval",
-            AgentMode::Question => "question",
-            AgentMode::Stopped => "stopped",
-            AgentMode::Other => "other",
+            SessionMode::Other(_) => "other",
+            known => known.as_str(),
         }
     }
 
@@ -535,10 +497,7 @@ impl Agent {
     /// True when the agent needs the user: an approval, a question, or a chat
     /// prompt awaiting the next message (matches the `/remote` semantics).
     pub fn is_waiting(&self) -> bool {
-        matches!(
-            self.mode,
-            AgentMode::Input | AgentMode::Approval | AgentMode::Question
-        )
+        self.mode.awaits_user()
     }
 
     /// The window to MEASURE this session's context against, in tokens, or
@@ -576,18 +535,18 @@ impl Agent {
 
     /// True when the agent is actively producing a turn.
     pub fn is_busy(&self) -> bool {
-        self.mode == AgentMode::Responding
+        self.mode.is_responding()
     }
 
     /// True when the session has ended.
     pub fn is_stopped(&self) -> bool {
-        self.mode == AgentMode::Stopped
+        self.mode.is_stopped()
     }
 
     /// True for headless stream-transport sessions — no PTY exists to attach,
     /// so the chat view is transcript-only.
     pub fn is_stream(&self) -> bool {
-        self.transport == "stream"
+        self.transport.is_stream()
     }
 
     pub fn cwd_str(&self) -> &str {
@@ -2578,7 +2537,7 @@ mod tests {
 
     // ── agent-mode contract characterization ────────────────────────────────
     // These tests pin the is_waiting / is_busy / state() behavior for every
-    // mode that claudemon can emit, now that mode is a typed AgentMode enum.
+    // mode that claudemon can emit, now that mode is the kernel's SessionMode.
 
     fn agent_with_mode(mode: &str) -> Agent {
         serde_json::from_value(serde_json::json!({
@@ -2633,7 +2592,7 @@ mod tests {
         assert_eq!(a.state(), "stopped");
     }
 
-    /// Absent mode field — #[serde(default)] yields AgentMode::Unknown, so
+    /// Absent mode field — #[serde(default)] yields SessionMode::Unknown, so
     /// state() returns "unknown".
     #[test]
     fn mode_empty_state_is_unknown() {
@@ -2648,17 +2607,17 @@ mod tests {
     }
 
     /// An explicit empty string or an unrecognised mode (e.g. a future value
-    /// the daemon emits) maps to AgentMode::Other via #[serde(other)], which
+    /// the daemon emits) maps to SessionMode::Other, which
     /// state() renders as "other". It is neither waiting nor busy.
     #[test]
     fn mode_unknown_string_maps_to_other() {
-        // Explicit empty string falls to #[serde(other)] => AgentMode::Other.
+        // Explicit empty string falls to SessionMode::Other.
         let a_empty = agent_with_mode("");
         assert_eq!(a_empty.state(), "other");
         assert!(!a_empty.is_waiting());
         assert!(!a_empty.is_busy());
 
-        // An arbitrary future mode string also maps to AgentMode::Other.
+        // An arbitrary future mode string also maps to SessionMode::Other.
         let a = agent_with_mode("future_mode");
         assert_eq!(a.state(), "other");
         assert!(!a.is_waiting());

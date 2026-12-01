@@ -70,7 +70,7 @@ impl App {
             let handle = tokio::spawn(async move {
                 let _ = bus
                     .call(
-                        "sessions.attachTerminal",
+                        methods::SESSIONS_ATTACH_TERMINAL,
                         serde_json::json!({ "sessionId": sid }),
                     )
                     .await;
@@ -78,13 +78,13 @@ impl App {
                     tokio::time::sleep(std::time::Duration::from_secs(10)).await;
                     // A false keepalive means the lease lapsed — re-attach to re-prime.
                     let lapsed = matches!(
-                        bus.call("sessions.terminalKeepalive", serde_json::json!({ "sessionId": sid })).await,
+                        bus.call(methods::SESSIONS_TERMINAL_KEEPALIVE, serde_json::json!({ "sessionId": sid })).await,
                         Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(false)
                     );
                     if lapsed {
                         let _ = bus
                             .call(
-                                "sessions.attachTerminal",
+                                methods::SESSIONS_ATTACH_TERMINAL,
                                 serde_json::json!({ "sessionId": sid }),
                             )
                             .await;

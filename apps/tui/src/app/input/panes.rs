@@ -10,9 +10,9 @@ impl App {
     pub(in crate::app) fn next_untiled_agent(&self) -> Option<String> {
         self.all_agents
             .iter()
-            .map(|a| &a.session_id)
-            .find(|sid| !self.tiles.contains(sid) && !self.is_shell_session(sid))
-            .cloned()
+            .map(|a| a.session_id.as_str())
+            .find(|sid| !self.tiles.iter().any(|t| t == sid) && !self.is_shell_session(sid))
+            .map(str::to_owned)
     }
 
     /// Split the focused pane: tile another agent beside/below it and move focus

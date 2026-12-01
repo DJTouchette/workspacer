@@ -214,6 +214,39 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
   # ---------------------------------------------------------------------------
+  # workspacer-kernel (Rust): the shared kernel crate every Rust product takes
+  # as a path dependency. fmt --check + test (incl. the vocabulary drift
+  # check against services/hub-rs/assets/hub-vocabulary.json) + clippy.
+  # ---------------------------------------------------------------------------
+  kernel:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/workspacer-kernel
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust build (kernel)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/workspacer-kernel
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+
+      # The tree is clippy-clean, so warnings are hard errors.
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+  # ---------------------------------------------------------------------------
   # tui (Rust): cargo fmt --check + test + clippy.
   # ---------------------------------------------------------------------------
   tui:

@@ -40,6 +40,7 @@
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
+use workspacer_kernel::methods;
 
 use crate::app::AppMsg;
 use crate::bus::BusClient;
@@ -484,7 +485,7 @@ pub fn describe_wake_error(err: &str) -> String {
 /// hub outage is not this surface's to own, and blanking the list on a
 /// reconnect blip would render a broken hub as a hub with no nodes.
 pub async fn seed_nodes(bus: BusClient, tx: UnboundedSender<AppMsg>) {
-    match bus.call("nodes.list", json!({})).await {
+    match bus.call(methods::NODES_LIST, json!({})).await {
         Ok(v) => {
             let _ = tx.send(AppMsg::Nodes(Some(nodes_from_rows(&v))));
         }
@@ -504,7 +505,7 @@ pub async fn seed_nodes(bus: BusClient, tx: UnboundedSender<AppMsg>) {
 /// spinner on a held request, and it is why there is no queue for input typed
 /// during a wake.
 pub async fn wake_node(bus: BusClient, id: String, tx: UnboundedSender<AppMsg>) {
-    let msg = match bus.call("nodes.wake", json!({ "id": id })).await {
+    let msg = match bus.call(methods::NODES_WAKE, json!({ "id": id })).await {
         Ok(v) => AppMsg::NodeWake {
             id,
             node: node_from_row(&v).map(Box::new),

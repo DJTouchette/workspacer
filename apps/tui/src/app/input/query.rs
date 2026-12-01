@@ -7,13 +7,13 @@ impl App {
     /// Open the content-search modal and kick off indexing: fetch each non-shell
     /// session's transcript in the background; lines stream in as `SearchEntries`.
     pub(in crate::app) fn open_search(&mut self) {
-        let targets: Vec<(String, String, String)> = self
+        let targets: Vec<(String, String, crate::types::Transport)> = self
             .all_agents
             .iter()
-            .filter(|a| !self.is_shell_session(&a.session_id))
+            .filter(|a| !self.is_shell_session(a.session_id.as_str()))
             .map(|a| {
                 (
-                    a.session_id.clone(),
+                    a.session_id.to_string(),
                     self.agent_name(a),
                     a.transport.clone(),
                 )
@@ -243,13 +243,13 @@ impl App {
         // `/` filter is hiding). The cwd goes in the hint so fuzzy search finds
         // an agent by its path, not just its short name.
         for a in &self.all_agents {
-            if self.is_shell_session(&a.session_id) {
+            if self.is_shell_session(a.session_id.as_str()) {
                 continue; // shells live in their agent's tab bar, not here
             }
             items.push(PaletteItem {
                 label: format!("Go to {}", self.agent_name(a)),
                 hint: format!("{}  {}", a.state(), a.cwd_str()),
-                action: PaletteAction::OpenAgent(a.session_id.clone()),
+                action: PaletteAction::OpenAgent(a.session_id.to_string()),
             });
         }
         // Library items — run in a new agent, or insert into the focused one.
