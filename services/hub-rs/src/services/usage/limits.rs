@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn portable_pacing_contract() {
         let corpus: Value = serde_json::from_str(include_str!(
-            "../../../../contracts/usage-pacing-cases.json"
+            "../../../../../contracts/usage-pacing-cases.json"
         ))
         .unwrap();
         fn merge(a: &mut Value, b: &Value) {
@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn shared_currency_contract() {
         let data: Value = serde_json::from_str(include_str!(
-            "../../../../contracts/usage-window-currency-cases.json"
+            "../../../../../contracts/usage-window-currency-cases.json"
         ))
         .unwrap();
         for case in data["cases"].as_array().unwrap() {

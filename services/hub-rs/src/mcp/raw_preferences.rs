@@ -30,7 +30,7 @@ pub(super) fn validate(bytes: &[u8]) -> Option<(Value, String)> {
     let result = serde_json::from_slice::<Envelope<'_>>(bytes)
         .map_err(anyhow::Error::from)
         .and_then(|raw| {
-            crate::services::routing::validate_preferences_raw(
+            crate::services::usage::routing::validate_preferences_raw(
                 raw.params
                     .arguments
                     .map(|arguments| arguments.get().as_bytes())

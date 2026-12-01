@@ -548,7 +548,7 @@
           "capacity"
         ],
         "loaders": [
-          "services/hub-rs/src/services/routing.rs::portable_routing_contract"
+          "services/hub-rs/src/services/usage/routing.rs::portable_routing_contract"
         ]
       }
     }

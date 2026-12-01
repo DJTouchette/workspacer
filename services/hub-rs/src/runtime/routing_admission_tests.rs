@@ -11,8 +11,9 @@ async fn external_spawn_audits_allow_clamp_and_refusal_once_without_logging_payl
     let directory = tempfile::tempdir().unwrap();
     let tokens = directory.path().join("tokens.json");
     let operator = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "fixture").unwrap();
-    let routing =
-        Arc::new(crate::services::routing::RoutingService::open(directory.path().into()).unwrap());
+    let routing = Arc::new(
+        crate::services::usage::routing::RoutingService::open(directory.path().into()).unwrap(),
+    );
     let mut options = Options::default();
     options.control_plane_only = true;
     options.routing = Some(routing);
@@ -91,7 +92,8 @@ async fn freshness_has_positive_floors_for_new_sessions_ordinary_resumes_and_abs
         options.scoped_tokens = Some(tokens);
         if policy {
             options.routing = Some(Arc::new(
-                crate::services::routing::RoutingService::open(directory.path().into()).unwrap(),
+                crate::services::usage::routing::RoutingService::open(directory.path().into())
+                    .unwrap(),
             ));
         }
         let hub = Hub::start(options).unwrap();

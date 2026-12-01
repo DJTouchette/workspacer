@@ -3,7 +3,7 @@ use crate::{
     Handle, Options,
     services::{
         remote_dispatch::{Execution, Receiver},
-        routing::RoutingService,
+        usage::routing::RoutingService,
     },
 };
 use anyhow::Result;

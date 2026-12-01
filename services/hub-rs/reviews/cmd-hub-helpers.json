@@ -26,8 +26,8 @@
     },
     "services/hub/cmd/hub/routingceiling.go": {
       "replacement": [
-        "services/hub-rs/src/services/routing.rs",
-        "services/hub-rs/src/services/routing/audit.rs",
+        "services/hub-rs/src/services/usage/routing.rs",
+        "services/hub-rs/src/services/usage/routing/audit.rs",
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/services/agent_spawn.rs",
         "services/hub-rs/src/services/remote_dispatch/origin.rs"

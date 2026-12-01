@@ -2,7 +2,7 @@
 //! Daemon reads use its embedded API; failed reads never become an empty fleet.
 mod fold;
 mod store;
-use super::pricing::Pricing;
+use crate::services::usage::pricing::Pricing;
 use anyhow::{Context, Result, bail};
 use rusqlite::Connection;
 use serde_json::{Value, json};

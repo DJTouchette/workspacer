@@ -5,7 +5,7 @@ confidence: high
 related_paths:
   - services/hub-rs/src/services/remote_dispatch/origin.rs
   - services/hub-rs/src/services/remote_dispatch/paired.rs
-  - services/hub-rs/src/services/routing.rs
+  - services/hub-rs/src/services/usage/routing.rs
 promoted: false
 ---
 

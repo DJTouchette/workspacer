@@ -3,7 +3,6 @@ pub mod accounts;
 pub mod agent_lifecycle;
 pub mod agent_ops;
 pub mod agent_spawn;
-pub mod analytics;
 pub mod briefs;
 pub mod desktop_workflows;
 pub mod discovery;
@@ -18,12 +17,10 @@ pub(crate) mod host_chores;
 pub mod host_resources;
 pub mod image_preview;
 pub mod jobs;
-pub(crate) mod keep_warm;
 pub mod kept_sessions;
 pub mod launch_instructions;
 pub mod library;
 pub(crate) mod library_watch;
-pub mod limits;
 pub mod live_controls;
 pub mod machine_power;
 pub mod manager_replacements;
@@ -32,7 +29,6 @@ pub mod message_queue;
 pub mod models;
 pub mod nodes;
 pub mod platform;
-pub mod pricing;
 pub mod progress;
 pub mod project_groups;
 pub mod pull_requests;
@@ -41,7 +37,6 @@ pub mod quiescence;
 pub mod remote_admin;
 pub mod remote_dispatch;
 pub mod roster;
-pub mod routing;
 pub mod search;
 pub mod session_archive;
 pub mod session_facade;
@@ -55,6 +50,7 @@ pub mod task_store;
 pub mod terminals;
 pub mod thresholds;
 pub mod uploads;
+pub mod usage;
 pub mod wakes;
 pub mod work_queue;
 pub mod worker_results;
@@ -235,11 +231,11 @@ pub(crate) fn install_config(
         // Catalog-only composition leaves analytics to the desktop provider.
         // An unavailable local source must not claim and shadow that capability.
         if options.engine.is_some() {
-            let analytics = Arc::new(analytics::Analytics::open(
+            let analytics = Arc::new(usage::analytics::Analytics::open(
                 directory.join("headless-analytics.sqlite"),
-                Arc::new(pricing::Pricing::new(home.clone())),
+                Arc::new(usage::pricing::Pricing::new(home.clone())),
             )?);
-            let (configured, watcher) = analytics::install(
+            let (configured, watcher) = usage::analytics::install(
                 options,
                 analytics,
                 Arc::new(accounts::profiles::Profiles::new(directory.clone())),

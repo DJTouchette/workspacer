@@ -1,5 +1,5 @@
 //! Shared standalone/embedded routing policy. Requests never supply quota evidence.
-use super::limits;
+use crate::services::usage::limits;
 mod audit;
 pub(crate) use audit::SpawnAudit;
 mod events;
@@ -802,7 +802,7 @@ mod tests {
     #[test]
     fn portable_routing_contract() {
         let corpus: Value = serde_json::from_str(include_str!(
-            "../../../../contracts/routing-policy-cases.json"
+            "../../../../../contracts/routing-policy-cases.json"
         ))
         .unwrap();
         let now = corpus["now"].as_i64().unwrap();

@@ -413,8 +413,9 @@ mod tests {
         assert!(daemon.models("pi").await.is_err());
         assert!(daemon.models("../usage").await.is_err());
         let directory = tempfile::tempdir().unwrap();
-        let routing =
-            Arc::new(super::super::routing::RoutingService::open(directory.path().into()).unwrap());
+        let routing = Arc::new(
+            crate::services::usage::routing::RoutingService::open(directory.path().into()).unwrap(),
+        );
         let mut options = crate::Options::default().handler("claude.listModels", |_, _| async {
             Ok(json!({"aliases":[{"value":"sonnet"}],"seen":["claude-fixture"]}))
         });

@@ -3,7 +3,7 @@ title: Routing spawn audit existed without a production caller
 date: 2026-09-29
 confidence: high
 related_paths:
-  - services/hub-rs/src/services/routing/audit.rs
+  - services/hub-rs/src/services/usage/routing/audit.rs
   - services/hub-rs/src/runtime.rs
   - services/hub-rs/src/services/agent_spawn.rs
   - services/hub-rs/ROUTING_ADMISSION_AUDIT.md

@@ -48,7 +48,7 @@ pub struct Origin {
     link: Arc<dyn Link>,
     delivery: Arc<dyn Delivery>,
     hub: Handle,
-    routing: Option<Arc<crate::services::routing::RoutingService>>,
+    routing: Option<Arc<crate::services::usage::routing::RoutingService>>,
     deliveries: tokio::sync::Mutex<()>,
     observing: tokio::sync::watch::Sender<bool>,
 }
@@ -66,7 +66,7 @@ impl Origin {
         hub: Handle,
         link: Arc<dyn Link>,
         delivery: Arc<dyn Delivery>,
-        routing: Option<Arc<crate::services::routing::RoutingService>>,
+        routing: Option<Arc<crate::services::usage::routing::RoutingService>>,
     ) -> Result<Arc<Self>> {
         let journal = Journal::open_legacy(
             root.join("remote-dispatch-origin.json"),

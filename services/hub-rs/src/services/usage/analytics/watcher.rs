@@ -7,8 +7,8 @@ pub struct Watcher {
     profiles: Arc<crate::services::accounts::profiles::Profiles>,
     home: PathBuf,
     cancelled: tokio::sync::watch::Sender<bool>,
-    lifecycle: Option<Arc<super::super::agent_lifecycle::Lifecycle>>,
-    replacements: Option<Arc<super::super::manager_replacements::ReplacementState>>,
+    lifecycle: Option<Arc<crate::services::agent_lifecycle::Lifecycle>>,
+    replacements: Option<Arc<crate::services::manager_replacements::ReplacementState>>,
 }
 impl Watcher {
     pub fn new(
@@ -130,8 +130,8 @@ impl Watcher {
             .context("analytics session source returned invalid rows")?
             .iter()
             .map(|row| {
-                super::super::snapshots::with_host_metadata(
-                    super::super::snapshots::compat(row.clone()),
+                crate::services::snapshots::with_host_metadata(
+                    crate::services::snapshots::compat(row.clone()),
                     self.lifecycle.as_deref(),
                     self.replacements.as_deref(),
                 )

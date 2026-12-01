@@ -4,11 +4,11 @@
 #![allow(dead_code)]
 #[path = "../../../services/hub-rs/src/services/task_store/directory.rs"]
 mod directory;
-#[path = "../../../services/hub-rs/src/services/routing/path.rs"]
+#[path = "../../../services/hub-rs/src/services/usage/routing/path.rs"]
 mod path;
 #[path = "../../../services/hub-rs/src/plugins/process_logs.rs"]
 mod process_logs;
-#[path = "../../../services/hub-rs/src/services/routing/windows_audit.rs"]
+#[path = "../../../services/hub-rs/src/services/usage/routing/windows_audit.rs"]
 mod windows_audit;
 #[path = "../../../services/hub-rs/src/plugins/windows_job.rs"]
 mod windows_job;

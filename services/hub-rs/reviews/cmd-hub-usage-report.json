@@ -4,15 +4,15 @@
       "status": "ported",
       "sha256": "71b29e45b32903eb38c7000bcefa57f9f5dad18ef8e4b3066b13a57b21cf2cf6",
       "replacement": [
-        "services/hub-rs/src/services/routing/sampler.rs",
-        "services/hub-rs/src/services/routing.rs",
-        "services/hub-rs/src/services/limits.rs",
+        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/routing.rs",
+        "services/hub-rs/src/services/usage/limits.rs",
         "services/hub-rs/src/services/usage_prefs.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/routing/sampler/report_tests.rs",
-        "services/hub-rs/src/services/routing/sampler.rs",
-        "services/hub-rs/src/services/limits.rs",
+        "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
+        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/limits.rs",
         "services/hub-rs/src/services/usage_prefs.rs",
         "services/hub-rs/tests/services.rs"
       ],
@@ -33,15 +33,15 @@
       "status": "ported",
       "sha256": "c65038f0db3de16173bee6a7ceb86bf120da24000a769eea481707fc22fbbc16",
       "replacement": [
-        "services/hub-rs/src/services/routing/sampler.rs",
-        "services/hub-rs/src/services/routing.rs",
-        "services/hub-rs/src/services/limits.rs",
+        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/routing.rs",
+        "services/hub-rs/src/services/usage/limits.rs",
         "services/hub-rs/src/services/usage_prefs.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/routing/sampler/report_tests.rs",
-        "services/hub-rs/src/services/routing/sampler.rs",
-        "services/hub-rs/src/services/limits.rs",
+        "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
+        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/limits.rs",
         "services/hub-rs/src/services/usage_prefs.rs",
         "services/hub-rs/tests/services.rs"
       ],

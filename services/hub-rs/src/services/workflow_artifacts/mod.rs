@@ -2,7 +2,9 @@
 //! daemon/session ownership remains authoritative for liveness and provenance.
 mod state;
 mod telemetry;
-use super::{agent_lifecycle::Lifecycle, desktop_workflows::Artifacts, pricing::Pricing};
+use crate::services::{
+    agent_lifecycle::Lifecycle, desktop_workflows::Artifacts, usage::pricing::Pricing,
+};
 use crate::{Handle, Options};
 use anyhow::Result;
 use futures_util::future::BoxFuture;

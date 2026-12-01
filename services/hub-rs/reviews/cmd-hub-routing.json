@@ -4,18 +4,18 @@
       "status": "ported",
       "sha256": "662b2dbb3e6cac9db714ed14d32fa2b1a4dbe14b22dc044776d7f915e08a2438",
       "replacement": [
-        "services/hub-rs/src/services/routing.rs",
-        "services/hub-rs/src/services/routing/sampler.rs",
-        "services/hub-rs/src/services/routing/preferences.rs",
-        "services/hub-rs/src/services/routing/preview.rs",
+        "services/hub-rs/src/services/usage/routing.rs",
+        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/routing/preferences.rs",
+        "services/hub-rs/src/services/usage/routing/preview.rs",
         "services/hub-rs/src/protocol.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/routing/sampler.rs",
-        "services/hub-rs/src/services/routing/sampler/flight_tests.rs",
-        "services/hub-rs/src/services/routing/sampler/catalog_tests.rs",
-        "services/hub-rs/src/services/routing/sampler/report_tests.rs",
-        "services/hub-rs/src/services/routing/events.rs"
+        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/routing/sampler/flight_tests.rs",
+        "services/hub-rs/src/services/usage/routing/sampler/catalog_tests.rs",
+        "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
+        "services/hub-rs/src/services/usage/routing/events.rs"
       ],
       "review": {
         "originalTests": [],
@@ -34,18 +34,18 @@
       "status": "ported",
       "sha256": "8774add6b26b322c905c871c664fe8582cfa494b2f548c3a4bc657d1055c1f93",
       "replacement": [
-        "services/hub-rs/src/services/routing.rs",
-        "services/hub-rs/src/services/routing/sampler.rs",
-        "services/hub-rs/src/services/routing/preferences.rs",
-        "services/hub-rs/src/services/routing/preview.rs",
+        "services/hub-rs/src/services/usage/routing.rs",
+        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/routing/preferences.rs",
+        "services/hub-rs/src/services/usage/routing/preview.rs",
         "services/hub-rs/src/protocol.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/routing/sampler.rs",
-        "services/hub-rs/src/services/routing/sampler/flight_tests.rs",
-        "services/hub-rs/src/services/routing/sampler/catalog_tests.rs",
-        "services/hub-rs/src/services/routing/sampler/report_tests.rs",
-        "services/hub-rs/src/services/routing/events.rs"
+        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/routing/sampler/flight_tests.rs",
+        "services/hub-rs/src/services/usage/routing/sampler/catalog_tests.rs",
+        "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
+        "services/hub-rs/src/services/usage/routing/events.rs"
       ],
       "review": {
         "originalTests": [
@@ -82,18 +82,18 @@
       "status": "ported",
       "sha256": "656fec0661a97aa58561714634276d61c0451f0f08a706a70b26b86fdc02a993",
       "replacement": [
-        "services/hub-rs/src/services/routing.rs",
-        "services/hub-rs/src/services/routing/sampler.rs",
-        "services/hub-rs/src/services/routing/preferences.rs",
-        "services/hub-rs/src/services/routing/preview.rs",
+        "services/hub-rs/src/services/usage/routing.rs",
+        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/routing/preferences.rs",
+        "services/hub-rs/src/services/usage/routing/preview.rs",
         "services/hub-rs/src/protocol.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/routing/sampler.rs",
-        "services/hub-rs/src/services/routing/sampler/flight_tests.rs",
-        "services/hub-rs/src/services/routing/sampler/catalog_tests.rs",
-        "services/hub-rs/src/services/routing/sampler/report_tests.rs",
-        "services/hub-rs/src/services/routing/events.rs"
+        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/routing/sampler/flight_tests.rs",
+        "services/hub-rs/src/services/usage/routing/sampler/catalog_tests.rs",
+        "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
+        "services/hub-rs/src/services/usage/routing/events.rs"
       ],
       "review": {
         "originalTests": [],
@@ -112,17 +112,17 @@
       "status": "ported",
       "sha256": "17572a666a9bb56733bbeba80ba2e0712bdc449bd9c9a871a369c8ce07221e71",
       "replacement": [
-        "services/hub-rs/src/services/routing.rs",
-        "services/hub-rs/src/services/routing/sampler.rs",
-        "services/hub-rs/src/services/routing/preferences.rs",
-        "services/hub-rs/src/services/routing/preview.rs",
+        "services/hub-rs/src/services/usage/routing.rs",
+        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/routing/preferences.rs",
+        "services/hub-rs/src/services/usage/routing/preview.rs",
         "services/hub-rs/src/protocol.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/routing/sampler/preview_tests.rs",
-        "services/hub-rs/src/services/routing/events.rs",
-        "services/hub-rs/src/services/routing/preferences.rs",
-        "services/hub-rs/src/services/routing/raw.rs"
+        "services/hub-rs/src/services/usage/routing/sampler/preview_tests.rs",
+        "services/hub-rs/src/services/usage/routing/events.rs",
+        "services/hub-rs/src/services/usage/routing/preferences.rs",
+        "services/hub-rs/src/services/usage/routing/raw.rs"
       ],
       "review": {
         "originalTests": [],
@@ -139,17 +139,17 @@
       "status": "ported",
       "sha256": "eff436e9da25b45d2c180997ed5009b19b1e9c2c25f0cba61a4a52daa38be5f8",
       "replacement": [
-        "services/hub-rs/src/services/routing.rs",
-        "services/hub-rs/src/services/routing/sampler.rs",
-        "services/hub-rs/src/services/routing/preferences.rs",
-        "services/hub-rs/src/services/routing/preview.rs",
+        "services/hub-rs/src/services/usage/routing.rs",
+        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/routing/preferences.rs",
+        "services/hub-rs/src/services/usage/routing/preview.rs",
         "services/hub-rs/src/protocol.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/routing/sampler/preview_tests.rs",
-        "services/hub-rs/src/services/routing/events.rs",
-        "services/hub-rs/src/services/routing/preferences.rs",
-        "services/hub-rs/src/services/routing/raw.rs"
+        "services/hub-rs/src/services/usage/routing/sampler/preview_tests.rs",
+        "services/hub-rs/src/services/usage/routing/events.rs",
+        "services/hub-rs/src/services/usage/routing/preferences.rs",
+        "services/hub-rs/src/services/usage/routing/raw.rs"
       ],
       "review": {
         "originalTests": [

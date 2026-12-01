@@ -5,7 +5,7 @@
       "sha256": "89349bd559a50143a8774551fba1d6959ad10f6d66ed94721593b0a3eef6d554",
       "replacement": [
         "services/hub-rs/src/services/mod.rs",
-        "services/hub-rs/src/services/analytics/watcher.rs"
+        "services/hub-rs/src/services/usage/analytics/watcher.rs"
       ],
       "tests": [
         "services/hub-rs/tests/analytics.rs"

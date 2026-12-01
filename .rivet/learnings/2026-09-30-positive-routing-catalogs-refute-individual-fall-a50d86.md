@@ -3,8 +3,8 @@ title: Positive routing catalogs refute individual fallback assignments
 date: 2026-09-30
 suggested_doc: limit-aware-routing
 related_paths:
-  - services/hub-rs/src/services/routing.rs
-  - services/hub-rs/src/services/routing/sampler/catalog_tests.rs
+  - services/hub-rs/src/services/usage/routing.rs
+  - services/hub-rs/src/services/usage/routing/sampler/catalog_tests.rs
 promoted: false
 ---
 

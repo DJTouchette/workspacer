@@ -3,7 +3,7 @@ title: Rust routing migration: Overview schedule is not routing authority
 date: 2026-09-28
 suggested_doc: limit-aware-routing
 related_paths:
-  - services/hub-rs/src/services/routing.rs
+  - services/hub-rs/src/services/usage/routing.rs
   - services/hub/internal/usageprefs/usageprefs.go
 promoted: false
 ---

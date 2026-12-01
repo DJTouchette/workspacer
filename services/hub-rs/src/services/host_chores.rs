@@ -2,8 +2,8 @@
 //! and worktree artifact cleanup. A hub that merely attaches to someone
 //! else's engine never runs them; the owner of that engine does.
 use crate::services::{
-    keep_warm::{KeepWarm, OwnedEngine},
     shell::config::Config,
+    usage::keep_warm::{KeepWarm, OwnedEngine},
     worktrees::artifact_cleanup_scheduler::{Scheduler, owned_pass, process_in_flight},
 };
 use claudemon::daemon::embedded::EmbeddedClient;

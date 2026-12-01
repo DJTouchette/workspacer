@@ -7,10 +7,10 @@ use crate::services::{
     dispatch_templates,
     library::Library,
     platform::paths,
-    routing::RoutingService,
     shell::config::Config,
     spawn_plan::{self, Plan},
     task_store,
+    usage::routing::RoutingService,
     workflow_runtime::{Admission, WorkflowRuntime},
     worktrees::{Reservation, Worktrees},
 };
@@ -413,7 +413,7 @@ impl SpawnCoordinator {
         config: &Value,
         id: &str,
         project: &str,
-        audit: &mut super::routing::SpawnAudit<'_>,
+        audit: &mut crate::services::usage::routing::SpawnAudit<'_>,
         fork: bool,
     ) -> Result<Plan> {
         audit.begin_resolution();

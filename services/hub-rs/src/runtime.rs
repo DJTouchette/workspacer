@@ -87,7 +87,7 @@ pub struct Options {
     pub(crate) shared_config: Option<Arc<crate::services::shell::config::Config>>,
     pub(crate) terminals: Option<Arc<crate::services::terminals::Terminals>>,
     pub machine_power_provider: Option<Arc<dyn crate::services::machine_power::PowerProvider>>,
-    pub(crate) analytics_watcher: Option<Arc<crate::services::analytics::Watcher>>,
+    pub(crate) analytics_watcher: Option<Arc<crate::services::usage::analytics::Watcher>>,
     pub(crate) library_watcher: Option<Arc<crate::services::library_watch::Watcher>>,
     pub federation_peers: Vec<crate::federation::Peer>,
     pub peers_file: Option<std::path::PathBuf>,
@@ -105,7 +105,7 @@ pub struct Options {
     pub nodes_keep_failed_wakes_running: bool,
     pub plugin_examples_dir: Option<std::path::PathBuf>,
     pub(crate) launch_lifecycle: Option<Arc<crate::services::agent_lifecycle::Lifecycle>>,
-    pub(crate) routing: Option<Arc<crate::services::routing::RoutingService>>,
+    pub(crate) routing: Option<Arc<crate::services::usage::routing::RoutingService>>,
     pub(crate) session_snapshots: Arc<std::sync::RwLock<BTreeMap<String, Value>>>,
     pub(crate) confirmed_controls: Arc<crate::services::live_controls::ConfirmedControls>,
     pub(crate) workflow_runtime: Option<Arc<crate::services::workflow_runtime::WorkflowRuntime>>,
@@ -2289,14 +2289,15 @@ async fn run(
     }
     if options.routing.is_none() {
         if let Some(directory) = options.config_dir.clone() {
-            options.routing = Some(Arc::new(crate::services::routing::RoutingService::open(
-                directory,
-            )?));
+            options.routing = Some(Arc::new(
+                crate::services::usage::routing::RoutingService::open(directory)?,
+            ));
         }
     }
     if let Some(routing) = options.routing.clone() {
         let engine = options.engine.clone();
-        options = crate::services::routing::install(options, routing, engine, handle.clone());
+        options =
+            crate::services::usage::routing::install(options, routing, engine, handle.clone());
     }
     options = crate::services::remote_admin::install(
         options,

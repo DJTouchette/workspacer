@@ -9,7 +9,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use workspacer_hub::{
     Hub, Options, Status,
     auth::{self, Scope},
-    services::routing,
+    services::usage::routing,
     test_support,
 };
 #[derive(Clone, Copy, ValueEnum)]

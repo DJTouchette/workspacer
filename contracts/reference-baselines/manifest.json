@@ -95,7 +95,7 @@
         "cases": 31
       },
       "rustLoaders": [
-        "services/hub-rs/src/services/routing.rs::portable_routing_contract"
+        "services/hub-rs/src/services/usage/routing.rs::portable_routing_contract"
       ]
     },
     "usage-pacing-cases.json": {
@@ -115,7 +115,7 @@
         "cases": 30
       },
       "rustLoaders": [
-        "services/hub-rs/src/services/limits.rs::portable_pacing_contract"
+        "services/hub-rs/src/services/usage/limits.rs::portable_pacing_contract"
       ]
     },
     "fleet-quiescence-cases.json": {

@@ -44,7 +44,8 @@ async fn paired_gate_uses_host_owned_local_project_and_preserves_remote_executio
     let config = root.path().join("config");
     std::fs::create_dir(&config).unwrap();
     std::fs::write(config.join("routing.yaml"),format!("ceilings:\n  default: {{max_capability: frontier_plus}}\n  {}: {{max_capability: cheap}}\n",serde_json::to_string(&local.to_string_lossy()).unwrap())).unwrap();
-    let routing = Arc::new(crate::services::routing::RoutingService::open(config.clone()).unwrap());
+    let routing =
+        Arc::new(crate::services::usage::routing::RoutingService::open(config.clone()).unwrap());
     let hub = crate::Hub::start(crate::Options::default()).unwrap();
     hub.ready().await.unwrap();
     let link = Arc::new(Echo(Mutex::new(vec![])));

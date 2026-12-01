@@ -25,7 +25,8 @@ use workspacer_hub::{
         remote_dispatch::{
             Capabilities, Directory, Execution, Provider, Receiver, RemoteAdmission,
         },
-        routing, spawn_plan,
+        spawn_plan,
+        usage::routing,
         wakes::Wakes,
     },
     test_support,
