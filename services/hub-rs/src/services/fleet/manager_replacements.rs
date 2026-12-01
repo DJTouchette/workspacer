@@ -593,10 +593,10 @@ impl ReplacementState {
             for op in &data.operations {
                 for m in op["metadata"].as_array().unwrap() {
                     if session_of(m) != Some(new)
-                        && metadata(data, SessionRow::new(&m).id_str())
+                        && metadata(data, SessionRow::new(m).id_str())
                             .is_some_and(|m| m["parentSessionId"] == old)
                     {
-                        workers.insert(SessionRow::new(&m).id_str().into());
+                        workers.insert(SessionRow::new(m).id_str().into());
                     }
                 }
             }
@@ -620,7 +620,7 @@ impl ReplacementState {
                 let affected = op["sourceSessionId"] == old
                     || op["successorSessionId"] == old
                     || op["metadata"].as_array().unwrap().iter().any(|m| {
-                        workers.contains(SessionRow::new(&m).id_str())
+                        workers.contains(SessionRow::new(m).id_str())
                             || m["isWakeTarget"] == true && session_of(m) == Some(old)
                     });
                 if !affected {
@@ -628,7 +628,7 @@ impl ReplacementState {
                 }
                 let rows = op["metadata"].as_array_mut().unwrap();
                 for m in rows.iter_mut() {
-                    if workers.contains(SessionRow::new(&m).id_str()) {
+                    if workers.contains(SessionRow::new(m).id_str()) {
                         m["parentSessionId"] = new.into();
                     }
                 }
