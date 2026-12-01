@@ -3,11 +3,10 @@ set -euo pipefail
 native_font_root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 # Maintainer tool, not a build step: assets/fonts/ holds the committed results,
 # and neither cargo nor packaging runs this. It regenerates them from the
-# variable WOFF2 files, which live with the web client's renderer (their only
-# other consumer). Set NATIVE_FONT_SOURCE to any folder holding
-# Inter-Variable.woff2 and JetBrainsMono-Variable.woff2 to regenerate without
-# an apps/desktop checkout.
-native_font_source="${NATIVE_FONT_SOURCE:-$native_font_root/../desktop/src/renderer/src/assets/fonts}"
+# variable WOFF2 files (Inter-Variable.woff2 and JetBrainsMono-Variable.woff2,
+# from their upstream releases). Set NATIVE_FONT_SOURCE to the folder holding
+# them.
+native_font_source="${NATIVE_FONT_SOURCE:?set NATIVE_FONT_SOURCE to the folder holding the variable WOFF2 fonts}"
 for native_font_name in Inter-Variable JetBrainsMono-Variable; do
   [ -f "$native_font_source/$native_font_name.woff2" ] || {
     echo "missing $native_font_source/$native_font_name.woff2 (set NATIVE_FONT_SOURCE)" >&2

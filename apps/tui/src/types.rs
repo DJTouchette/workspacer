@@ -182,7 +182,6 @@ pub fn fmt_tokens(n: u64) -> String {
 
 /// A session's prompt-cache split, as a client should render it.
 ///
-/// TWIN: `cacheBreakdown` in apps/desktop/src/renderer/src/lib/sessionStats.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheReport {
     /// Prompt tokens processed fresh.

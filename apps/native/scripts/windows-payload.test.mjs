@@ -15,7 +15,9 @@ function fixture(t) {
     'apps/native/target/release/wks-native.exe',
     'services/hub-rs/target/release/workspacer-rust.exe',
     ...['workspacer', 'hub', 'brain', 'mcp'].map(name => `services/hub/${name}.exe`),
-    'apps/desktop/dist/headless/desktop-host.cjs', 'node/node.exe', 'node/LICENSE',
+    // Legacy companions a payload must never pick up: the Go hub binaries
+    // above and a Node runtime.
+    'node/node.exe', 'node/LICENSE',
     'LICENSE', 'apps/native/packaging/windows/README.txt',
     'crt/vcruntime140.dll', 'crt/msvcp140.dll', 'crt/vcruntime140_1.dll',
     'plugins/examples/sample/manifest.json',
@@ -29,8 +31,8 @@ function fixture(t) {
   fs.copyFileSync(path.join(repo, 'apps/native/packaging/icons/icon.ico'), path.join(root, 'apps/native/packaging/icons/icon.ico'));
   return {
     root, stage: path.join(root, 'apps/native/target/windows-package'),
-    crt: path.join(root, 'crt'), nodeExecutable: path.join(root, 'node/node.exe'),
-    version: '0.169.0-nightly.202609271234', commit: 'fixture-sha', nodeVersion: 'v22.20.0',
+    crt: path.join(root, 'crt'),
+    version: '0.169.0-nightly.202609271234', commit: 'fixture-sha',
   };
 }
 
@@ -74,10 +76,9 @@ test('NSIS compiles the staged payload into a Windows installer', { skip: !proce
 });
 
 test('payload needs no Go or Node input and excludes every legacy companion', t => {
-  const options = { ...fixture(t), backend: 'rust', nodeExecutable: undefined, nodeVersion: undefined };
+  const options = { ...fixture(t), backend: 'rust' };
   for (const name of ['workspacer', 'hub', 'brain', 'mcp']) fs.unlinkSync(path.join(options.root, `services/hub/${name}.exe`));
   fs.rmSync(path.join(options.root, 'node'), { recursive: true });
-  fs.rmSync(path.join(options.root, 'apps/desktop/dist'), { recursive: true });
   const { stage, uninstall } = stagePayload(options);
   assert.deepEqual(fs.readdirSync(stage).filter(f => f.endsWith('.exe')).sort(), ['wks-native.exe', 'workspacer-rust.exe']);
   assert.ok(!fs.existsSync(path.join(stage, 'desktop-host.cjs')));

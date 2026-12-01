@@ -67,9 +67,7 @@ file and the icons from `packaging/icons/`.
 
 Node 22 is a packaging tool dependency. `scripts/resolve-nsis.mjs` finds the
 NSIS compiler: `MAKENSIS` if set, then `makensis` on `PATH`, then the standard
-install folders under Program Files, and only then the copy electron-builder
-downloads under `apps/desktop/node_modules`. GitHub's Windows runners ship
-NSIS, so CI needs no `node_modules`.
+install folders under Program Files. GitHub's Windows runners ship NSIS.
 The smoke test requires a disposable Windows user. It checks install/upgrade,
 payload hashes, the shortcut, installed standalone CLI, embedded backend readiness,
 joined shutdown and uninstall/data retention with Node absent from PATH. It does

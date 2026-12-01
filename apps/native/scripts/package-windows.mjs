@@ -28,12 +28,12 @@ const { uninstall } = stagePayload({
 });
 const installer = path.join(out, `Workspacer-Setup-${version}-x64.exe`);
 const nsis = await resolveMakensis();
-if (!nsis) throw new Error('makensis not found: install NSIS, set MAKENSIS, or run npm ci in apps/desktop');
+if (!nsis) throw new Error('makensis not found: install NSIS or set MAKENSIS');
 const compiler = nsis.path;
 const result = spawnSync(compiler, [
   '/V3', '/WX', `/DVERSION=${version}`, `/DSTAGE=${stage}`, `/DOUTPUT=${installer}`,
   `/DUNINSTALL_FILES=${uninstall}`, path.join(root, 'apps/native/packaging/windows/installer.nsi'),
-], { stdio: 'inherit', env: { ...process.env, ...(nsis.env?.NSISDIR ? { NSISDIR: nsis.env.NSISDIR } : {}) } });
+], { stdio: 'inherit' });
 if (result.error) throw result.error;
 if (result.status !== 0) throw new Error(`NSIS exited ${result.status}`);
 if (!fs.statSync(installer).size) throw new Error('Empty native installer');

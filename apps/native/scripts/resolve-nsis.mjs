@@ -4,25 +4,21 @@
 //   1. MAKENSIS: an explicit path, which must exist.
 //   2. makensis on PATH, then the standard install folders
 //      (%ProgramFiles(x86)%\NSIS, %ProgramFiles%\NSIS). GitHub's Windows
-//      runners ship NSIS there, so CI needs no node_modules.
-//   3. The copy electron-builder downloads under apps/desktop/node_modules,
-//      for dev machines that ran `npm ci` in apps/desktop and have no NSIS.
+//      runners ship NSIS there.
 //
-// As a command it writes MAKENSIS (and NSISDIR, for the node_modules copy) to
-// GitHub's environment file, or to the file named by argv[2]:
+// As a command it writes MAKENSIS to GitHub's environment file, or to the file
+// named by argv[2]:
 //   node apps/native/scripts/resolve-nsis.mjs [env-output-file]
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const isFile = candidate => {
   try { return fs.statSync(candidate).isFile(); } catch { return false; }
 };
 
-// Steps 1 and 2. Returns { path, source } or null; throws on a bad MAKENSIS.
+// Returns { path, source } or null; throws on a bad MAKENSIS.
 export function findMakensis(env = process.env, platform = process.platform) {
   if (env.MAKENSIS) {
     if (!isFile(env.MAKENSIS)) throw new Error(`MAKENSIS does not name a file: ${env.MAKENSIS}`);
@@ -47,23 +43,8 @@ export function findMakensis(env = process.env, platform = process.platform) {
   return null;
 }
 
-// Step 3. Returns { path, source, env } or null when apps/desktop has no
-// node_modules (or its electron-builder has no NSIS toolset).
-export async function findDesktopMakensis() {
-  let toolset;
-  try {
-    const requireDesktop = createRequire(path.join(root, 'apps/desktop/package.json'));
-    toolset = requireDesktop('app-builder-lib/out/toolsets/windows.js');
-  } catch {
-    return null;
-  }
-  const compiler = await toolset.getMakeNsisPath();
-  if (!compiler?.path || !isFile(compiler.path)) return null;
-  return { path: compiler.path, source: 'apps/desktop/node_modules', env: compiler.env };
-}
-
 export async function resolveMakensis(env = process.env) {
-  return findMakensis(env) || await findDesktopMakensis();
+  return findMakensis(env);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -71,10 +52,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!output) throw new Error('Pass an environment output file or set GITHUB_ENV');
   const compiler = await resolveMakensis();
   if (!compiler) {
-    throw new Error('makensis not found: install NSIS (https://nsis.sourceforge.io), set MAKENSIS, or run `npm ci` in apps/desktop');
+    throw new Error('makensis not found: install NSIS (https://nsis.sourceforge.io) or set MAKENSIS');
   }
   const values = { MAKENSIS: compiler.path };
-  if (compiler.env?.NSISDIR) values.NSISDIR = compiler.env.NSISDIR;
   for (const [key, value] of Object.entries(values)) {
     if (/[\r\n]/.test(value)) throw new Error(`Invalid ${key} path`);
     fs.appendFileSync(output, `${key}=${value}\n`);

@@ -4,9 +4,9 @@
 //! Fly machine). The hub owns the registry and the state machine; this module
 //! owns everything the TUI needs to read one honestly, and the two async tasks
 //! that talk to the bus. The wire contract is
-//! `.workspacer/reports/2026-08-24-fly-wake-contract.md`, and this is the Rust
-//! twin of the renderer's `apps/desktop/src/renderer/src/lib/remoteNodes.ts` —
-//! same states, same words, same refusals.
+//! `.workspacer/reports/2026-08-24-fly-wake-contract.md`, and this was the Rust
+//! twin of the retired Electron renderer's `remoteNodes.ts` — same states, same
+//! words, same refusals.
 //!
 //! Three things here are load-bearing and none is obvious:
 //!
@@ -891,9 +891,9 @@ mod tests {
 // state vocabulary is under active edit, and a self-contained block is the
 // cheapest thing to merge.
 //
-// `contracts/node-view-cases.json` is the corpus. The other loaders are
-// `services/hub/internal/nodes/view_test.go` (the side that WRITES the payload)
-// and `apps/desktop/src/renderer/tests/remoteNodes.test.ts`.
+// `contracts/node-view-cases.json` is the corpus. Its other loaders were the
+// retired Go hub's `internal/nodes/view_test.go` (the side that WROTE the
+// payload) and the retired Electron renderer's `remoteNodes.test.ts`.
 //
 // THE POINT OF THE `null` COLUMN. This client is BEHIND the contract: the sleep
 // path added `stopping` to the hub, the desktop and /m and not here, so

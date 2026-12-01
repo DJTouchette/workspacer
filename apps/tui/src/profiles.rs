@@ -243,9 +243,9 @@ const ASCII_WHITESPACE: [char; 6] = [' ', '\t', '\n', '\u{b}', '\u{c}', '\r'];
 /// keystrokes (see `submit_spawn`), not in the seam normalizer — the same split
 /// the other two copies make.
 ///
-/// TWINS: `normalizeCwd` in cmd/brain/profiles.go, `normalizeSpawnCwd` in
-/// apps/desktop/src/main/lib/spawnCwd.ts. The fixture's `spawnCwds` block holds
-/// all three together.
+/// TWINS (both retired): `normalizeCwd` in the Go brain's profiles.go and the
+/// Electron app's `normalizeSpawnCwd`. The fixture's `spawnCwds` block holds
+/// the behaviour they shared.
 pub fn normalize_cwd(p: &str) -> String {
     let trimmed = p.trim_matches(|c| ASCII_WHITESPACE.contains(&c));
     let mut s = trimmed.to_string();
