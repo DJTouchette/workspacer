@@ -123,7 +123,7 @@ impl Workspace {
                     .font_family(mono_font())
                     .text_size(px(chrome::scale::CAPTION))
                     .text_color(rgb(p.muted))
-                    .child(project.path.clone()),
+                    .child(project.path.to_string()),
             )
             .child(div().flex_1())
             .child(
@@ -174,7 +174,7 @@ impl Workspace {
             .and_then(|s| s.error.map(str::to_owned));
         let set = move |peer_path: String| {
             WorkspaceRequest::LinkAction(LinkAction::Set {
-                local_path: pair.0.clone(),
+                local_path: pair.0.to_string(),
                 peer: pair.1.clone(),
                 peer_path,
             })
@@ -278,11 +278,11 @@ impl Workspace {
                     .debug_selector(move || format!("link-stale-{row}-{col}")),
             );
         }
-        let open =
-            self.extras.link_choose.as_ref() == Some(&(project.path.clone(), cell.peer.clone()));
+        let open = self.extras.link_choose.as_ref()
+            == Some(&(project.path.to_string(), cell.peer.clone()));
         let mut actions = div().flex().flex_wrap().gap_1();
         if !cell.choices.is_empty() {
-            let key = (project.path.clone(), cell.peer.clone());
+            let key = (project.path.to_string(), cell.peer.clone());
             actions = actions.child(
                 self.quiet_button(
                     SharedString::from(format!("link-choose-{row}-{col}")),
@@ -306,7 +306,7 @@ impl Workspace {
         }
         if view.saved.is_some() {
             let request = WorkspaceRequest::LinkAction(LinkAction::Remove {
-                local_path: project.path.clone(),
+                local_path: project.path.to_string(),
                 peer: cell.peer.clone(),
             });
             actions = actions.child(

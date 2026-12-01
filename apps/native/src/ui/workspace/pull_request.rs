@@ -96,7 +96,7 @@ impl Workspace {
                 },
                 cx,
             ),
-            None => self.suggest_pull_request(&session.cwd, cx),
+            None => self.suggest_pull_request(session.cwd.as_str(), cx),
         }
     }
 
@@ -319,9 +319,9 @@ impl Workspace {
                                 d.on_click(cx.listener(|this, _, _, cx| {
                                     this.pr.relinking = !this.pr.relinking;
                                     if let Some(cwd) =
-                                        this.selected_session().map(|s| s.cwd.clone())
+                                        this.selected_session().map(|s| s.cwd.to_string())
                                     {
-                                        this.suggest_pull_request(&cwd, cx);
+                                        this.suggest_pull_request(cwd.as_str(), cx);
                                     }
                                     cx.notify();
                                 }))

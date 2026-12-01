@@ -227,7 +227,8 @@ pub struct PeerCell {
 /// One local project's row of `projectLinks.matrix`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Project {
-    pub path: String,
+    /// This hub's project path.
+    pub path: crate::kernel::ProjectPath,
     pub name: String,
     pub remote: Option<String>,
     pub peers: Vec<PeerCell>,
@@ -270,7 +271,7 @@ impl Matrix {
                                 })
                             })
                             .collect(),
-                        path: dir.path,
+                        path: dir.path.into(),
                         name: dir.name,
                         remote: dir.remote,
                     })

@@ -1174,11 +1174,11 @@ impl Workspace {
                     None => (
                         self.known_projects()
                             .into_iter()
-                            .find(|k| wks_native::workspace::projects::same_dir(&k.path, &filter)),
+                            .find(|k| wks_native::workspace::projects::same_dir(k.path.as_str(), &filter)),
                         self.project_name(&filter),
                     ),
                 };
-                let mark_path = known.as_ref().map_or(filter.clone(), |k| k.path.clone());
+                let mark_path = known.as_ref().map_or(filter.clone(), |k| k.path.to_string());
                 let spawn_in = folders.first().cloned();
                 let can_spawn = self.view.shell.connected && !self.demo && spawn_in.is_some();
                 d.child(
@@ -1512,7 +1512,7 @@ impl Workspace {
                                                         .flex_shrink_0(),
                                                 )
                                                 .child(div().flex_1().min_w_0().truncate().child(
-                                                    this.project_name(&session.cwd),
+                                                    this.project_name(session.cwd.as_str()),
                                                 ))
                                                 .when(cold.is_some(), |d| {
                                                     d.child(
@@ -1932,11 +1932,11 @@ impl Workspace {
             None => (
                 self.known_projects()
                     .into_iter()
-                    .find(|k| wks_native::workspace::projects::same_dir(&k.path, &filter)),
+                    .find(|k| wks_native::workspace::projects::same_dir(k.path.as_str(), &filter)),
                 self.project_name(&filter),
             ),
         };
-        let path = known.as_ref().map_or(filter, |k| k.path.clone());
+        let path = known.as_ref().map_or(filter, |k| k.path.to_string());
         let tip: SharedString =
             format!("Showing {title} only · click to show every session").into();
         Some(

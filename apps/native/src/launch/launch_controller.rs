@@ -408,7 +408,7 @@ impl ControllerLoop {
                 };
                 let row = SessionPatch {
                     session_id: Some(id.clone()),
-                    cwd: Some(request.cwd.trim().to_owned()),
+                    cwd: Some(request.cwd.trim().into()),
                     label: Some(request.label.trim().to_owned()),
                     transport: Some(Transport::Stream),
                     mode: Some(SessionMode::Unknown),

@@ -1829,7 +1829,7 @@ impl Workspace {
                     .roster
                     .iter()
                     .find(|s| Some(&s.id) == self.view.sessions.selected.as_ref())
-                    .map(|s| s.cwd.clone())
+                    .map(|s| s.cwd.to_string())
                     .filter(|cwd| !cwd.is_empty())
             });
             let path = here.unwrap_or_else(|| self.projects.cwd.clone());

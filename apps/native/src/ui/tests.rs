@@ -341,7 +341,7 @@ fn fleet_sessions() -> Vec<Session> {
         provider: "claude".into(),
         model: "claude-opus-4-5".into(),
         parent_session_id: "manager".into(),
-        cwd: format!("/home/u/.workspacer/worktrees/workspacer/{tree}"),
+        cwd: format!("/home/u/.workspacer/worktrees/workspacer/{tree}").into(),
         mode: Some("responding".into()),
         ..Default::default()
     };

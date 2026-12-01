@@ -1,6 +1,8 @@
 //! Client-local settings and exact-path project grouping. No hub mutations.
 use crate::{
-    kernel::Provider, launch::LaunchProvider, sessions::session::Session,
+    kernel::{ProjectPath, Provider},
+    launch::LaunchProvider,
+    sessions::session::Session,
     shell::appearance::preference_path,
 };
 use serde::{Deserialize, Serialize};
@@ -211,23 +213,25 @@ pub fn settings_path() -> Option<PathBuf> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Project {
-    pub path: String,
+    /// The project path sessions are filed under.
+    pub path: ProjectPath,
     pub sessions: usize,
     pub saved: bool,
 }
 impl Project {
     pub fn title(&self) -> &str {
         self.path
+            .as_str()
             .rsplit(['/', '\\'])
             .find(|s| !s.is_empty())
-            .unwrap_or(&self.path)
+            .unwrap_or(self.path.as_str())
     }
 }
 pub fn projects(sessions: &[Session], saved: &[String]) -> Vec<Project> {
-    let mut groups = BTreeMap::<String, Project>::new();
+    let mut groups = BTreeMap::<ProjectPath, Project>::new();
     for path in saved.iter().filter(|p| !p.is_empty()) {
-        groups.entry(path.clone()).or_insert(Project {
-            path: path.clone(),
+        groups.entry(path.as_str().into()).or_insert(Project {
+            path: path.as_str().into(),
             sessions: 0,
             saved: true,
         });
@@ -908,7 +912,7 @@ mod sidebar_tests {
             |_| true,
             |ix| {
                 crate::workspace::projects::same_dir(
-                    &sessions[ix].cwd,
+                    sessions[ix].cwd.as_str(),
                     "/home/u/Work/worky/workspacer",
                 )
             },

@@ -110,7 +110,7 @@ impl Group {
     /// with a stable hue seed (`group:<id>`) when no colour is set.
     pub fn as_known(&self) -> KnownProject {
         KnownProject {
-            path: format!("group:{}", self.id),
+            path: format!("group:{}", self.id).into(),
             label: Some(self.name.clone()),
             color: self.color,
             icon: self.icon.clone(),
@@ -186,7 +186,7 @@ impl Groups {
     ) -> Option<&Group> {
         let session = sessions.get(at)?;
         if !session.cwd.is_empty()
-            && let Some(group) = self.of_path(&session.cwd, worktree_root)
+            && let Some(group) = self.of_path(session.cwd.as_str(), worktree_root)
         {
             return Some(group);
         }

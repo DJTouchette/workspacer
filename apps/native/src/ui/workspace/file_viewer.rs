@@ -935,7 +935,7 @@ impl PreviewPane {
                     .roster
                     .iter()
                     .find(|s| s.id == session)
-                    .map(|s| s.cwd.clone())
+                    .map(|s| s.cwd.to_string())
             })
             .filter(|cwd| !cwd.is_empty())
             .or_else(|| self.target().map(|t| links::parent(&t.path)))
@@ -2196,9 +2196,9 @@ impl Workspace {
             let _ = workspace.update(cx, |this, cx| {
                 let cwd = this
                     .selected_session()
-                    .map(|s| s.cwd.clone())
+                    .map(|s| s.cwd.to_string())
                     .unwrap_or_default();
-                this.open_link(owner.as_str(), links::classify(&cwd, url), cx);
+                this.open_link(owner.as_str(), links::classify(cwd.as_str(), url), cx);
             });
         })
     }
@@ -2753,11 +2753,11 @@ pub(in crate::ui) fn output_link_handler(
             let Some(owner) = this.view.sessions.selected.clone() else {
                 return;
             };
-            let cwd = if wks_native::conversation::presentation::absolute(&cwd) {
-                cwd.clone()
+            let cwd = if wks_native::conversation::presentation::absolute(cwd.as_str()) {
+                cwd.to_string()
             } else {
                 this.selected_session()
-                    .map(|s| s.cwd.clone())
+                    .map(|s| s.cwd.to_string())
                     .unwrap_or_default()
             };
             this.open_link(owner.as_str(), links::classify(&cwd, url), cx);

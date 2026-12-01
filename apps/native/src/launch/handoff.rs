@@ -70,7 +70,7 @@ pub fn target(session: &Session) -> Result<Provider> {
         _ => bail!("Continue with… is available for Claude, Codex, and Antigravity sessions."),
     };
     ensure!(
-        crate::launch::absolute_directory(&session.cwd),
+        crate::launch::absolute_directory(session.cwd.as_str()),
         "This session has no project folder to continue in."
     );
     Ok(target)
@@ -322,7 +322,7 @@ mod tests {
             brief: Brief::Agent,
             successor: NewSession {
                 provider: provider.into(),
-                cwd: source.cwd.clone(),
+                cwd: source.cwd.to_string(),
                 ..Default::default()
             },
         }

@@ -81,7 +81,8 @@ pub enum Source {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KnownProject {
-    pub path: String,
+    /// The project path (the registry key, or a session's `cwd`).
+    pub path: crate::kernel::ProjectPath,
     pub label: Option<String>,
     /// `#rrggbb` from the registry, when the user picked one.
     pub color: Option<u32>,
@@ -180,7 +181,7 @@ impl KnownProject {
         self.label
             .as_deref()
             .filter(|l| !l.trim().is_empty())
-            .unwrap_or_else(|| basename(&self.path))
+            .unwrap_or_else(|| basename(self.path.as_str()))
     }
 
     /// The mark drawn for the project: the configured icon, else initials.
@@ -407,11 +408,14 @@ pub fn worktree_repo(path: &str, root: &str) -> Option<WorktreeRepo> {
 }
 
 fn upsert(rows: &mut Vec<KnownProject>, path: &str, source: Source) -> usize {
-    if let Some(ix) = rows.iter().position(|row| same_dir(&row.path, path)) {
+    if let Some(ix) = rows
+        .iter()
+        .position(|row| same_dir(row.path.as_str(), path))
+    {
         return ix;
     }
     rows.push(KnownProject {
-        path: project_key(path),
+        path: project_key(path).into(),
         label: None,
         color: None,
         icon: None,
@@ -499,14 +503,14 @@ pub fn list(
         if session.cwd.is_empty() {
             continue;
         }
-        let home = if in_worktree(&session.cwd) {
+        let home = if in_worktree(session.cwd.as_str()) {
             crate::shell::navigation::ancestors(sessions, at)
                 .into_iter()
                 .map(|a| sessions[a].cwd.as_str())
                 .find(|cwd| !cwd.is_empty() && !in_worktree(cwd))
-                .unwrap_or(&session.cwd)
+                .unwrap_or(session.cwd.as_str())
         } else {
-            &session.cwd
+            session.cwd.as_str()
         };
         let ix = upsert(&mut rows, home, Source::Sessions);
         if rows[ix].source == Source::Sessions && in_worktree(home) {

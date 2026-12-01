@@ -82,10 +82,10 @@ pub(in crate::ui) fn actions(link: &Link, on_this_computer: bool) -> Vec<Action>
 /// selected session's, read when the link is used.
 fn resolve_cwd(this: &Workspace, cwd: &Option<String>) -> String {
     match cwd {
-        Some(cwd) if wks_native::conversation::presentation::absolute(cwd) => cwd.clone(),
+        Some(cwd) if wks_native::conversation::presentation::absolute(cwd) => cwd.to_string(),
         _ => this
             .selected_session()
-            .map(|s| s.cwd.clone())
+            .map(|s| s.cwd.to_string())
             .unwrap_or_default(),
     }
 }

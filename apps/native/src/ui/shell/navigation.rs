@@ -133,7 +133,7 @@ impl Workspace {
             |ix| {
                 let s = &sessions[ix];
                 self.session_title(s).to_lowercase().contains(&query)
-                    || s.cwd.to_lowercase().contains(&query)
+                    || s.cwd.as_str().to_lowercase().contains(&query)
             },
         );
         // A turn that only handed work to agents is not waiting on you yet.
@@ -322,7 +322,7 @@ impl Workspace {
             .sessions
             .roster
             .iter()
-            .find(|s| wks_native::workspace::projects::same_dir(&s.cwd, &path))
+            .find(|s| wks_native::workspace::projects::same_dir(s.cwd.as_str(), &path))
         {
             let id = session.id.clone();
             self.show_screen(Screen::Conversation, window, cx);
@@ -365,7 +365,7 @@ impl Workspace {
         }
         let rows = self.project_rows(cx);
         if let Some(project) = rows.get(self.project_cursor.min(rows.len().saturating_sub(1))) {
-            self.open_project_path(project.path.clone(), window, cx);
+            self.open_project_path(project.path.to_string(), window, cx);
         }
     }
 
@@ -587,7 +587,7 @@ impl Workspace {
                     if let Some(project) =
                         rows.get(this.project_cursor.min(rows.len().saturating_sub(1)))
                     {
-                        this.new_agent_in_project(project.path.clone(), window, cx);
+                        this.new_agent_in_project(project.path.to_string(), window, cx);
                         return;
                     }
                 }
@@ -650,7 +650,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        self.open_editor(session.id.as_str(), &session.cwd, window, cx);
+        self.open_editor(session.id.as_str(), session.cwd.as_str(), window, cx);
     }
 
     pub(in crate::ui) fn render_projects(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -988,7 +988,7 @@ impl Workspace {
             (live, 0) => format!("{live} running"),
             (live, n) => format!("{live} running · {n} ended"),
         };
-        let path = project.path.clone();
+        let path = project.path.to_string();
         let new_path = path.clone();
         let edit_path = path.clone();
         let pin_path = path.clone();
@@ -1000,7 +1000,7 @@ impl Workspace {
             .find(|g| {
                 g.folders
                     .iter()
-                    .any(|f| wks_native::workspace::projects::same_dir(f, &project.path))
+                    .any(|f| wks_native::workspace::projects::same_dir(f, project.path.as_str()))
             })
             .map(|g| g.name.clone());
         let pill = |color: u32, alpha: f32| {
@@ -1058,7 +1058,7 @@ impl Workspace {
                     .font_family(mono_font())
                     .text_size(px(chrome::scale::CAPTION))
                     .text_color(rgb(p.muted))
-                    .child(project.path.clone()),
+                    .child(project.path.to_string()),
             )
             .child(
                 div()
@@ -1175,7 +1175,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap_3()
-            .child(self.project_mark(Some(project), &project.path, 32.))
+            .child(self.project_mark(Some(project), project.path.as_str(), 32.))
             .child(details)
             .child(actions);
         div().h(px(80.)).px(px(gutter)).pb_2().child(row)

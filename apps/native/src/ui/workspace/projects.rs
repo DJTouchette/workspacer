@@ -24,7 +24,7 @@ impl PickRow {
     fn path(&self) -> &str {
         match self {
             Self::Typed(path) | Self::Current(path) => path,
-            Self::Project(project) => &project.path,
+            Self::Project(project) => project.path.as_str(),
         }
     }
 }
@@ -188,7 +188,7 @@ impl Workspace {
     pub(in crate::ui) fn known_project(&self, path: &str) -> Option<KnownProject> {
         self.known_projects_shared()
             .iter()
-            .find(|p| projects::same_dir(&p.path, path))
+            .find(|p| projects::same_dir(p.path.as_str(), path))
             .cloned()
     }
 
@@ -203,7 +203,9 @@ impl Workspace {
             .collect();
         let mut rows = Vec::new();
         if wks_native::launch::absolute_directory(&query)
-            && !known.iter().any(|p| projects::same_dir(&p.path, &query))
+            && !known
+                .iter()
+                .any(|p| projects::same_dir(p.path.as_str(), &query))
         {
             rows.push(PickRow::Typed(projects::project_key(&query)));
         }
@@ -211,7 +213,7 @@ impl Workspace {
             && !self.projects.cwd.is_empty()
             && !known
                 .iter()
-                .any(|p| projects::same_dir(&p.path, &self.projects.cwd))
+                .any(|p| projects::same_dir(p.path.as_str(), &self.projects.cwd))
         {
             rows.push(PickRow::Current(self.projects.cwd.clone()));
         }
@@ -221,7 +223,7 @@ impl Workspace {
                 .filter(|p| {
                     if absolute {
                         // A pasted path narrows to that folder and its children.
-                        projects::project_key(&p.path)
+                        projects::project_key(p.path.as_str())
                             .to_lowercase()
                             .starts_with(&projects::project_key(&query).to_lowercase())
                     } else {
@@ -443,7 +445,7 @@ impl Workspace {
         match project.source {
             Source::Device => {
                 if let Some(paths) = self.settings.projects.get_mut(&self.project_scope) {
-                    paths.retain(|p| !projects::same_dir(p, &project.path));
+                    paths.retain(|p| !projects::same_dir(p, project.path.as_str()));
                 }
                 self.save_settings(cx);
             }
@@ -454,7 +456,7 @@ impl Workspace {
                 self.projects.notice.clear();
                 self.request(
                     WorkspaceRequest::SaveProject {
-                        path: project.path.clone(),
+                        path: project.path.to_string(),
                         change: Patch::Remove,
                     },
                     cx,
@@ -847,7 +849,7 @@ impl Workspace {
         let can_write = self.view.shell.connected && !self.demo && !saving;
         // The preview follows the form as typed.
         let mut preview = self.known_project(&editor.path).unwrap_or(KnownProject {
-            path: editor.path.clone(),
+            path: editor.path.clone().into(),
             label: None,
             color: None,
             icon: None,
@@ -1440,14 +1442,14 @@ impl Workspace {
                 ),
             PickRow::Project(project) => {
                 let pinned = project.favourite;
-                let pin_path = project.path.clone();
+                let pin_path = project.path.to_string();
                 let can_pin = enabled && !saving && self.view.shell.connected && !self.demo;
                 let detail = match (project.live_sessions, project.sessions) {
                     (0, 0) => None,
                     (0, n) => Some(format!("{n} ended")),
                     (live, _) => Some(format!("{live} running")),
                 };
-                base.child(self.project_mark(Some(project), &project.path, 32.))
+                base.child(self.project_mark(Some(project), project.path.as_str(), 32.))
                     .child(
                         div()
                             .flex_1()
@@ -1484,7 +1486,7 @@ impl Workspace {
                                     .font_family(mono_font())
                                     .text_size(px(chrome::scale::CAPTION))
                                     .text_color(rgb(p.muted))
-                                    .child(project.path.clone()),
+                                    .child(project.path.to_string()),
                             ),
                     )
                     .when_some(detail, |d, detail| {

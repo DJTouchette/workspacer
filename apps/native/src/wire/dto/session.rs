@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::decode::{lenient, non_empty, present};
-use crate::kernel::{JobId, PendingRequestId, Provider, SessionId, SessionMode, Transport};
+use crate::kernel::{
+    JobId, PendingRequestId, ProjectPath, Provider, SessionId, SessionMode, SessionStatus,
+    Transport,
+};
 use crate::launch::model_catalog::learn_alias_version;
 use crate::sessions::child_agents::Subagent;
 use crate::sessions::question_card::{Question, QuestionOption, QuestionSet};
@@ -210,8 +213,6 @@ impl TaskLogOwner {
 /// `created_row`), never a whole snapshot with its transcript. It folds into
 /// a [`Session`] as the row it projects ([`SessionPatch::row`]).
 ///
-/// `status` and `cwd` are one field each, so the kernel's `SessionStatus`
-/// and `ProjectPath` can replace their text.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPatch {
@@ -247,7 +248,7 @@ pub struct SessionPatch {
         deserialize_with = "lenient",
         skip_serializing_if = "Option::is_none"
     )]
-    pub cwd: Option<String>,
+    pub cwd: Option<ProjectPath>,
     #[serde(
         default,
         deserialize_with = "lenient",
@@ -267,13 +268,13 @@ pub struct SessionPatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub starting: Option<bool>,
-    /// The hub's session status (`ended`, ...).
+    /// The hub's session status (`active`, `ended`, ...).
     #[serde(
         default,
         deserialize_with = "lenient",
         skip_serializing_if = "Option::is_none"
     )]
-    pub status: Option<String>,
+    pub status: Option<SessionStatus>,
     #[serde(
         default,
         deserialize_with = "lenient",
@@ -450,11 +451,13 @@ impl Session {
                 &["label", "customName", "name", "title"][..],
             ),
             (&mut self.model, &["model"][..]),
-            (&mut self.cwd, &["cwd"][..]),
         ] {
             if let Some(s) = text(names) {
                 *target = s.to_owned();
             }
+        }
+        if let Some(cwd) = text(&["cwd"]) {
+            self.cwd = cwd.into();
         }
         if let Some(id) = text(&["sessionId", "session_id"]) {
             self.id = id.into();
@@ -628,8 +631,15 @@ impl Session {
                 ),
             );
         }
-        if value.get("status").and_then(Value::as_str) == Some("ended") {
-            self.mode = Some(SessionMode::Stopped);
+        // The hub's lifecycle stamp. A row is stopped when its mode is
+        // `stopped` or its status is `ended`; the held mode folds that in, so
+        // a later row that names a live mode without a status resumes it.
+        if let Some(status) = value.get("status").and_then(Value::as_str) {
+            let status = SessionStatus::from(status);
+            if status.is_ended() {
+                self.mode = Some(SessionMode::Stopped);
+            }
+            self.session_status = Some(status);
         }
         // A row without the key (a state-only reconciliation) keeps what the
         // last full one said; an explicit null clears it.
@@ -1053,7 +1063,7 @@ mod tests {
             &json!({"session_id": "s1", "label": "B", "pendingQuestions": null}),
         ));
         assert_eq!(held.label.as_deref(), Some("B"));
-        assert_eq!(held.cwd.as_deref(), Some("/a"));
+        assert_eq!(held.cwd.as_ref().map(ProjectPath::as_str), Some("/a"));
         assert_eq!(held.pending_questions, Some(Value::Null));
         assert_eq!(
             held.row(),

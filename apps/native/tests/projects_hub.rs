@@ -221,7 +221,7 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
             &[]
         )
         .iter()
-        .all(|p| !projects::same_dir(&p.path, &plain_path))
+        .all(|p| !projects::same_dir(p.path.as_str(), &plain_path))
     );
 
     // An older desktop's legacy-only pin/recent, then a pin and a launch

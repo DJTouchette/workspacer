@@ -815,7 +815,7 @@ fn the_page_shows_one_chooser_at_a_time(cx: &mut TestAppContext) {
             this.demo = false;
             let mut view = state("a");
             for session in Arc::make_mut(&mut view.sessions.roster).iter_mut() {
-                session.cwd.clear();
+                session.cwd = Default::default();
             }
             this.update_view(Arc::new(view), window, cx);
             this.projects.cwd.clear();
