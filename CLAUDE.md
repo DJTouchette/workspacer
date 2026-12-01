@@ -166,6 +166,10 @@ to the explicit reference checkout, not an expected missing production file.
 
 ## Workflow recipes for this codebase
 
+- **Naming a type, method, event or UI string** → use the canonical terms in
+  `.rivet/context/paradigms/ubiquitous-language.md` and the contexts in
+  `docs/architecture/domain-model.md`; shared ids, enums and bus method consts come from
+  `crates/workspacer-kernel`.
 - **"Where is X across the stacks?"** → `recon.search X` (or `symbols X`) — hits Rust+TS (and the Go reference tools).
 - **About to change a hotspot** (see `paradigms/hotspots.md`) → `recon.related <file>` then
   `recon.context <file>` for fan-in/churn before editing; config + session-snapshot files
