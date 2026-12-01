@@ -2,7 +2,8 @@
 //! recency updates.
 use std::{collections::VecDeque, sync::Arc};
 
-use crate::requests::{Slot, WorkspaceRequest};
+use crate::requests::{Done, Slot, WorkspaceRequest};
+use crate::workspace::git::{CardDiff, DiffText, GitLog, GitStatus, TurnChanges};
 use crate::workspace::project_groups::Groups;
 use crate::workspace::project_links;
 use crate::workspace::projects::Registry;
@@ -25,6 +26,19 @@ pub struct WorkspaceState {
     pub pr_threads: Slot<Threads, WorkspaceRequest>,
     /// A reply, comment or resolution, answered with the refreshed threads.
     pub pr_action: Slot<Threads, WorkspaceRequest>,
+    /// `git.status` for Review; its request names the folder.
+    pub changes: Slot<GitStatus, WorkspaceRequest>,
+    /// A working-tree file's diff or one commit's patch; its request says
+    /// which.
+    pub diff: Slot<DiffText, WorkspaceRequest>,
+    /// Recent commits for Review.
+    pub git_log: Slot<GitLog, WorkspaceRequest>,
+    /// A stage, unstage, commit, push, pull or discard.
+    pub git_action: Slot<Done, WorkspaceRequest>,
+    /// A finished turn's exact line counts.
+    pub turn_changes: Slot<TurnChanges, WorkspaceRequest>,
+    /// An HTML card's before/after text.
+    pub card_diff: Slot<CardDiff, WorkspaceRequest>,
     /// Last 128 completed touches; pending touches are never evicted or coalesced.
     pub touch_receipts: VecDeque<ProjectTouchReceipt>,
 }
@@ -36,6 +50,12 @@ crate::typed_slots!(WorkspaceState {
     "project-links" => links,
     "pr-threads" => pr_threads,
     "pr-action" => pr_action,
+    "changes" => changes,
+    "diff" => diff,
+    "git-log" => git_log,
+    "git-action" => git_action,
+    "turn-changes" => turn_changes,
+    "card-diff" => card_diff,
 });
 
 impl WorkspaceState {

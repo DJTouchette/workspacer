@@ -10,12 +10,12 @@ use super::*;
 use gpui::{AnyElement, KeyDownEvent, ListHorizontalSizingBehavior, StyledText};
 use gpui_component::Sizable;
 use std::collections::BTreeSet;
-use wks_native::requests::ContextRequest;
 use wks_native::{
     conversation::diff::{self, Kind},
     conversation::links,
-    requests::RequestState,
+    requests::Slot,
     requests::WorkspaceRequest,
+    workspace::git::{DiffText, GitStatus},
     workspace::requests::GitAction,
 };
 
@@ -93,42 +93,37 @@ impl Change {
     }
 }
 
-fn parse_changes(value: &serde_json::Value, root: &str) -> Vec<Change> {
-    value["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(5000)
-        .filter_map(|file| {
-            let path = file["path"].as_str()?.to_owned();
-            let staged = file["staged"].as_str().unwrap_or(" ").to_owned();
-            let unstaged = file["unstaged"].as_str().unwrap_or(" ").to_owned();
-            Some(Change {
-                absolute: links::join_within(root, &path),
-                letter: diff::status_letter(&staged, &unstaged),
-                path,
-                staged,
-                unstaged,
-            })
+fn review_changes_of(status: &GitStatus, root: &str) -> Vec<Change> {
+    status
+        .files
+        .iter()
+        .map(|file| Change {
+            absolute: links::join_within(root, &file.path),
+            letter: diff::status_letter(&file.staged, &file.unstaged),
+            path: file.path.clone(),
+            staged: file.staged.clone(),
+            unstaged: file.unstaged.clone(),
         })
         .collect()
 }
 
+/// A diff slot's state, copied out of the view.
+type DiffSlot = Slot<DiffText, WorkspaceRequest>;
+
 impl Workspace {
     /// The project being reviewed and the root its status paths hang from.
     fn review_paths(&self) -> Option<(String, String)> {
-        let state = self.view.requests.get("changes");
-        let cwd = state
-            .and_then(|state| match &state.request {
-                ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }) => Some(cwd.clone()),
-                _ => None,
-            })
-            .or_else(|| self.selected_session().map(|s| s.cwd.clone()))?;
+        let state = &self.view.workspace.changes;
+        let cwd = match &state.request {
+            Some(WorkspaceRequest::Changes { cwd }) => Some(cwd.clone()),
+            _ => None,
+        }
+        .or_else(|| self.selected_session().map(|s| s.cwd.clone()))?;
         // Older hubs do not report the work-tree root; the cwd then is it.
         let root = state
-            .and_then(|s| s.value["root"].as_str())
-            .filter(|r| !r.is_empty())
-            .map(str::to_owned)
+            .value
+            .as_deref()
+            .and_then(|s| s.root.clone())
             .or_else(|| self.review_status_for(&cwd).map(|s| s.root.clone()))
             .unwrap_or_else(|| cwd.clone());
         Some((cwd, root))
@@ -302,14 +297,14 @@ impl Workspace {
     /// write may have changed the index), a landed commit leaves the message
     /// box, and an open commit list picks up new or pushed commits.
     fn finish_git_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.view.requests.get("git-action") else {
+        let Some(state) = self.view.workspace.git_action.status() else {
             return;
         };
         if state.loading || state.number <= self.review.action_seen {
             return;
         }
         self.review.action_seen = state.number;
-        let ContextRequest::Workspace(WorkspaceRequest::Git(action)) = state.request.clone() else {
+        let WorkspaceRequest::Git(action) = state.request.clone() else {
             return;
         };
         let ok = state.error.is_none();
@@ -381,30 +376,28 @@ impl Workspace {
             return;
         }
         self.finish_git_action(window, cx);
-        let Some(state) = self.view.requests.get("changes") else {
+        let slot = &self.view.workspace.changes;
+        let Some(state) = slot.status() else {
             return;
         };
         if state.loading || state.error.is_some() || state.number <= self.review.seen {
             return;
         }
         self.review.seen = state.number;
-        let ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }) = &state.request else {
+        let WorkspaceRequest::Changes { cwd } = state.request else {
             return;
         };
-        let value = state.value.clone();
-        let root = value["root"]
-            .as_str()
-            .filter(|r| !r.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| cwd.clone());
-        let changes = Arc::new(parse_changes(&value, &root));
+        let cwd = cwd.clone();
+        let value = slot.value.clone().unwrap_or_default();
+        let root = value.root.clone().unwrap_or_else(|| cwd.clone());
+        let changes = Arc::new(review_changes_of(&value, &root));
         self.review.status = Some(Status {
             cwd: cwd.clone(),
             root: root.clone(),
-            branch: value["branch"].as_str().map(str::to_owned),
-            upstream: value["upstream"].as_str().map(str::to_owned),
-            ahead: value["ahead"].as_u64().unwrap_or(0),
-            behind: value["behind"].as_u64().unwrap_or(0),
+            branch: value.branch.clone(),
+            upstream: value.upstream.clone(),
+            ahead: value.ahead,
+            behind: value.behind,
             changes: changes.clone(),
         });
         let keep = self
@@ -422,12 +415,14 @@ impl Workspace {
             Some(change) => {
                 let staged = self
                     .view
-                    .requests
-                    .get("diff")
-                    .and_then(|d| match &d.request {
-                        ContextRequest::Workspace(WorkspaceRequest::Diff {
-                            path, staged, ..
-                        }) if path == &change.path => Some(*staged),
+                    .workspace
+                    .diff
+                    .request
+                    .as_ref()
+                    .and_then(|request| match request {
+                        WorkspaceRequest::Diff { path, staged, .. } if path == &change.path => {
+                            Some(*staged)
+                        }
                         _ => None,
                     });
                 self.show_diff(&change, staged, cx)
@@ -613,7 +608,7 @@ impl Workspace {
     /// follow from a background task (tree-sitter over up to 20,000 rows).
     fn parsed_diff(
         &mut self,
-        state: Option<&RequestState>,
+        state: Option<&DiffSlot>,
         cx: &mut Context<Self>,
     ) -> Option<ParsedDiff> {
         let s = state.filter(|s| !s.loading && s.error.is_none())?;
@@ -624,7 +619,7 @@ impl Workspace {
                 parsed.clone()
             }
             _ => {
-                let diff = Arc::new(diff::parse(s.value["diff"].as_str().unwrap_or("")));
+                let diff = Arc::new(diff::parse(s.value.as_deref().map_or("", |d| d.0.as_str())));
                 let widest = diff
                     .rows
                     .iter()
@@ -694,7 +689,7 @@ impl Workspace {
     fn diff_body(
         &self,
         panel: Div,
-        state: Option<&RequestState>,
+        state: Option<&DiffSlot>,
         parsed: Option<ParsedDiff>,
         open_hint: &'static str,
         cx: &mut Context<Self>,
@@ -783,18 +778,12 @@ impl Workspace {
             }));
         };
         let change = changes.iter().find(|c| c.path == selected).cloned();
-        let state = self
-            .view
-            .requests
-            .get("diff")
-            .filter(|s| matches!(&s.request, ContextRequest::Workspace(WorkspaceRequest::Diff { path, .. }) if path == &selected))
+        let state = Some(&self.view.workspace.diff)
+            .filter(|s| matches!(&s.request, Some(WorkspaceRequest::Diff { path, .. }) if path == &selected))
             .cloned();
         let staged_view = matches!(
-            state.as_ref().map(|s| &s.request),
-            Some(ContextRequest::Workspace(WorkspaceRequest::Diff {
-                staged: true,
-                ..
-            }))
+            state.as_ref().and_then(|s| s.request.as_ref()),
+            Some(WorkspaceRequest::Diff { staged: true, .. })
         );
         let parsed = self.parsed_diff(state.as_ref(), cx);
         let (name, dir) = match selected.rsplit_once(['/', '\\']) {
@@ -971,20 +960,16 @@ impl Workspace {
 
     fn commit_rows(&self) -> Vec<(String, String, i64)> {
         self.view
-            .requests
-            .get("git-log")
-            .filter(|s| !s.loading && s.error.is_none())
-            .and_then(|s| s.value["commits"].as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|c| {
-                Some((
-                    c["hash"].as_str()?.to_owned(),
-                    c["subject"].as_str().unwrap_or("").to_owned(),
-                    c["authoredAt"].as_i64().unwrap_or(0) * 1000,
-                ))
+            .workspace
+            .git_log
+            .ready()
+            .map(|log| {
+                log.0
+                    .iter()
+                    .map(|c| (c.hash.clone(), c.subject.clone(), c.authored_at * 1000))
+                    .collect()
             })
-            .collect()
+            .unwrap_or_default()
     }
 
     fn render_commit_panel(&mut self, cx: &mut Context<Self>) -> Div {
@@ -1000,11 +985,8 @@ impl Workspace {
             .find(|(h, ..)| h == &hash)
             .map(|(_, subject, _)| subject)
             .unwrap_or_default();
-        let state = self
-            .view
-            .requests
-            .get("diff")
-            .filter(|s| matches!(&s.request, ContextRequest::Workspace(WorkspaceRequest::CommitDiff { hash: h, .. }) if h == &hash))
+        let state = Some(&self.view.workspace.diff)
+            .filter(|s| matches!(&s.request, Some(WorkspaceRequest::CommitDiff { hash: h, .. }) if h == &hash))
             .cloned();
         let parsed = self.parsed_diff(state.as_ref(), cx);
         let header = self
@@ -1362,12 +1344,8 @@ impl Workspace {
             format!("Push ↑{ahead}").into()
         };
         let push_cwd = cwd.clone();
-        let committing = self.view.requests.get("git-action").is_some_and(|s| {
-            s.loading
-                && matches!(
-                    s.request,
-                    ContextRequest::Workspace(WorkspaceRequest::Git(GitAction::Commit { .. }))
-                )
+        let committing = self.view.workspace.git_action.status().is_some_and(|s| {
+            s.loading && matches!(s.request, WorkspaceRequest::Git(GitAction::Commit { .. }))
         });
         let composer = div()
             .p_2()
@@ -1599,7 +1577,7 @@ impl Workspace {
 
     fn render_commit_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
-        let state = self.view.requests.get("git-log");
+        let state = self.view.workspace.git_log.status();
         if state.is_none_or(|s| s.loading) {
             return div()
                 .px_3()

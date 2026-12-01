@@ -1589,14 +1589,15 @@ async fn secondary_reads_are_superseded_and_never_cross_sessions() {
     new.result(json!({"diff":"+new"})).await;
     old.result(json!({"diff":"+old"})).await;
     view(&controller, |v| {
-        v.requests
-            .get("diff")
-            .is_some_and(|s| s.value["diff"] == "+new")
+        v.workspace
+            .diff
+            .ready()
+            .is_some_and(|diff| diff.0 == "+new")
     })
     .await;
     controller.command(Command::Select("b".into())).unwrap();
     let selected = view(&controller, |v| v.selected_id() == Some("b")).await;
-    assert!(!selected.requests.contains_key("diff"));
+    assert!(selected.workspace.diff.request.is_none());
 }
 
 #[tokio::test]
@@ -2169,14 +2170,10 @@ async fn native_card_diffs_use_the_owner_validated_desktop_service() {
     request
         .result(json!({"ok":false,"error":"Path is outside the owning project"}))
         .await;
-    let v = view(&controller, |v| {
-        v.requests
-            .get("card-diff")
-            .is_some_and(|r| r.error.is_some())
-    })
-    .await;
+    let v = view(&controller, |v| v.workspace.card_diff.error.is_some()).await;
     assert!(
-        v.requests["card-diff"]
+        v.workspace
+            .card_diff
             .error
             .as_ref()
             .unwrap()

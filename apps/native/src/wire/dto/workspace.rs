@@ -3,6 +3,9 @@
 use serde_json::Value;
 
 use crate::requests::Reply;
+use crate::workspace::git::{
+    CardDiff, Commit, DiffText, GitLog, GitStatus, Numstat, StatusFile, TurnChanges,
+};
 use crate::workspace::project_groups::{self, Groups};
 use crate::workspace::project_links;
 use crate::workspace::projects::{
@@ -86,5 +89,97 @@ impl Reply for project_links::Snapshot {
 impl Reply for Threads {
     fn parse(reply: &Value) -> Option<Self> {
         (!reply.is_null()).then(|| Threads::parse(reply))
+    }
+}
+
+fn text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
+}
+
+/// `git.status`; no answer unless an object.
+impl Reply for GitStatus {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply.as_object()?;
+        Some(GitStatus {
+            root: text(&reply["root"]).filter(|r| !r.is_empty()),
+            branch: text(&reply["branch"]),
+            upstream: text(&reply["upstream"]),
+            ahead: reply["ahead"].as_u64().unwrap_or(0),
+            behind: reply["behind"].as_u64().unwrap_or(0),
+            files: reply["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(5000)
+                .filter_map(|file| {
+                    Some(StatusFile {
+                        path: text(&file["path"])?,
+                        staged: text(&file["staged"]).unwrap_or_else(|| " ".into()),
+                        unstaged: text(&file["unstaged"]).unwrap_or_else(|| " ".into()),
+                    })
+                })
+                .collect(),
+        })
+    }
+}
+
+/// `git.diff` / `git.commitDiff`: `{diff}` (missing reads as empty).
+impl Reply for DiffText {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(DiffText(text(&reply["diff"]).unwrap_or_default()))
+    }
+}
+
+/// `git.log`: `{commits}`; a commit without a hash is skipped.
+impl Reply for GitLog {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(GitLog(
+            reply["commits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| {
+                    Some(Commit {
+                        hash: text(&c["hash"])?,
+                        subject: text(&c["subject"]).unwrap_or_default(),
+                        authored_at: c["authoredAt"].as_i64().unwrap_or(0),
+                    })
+                })
+                .collect(),
+        ))
+    }
+}
+
+/// `{status, staged, unstaged}` (see `WorkspaceRequest::TurnChanges`).
+impl Reply for TurnChanges {
+    fn parse(reply: &Value) -> Option<Self> {
+        let column = |mode: &str| {
+            reply[mode]["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    Some(Numstat {
+                        path: text(&entry["path"])?,
+                        added: entry["added"].as_u64(),
+                        deleted: entry["deleted"].as_u64(),
+                    })
+                })
+                .collect()
+        };
+        Some(TurnChanges {
+            staged: column("staged"),
+            unstaged: column("unstaged"),
+        })
+    }
+}
+
+/// `desktop.htmlCardReadDiff`: `{before, after}`.
+impl Reply for CardDiff {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(CardDiff {
+            before: text(&reply["before"]).unwrap_or_default(),
+            after: text(&reply["after"]).unwrap_or_default(),
+        })
     }
 }

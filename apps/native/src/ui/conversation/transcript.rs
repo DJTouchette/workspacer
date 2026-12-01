@@ -8,7 +8,6 @@ use wks_native::{
     conversation::presentation::{self as content, AssistantBlock, CardAction, FileChange},
     conversation::reading::Anchor,
     conversation::transcript::Row,
-    requests::ContextRequest,
     requests::SessionsRequest,
     requests::WorkspaceRequest,
 };
@@ -143,16 +142,16 @@ impl Workspace {
                 self.view.conversation.transcript.rows.len(),
             );
         }
-        if let Some(state) = view
-            .requests
-            .get("turn-changes")
+        let turn_changes = &view.workspace.turn_changes;
+        if let Some(state) = turn_changes
+            .status()
             .filter(|s| !s.loading && s.number > self.chat.capture_number)
         {
             self.chat.capture_number = state.number;
-            if let ContextRequest::Workspace(WorkspaceRequest::TurnChanges { session, turn, cwd }) =
-                &state.request
+            if let WorkspaceRequest::TurnChanges { session, turn, cwd } = state.request
                 && let Some(frozen) = self.chat.frozen.get_mut(&format!("{session}\0{turn}"))
                 && state.error.is_none()
+                && let Some(counts) = turn_changes.value.as_deref()
             {
                 let mut all_exact = true;
                 for file in &mut frozen.files {
@@ -160,24 +159,9 @@ impl Workspace {
                         .path
                         .strip_prefix(&format!("{}/", cwd.trim_end_matches('/')))
                         .unwrap_or(&file.path);
-                    let mut found = false;
-                    let mut added = 0;
-                    let mut removed = 0;
-                    for mode in ["staged", "unstaged"] {
-                        for entry in state.value[mode]["files"].as_array().into_iter().flatten() {
-                            if entry["path"] == relative
-                                && entry["added"].is_u64()
-                                && entry["deleted"].is_u64()
-                            {
-                                added += entry["added"].as_u64().unwrap() as usize;
-                                removed += entry["deleted"].as_u64().unwrap() as usize;
-                                found = true;
-                            }
-                        }
-                    }
-                    if found {
-                        file.added = added;
-                        file.removed = removed;
+                    if let Some((added, removed)) = counts.counted(relative) {
+                        file.added = added as usize;
+                        file.removed = removed as usize;
                     } else {
                         all_exact = false;
                     }
@@ -1561,23 +1545,22 @@ impl Workspace {
         if self.view.conversation.transcript.rows.is_empty() {
             body = body.children(self.render_pending_messages(window, cx));
         }
-        if let Some(state) = self
-            .view
-            .requests
-            .get("card-diff")
+        let card = &self.view.workspace.card_diff;
+        if let Some(state) = card
+            .status()
             .filter(|s| self.chat.dismissed.get("card-diff") != Some(&s.number))
-            && let ContextRequest::Workspace(WorkspaceRequest::CardDiff { session, .. }) =
-                &state.request
+            && let WorkspaceRequest::CardDiff { session, .. } = state.request
             && self.view.is_selected(session)
         {
             body = body.child(self.close_preview("card-diff", state.number, cx));
-            if let Some(error) = &state.error {
-                body = body.child(div().text_color(rgb(p.warning)).child(error.clone()));
+            if let Some(error) = state.error {
+                body = body.child(div().text_color(rgb(p.warning)).child(error.to_owned()));
             } else if state.loading {
                 body = body.child("Loading diff…");
             } else {
-                let before = state.value["before"].as_str().unwrap_or("");
-                let after = state.value["after"].as_str().unwrap_or("");
+                let texts = card.value.as_deref();
+                let before = texts.map_or("", |t| t.before.as_str());
+                let after = texts.map_or("", |t| t.after.as_str());
                 let diff = before
                     .lines()
                     .map(|l| format!("-{l}\n"))
