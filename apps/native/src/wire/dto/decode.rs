@@ -43,6 +43,38 @@ pub fn non_empty<T: AsRef<str>>(id: Option<T>) -> Option<T> {
     id.filter(|id| !id.as_ref().is_empty())
 }
 
+/// The `{ok, error}` most hub writes answer: refused only when `ok` is
+/// exactly `false`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Ack {
+    #[serde(default, deserialize_with = "lenient")]
+    ok: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    error: Option<String>,
+}
+
+impl Ack {
+    pub fn parse(reply: &Value) -> Self {
+        object(reply)
+    }
+
+    /// The hub said no (`ok: false`).
+    pub fn refused(&self) -> bool {
+        self.ok == Some(false)
+    }
+
+    /// Why, when it said.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// `Err(why)` when refused, `fallback` when it gave no reason.
+    pub fn check(&self, fallback: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.refused(), "{}", self.error().unwrap_or(fallback));
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

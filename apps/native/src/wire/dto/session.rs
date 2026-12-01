@@ -66,6 +66,58 @@ pub fn named_session(value: &Value) -> Option<SessionId> {
     non_empty(super::decode::object::<Named>(value).session_id)
 }
 
+/// What the hub answered a live control (`sessions.send`, `.stop`, a
+/// decision...): whether it was queued, the uuid stamped on a delivered
+/// send, an interrupt's report and the `{ok, error}` refusal.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionReply {
+    #[serde(default, deserialize_with = "super::decode::exactly_true")]
+    queued: bool,
+    #[serde(default, deserialize_with = "lenient")]
+    disposition: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub interrupt_error: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub message_uuid: Option<String>,
+    /// The images reached the agent only as file paths.
+    #[serde(default, deserialize_with = "super::decode::exactly_true")]
+    pub images_as_markers: bool,
+}
+
+impl ActionReply {
+    pub fn parse(reply: &Value) -> Self {
+        super::decode::object(reply)
+    }
+
+    /// The hub held it for later (`queued: true` or `disposition: "queued"`).
+    pub fn queued(&self) -> bool {
+        self.queued || self.disposition.as_deref() == Some("queued")
+    }
+}
+
+/// Whose log a `sessions.taskOutput` read returned (`task_id`, and the
+/// `session_id` newer daemons add).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct TaskLogOwner {
+    #[serde(default, deserialize_with = "lenient")]
+    task_id: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    session_id: Option<String>,
+}
+
+impl TaskLogOwner {
+    pub fn parse(reply: &Value) -> Self {
+        super::decode::object(reply)
+    }
+
+    /// The log is `task`'s, under `session` (or a daemon that does not say).
+    pub fn is(&self, session: &str, task: &str) -> bool {
+        self.task_id.as_deref() == Some(task)
+            && self.session_id.as_deref().is_none_or(|id| id == session)
+    }
+}
+
 /// The part of a session row a fleet read already in flight could roll back,
 /// and what a launch receipt says about a session the hub has not listed
 /// yet: a typed, bounded projection (`ControllerLoop::fleet_overlay` and

@@ -545,7 +545,9 @@ impl ControllerLoop {
                 self.shells.get_mut(&agent).unwrap().resize_busy = false;
                 self.flush_resize(&agent);
             }
-            ShellStep::Keepalive(Ok(value)) if value["ok"] == false => {
+            ShellStep::Keepalive(Ok(value))
+                if crate::wire::dto::decode::Ack::parse(&value).refused() =>
+            {
                 // The lease lapsed: re-prime the stream with a replay.
                 if self.shells[&agent].attached {
                     self.attach_shell(&agent).await;

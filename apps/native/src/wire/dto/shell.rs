@@ -1,6 +1,11 @@
 //! App shell replies read into the shell slice's slots: the hub's access
 //! settings.
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
 use serde_json::Value;
+
+use super::decode::{exactly_true, lenient, object};
 
 use crate::kernel::Provider;
 use crate::requests::Reply;
@@ -108,5 +113,45 @@ impl Reply for Downloaded {
             installer: reply["installer"].as_str().map(str::to_owned),
             version: reply["version"].as_str().map(str::to_owned),
         })
+    }
+}
+
+/// The `agents` section of the hub's config (`config.get`, or a
+/// `config.save` readback): the access switches and the provider CLI paths.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct AgentsConfig {
+    #[serde(default, deserialize_with = "lenient")]
+    agents: Option<Agents>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Agents {
+    #[serde(default, deserialize_with = "exactly_true")]
+    pub child_full_access: bool,
+    #[serde(default, deserialize_with = "exactly_true")]
+    pub fleet_full_access: bool,
+    #[serde(default, deserialize_with = "exactly_true")]
+    pub job_full_access: bool,
+    #[serde(default, deserialize_with = "exactly_true")]
+    pub ignore_external_mcp: bool,
+    #[serde(default, deserialize_with = "lenient")]
+    binaries: Option<BTreeMap<String, Value>>,
+}
+
+impl AgentsConfig {
+    pub fn parse(config: &Value) -> Agents {
+        object::<Self>(config).agents.unwrap_or_default()
+    }
+}
+
+impl Agents {
+    /// The CLI path the config names for `provider` (`""` when none).
+    pub fn binary(&self, provider: &str) -> &str {
+        self.binaries
+            .as_ref()
+            .and_then(|bins| bins.get(provider))
+            .and_then(Value::as_str)
+            .unwrap_or("")
     }
 }

@@ -256,9 +256,7 @@ impl Request {
                 };
                 let value = backend.call(methods::SESSION_OPEN_CLEANUP, params).await?;
                 ensure!(
-                    value["hidden"]
-                        .as_array()
-                        .is_some_and(|ids| ids.iter().all(Value::is_string)),
+                    crate::wire::dto::session_sets::cleanup_hidden(&value).is_some(),
                     "The hub did not say which sessions it hid."
                 );
                 Ok(value)
@@ -332,8 +330,7 @@ impl Request {
                 }
                 let value = backend.call(methods::SESSIONS_TASK_OUTPUT, params).await?;
                 ensure!(
-                    value["task_id"].as_str() == Some(task.as_str())
-                        && value["session_id"].as_str().is_none_or(|id| id == session),
+                    crate::wire::dto::session::TaskLogOwner::parse(&value).is(session, task),
                     "The log belongs to another task"
                 );
                 Ok(value)
@@ -396,8 +393,8 @@ impl Request {
                 .await??;
                 validate_attachment(&name, bytes.len())?;
                 let response = backend.call(methods::FILES_UPLOAD, json!({"name":name,"dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes)})).await?;
-                let path = response["path"]
-                    .as_str()
+                let path = crate::sessions::state::Uploaded::parse(&response)
+                    .map(|uploaded| uploaded.path)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| anyhow::anyhow!("Upload returned no path"))?;
                 ensure!(

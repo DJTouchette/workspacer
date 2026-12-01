@@ -11,7 +11,8 @@ use crate::kernel::{Provider, SessionId};
 use crate::launch::Permission;
 use crate::sessions::session::Session;
 use crate::sessions::state::{ActionReceipt, PendingMessage};
-use crate::wire::dto::session::SessionPatch;
+use crate::wire::dto::decode::Ack;
+use crate::wire::dto::session::{ActionReply, SessionPatch};
 
 impl ControllerLoop {
     pub(crate) fn reconcile_messages(&mut self) {
@@ -361,9 +362,8 @@ impl ControllerLoop {
         result: Result<Value>,
     ) -> bool {
         self.view.shell.busy = false;
-        let queued = result
-            .as_ref()
-            .is_ok_and(|v| v["queued"] == true || v["disposition"] == "queued");
+        let reply = result.as_ref().ok().map(ActionReply::parse);
+        let queued = reply.as_ref().is_some_and(ActionReply::queued);
         // After Stop: which of the user's messages still run.
         let interrupt = match (&action, &result) {
             (Action::Stop, Ok(reply)) => crate::sessions::provider_status::Interrupt::parse(reply)
@@ -388,10 +388,10 @@ impl ControllerLoop {
                     })
                 })
                 .or_else(|| {
-                    reply["interruptError"].as_str().map(|e| {
+                    ActionReply::parse(reply).interrupt_error.map(|e| {
                         format!(
                             "Stopped. The agent did not say which of your messages still run: {}",
-                            crate::conversation::presentation::head(e, 300)
+                            crate::conversation::presentation::head(&e, 300)
                         )
                     })
                 }),
@@ -399,24 +399,15 @@ impl ControllerLoop {
         };
         // The uuid stamped on a delivered send, so its receipts and an
         // interrupt's report can name it.
-        let message_uuid = result
+        let message_uuid = reply
             .as_ref()
-            .ok()
-            .and_then(|v| v["messageUuid"].as_str())
-            .filter(|u| crate::sessions::session_controls::usable_uuid(u))
-            .map(str::to_owned);
+            .and_then(|r| r.message_uuid.clone())
+            .filter(|u| crate::sessions::session_controls::usable_uuid(u));
         // The hub could only hand the images over as file paths
         // (held for later, or a session without image input).
-        let as_markers = result.as_ref().is_ok_and(|v| v["imagesAsMarkers"] == true);
+        let as_markers = reply.as_ref().is_some_and(|r| r.images_as_markers);
         let error = result
-            .and_then(|v| {
-                anyhow::ensure!(
-                    v["ok"] != false,
-                    "{}",
-                    v["error"].as_str().unwrap_or("Request refused")
-                );
-                Ok(v)
-            })
+            .and_then(|v| Ack::parse(&v).check("Request refused"))
             .err()
             .map(|e| e.to_string());
         if error.is_some() {

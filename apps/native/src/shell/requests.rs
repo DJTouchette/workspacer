@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::kernel::methods;
 use crate::requests::Policy;
 use crate::wire::backend::Backend;
+use crate::wire::dto::shell::AgentsConfig;
 
 #[derive(Clone, Debug)]
 pub enum Request {
@@ -72,16 +73,17 @@ impl Request {
                             )
                             .await?;
                         ensure!(
-                            (saved["agents"]["childFullAccess"] == true) == *enabled,
+                            AgentsConfig::parse(&saved).child_full_access == *enabled,
                             "The hub did not save the setting (its config may be busy); try again"
                         );
                         saved
                     }
                     None => backend.call(methods::CONFIG_GET, json!({})).await?,
                 };
+                let agents = AgentsConfig::parse(&config);
                 Ok(json!({
-                    "childFullAccess": config["agents"]["childFullAccess"] == true,
-                    "fleetFullAccess": config["agents"]["fleetFullAccess"] == true,
+                    "childFullAccess": agents.child_full_access,
+                    "fleetFullAccess": agents.fleet_full_access,
                 }))
             }
             Self::JobAccess { set } => {
@@ -95,14 +97,14 @@ impl Request {
                             )
                             .await?;
                         ensure!(
-                            (saved["agents"]["jobFullAccess"] == true) == *enabled,
+                            AgentsConfig::parse(&saved).job_full_access == *enabled,
                             "The hub did not save the setting (its config may be busy); try again"
                         );
                         saved
                     }
                     None => backend.call(methods::CONFIG_GET, json!({})).await?,
                 };
-                Ok(json!({"jobFullAccess": config["agents"]["jobFullAccess"] == true}))
+                Ok(json!({"jobFullAccess": AgentsConfig::parse(&config).job_full_access}))
             }
             Self::ExternalMcp { set } => {
                 let config = match set {
@@ -115,14 +117,14 @@ impl Request {
                             )
                             .await?;
                         ensure!(
-                            (saved["agents"]["ignoreExternalMcp"] == true) == *ignore,
+                            AgentsConfig::parse(&saved).ignore_external_mcp == *ignore,
                             "The hub did not save the setting (its config may be busy); try again"
                         );
                         saved
                     }
                     None => backend.call(methods::CONFIG_GET, json!({})).await?,
                 };
-                Ok(json!({"ignoreExternalMcp": config["agents"]["ignoreExternalMcp"] == true}))
+                Ok(json!({"ignoreExternalMcp": AgentsConfig::parse(&config).ignore_external_mcp}))
             }
             Self::HubSettings { set } => {
                 let config = match set {

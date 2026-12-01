@@ -105,9 +105,8 @@ impl Request {
                         )
                         .await?;
                     ensure!(
-                        saved["agents"]["binaries"][provider.as_str()]
-                            .as_str()
-                            .unwrap_or("")
+                        crate::wire::dto::shell::AgentsConfig::parse(&saved)
+                            .binary(provider.as_str())
                             .trim()
                             == value,
                         "The hub did not save the setting (its config may be busy); try again"
