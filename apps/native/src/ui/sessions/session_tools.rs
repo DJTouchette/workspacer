@@ -727,8 +727,8 @@ impl Workspace {
         }
         let live = self.view.shell.connected && !s.stopped();
         let can_compact = live && !self.view.shell.busy && !s.compacting;
-        let forking = self.view.requests.get("fork").filter(|state| {
-            matches!(&state.request, ContextRequest::Launch(LaunchRequest::Fork { session, at: None, .. }) if *session == s.id)
+        let forking = self.view.launch.fork.status().filter(|state| {
+            matches!(state.request, LaunchRequest::Fork { session, at: None, .. } if *session == s.id)
         });
         let history = match (s.compaction_count, s.last_compact_at) {
             (0, _) => None,
@@ -818,7 +818,7 @@ impl Workspace {
                             match forking {
                                 Some(f) if f.loading => "Forking…".to_owned(),
                                 Some(f) if f.error.is_some() => {
-                                    refusal(f.error.as_deref().unwrap_or_default())
+                                    refusal(f.error.unwrap_or_default())
                                 }
                                 _ => "A new session with this conversation; this one keeps running."
                                     .to_owned(),

@@ -264,9 +264,7 @@ fn rewind_files_previews_first_and_only_then_restores(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "rewind-files",
-                wks_native::requests::RequestState {
+            view.put_request(wks_native::requests::RequestState {
                     request: SessionsRequest::RewindFiles {
                         session: "a".into(),
                         message: UUID.into(),
@@ -276,8 +274,7 @@ fn rewind_files_previews_first_and_only_then_restores(cx: &mut TestAppContext) {
                     loading: false,
                     error: Some("daemon returned 502 Bad Gateway: {\"ok\":false,\"error\":\"No file checkpoint found for this message.\"}".into()),
                     value: Arc::new(serde_json::Value::Null),
-                },
-            );
+                });
             this.update_view(Arc::new(view), window, cx);
         })
     });

@@ -202,21 +202,18 @@ fn draft_images_preview_as_thumbnails_and_stay_removable(cx: &mut TestAppContext
         .unwrap();
     let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
     let mut next = state("a");
-    next.requests.insert(
-        "previews",
-        RequestState {
-            number: 1,
-            request: SessionsRequest::Previews {
-                paths: vec![shot.into()],
-            }
-            .into(),
-            loading: false,
-            value: Arc::new(serde_json::json!({
-                shot: {"width":4,"height":3,"dataUrl":format!("data:image/png;base64,{data}")}
-            })),
-            error: None,
-        },
-    );
+    next.put_request(RequestState {
+        number: 1,
+        request: SessionsRequest::Previews {
+            paths: vec![shot.into()],
+        }
+        .into(),
+        loading: false,
+        value: Arc::new(serde_json::json!({
+            shot: {"width":4,"height":3,"dataUrl":format!("data:image/png;base64,{data}")}
+        })),
+        error: None,
+    });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(next), window, cx))
     });

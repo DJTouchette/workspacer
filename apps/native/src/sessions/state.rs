@@ -16,6 +16,8 @@ use crate::sessions::{
     session::Session,
     sets::{ArchiveSet, OpenSet, UnseenSet},
     terminal,
+    terminal::ShellSettings,
+    titles::TitleSettings,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -57,6 +59,11 @@ pub struct SessionsState {
     pub recent_more: Slot<HistoryList, SessionsRequest>,
     /// The hub's own search of history for one query.
     pub recent_search: Slot<HistoryList, SessionsRequest>,
+    /// Automatic session names (`agents.autoTitle`); a write's request
+    /// names the change.
+    pub titles: Slot<TitleSettings, SessionsRequest>,
+    /// The hub's default shell for new terminals and the shells it has.
+    pub terminal_shell: Slot<ShellSettings, SessionsRequest>,
     /// Which shared sets were adopted since this connection came up: until
     /// then the next document is adopted whatever its version, since a
     /// restarted hub may count versions from zero again.
@@ -90,6 +97,8 @@ crate::typed_slots!(SessionsState {
     "recent" => recent,
     "recent-more" => recent_more,
     "recent-search" => recent_search,
+    "titles" => titles,
+    "terminal-shell" => terminal_shell,
 });
 
 impl SessionsState {

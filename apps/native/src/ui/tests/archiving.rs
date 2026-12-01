@@ -324,16 +324,13 @@ fn archive_first_read_hides_rows_until_visibility_is_known(cx: &mut TestAppConte
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut next = state("a");
-            next.requests.insert(
-                "archive",
-                wks_native::requests::RequestState {
-                    number: 1,
-                    request: SessionsRequest::Archive.into(),
-                    loading: true,
-                    value: Arc::new(serde_json::Value::Null),
-                    error: None,
-                },
-            );
+            next.put_request(wks_native::requests::RequestState {
+                number: 1,
+                request: SessionsRequest::Archive.into(),
+                loading: true,
+                value: Arc::new(serde_json::Value::Null),
+                error: None,
+            });
             this.update_view(Arc::new(next.clone()), window, cx);
             assert!(this.visible_sessions(cx).is_empty());
             next.sessions.set_archive(archive_doc(1, &["a"]));

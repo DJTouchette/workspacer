@@ -8,7 +8,6 @@ use crate::ui::topology::hosts;
 use crate::ui::workspace::projects;
 use crate::ui::workspace::pull_request;
 use gpui::AnyElement;
-use serde_json::Value;
 use wks_native::kernel::{Provider, methods};
 use wks_native::requests::ContextRequest;
 use wks_native::requests::ConversationRequest;
@@ -214,19 +213,19 @@ pub(in crate::ui) struct Extras {
     pub external_mcp_receipt: u64,
     /// The hub's keep-warm, artifact cleanup, Fleet and startup settings as
     /// last read or saved (see `features::hub_settings`); `None` until read.
-    pub hub_settings: Option<Value>,
+    pub hub_settings: Option<std::sync::Arc<wks_native::shell::hub_settings::HubSettings>>,
     pub hub_settings_receipt: u64,
     /// The hub's `agents.autoTitle` as last read or saved (see
     /// `features::title_settings`); `None` until read.
-    pub titles: Option<Value>,
+    pub titles: Option<std::sync::Arc<wks_native::sessions::titles::TitleSettings>>,
     pub titles_receipt: u64,
     /// The hub's default terminal shell and installable shells as last read
     /// or saved (see `terminal::shell_settings`); `None` until read.
-    pub terminal_shell: Option<Value>,
+    pub terminal_shell: Option<std::sync::Arc<wks_native::sessions::terminal::ShellSettings>>,
     pub terminal_shell_receipt: u64,
     /// Each provider CLI's binary, version and update plan as last read (see
     /// `wks_native::launch::provider_cli::report`); `None` until read.
-    pub provider_clis: Option<Value>,
+    pub provider_clis: Option<std::sync::Arc<wks_native::launch::state::CliReport>>,
     pub provider_clis_receipt: u64,
     /// One path field per `provider_cli::PROVIDERS` entry, in order, and
     /// the saved value last copied into each.
@@ -766,33 +765,36 @@ impl Workspace {
                 self.extras.external_mcp = Some(setting.ignore);
             }
         }
-        if let Some(state) = next.requests.get("hub-settings")
+        let hub = &next.shell.hub_settings;
+        if let Some(state) = hub.status()
             && !state.loading
             && state.number > self.extras.hub_settings_receipt
         {
             self.extras.hub_settings_receipt = state.number;
             // A failed write leaves the last verified state, never the guess.
             if state.error.is_none() {
-                self.extras.hub_settings = Some((*state.value).clone());
+                self.extras.hub_settings = hub.value.clone();
             }
         }
-        if let Some(state) = next.requests.get("titles")
+        let titles = &next.sessions.titles;
+        if let Some(state) = titles.status()
             && !state.loading
             && state.number > self.extras.titles_receipt
         {
             self.extras.titles_receipt = state.number;
             // A failed write leaves the last verified state, never the guess.
             if state.error.is_none() {
-                self.extras.titles = Some((*state.value).clone());
+                self.extras.titles = titles.value.clone();
             }
         }
-        if let Some(state) = next.requests.get("terminal-shell")
+        let shell = &next.sessions.terminal_shell;
+        if let Some(state) = shell.status()
             && !state.loading
             && state.number > self.extras.terminal_shell_receipt
         {
             self.extras.terminal_shell_receipt = state.number;
             if state.error.is_none() {
-                self.extras.terminal_shell = Some((*state.value).clone());
+                self.extras.terminal_shell = shell.value.clone();
             }
         }
         self.sync_provider_clis(next, window, cx);
@@ -1698,10 +1700,11 @@ impl Workspace {
     /// One provider: whether it is installed, and its connection check.
     fn render_setup_card(&self, provider: Provider, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let state = self.view.requests.get("setup");
+        let slot = &self.view.launch.setup;
+        let state = slot.status();
         let busy = state.is_some_and(|s| s.loading);
         let can_check = !busy && self.view.shell.connected;
-        let value = state.map(|s| s.value.as_ref()).unwrap_or(&Value::Null);
+        let setup = slot.value.as_deref();
         let (title, subtitle, install, command) = match provider {
             Provider::Claude => (
                 "Claude",
@@ -1722,16 +1725,15 @@ impl Workspace {
                 "codex login",
             ),
         };
-        let found = value["installed"]
-            .as_array()
-            .and_then(|rows| rows.iter().find(|r| r["provider"] == provider.as_str()))
-            .and_then(|r| r["found"].as_bool());
+        let found = setup.and_then(|setup| setup.found(provider.as_str()));
         let current = state.is_some_and(|s| {
-            matches!(&s.request, ContextRequest::Launch(LaunchRequest::Setup { provider: checked, .. }) if *checked == provider)
+            matches!(s.request, LaunchRequest::Setup { provider: checked, .. } if *checked == provider)
         });
         let checking = busy && current;
         let status = if current && !busy {
-            value["readiness"]["state"].as_str().unwrap_or("unchecked")
+            setup
+                .and_then(|setup| setup.readiness.as_deref())
+                .unwrap_or("unchecked")
         } else {
             "unchecked"
         };
@@ -1898,16 +1900,23 @@ impl Workspace {
             )
             .child(check)
             .when(current && !busy, |d| {
-                d.when_some(state.and_then(|s| s.error.as_ref()), |d, error| {
-                    d.child(chrome::notice_line(error.clone(), chrome::Tone::Error, p))
-                })
-                .when_some(value["readinessError"].as_str(), |d, error| {
+                d.when_some(state.and_then(|s| s.error), |d, error| {
                     d.child(chrome::notice_line(
                         error.to_owned(),
-                        chrome::Tone::Warning,
+                        chrome::Tone::Error,
                         p,
                     ))
                 })
+                .when_some(
+                    setup.and_then(|s| s.readiness_error.as_deref()),
+                    |d, error| {
+                        d.child(chrome::notice_line(
+                            error.to_owned(),
+                            chrome::Tone::Warning,
+                            p,
+                        ))
+                    },
+                )
             })
     }
 

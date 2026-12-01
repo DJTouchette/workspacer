@@ -155,16 +155,13 @@ fn banner_actions_send_the_hub_calls(cx: &mut TestAppContext) {
 
     // While an action is on its way the prompt steps aside.
     let mut view = base(suggested(23));
-    view.requests.insert(
-        "session-snooze",
-        RequestState {
-            number: 9,
-            request: SessionsRequest::SnoozeCleanup.into(),
-            loading: true,
-            value: Arc::new(Value::Null),
-            error: None,
-        },
-    );
+    view.put_request(RequestState {
+        number: 9,
+        request: SessionsRequest::SnoozeCleanup.into(),
+        loading: true,
+        value: Arc::new(Value::Null),
+        error: None,
+    });
     show(&workspace, &mut visual, view);
     assert_eq!(prompt(&workspace, &visual), None);
 }

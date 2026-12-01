@@ -5,7 +5,6 @@
 //! (`terminals.shells`), not on this machine. Read and verified like the
 //! other hub settings; the controller reads it fresh for each new shell.
 use super::*;
-use wks_native::requests::ContextRequest;
 use wks_native::{requests::SessionsRequest, sessions::terminal::ShellChoice};
 
 impl Workspace {
@@ -29,7 +28,7 @@ impl Workspace {
             .extras
             .terminal_shell
             .as_ref()
-            .and_then(|v| v["shell"].as_str());
+            .map(|v| v.shell.as_str());
         if !self.terminal_shell_writable() || current == Some(path.as_str()) {
             return;
         }
@@ -37,13 +36,10 @@ impl Workspace {
     }
 
     fn terminal_shell_status(&self, choices: &[ShellChoice]) -> (String, chrome::Tone) {
-        let state = self.view.requests.get("terminal-shell");
+        let state = self.view.sessions.terminal_shell.status();
         let error = state.filter(|s| !s.loading).and_then(|s| {
-            let writing = matches!(
-                s.request,
-                ContextRequest::Sessions(SessionsRequest::TerminalShell { set: Some(_) })
-            );
-            s.error.clone().map(|e| (e, writing))
+            let writing = matches!(s.request, SessionsRequest::TerminalShell { set: Some(_) });
+            s.error.map(|e| (e.to_owned(), writing))
         });
         let value = self.extras.terminal_shell.as_ref();
         match (value, error) {
@@ -63,7 +59,7 @@ impl Workspace {
                 chrome::Tone::Info,
             ),
             (Some(value), None) => {
-                if let Some(error) = value["listError"].as_str() {
+                if let Some(error) = &value.list_error {
                     return (
                         format!(
                             "This hub can't list its shells ({error}); its default and the configured shell are shown."
@@ -71,7 +67,7 @@ impl Workspace {
                         chrome::Tone::Warning,
                     );
                 }
-                let shell = value["shell"].as_str().unwrap_or_default();
+                let shell = value.shell.as_str();
                 let label = choices
                     .iter()
                     .find(|c| c.path == shell)
@@ -91,13 +87,8 @@ impl Workspace {
         let p = self.palette();
         let writable = self.terminal_shell_writable();
         let value = self.extras.terminal_shell.as_ref();
-        let choices = value
-            .map(wks_native::sessions::terminal::shell_choices)
-            .unwrap_or_default();
-        let selected = value
-            .and_then(|v| v["shell"].as_str())
-            .unwrap_or_default()
-            .to_owned();
+        let choices = value.map(|v| v.choices.clone()).unwrap_or_default();
+        let selected = value.map(|v| v.shell.clone()).unwrap_or_default();
         let code = self
             .fonts
             .resolved(&self.settings.code_font, "JetBrains Mono", cx);

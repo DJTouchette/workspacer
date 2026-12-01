@@ -150,20 +150,14 @@ fn preview_state(
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "file-preview",
-                wks_native::requests::RequestState {
-                    request: wks_native::requests::WorkspaceRequest::FilePreview {
-                        session,
-                        target,
-                    }
+            view.put_request(wks_native::requests::RequestState {
+                request: wks_native::requests::WorkspaceRequest::FilePreview { session, target }
                     .into(),
-                    number,
-                    loading,
-                    error,
-                    value: Arc::new(value),
-                },
-            );
+                number,
+                loading,
+                error,
+                value: Arc::new(value),
+            });
             this.update_view(Arc::new(view), window, cx);
         })
     });

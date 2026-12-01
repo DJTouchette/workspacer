@@ -526,3 +526,35 @@ impl crate::requests::Reply for crate::sessions::history::HistoryList {
         })
     }
 }
+
+/// `agents.autoTitle` as `crate::sessions::titles::title_settings` reads
+/// it; no answer unless an object.
+impl crate::requests::Reply for crate::sessions::titles::TitleSettings {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply.as_object()?;
+        Some(Self {
+            enabled: reply["enabled"] != false,
+            provider: reply["provider"].as_str().unwrap_or("").to_owned(),
+            models: reply["models"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect(),
+            legacy_model: reply["legacyModel"].as_str().unwrap_or("").to_owned(),
+        })
+    }
+}
+
+/// The default-shell setting (`crate::sessions::terminal::shell_settings`);
+/// no answer unless an object.
+impl crate::requests::Reply for crate::sessions::terminal::ShellSettings {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply.as_object()?;
+        Some(Self {
+            shell: reply["shell"].as_str().unwrap_or("").to_owned(),
+            list_error: reply["listError"].as_str().map(str::to_owned),
+            choices: crate::sessions::terminal::shell_choices(reply),
+        })
+    }
+}

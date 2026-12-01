@@ -744,6 +744,46 @@ pub fn take_outcome(state_dir: &std::path::Path) -> Option<Value> {
     Some(value)
 }
 
+/// A release check (`check`) as Settings → About reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpdateCheck {
+    /// `None` on a development build: versions cannot be compared.
+    pub update_available: Option<bool>,
+    /// This app can download and run the installer itself.
+    pub installable: bool,
+    pub latest: Option<String>,
+    pub release_url: Option<String>,
+    /// This platform's package, where the app cannot install it itself.
+    pub download_url: Option<String>,
+    /// The installer asset a `DownloadUpdate` fetches, as the check found it.
+    pub asset: Value,
+}
+
+/// A downloaded, verified installer (`ShellRequest::DownloadUpdate`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Downloaded {
+    pub installer: Option<String>,
+    pub version: Option<String>,
+}
+
+/// The About card line for the last update's recorded outcome.
+pub fn outcome_notice(outcome: &Value) -> String {
+    let version = outcome["expected"].as_str().unwrap_or("the new version");
+    match outcome["state"].as_str() {
+        Some("succeeded") => format!("Updated to {version}."),
+        _ => {
+            let detail = outcome["detail"]
+                .as_str()
+                .filter(|d| !d.is_empty())
+                .unwrap_or("The update did not finish.");
+            match outcome["log"].as_str() {
+                Some(log) => format!("Update to {version} failed: {detail} Log: {log}"),
+                None => format!("Update to {version} failed: {detail}"),
+            }
+        }
+    }
+}
+
 /// The installer records the release independently of Cargo's crate version.
 pub fn installed_version() -> String {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();

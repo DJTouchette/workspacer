@@ -1619,35 +1619,29 @@ fn fresh_forms_drop_resumed_context_and_stale_folder_checks(cx: &mut TestAppCont
             assert_eq!(this.prompt.read(cx).value().as_ref(), "my draft");
             // A check for a folder that is no longer chosen is not shown.
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "project-inspect",
-                RequestState {
-                    number: 50,
-                    request: WorkspaceRequest::InspectProject {
-                        path: "/work/beta".into(),
-                    }
-                    .into(),
-                    loading: false,
-                    value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
-                    error: None,
-                },
-            );
+            view.put_request(RequestState {
+                number: 50,
+                request: WorkspaceRequest::InspectProject {
+                    path: "/work/beta".into(),
+                }
+                .into(),
+                loading: false,
+                value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
+                error: None,
+            });
             this.update_view(Arc::new(view), window, cx);
             assert!(this.inspection().is_none());
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "project-inspect",
-                RequestState {
-                    number: 51,
-                    request: WorkspaceRequest::InspectProject {
-                        path: "/work/alpha".into(),
-                    }
-                    .into(),
-                    loading: false,
-                    value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
-                    error: None,
-                },
-            );
+            view.put_request(RequestState {
+                number: 51,
+                request: WorkspaceRequest::InspectProject {
+                    path: "/work/alpha".into(),
+                }
+                .into(),
+                loading: false,
+                value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
+                error: None,
+            });
             this.update_view(Arc::new(view), window, cx);
             assert_eq!(
                 this.inspection(),
@@ -1656,19 +1650,16 @@ fn fresh_forms_drop_resumed_context_and_stale_folder_checks(cx: &mut TestAppCont
             // Re-checking the same folder keeps the last answer up rather
             // than blanking it to "Checking folder…" on every open.
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "project-inspect",
-                RequestState {
-                    number: 52,
-                    request: WorkspaceRequest::InspectProject {
-                        path: "/work/alpha".into(),
-                    }
-                    .into(),
-                    loading: true,
-                    value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
-                    error: None,
-                },
-            );
+            view.put_request(RequestState {
+                number: 52,
+                request: WorkspaceRequest::InspectProject {
+                    path: "/work/alpha".into(),
+                }
+                .into(),
+                loading: true,
+                value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
+                error: None,
+            });
             this.update_view(Arc::new(view), window, cx);
             assert!(!this.inspecting());
             assert_eq!(

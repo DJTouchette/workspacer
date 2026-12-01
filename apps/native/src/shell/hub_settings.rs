@@ -97,6 +97,43 @@ pub fn hub_settings(config: &Value) -> Value {
     })
 }
 
+/// The hub settings Settings shows, as [`hub_settings`] reads them (the
+/// hub's defaults applied); parsed in `wire::dto::shell`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HubSettings {
+    pub keep_warm: KeepWarm,
+    pub artifact_cleanup: ArtifactCleanup,
+    pub fleet_full_access: bool,
+    pub manager_provider: Provider,
+    pub poll_usage_on_boot: bool,
+    pub check_provider_on_startup: bool,
+    /// Diagnose's provider ("" = the error's own).
+    pub diagnose_provider: String,
+    /// Diagnose's Claude model ("" = the hub's default, Sonnet).
+    pub diagnose_claude_model: String,
+}
+
+/// `claude.keepWarm`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeepWarm {
+    pub enabled: bool,
+    pub providers: Vec<String>,
+    /// `auto`, `interval` or `daily`.
+    pub mode: String,
+    pub interval_hours: f64,
+    /// `HH:MM`.
+    pub daily_at: String,
+}
+
+/// `agents.artifactCleanup` and the worktree root it sweeps.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ArtifactCleanup {
+    pub enabled: bool,
+    pub min_age_hours: f64,
+    /// "" = the hub's default (`~/.workspacer/worktrees`).
+    pub worktree_root: String,
+}
+
 /// Harnesses Settings offers for Diagnose ("" = the error's own).
 pub const DIAGNOSE_PROVIDERS: [&str; 3] = ["", "claude", "codex"];
 /// Claude models Settings offers for Diagnose ("" = the hub's default, Sonnet).

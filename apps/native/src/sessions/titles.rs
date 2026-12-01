@@ -4,6 +4,33 @@ use serde_json::{Value, json};
 
 use crate::kernel::Provider;
 
+/// The hub's `agents.autoTitle` as [`title_settings`] reads it; parsed in
+/// `wire::dto::session`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TitleSettings {
+    /// Absent `enabled` is on.
+    pub enabled: bool,
+    /// The harness that writes every title; "" = each agent's own.
+    pub provider: String,
+    /// `autoTitle.models`: each harness's title model.
+    pub models: std::collections::BTreeMap<String, String>,
+    /// The legacy single `autoTitle.model`.
+    pub legacy_model: String,
+}
+
+impl TitleSettings {
+    /// The title model `provider` uses: its own row, else the legacy field
+    /// where it can serve it, else "" (the harness default); see
+    /// [`effective_title_model`].
+    pub fn effective_model(&self, provider: &Provider) -> String {
+        match self.models.get(provider.as_str()).filter(|m| !m.is_empty()) {
+            Some(own) => own.clone(),
+            None if title_model_serves(provider, &self.legacy_model) => self.legacy_model.clone(),
+            None => String::new(),
+        }
+    }
+}
+
 /// One change to `agents.autoTitle`; everything else in it is left alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TitleChange {
@@ -138,6 +165,9 @@ mod tests {
         assert_eq!(effective_title_model(&settings, &Provider::Claude), "haiku");
         let legacy_codex = title_settings(&json!({"agents":{"autoTitle":{"model":"haiku"}}}));
         assert_eq!(effective_title_model(&legacy_codex, &Provider::Codex), "");
+        let typed = <TitleSettings as crate::requests::Reply>::parse(&settings).unwrap();
+        assert_eq!(typed.effective_model(&Provider::Codex), "gpt-5.4-mini");
+        assert_eq!(typed.effective_model(&Provider::Claude), "haiku");
         assert!(title_model_serves(&Provider::Codex, "o4-mini"));
         assert!(title_model_serves(&Provider::Claude, "claude-haiku-4-5"));
         assert!(!title_model_serves(&Provider::Codex, "sonnet"));

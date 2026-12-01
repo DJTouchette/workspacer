@@ -4,11 +4,10 @@
 //! and completion the hub starts uses it; version and Update need the hub
 //! to be on this machine, and Update runs only on a click.
 use super::*;
-use serde_json::Value;
-use wks_native::requests::ContextRequest;
 use wks_native::{
     launch::provider_cli::{self as bins, PROVIDERS},
     launch::requests::provider_cli_update_key,
+    launch::state::CliRow,
     requests::LaunchRequest,
 };
 
@@ -21,13 +20,8 @@ impl Workspace {
         self.request(LaunchRequest::ProviderClis { set: None }, cx);
     }
 
-    fn provider_cli_row(&self, provider: &str) -> Option<&Value> {
-        self.extras
-            .provider_clis
-            .as_ref()?
-            .as_array()?
-            .iter()
-            .find(|row| row["provider"] == provider)
+    fn provider_cli_row(&self, provider: &str) -> Option<&CliRow> {
+        self.extras.provider_clis.as_ref()?.row(provider)
     }
 
     fn provider_clis_writable(&self) -> bool {
@@ -54,9 +48,7 @@ impl Workspace {
             (false, Some(input)) => input.read(cx).value().trim().to_owned(),
             _ => String::new(),
         };
-        let local = self
-            .provider_cli_row(provider)
-            .is_some_and(|r| r["local"] == true);
+        let local = self.provider_cli_row(provider).is_some_and(|r| r.local);
         if local
             && !typed.is_empty()
             && let Err(error) = bins::validate(&typed, bins::home_dir().as_deref())
@@ -67,9 +59,8 @@ impl Workspace {
         }
         let saved = self
             .provider_cli_row(provider)
-            .and_then(|r| r["customBin"].as_str())
-            .unwrap_or("")
-            .to_owned();
+            .map(|r| r.custom_bin.clone())
+            .unwrap_or_default();
         self.extras.binary_error = None;
         if typed == saved {
             cx.notify();
@@ -90,33 +81,33 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(state) = next.requests.get("provider-clis")
+        let slot = &next.launch.provider_clis;
+        if let Some(state) = slot.status()
             && !state.loading
             && state.number > self.extras.provider_clis_receipt
         {
             self.extras.provider_clis_receipt = state.number;
-            let wrote = match &state.request {
-                ContextRequest::Launch(LaunchRequest::ProviderClis {
+            let wrote = match state.request {
+                LaunchRequest::ProviderClis {
                     set: Some((provider, _)),
-                }) => Some(provider.clone()),
+                } => Some(provider.clone()),
                 _ => None,
             };
-            match (&state.error, wrote) {
+            match (state.error, wrote) {
                 (None, wrote) => {
-                    self.extras.provider_clis = Some((*state.value).clone());
+                    self.extras.provider_clis = slot.value.clone();
                     if wrote.is_some() {
                         self.extras.binary_error = None;
                     }
                     // Copy each saved path into its field when the hub's value
                     // changed, so typing is never overwritten by a re-read.
                     for (ix, provider) in PROVIDERS.iter().enumerate() {
-                        let saved = state
+                        let saved = slot
                             .value
-                            .as_array()
-                            .and_then(|rows| rows.iter().find(|r| r["provider"] == *provider))
-                            .and_then(|r| r["customBin"].as_str())
-                            .unwrap_or("")
-                            .to_owned();
+                            .as_ref()
+                            .and_then(|report| report.row(provider))
+                            .map(|r| r.custom_bin.clone())
+                            .unwrap_or_default();
                         if self.extras.binary_applied.get(ix) != Some(&Some(saved.clone()))
                             && let Some(input) = self.extras.binary_inputs.get(ix)
                         {
@@ -127,14 +118,14 @@ impl Workspace {
                     }
                 }
                 (Some(error), Some(provider)) => {
-                    self.extras.binary_error = Some((provider, error.clone()));
+                    self.extras.binary_error = Some((provider, error.to_owned()));
                 }
                 (Some(_), None) => {}
             }
         }
         for provider in PROVIDERS {
             let key = provider_cli_update_key(provider);
-            if let Some(state) = next.requests.get(key)
+            if let Some(state) = next.launch.cli_update(provider).status()
                 && !state.loading
                 && state.number
                     > self
@@ -156,13 +147,10 @@ impl Workspace {
     }
 
     fn provider_cli_status(&self) -> Option<(String, chrome::Tone)> {
-        let state = self.view.requests.get("provider-clis");
+        let state = self.view.launch.provider_clis.status();
         if let Some(state) = state.filter(|s| !s.loading)
-            && let Some(error) = &state.error
-            && matches!(
-                state.request,
-                ContextRequest::Launch(LaunchRequest::ProviderClis { set: None })
-            )
+            && let Some(error) = state.error
+            && matches!(state.request, LaunchRequest::ProviderClis { set: None })
         {
             return Some((
                 format!("Couldn't read the provider CLIs: {error}"),
@@ -190,12 +178,8 @@ impl Workspace {
         let p = self.palette();
         let writable = self.provider_clis_writable();
         let row = self.provider_cli_row(provider);
-        let saved = row
-            .and_then(|r| r["customBin"].as_str())
-            .unwrap_or("")
-            .to_owned();
-        let local = row.is_some_and(|r| r["local"] == true);
-        let text = |key: &str| row.and_then(|r| r[key].as_str()).map(str::to_owned);
+        let saved = row.map(|r| r.custom_bin.clone()).unwrap_or_default();
+        let local = row.is_some_and(|r| r.local);
         let name = bins::binary_name(provider);
         let status = if let Some((who, error)) = &self.extras.binary_error
             && who == provider
@@ -203,8 +187,11 @@ impl Workspace {
             (error.clone(), chrome::Tone::Error)
         } else if let Some(status) = self.provider_cli_status() {
             status
-        } else if let Some(error) = text("error") {
-            let what = match (text("source").as_deref(), text("envVar")) {
+        } else if let Some(error) = row.and_then(|r| r.error.clone()) {
+            let what = match (
+                row.and_then(|r| r.source.as_deref()),
+                row.and_then(|r| r.env_var.clone()),
+            ) {
                 (Some("environment"), Some(var)) => format!("{var} on the hub"),
                 _ => "The saved path".into(),
             };
@@ -216,9 +203,12 @@ impl Workspace {
             )
         } else {
             let place = if local { "" } else { " on the hub's machine" };
-            let auto = text("autoPath");
-            let from_env = (text("source").as_deref() == Some("environment"))
-                .then(|| text("envVar").zip(text("resolvedPath")))
+            let auto = row.and_then(|r| r.auto_path.clone());
+            let from_env = (row.and_then(|r| r.source.as_deref()) == Some("environment"))
+                .then(|| {
+                    row.and_then(|r| r.env_var.clone())
+                        .zip(row.and_then(|r| r.resolved_path.clone()))
+                })
                 .flatten();
             match (saved.is_empty(), auto) {
                 (true, _) if from_env.is_some() => {
@@ -299,10 +289,7 @@ impl Workspace {
     }
 
     fn provider_cli_updating(&self, provider: &str) -> bool {
-        self.view
-            .requests
-            .get(provider_cli_update_key(provider))
-            .is_some_and(|s| s.loading)
+        self.view.launch.cli_update(provider).is_loading()
     }
 
     pub(in crate::ui) fn start_provider_cli_update(
@@ -312,7 +299,7 @@ impl Workspace {
     ) {
         let runnable = self
             .provider_cli_row(provider)
-            .is_some_and(|r| r["local"] == true && r["update"]["runnable"] == true);
+            .is_some_and(|r| r.local && r.update.runnable);
         if !runnable
             || self.provider_cli_updating(provider)
             || self.demo
@@ -339,7 +326,7 @@ impl Workspace {
         let enabled = !updating
             && self.view.shell.connected
             && !self.demo
-            && row.is_some_and(|r| r["local"] == true && r["update"]["runnable"] == true);
+            && row.is_some_and(|r| r.local && r.update.runnable);
         self.button(
             SharedString::from(format!("harness-update-{provider}")),
             if updating { "Updating…" } else { "Update" },
@@ -357,31 +344,26 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let row = self.provider_cli_row(provider);
-        let text = |key: &str| row.and_then(|r| r[key].as_str()).map(str::to_owned);
-        let update = row.map(|r| &r["update"]);
-        let display = update
-            .and_then(|u| u["display"].as_str())
-            .unwrap_or("")
-            .to_owned();
-        let method = update
-            .and_then(|u| u["method"].as_str())
-            .unwrap_or("")
-            .to_owned();
-        let runnable = update.is_some_and(|u| u["runnable"] == true);
-        let is_command = update.is_some_and(|u| u["command"] == true);
-        let local = row.is_some_and(|r| r["local"] == true);
-        let state = self.view.requests.get(provider_cli_update_key(provider));
+        let update = row.map(|r| &r.update);
+        let display = update.map(|u| u.display.clone()).unwrap_or_default();
+        let method = update.map(|u| u.method.clone()).unwrap_or_default();
+        let runnable = update.is_some_and(|u| u.runnable);
+        let is_command = update.is_some_and(|u| u.command);
+        let local = row.is_some_and(|r| r.local);
+        let slot = self.view.launch.cli_update(provider);
+        let state = slot.status();
         let mut lines: Vec<(String, chrome::Tone)> = Vec::new();
         match state {
             Some(state) if state.loading => lines.push((
                 format!("Running `{display}`… This can take a few minutes; you can keep working."),
                 chrome::Tone::Loading,
             )),
-            Some(state) => match &state.error {
-                Some(error) => lines.push((error.clone(), chrome::Tone::Error)),
+            Some(state) => match state.error {
+                Some(error) => lines.push((error.to_owned(), chrome::Tone::Error)),
                 None => {
-                    let after = state.value["after"].as_str();
-                    let before = state.value["before"].as_str();
+                    let updated = slot.value.as_deref();
+                    let after = updated.and_then(|u| u.after.as_deref());
+                    let before = updated.and_then(|u| u.before.as_deref());
                     lines.push((
                         match (before, after) {
                             (Some(b), Some(a)) if a == b => format!("Already up to date ({a})."),
@@ -398,7 +380,10 @@ impl Workspace {
             None => {}
         }
         if state.is_none_or(|s| !s.loading) {
-            let version = match (text("version"), text("versionError")) {
+            let version = match (
+                row.and_then(|r| r.version.clone()),
+                row.and_then(|r| r.version_error.clone()),
+            ) {
                 (Some(version), _) => Some((
                     format!("Version {version} · installed via {method}."),
                     chrome::Tone::Info,

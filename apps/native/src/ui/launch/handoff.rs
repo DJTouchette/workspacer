@@ -10,7 +10,6 @@ use gpui::AnyElement;
 use wks_native::{
     kernel::Provider,
     launch::handoff::{self, Brief, Stage},
-    requests::ContextRequest,
     requests::LaunchRequest,
 };
 
@@ -223,16 +222,13 @@ impl Workspace {
     /// The installed check for `target`: (in flight, found). `None` found is
     /// unknown (not checked, failed, or an older hub), which never blocks.
     fn handoff_detection(&self, target: &Provider) -> (bool, Option<bool>) {
-        let setup = self.view.requests.get("setup").filter(
-            |state| matches!(&state.request, ContextRequest::Launch(LaunchRequest::Setup { provider, .. }) if provider == target),
+        let slot = &self.view.launch.setup;
+        let setup = slot.status().filter(
+            |state| matches!(state.request, LaunchRequest::Setup { provider, .. } if provider == target),
         );
-        let found = setup.filter(|state| !state.loading).and_then(|state| {
-            state.value["installed"]
-                .as_array()?
-                .iter()
-                .find(|row| row["provider"] == target.as_str())?["found"]
-                .as_bool()
-        });
+        let found = setup
+            .filter(|state| !state.loading && state.error.is_none())
+            .and_then(|_| slot.value.as_deref()?.found(target.as_str()));
         (setup.is_some_and(|state| state.loading), found)
     }
 
@@ -642,7 +638,7 @@ impl Workspace {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext, size};
-    use wks_native::requests::WorkspaceRequest;
+    use wks_native::requests::{ContextRequest, WorkspaceRequest};
     use wks_native::{
         controller::SpawnReceipt,
         launch::Permission,
@@ -949,22 +945,19 @@ mod tests {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut next = view(vec![source("claude")]);
-                next.requests.insert(
-                    "setup",
-                    wks_native::requests::RequestState {
-                        number: 1,
-                        request: LaunchRequest::Setup {
-                            provider: "codex".into(),
-                            check: false,
-                        }
-                        .into(),
-                        loading: false,
-                        value: Arc::new(serde_json::json!({
-                            "installed":[{"provider":"codex","found":false}]
-                        })),
-                        error: None,
-                    },
-                );
+                next.put_request(wks_native::requests::RequestState {
+                    number: 1,
+                    request: LaunchRequest::Setup {
+                        provider: "codex".into(),
+                        check: false,
+                    }
+                    .into(),
+                    loading: false,
+                    value: Arc::new(serde_json::json!({
+                        "installed":[{"provider":"codex","found":false}]
+                    })),
+                    error: None,
+                });
                 this.update_view(Arc::new(next), window, cx);
             })
         });

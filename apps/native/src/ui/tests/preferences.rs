@@ -260,16 +260,13 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
     assert!(visual.debug_bounds("setting-terminal-shell").is_some());
     let shells = |number, request, value: serde_json::Value, error: Option<&str>| {
         let mut next = state("a");
-        next.requests.insert(
-            "terminal-shell",
-            RequestState {
-                number,
-                request,
-                loading: false,
-                value: Arc::new(value),
-                error: error.map(str::to_owned),
-            },
-        );
+        next.put_request(RequestState {
+            number,
+            request,
+            loading: false,
+            value: Arc::new(value),
+            error: error.map(str::to_owned),
+        });
         Arc::new(next)
     };
     let listed = serde_json::json!({"shell":"wsl.exe","default":"powershell.exe","listError":null,"shells":[
@@ -294,7 +291,13 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
     });
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.extras.terminal_shell.as_ref(), Some(&listed))
+        assert_eq!(
+            this.extras.terminal_shell.as_deref(),
+            <wks_native::sessions::terminal::ShellSettings as wks_native::requests::Reply>::parse(
+                &listed
+            )
+            .as_ref()
+        )
     });
     // Picking the configured shell again sends nothing.
     let wsl = visual.debug_bounds("terminal-shell-2").unwrap();
@@ -334,7 +337,10 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
                 window,
                 cx,
             );
-            assert_eq!(this.extras.terminal_shell.as_ref(), Some(&listed));
+            assert_eq!(
+            this.extras.terminal_shell.as_deref(),
+            <wks_native::sessions::terminal::ShellSettings as wks_native::requests::Reply>::parse(&listed).as_ref()
+        );
         })
     });
     visual.run_until_parked();
@@ -390,16 +396,13 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
             }],
             ..Default::default()
         };
-        next.requests.insert(
-            "titles",
-            RequestState {
-                number,
-                request: SessionsRequest::Titles { set: None }.into(),
-                loading: false,
-                value: Arc::new(value),
-                error: error.map(str::to_owned),
-            },
-        );
+        next.put_request(RequestState {
+            number,
+            request: SessionsRequest::Titles { set: None }.into(),
+            loading: false,
+            value: Arc::new(value),
+            error: error.map(str::to_owned),
+        });
         Arc::new(next)
     };
     let read = serde_json::json!({"enabled":true,"provider":"","models":{"codex":"gpt-legacy-pinned"},"legacyModel":"haiku"});
@@ -410,7 +413,13 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
     });
     visual.run_until_parked();
     workspace.read_with(&visual, |this, cx| {
-        assert_eq!(this.extras.titles.as_ref(), Some(&read));
+        assert_eq!(
+            this.extras.titles.as_deref(),
+            <wks_native::sessions::titles::TitleSettings as wks_native::requests::Reply>::parse(
+                &read
+            )
+            .as_ref()
+        );
         assert_eq!(this.title_harness(), "codex");
         let picker = this.extras.title_picker.read(cx);
         // The configured ID is shown as chosen even though the catalog
@@ -481,7 +490,10 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
                 window,
                 cx,
             );
-            assert_eq!(this.extras.titles.as_ref(), Some(&read));
+            assert_eq!(
+            this.extras.titles.as_deref(),
+            <wks_native::sessions::titles::TitleSettings as wks_native::requests::Reply>::parse(&read).as_ref()
+        );
         })
     });
     visual.run_until_parked();
@@ -697,20 +709,17 @@ fn available_update_shows_a_pill_and_installs_from_about(cx: &mut TestAppContext
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.requests.insert(
-                "updates",
-                wks_native::requests::RequestState {
-                    number: 1,
-                    request: wks_native::requests::ShellRequest::Updates.into(),
-                    loading: false,
-                    value: Arc::new(serde_json::json!({
-                        "channel":"nightly","installed":"0.169.0-nightly.1",
-                        "latest":"0.170.0-nightly.1","update_available":true,
-                        "installable":true,"asset":asset.clone()
-                    })),
-                    error: None,
-                },
-            );
+            next.put_request(wks_native::requests::RequestState {
+                number: 1,
+                request: wks_native::requests::ShellRequest::Updates.into(),
+                loading: false,
+                value: Arc::new(serde_json::json!({
+                    "channel":"nightly","installed":"0.169.0-nightly.1",
+                    "latest":"0.170.0-nightly.1","update_available":true,
+                    "installable":true,"asset":asset.clone()
+                })),
+                error: None,
+            });
             this.update_view(Arc::new(next), window, cx)
         })
     });
@@ -1176,24 +1185,21 @@ fn agents_settings_tabs_group_per_harness_options_and_keep_search_working(cx: &m
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut next = state("a");
-            next.requests.insert(
-                "titles",
-                RequestState {
-                    number: 1,
-                    request: SessionsRequest::Titles { set: None }.into(),
-                    loading: false,
-                    value: Arc::new(serde_json::json!({
-                        "enabled": true,
-                        "provider": "claude",
-                        "models": {
-                            "claude": "claude-haiku-4-5",
-                            "codex": "gpt-5.4-mini",
-                            "antigravity": "gemini-flash"
-                        }
-                    })),
-                    error: None,
-                },
-            );
+            next.put_request(RequestState {
+                number: 1,
+                request: SessionsRequest::Titles { set: None }.into(),
+                loading: false,
+                value: Arc::new(serde_json::json!({
+                    "enabled": true,
+                    "provider": "claude",
+                    "models": {
+                        "claude": "claude-haiku-4-5",
+                        "codex": "gpt-5.4-mini",
+                        "antigravity": "gemini-flash"
+                    }
+                })),
+                error: None,
+            });
             this.update_view(Arc::new(next), window, cx);
             this.show_screen(Screen::Settings, window, cx);
             this.settings_section = settings::SettingsSection::Providers;
@@ -1332,16 +1338,13 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     assert!(read, "opening Settings reads the provider CLIs");
     let reply = |number, request, value: serde_json::Value, error: Option<&str>| {
         let mut next = state("a");
-        next.requests.insert(
-            "provider-clis",
-            RequestState {
-                number,
-                request,
-                loading: false,
-                value: Arc::new(value),
-                error: error.map(str::to_owned),
-            },
-        );
+        next.put_request(RequestState {
+            number,
+            request,
+            loading: false,
+            value: Arc::new(value),
+            error: error.map(str::to_owned),
+        });
         Arc::new(next)
     };
     let rows = serde_json::json!([
@@ -1459,7 +1462,11 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
                 window,
                 cx,
             );
-            assert_eq!(this.extras.provider_clis.as_ref(), Some(&rows));
+            assert_eq!(
+                this.extras.provider_clis.as_deref(),
+                <wks_native::launch::state::CliReport as wks_native::requests::Reply>::parse(&rows)
+                    .as_ref()
+            );
             assert_eq!(
                 this.extras.binary_error.as_ref().map(|(p, _)| p.as_str()),
                 Some("claude")

@@ -21,8 +21,8 @@ impl Workspace {
         if !self.can_diagnose() {
             return;
         }
-        let in_flight = self.view.requests.get("diagnose").is_some_and(|s| {
-            s.loading && matches!(&s.request, ContextRequest::Shell(ShellRequest::Diagnose(sent)) if *sent == subject)
+        let in_flight = self.view.shell.diagnose.status().is_some_and(|s| {
+            s.loading && matches!(s.request, ShellRequest::Diagnose(sent) if *sent == subject)
         });
         self.extras.diagnosis = Some(subject.clone());
         if !in_flight {
@@ -89,17 +89,20 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let subject = self.extras.diagnosis.clone()?;
         let p = self.palette();
-        let state = self
-            .view
-            .requests
-            .get("diagnose")
-            .filter(|s| matches!(&s.request, ContextRequest::Shell(ShellRequest::Diagnose(sent)) if *sent == subject));
+        let slot = &self.view.shell.diagnose;
+        let state = slot
+            .status()
+            .filter(|s| matches!(s.request, ShellRequest::Diagnose(sent) if *sent == subject));
         let answer: Option<Result<diagnose::Diagnosis, String>> = match state {
             None => None,
             Some(s) if s.loading => None,
-            Some(s) => Some(match &s.error {
+            Some(s) => Some(match s.error {
                 Some(error) => Err(format!("The diagnosis failed: {error}")),
-                None => diagnose::read_reply(&s.value),
+                None => slot
+                    .value
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_else(|| Err("The hub returned no diagnosis.".into())),
             }),
         };
         let body: AnyElement = match &answer {

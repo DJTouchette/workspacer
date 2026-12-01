@@ -34,20 +34,17 @@ fn file_viewer_contains_keys_over_a_nonempty_draft(cx: &mut TestAppContext) {
         move |window: &mut Window, cx: &mut App| {
             workspace.update(cx, |this, cx| {
                 let mut view = (*this.view).clone();
-                view.requests.insert(
-                    "file-preview",
-                    wks_native::requests::RequestState {
-                        request: wks_native::requests::WorkspaceRequest::FilePreview {
-                            session: "a".into(),
-                            target,
-                        }
-                        .into(),
-                        number,
-                        loading,
-                        error,
-                        value: Arc::new(value),
-                    },
-                );
+                view.put_request(wks_native::requests::RequestState {
+                    request: wks_native::requests::WorkspaceRequest::FilePreview {
+                        session: "a".into(),
+                        target,
+                    }
+                    .into(),
+                    number,
+                    loading,
+                    error,
+                    value: Arc::new(value),
+                });
                 this.update_view(Arc::new(view), window, cx);
             })
         }
@@ -2349,16 +2346,13 @@ fn a_documents_own_pictures_are_read_from_the_session_and_drawn_inline(cx: &mut 
                 let value = serde_json::json!({
                     "/repo/docs/img/flow.png": {"png": encoded, "width": 4, "height": 3}
                 });
-                view.requests.insert(
-                    "document-images",
-                    RequestState {
-                        request: WorkspaceRequest::DocumentImages { paths }.into(),
-                        number,
-                        loading: false,
-                        error: None,
-                        value: Arc::new(value),
-                    },
-                );
+                view.put_request(RequestState {
+                    request: WorkspaceRequest::DocumentImages { paths }.into(),
+                    number,
+                    loading: false,
+                    error: None,
+                    value: Arc::new(value),
+                });
                 this.update_view(Arc::new(view), window, cx);
             })
         });

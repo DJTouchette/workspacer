@@ -600,7 +600,7 @@ fn markdown_file_link_requests_preview_and_shows_the_result(cx: &mut TestAppCont
         move |window: &mut Window, cx: &mut App| {
             workspace.update(cx, |this, cx| {
                 let mut view = (*this.view).clone();
-                view.requests.insert("file-preview", wks_native::requests::RequestState {
+                view.put_request(wks_native::requests::RequestState {
                     request: wks_native::requests::WorkspaceRequest::FilePreview { session, target }.into(),
                     number, loading, error,
                     value: Arc::new(serde_json::json!({"contents":(1..=40).map(|i| format!("line {i}\n")).collect::<String>(),"size":290})),
@@ -771,22 +771,14 @@ fn chat_links_route_web_refused_and_image_targets(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "file-preview",
-                wks_native::requests::RequestState {
-                    request: wks_native::requests::WorkspaceRequest::FilePreview {
-                        session,
-                        target,
-                    }
+            view.put_request(wks_native::requests::RequestState {
+                request: wks_native::requests::WorkspaceRequest::FilePreview { session, target }
                     .into(),
-                    number: 1,
-                    loading: false,
-                    error: None,
-                    value: Arc::new(
-                        serde_json::json!({"png":png,"width":64,"height":32,"size":120}),
-                    ),
-                },
-            );
+                number: 1,
+                loading: false,
+                error: None,
+                value: Arc::new(serde_json::json!({"png":png,"width":64,"height":32,"size":120})),
+            });
             this.update_view(Arc::new(view), window, cx);
         })
     });

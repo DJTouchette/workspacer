@@ -33,19 +33,13 @@ async fn until(
 
 /// Issue a request and wait for its own settled state.
 async fn settle(controller: &Controller, request: impl Into<ContextRequest>) -> Arc<View> {
-    let before = controller
-        .views
-        .borrow()
-        .requests
-        .get("terminal-shell")
-        .map_or(0, |s| s.number);
+    let before = controller.views.borrow().sessions.terminal_shell.number;
     controller
         .command(Command::Request(request.into()))
         .unwrap();
     until(controller, "terminal-shell request", |v| {
-        v.requests
-            .get("terminal-shell")
-            .is_some_and(|s| s.number > before && !s.loading)
+        let slot = &v.sessions.terminal_shell;
+        slot.request.is_some() && slot.number > before && !slot.loading
     })
     .await
 }
@@ -81,11 +75,12 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
 
     // Read: nothing configured yet, and the host's own shells are offered.
     let read = settle(&controller, SessionsRequest::TerminalShell { set: None }).await;
-    let state = &read.requests["terminal-shell"];
+    let state = &read.sessions.terminal_shell;
     assert!(state.error.is_none(), "{:?}", state.error);
-    assert_eq!(state.value["shell"], "");
-    assert!(state.value["listError"].is_null(), "{}", state.value);
-    let choices = terminal::shell_choices(&state.value);
+    let value = state.ready().unwrap();
+    assert_eq!(value.shell, "");
+    assert!(value.list_error.is_none(), "{value:?}");
+    let choices = &value.choices;
     assert_eq!(choices[0].path, "", "the hub default comes first");
     for choice in &choices[1..] {
         assert!(
@@ -102,9 +97,9 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         },
     )
     .await;
-    let state = &saved.requests["terminal-shell"];
+    let state = &saved.sessions.terminal_shell;
     assert!(state.error.is_none(), "{:?}", state.error);
-    assert_eq!(state.value["shell"], "/bin/sh");
+    assert_eq!(state.ready().unwrap().shell, "/bin/sh");
 
     // The next agent terminal runs it: `$0` is the argv[0] the hub spawned.
     let agent = "default-shell-agent".to_owned();
@@ -162,7 +157,7 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         },
     )
     .await;
-    assert!(saved.requests["terminal-shell"].error.is_none());
+    assert!(saved.sessions.terminal_shell.error.is_none());
     controller
         .command(Command::Terminal(terminal::Command::Restart {
             agent: agent.clone(),
@@ -189,7 +184,10 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         },
     )
     .await;
-    assert_eq!(kept.requests["terminal-shell"].value["shell"], "/bin/sh");
+    assert_eq!(
+        kept.sessions.terminal_shell.ready().unwrap().shell,
+        "/bin/sh"
+    );
     host.shutdown().await.unwrap();
     let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
@@ -199,7 +197,10 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
     let controller = host.controller();
     until(&controller, "reconnected", |v| v.shell.connected).await;
     let reread = settle(&controller, SessionsRequest::TerminalShell { set: None }).await;
-    assert_eq!(reread.requests["terminal-shell"].value["shell"], "/bin/sh");
+    assert_eq!(
+        reread.sessions.terminal_shell.ready().unwrap().shell,
+        "/bin/sh"
+    );
     host.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }

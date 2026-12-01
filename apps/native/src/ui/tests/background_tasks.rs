@@ -59,22 +59,19 @@ fn log_answer(
     value: serde_json::Value,
 ) {
     let mut view = (*workspace.read_with(visual, |this, _| this.view.clone())).clone();
-    view.requests.insert(
-        "task-output",
-        RequestState {
-            number,
-            request: SessionsRequest::TaskOutput {
-                session: "a".into(),
-                task: "sh1".into(),
-                source: wks_native::sessions::background_tasks::Source::Task,
-                offset,
-            }
-            .into(),
-            loading: false,
-            value: Arc::new(value),
-            error: None,
-        },
-    );
+    view.put_request(RequestState {
+        number,
+        request: SessionsRequest::TaskOutput {
+            session: "a".into(),
+            task: "sh1".into(),
+            source: wks_native::sessions::background_tasks::Source::Task,
+            offset,
+        }
+        .into(),
+        loading: false,
+        value: Arc::new(value),
+        error: None,
+    });
     show(workspace, visual, view);
 }
 
@@ -280,20 +277,17 @@ fn stopping_asks_first_and_sends_the_task_stop(cx: &mut TestAppContext) {
     );
     // The stop's answer surfaces as a notice in the panel.
     let mut view = (*workspace.read_with(&visual, |this, _| this.view.clone())).clone();
-    view.requests.insert(
-        "task-stop",
-        RequestState {
-            number: 9,
-            request: SessionsRequest::TaskStop {
-                session: "a".into(),
-                task: "sh1".into(),
-            }
-            .into(),
-            loading: false,
-            value: Arc::new(serde_json::json!({"ok":true})),
-            error: None,
-        },
-    );
+    view.put_request(RequestState {
+        number: 9,
+        request: SessionsRequest::TaskStop {
+            session: "a".into(),
+            task: "sh1".into(),
+        }
+        .into(),
+        loading: false,
+        value: Arc::new(serde_json::json!({"ok":true})),
+        error: None,
+    });
     show(&workspace, &mut visual, view);
     assert!(visual.debug_bounds("tasks-notice").is_some());
 }
@@ -319,16 +313,13 @@ fn diagnosis_answer(
     value: serde_json::Value,
 ) {
     let mut view = (*workspace.read_with(visual, |this, _| this.view.clone())).clone();
-    view.requests.insert(
-        "diagnose",
-        RequestState {
-            number: 9,
-            request: ShellRequest::Diagnose(subject).into(),
-            loading: false,
-            value: Arc::new(value),
-            error: None,
-        },
-    );
+    view.put_request(RequestState {
+        number: 9,
+        request: ShellRequest::Diagnose(subject).into(),
+        loading: false,
+        value: Arc::new(value),
+        error: None,
+    });
     show(workspace, visual, view);
 }
 

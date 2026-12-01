@@ -449,17 +449,14 @@ fn hosts_projects_link_matrix_accepts_chooses_and_unlinks(cx: &mut TestAppContex
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "link-action",
-                wks_native::requests::RequestState {
-                    request: WorkspaceRequest::LinkAction(set("/work/app", "mac", "/Users/dj/app"))
-                        .into(),
-                    number: 9,
-                    loading: false,
-                    error: Some("projects.setLink requires the server owner".into()),
-                    value: Arc::new(serde_json::Value::Null),
-                },
-            );
+            view.put_request(wks_native::requests::RequestState {
+                request: WorkspaceRequest::LinkAction(set("/work/app", "mac", "/Users/dj/app"))
+                    .into(),
+                number: 9,
+                loading: false,
+                error: Some("projects.setLink requires the server owner".into()),
+                value: Arc::new(serde_json::Value::Null),
+            });
             this.update_view(Arc::new(view), window, cx);
         })
     });

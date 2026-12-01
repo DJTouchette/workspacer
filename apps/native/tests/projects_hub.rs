@@ -666,9 +666,10 @@ async fn child_access_setting_round_trips_through_the_hub() {
 
     // Settings → Background: every path a bus `config.save` must keep (none
     // is host-trusted), each verified on readback and persisted.
-    let read = run(&controller, ShellRequest::HubSettings { set: None }).await;
+    let hub = |view: &View| view.shell.hub_settings.clone();
+    let read = hub(&*run_view(&controller, ShellRequest::HubSettings { set: None }).await);
     assert!(read.error.is_none(), "{:?}", read.error);
-    assert_eq!(read.value["keepWarm"]["enabled"], false, "off by default");
+    assert!(!read.ready().unwrap().keep_warm.enabled, "off by default");
     for change in [
         HubChange::new("/claude/keepWarm/enabled", true),
         HubChange::new(
@@ -686,25 +687,23 @@ async fn child_access_setting_round_trips_through_the_hub() {
         HubChange::new("/usage/pollOnBoot", false),
     ] {
         let pointer = change.pointer;
-        let saved = run(&controller, ShellRequest::HubSettings { set: Some(change) }).await;
+        let saved =
+            hub(&*run_view(&controller, ShellRequest::HubSettings { set: Some(change) }).await);
         assert!(saved.error.is_none(), "{pointer}: {:?}", saved.error);
     }
-    let reread = run(&controller, ShellRequest::HubSettings { set: None }).await;
-    let v = &reread.value;
-    assert_eq!(v["keepWarm"]["enabled"], true);
-    assert_eq!(
-        v["keepWarm"]["providers"],
-        serde_json::json!(["claude", "codex"])
-    );
-    assert_eq!(v["keepWarm"]["mode"], "daily");
-    assert_eq!(v["keepWarm"]["dailyAt"], "06:30");
-    assert_eq!(v["keepWarm"]["intervalHours"], 8.0);
-    assert_eq!(v["artifactCleanup"]["enabled"], false);
-    assert_eq!(v["artifactCleanup"]["minAgeHours"], 6.0);
-    assert_eq!(v["fleetFullAccess"], true);
-    assert_eq!(v["managerProvider"], "codex");
-    assert_eq!(v["checkProviderOnStartup"], false);
-    assert_eq!(v["pollUsageOnBoot"], false);
+    let reread = hub(&*run_view(&controller, ShellRequest::HubSettings { set: None }).await);
+    let v = reread.ready().unwrap();
+    assert!(v.keep_warm.enabled);
+    assert_eq!(v.keep_warm.providers, ["claude", "codex"]);
+    assert_eq!(v.keep_warm.mode, "daily");
+    assert_eq!(v.keep_warm.daily_at, "06:30");
+    assert_eq!(v.keep_warm.interval_hours, 8.0);
+    assert!(!v.artifact_cleanup.enabled);
+    assert_eq!(v.artifact_cleanup.min_age_hours, 6.0);
+    assert!(v.fleet_full_access);
+    assert_eq!(v.manager_provider, "codex");
+    assert!(!v.check_provider_on_startup);
+    assert!(!v.poll_usage_on_boot);
     let text = std::fs::read_to_string(&config_file).unwrap();
     assert!(
         text.contains("dailyAt: 06:30") || text.contains("dailyAt: '06:30'"),
@@ -754,12 +753,14 @@ async fn title_settings_round_trip_through_the_hub() {
     })
     .await
     .unwrap();
-    let read = run(&controller, SessionsRequest::Titles { set: None }).await;
+    let titles = |view: &View| view.sessions.titles.clone();
+    let read = titles(&*run_view(&controller, SessionsRequest::Titles { set: None }).await);
     assert!(read.error.is_none(), "{:?}", read.error);
     // Shared defaults: on, each agent's own harness, the legacy Claude alias.
-    assert_eq!(read.value["enabled"], true);
-    assert_eq!(read.value["provider"], "");
-    assert_eq!(read.value["legacyModel"], "haiku");
+    let value = read.ready().unwrap();
+    assert!(value.enabled);
+    assert_eq!(value.provider, "");
+    assert_eq!(value.legacy_model, "haiku");
     for change in [
         TitleChange::Model {
             provider: "claude".into(),
@@ -772,18 +773,20 @@ async fn title_settings_round_trip_through_the_hub() {
         },
         TitleChange::Enabled(false),
     ] {
-        let saved = run(&controller, SessionsRequest::Titles { set: Some(change) }).await;
+        let saved =
+            titles(&*run_view(&controller, SessionsRequest::Titles { set: Some(change) }).await);
         assert!(saved.error.is_none(), "{:?}", saved.error);
     }
-    let reread = run(&controller, SessionsRequest::Titles { set: None }).await;
-    assert_eq!(reread.value["enabled"], false);
-    assert_eq!(reread.value["provider"], "codex");
-    assert_eq!(reread.value["models"]["codex"], "gpt-5.4-mini");
+    let reread = titles(&*run_view(&controller, SessionsRequest::Titles { set: None }).await);
+    let reread = reread.ready().unwrap();
+    assert!(!reread.enabled);
+    assert_eq!(reread.provider, "codex");
+    assert_eq!(reread.models["codex"], "gpt-5.4-mini");
     assert_eq!(
-        reread.value["models"]["claude"], "claude-haiku-4-5",
+        reread.models["claude"], "claude-haiku-4-5",
         "a harness's model survives choosing another provider"
     );
-    assert_eq!(reread.value["legacyModel"], "gpt-5.4-mini");
+    assert_eq!(reread.legacy_model, "gpt-5.4-mini");
     let text = std::fs::read_to_string(&config_file).unwrap();
     assert!(text.contains("provider: codex"), "{text}");
     // Back to each agent's own harness with titles on.
@@ -792,20 +795,14 @@ async fn title_settings_round_trip_through_the_hub() {
         TitleChange::Enabled(true),
     ] {
         assert!(
-            run(&controller, SessionsRequest::Titles { set: Some(change) })
-                .await
+            titles(&*run_view(&controller, SessionsRequest::Titles { set: Some(change) }).await)
                 .error
                 .is_none()
         );
     }
-    let last = run(&controller, SessionsRequest::Titles { set: None }).await;
-    assert_eq!(
-        (
-            last.value["provider"].as_str(),
-            last.value["enabled"].as_bool()
-        ),
-        (Some(""), Some(true))
-    );
+    let last = titles(&*run_view(&controller, SessionsRequest::Titles { set: None }).await);
+    let last = last.ready().unwrap();
+    assert_eq!((last.provider.as_str(), last.enabled), ("", true));
     drop(views);
     drop(controller);
     host.shutdown().await.unwrap();
