@@ -92,13 +92,13 @@ pub(in crate::ui) fn step_row(step: &Step, p: Palette, live: bool) -> Div {
 impl Workspace {
     /// The plan pinned for the selected conversation, if it has one.
     pub(in crate::ui) fn pinned_plan(&self) -> Option<Rc<Vec<Step>>> {
-        if self.view.child.is_some() {
+        if self.view.sessions.child.is_some() {
             return None;
         }
         let session = self.selected_session()?;
         let source = (
             session.id.clone(),
-            super::transcript::transcript_stamp(&self.view.transcript),
+            super::transcript::transcript_stamp(&self.view.conversation.transcript),
             session.plan.clone(),
         );
         if let Some((seen, steps)) = &*self.plan.pinned.borrow()
@@ -106,7 +106,8 @@ impl Workspace {
         {
             return steps.clone();
         }
-        let steps = task_plan::current(&self.view.transcript, session.plan.as_ref()).map(Rc::new);
+        let steps = task_plan::current(&self.view.conversation.transcript, session.plan.as_ref())
+            .map(Rc::new);
         *self.plan.pinned.borrow_mut() = Some((source, steps.clone()));
         steps
     }
@@ -121,7 +122,9 @@ impl Workspace {
     }
 
     fn toggle_plan(&mut self, compact: bool, cx: &mut Context<Self>) {
-        let (Some(session), Some(steps)) = (self.view.selected.clone(), self.pinned_plan()) else {
+        let (Some(session), Some(steps)) =
+            (self.view.sessions.selected.clone(), self.pinned_plan())
+        else {
             return;
         };
         let open = !self.plan_open(session.as_str(), &steps, compact);
@@ -143,7 +146,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let steps = self.pinned_plan()?;
-        let session = self.view.selected.clone()?;
+        let session = self.view.sessions.selected.clone()?;
         let p = self.palette();
         let (done, total) = task_plan::progress(&steps);
         let open = self.plan_open(session.as_str(), &steps, compact);

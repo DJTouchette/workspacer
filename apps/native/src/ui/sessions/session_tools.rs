@@ -156,13 +156,14 @@ impl Workspace {
         let p = self.palette();
         let open_key = format!("{key}-thinking");
         let open = self.chat.open.get(&open_key).copied().unwrap_or(false);
-        let rows = &self.view.transcript.rows;
+        let rows = &self.view.conversation.transcript.rows;
         let at = rows
             .binary_search_by_key(&row.key, |r| r.key)
             .ok()
             .filter(|ix| rows[*ix].key == row.key);
         let next = at.and_then(|ix| rows.get(ix + 1));
-        let working = self.view.connected && self.selected_session().is_some_and(|s| s.working());
+        let working =
+            self.view.shell.connected && self.selected_session().is_some_and(|s| s.working());
         let live = working && next.is_none();
         let label = if live {
             "Thinking".to_owned()
@@ -291,7 +292,7 @@ impl Workspace {
         let Some(session) = self.selected_session() else {
             return Vec::new();
         };
-        if !usable_uuid(&row.uuid) || !self.view.connected {
+        if !usable_uuid(&row.uuid) || !self.view.shell.connected {
             return Vec::new();
         }
         let mut actions = Vec::new();
@@ -360,7 +361,7 @@ impl Workspace {
         kind: MessageActionKind,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.view.selected.clone() else {
+        let Some(session) = self.view.sessions.selected.clone() else {
             return;
         };
         self.tools.message_action = Some(MessageAction {
@@ -412,7 +413,7 @@ impl Workspace {
     /// changes inside a row must have them measured again.
     fn remeasure_rows(&mut self, cx: &mut Context<Self>) {
         let anchor = self.scroll_anchor();
-        let count = self.view.transcript.rows.len();
+        let count = self.view.conversation.transcript.rows.len();
         self.list.splice(0..count, count);
         self.list.scroll_to(anchor);
         cx.notify();
@@ -425,8 +426,9 @@ impl Workspace {
             return;
         };
         let gone = !next.is_selected(&action.session)
-            || next.child.is_some()
+            || next.sessions.child.is_some()
             || !next
+                .conversation
                 .transcript
                 .rows
                 .iter()
@@ -442,12 +444,14 @@ impl Workspace {
         };
         if state(&self.view) != state(next) {
             let count = next
+                .conversation
                 .transcript
                 .rows
                 .len()
-                .max(self.view.transcript.rows.len());
+                .max(self.view.conversation.transcript.rows.len());
             let anchor = self.scroll_anchor();
-            self.list.splice(0..self.view.transcript.rows.len(), count);
+            self.list
+                .splice(0..self.view.conversation.transcript.rows.len(), count);
             self.list.scroll_to(anchor);
             cx.notify();
         }
@@ -464,7 +468,7 @@ impl Workspace {
             return None;
         }
         let p = self.palette();
-        let enabled = self.view.connected && !self.view.busy;
+        let enabled = self.view.shell.connected && !self.view.shell.busy;
         let cancel = |label: &'static str| {
             self.button("message-action-cancel", label, true)
                 .debug_selector(|| "message-action-cancel".into())
@@ -657,7 +661,7 @@ impl Workspace {
             }
             MessageActionKind::Fork => {
                 let (session, uuid) = (action.session.clone(), action.uuid.clone());
-                let forking = self.view.requests.get("fork").is_some_and(|s| s.loading);
+                let forking = self.view.loading("fork");
                 card.child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
@@ -712,8 +716,8 @@ impl Workspace {
         if !compact && !fork {
             return None;
         }
-        let live = self.view.connected && !s.stopped();
-        let can_compact = live && !self.view.busy && !s.compacting;
+        let live = self.view.shell.connected && !s.stopped();
+        let can_compact = live && !self.view.shell.busy && !s.compacting;
         let forking = self.view.requests.get("fork").filter(|state| {
             matches!(&state.request, Request::Fork { session, at: None, .. } if *session == s.id)
         });
@@ -798,7 +802,7 @@ impl Workspace {
                 .when(fork, |d| {
                     let id = s.id.clone();
                     let busy = forking.is_some_and(|f| f.loading);
-                    let enabled = self.view.connected && !busy;
+                    let enabled = self.view.shell.connected && !busy;
                     d.child(
                         features::action_row(
                             "Fork session",
@@ -852,7 +856,7 @@ impl Workspace {
     ) -> Option<Div> {
         let servers = s.status.mcp_servers.as_ref()?;
         let p = self.palette();
-        let live = self.view.connected && !s.stopped() && !self.view.busy;
+        let live = self.view.shell.connected && !s.stopped() && !self.view.shell.busy;
         let reconnect = live && self.view.may_call(methods::CLAUDE_MCP_RECONNECT);
         let refresh = live && self.view.may_call(methods::SESSIONS_MCP_STATUS);
         let failed = servers.iter().filter(|m| m.failed()).count();
@@ -993,7 +997,7 @@ impl Workspace {
             return None;
         }
         let p = self.palette();
-        let live = self.view.connected && !s.stopped() && !self.view.busy;
+        let live = self.view.shell.connected && !s.stopped() && !self.view.shell.busy;
         let goals = self.view.may_call(methods::AGENTS_SET_GOAL);
         let review = self.view.may_call(methods::AGENTS_REVIEW);
         let sandbox = s
@@ -1387,9 +1391,9 @@ impl Workspace {
         if let Some(label) = session.status.fast_label() {
             let on = session.status.fast_mode.as_deref() != Some("off");
             let reason = session.status.fast_mode_disabled_reason.clone();
-            let toggle = self.view.connected
+            let toggle = self.view.shell.connected
                 && !session.stopped()
-                && !self.view.busy
+                && !self.view.shell.busy
                 && self.view.may_call(methods::CLAUDE_SET_FAST_MODE)
                 && (on || reason.is_none());
             let tip = SharedString::from(match &reason {

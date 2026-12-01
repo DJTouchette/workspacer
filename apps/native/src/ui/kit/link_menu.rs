@@ -110,7 +110,7 @@ pub(in crate::ui) fn link_events(
     let menu = Arc::new(
         move |url: &str, position: Point<Pixels>, _: &mut Window, cx: &mut App| {
             let _ = workspace.update(cx, |this, cx| {
-                let Some(owner) = this.view.selected.clone() else {
+                let Some(owner) = this.view.sessions.selected.clone() else {
                     return;
                 };
                 let link = links::classify(&resolve_cwd(this, &cwd), url);

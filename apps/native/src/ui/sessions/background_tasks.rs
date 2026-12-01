@@ -111,6 +111,7 @@ impl Workspace {
     fn task_session(&self) -> Option<&Session> {
         self.view
             .sessions
+            .roster
             .iter()
             .find(|s| s.id == self.tasks.session)
     }
@@ -121,7 +122,7 @@ impl Workspace {
             self.close_tasks(cx);
             return;
         }
-        let Some(id) = self.view.selected.clone() else {
+        let Some(id) = self.view.sessions.selected.clone() else {
             return;
         };
         // One panel at a time: the editor gives up the slot first (it asks
@@ -139,12 +140,8 @@ impl Workspace {
         self.tasks.notice = None;
         self.tasks.failed = None;
         // Answers that arrived before this opening are not news.
-        self.tasks.applied = self
-            .view
-            .requests
-            .get("task-output")
-            .map_or(0, |s| s.number);
-        self.tasks.stop_seen = self.view.requests.get("task-stop").map_or(0, |s| s.number);
+        self.tasks.applied = self.view.status("task-output").map_or(0, |s| s.number);
+        self.tasks.stop_seen = self.view.status("task-stop").map_or(0, |s| s.number);
         self.tasks.opened += 1;
         self.ensure_task_clock(cx);
         cx.notify();
@@ -192,7 +189,7 @@ impl Workspace {
         let Some(log) = &self.tasks.log else {
             return;
         };
-        if log.done || self.tasks.failed.is_some() || !self.view.connected {
+        if log.done || self.tasks.failed.is_some() || !self.view.shell.connected {
             return;
         }
         let request = Request::TaskOutput {
@@ -218,11 +215,7 @@ impl Workspace {
                     if !this.tasks.open {
                         return false;
                     }
-                    let reading = this
-                        .view
-                        .requests
-                        .get("task-output")
-                        .is_some_and(|s| s.loading);
+                    let reading = this.view.loading("task-output");
                     if !reading {
                         this.poll_task_log(cx);
                     }
@@ -242,7 +235,7 @@ impl Workspace {
         if !self.tasks.open {
             return;
         }
-        match &view.selected {
+        match &view.sessions.selected {
             None => {
                 self.close_tasks(cx);
                 return;
@@ -670,11 +663,7 @@ impl Workspace {
         let lines = self.tasks.lines.clone();
         let count = lines.len();
         let mono = gpui_component::Theme::global(cx).mono_font_family.clone();
-        let reading = self
-            .view
-            .requests
-            .get("task-output")
-            .is_some_and(|s| s.loading);
+        let reading = self.view.loading("task-output");
         div()
             .flex_1()
             .min_h_0()

@@ -10,16 +10,14 @@
 use super::*;
 use crate::ui::topology::hosts;
 use wks_native::features::{LinkAction, Request};
-use wks_native::workspace::project_links::{
-    CellState, CellView, Directory, PeerCell, Project, Snapshot,
-};
+use wks_native::workspace::project_links::{CellState, CellView, Directory, PeerCell, Project};
 
 const DESCRIPTION: &str = "The same project on each peer, under that machine's own path. Launches on a peer use the folder shown here.";
 
 impl Workspace {
     pub(in crate::ui) fn render_project_links(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let state = self.view.requests.get("project-links");
+        let state = Some(&self.view.workspace.links).filter(|s| s.request.is_some());
         let loading = state.is_some_and(|s| s.loading);
         let header = div()
             .flex()
@@ -31,10 +29,10 @@ impl Workspace {
                     "projects-refresh",
                     "Refresh",
                     IconName::Redo,
-                    self.view.connected && !loading,
+                    self.view.shell.connected && !loading,
                 )
                 .debug_selector(|| "projects-refresh".into())
-                .when(self.view.connected && !loading, |d| {
+                .when(self.view.shell.connected && !loading, |d| {
                     d.on_click(cx.listener(|this, _, _, cx| {
                         this.command(Command::Request(Request::ProjectLinks), cx)
                     }))
@@ -53,9 +51,7 @@ impl Workspace {
             .flex_col()
             .gap_3()
             .child(header);
-        let snapshot = state
-            .filter(|s| s.value.is_object())
-            .map(|s| Snapshot::parse(&s.value));
+        let snapshot = state.and_then(|s| s.value.as_deref());
         let Some(snapshot) = snapshot else {
             return match state.and_then(|s| s.error.clone()) {
                 Some(error) if !loading => {
@@ -158,9 +154,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let action = self.view.requests.get("link-action");
+        let action = self.view.status("link-action");
         let busy = action.is_some_and(|s| s.loading);
-        let enabled = self.view.connected && !busy;
+        let enabled = self.view.shell.connected && !busy;
         let pair = (project.path.clone(), cell.peer.clone());
         let error = action
             .filter(|s| !s.loading)
@@ -168,7 +164,7 @@ impl Workspace {
                 matches!(&s.request, Request::LinkAction(a)
                     if a.pair() == (pair.0.as_str(), pair.1.as_str()))
             })
-            .and_then(|s| s.error.clone());
+            .and_then(|s| s.error.map(str::to_owned));
         let set = move |peer_path: String| {
             Request::LinkAction(LinkAction::Set {
                 local_path: pair.0.clone(),

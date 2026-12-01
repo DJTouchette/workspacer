@@ -32,19 +32,11 @@ impl Workspace {
     /// The newest list the hub returned, from a read or from a write (which
     /// answers with the refreshed list).
     pub(in crate::ui) fn job_rows(&self) -> Option<Vec<Job>> {
-        ["jobs", "job-action"]
-            .iter()
-            .filter_map(|key| self.view.requests.get(*key))
-            .filter(|s| !s.loading && s.error.is_none() && s.value["jobs"].is_array())
-            .max_by_key(|s| s.number)
-            .map(|s| jobs::parse_list(&s.value))
+        self.view.fleet.job_rows().map(<[Job]>::to_vec)
     }
 
     fn job_busy(&self) -> bool {
-        self.view
-            .requests
-            .get("job-action")
-            .is_some_and(|s| s.loading)
+        self.view.fleet.job_action.is_loading()
     }
 
     fn job_action(&mut self, action: JobAction, cx: &mut Context<Self>) {
@@ -65,11 +57,7 @@ impl Workspace {
 
     /// Every job's runs, newest first, once the hub has answered them.
     pub(in crate::ui) fn job_runs(&self) -> Option<Vec<Run>> {
-        self.view
-            .requests
-            .get("job-runs")
-            .filter(|s| !s.loading && s.error.is_none())
-            .map(|s| jobs::parse_runs(&s.value))
+        self.view.fleet.runs.ready().map(|runs| runs.0.clone())
     }
 
     pub(in crate::ui) fn render_jobs(&self, cx: &mut Context<Self>) -> Div {
@@ -77,13 +65,9 @@ impl Workspace {
         let rows = self.job_rows();
         let list = rows.clone().unwrap_or_default();
         let runs = self.job_runs();
-        let read = self.view.requests.get("jobs");
         // A failed read matters on its own only while there is nothing to
         // show; over a listed page it is a line above the (older) rows.
-        let read_error = read
-            .filter(|s| !s.loading)
-            .and_then(|s| s.error.clone())
-            .filter(|e| !e.is_empty());
+        let read_error = self.view.fleet.jobs.failure().map(str::to_owned);
         let page = div()
             .flex()
             .flex_col()
@@ -143,7 +127,7 @@ impl Workspace {
     /// and a way to ask again, instead of opening on a bare error.
     fn jobs_unavailable(&self, error: String, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let connected = self.view.connected;
+        let connected = self.view.shell.connected;
         jobs_state(
             IconName::TriangleAlert,
             UNAVAILABLE_TITLE,
@@ -275,13 +259,11 @@ impl Workspace {
                 .text_color(rgb(color))
                 .child(text)
         };
-        let state = self.view.requests.get("job-runs");
         let Some(runs) = runs else {
-            return div().py_2().child(match state {
-                Some(s) if s.error.is_some() => {
-                    chrome::notice_line(RUNS_UNSUPPORTED, chrome::Tone::Info, p)
-                }
-                _ => chrome::notice_line("Loading runs…", chrome::Tone::Loading, p),
+            return div().py_2().child(if self.view.fleet.runs.error.is_some() {
+                chrome::notice_line(RUNS_UNSUPPORTED, chrome::Tone::Info, p)
+            } else {
+                chrome::notice_line("Loading runs…", chrome::Tone::Loading, p)
             });
         };
         let failed_only = self.extras.job_failed_only;
@@ -391,7 +373,7 @@ impl Workspace {
         // straight to it; the bare id stays in the opened detail.
         let session = run
             .spawned()
-            .and_then(|id| self.view.sessions.iter().find(|s| s.id == id));
+            .and_then(|id| self.view.sessions.roster.iter().find(|s| s.id == id));
         let summary = match session {
             Some(session) => format!("→ {}", self.session_title(session)),
             None => run.summary().to_owned(),
@@ -527,7 +509,7 @@ impl Workspace {
         }
         let session = run
             .spawned()
-            .filter(|id| self.view.sessions.iter().any(|s| s.id == *id))
+            .filter(|id| self.view.sessions.roster.iter().any(|s| s.id == *id))
             .map(str::to_owned);
         let job_id = job.map(|j| j.id.clone());
         div()
@@ -817,7 +799,7 @@ impl Workspace {
         target: Option<&Job>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let enabled = self.view.connected && !self.demo && !self.job_busy();
+        let enabled = self.view.shell.connected && !self.demo && !self.job_busy();
         let id = job.id.clone();
         let proposal = job.proposal();
         let confirming = self.extras.job_confirm_remove.as_deref() == Some(id.as_str());
@@ -1004,11 +986,9 @@ impl Workspace {
 
     fn job_history(&self, id: &str) -> Div {
         let p = self.palette();
-        let state = self
-            .view
-            .requests
-            .get("job-history")
-            .filter(|s| matches!(&s.request, Request::JobHistory { id: asked } if asked == id));
+        let state = Some(&self.view.fleet.history).filter(
+            |s| matches!(&s.request, Some(Request::JobHistory { id: asked }) if asked == id),
+        );
         let caption = |text: &'static str| {
             div()
                 .text_size(px(chrome::scale::CAPTION))
@@ -1024,7 +1004,7 @@ impl Workspace {
                 .text_color(rgb(p.error))
                 .child(error.clone());
         }
-        let runs = jobs::parse_runs(&state.value);
+        let runs = state.value.as_deref().map_or(&[][..], |runs| &runs.0);
         if runs.is_empty() {
             return caption("No runs yet.");
         }
@@ -1040,8 +1020,8 @@ impl Workspace {
                     .text_color(rgb(p.muted))
                     .child("Recent runs"),
             )
-            .children(runs.into_iter().take(8).map(|run| {
-                let color = run_color(&run, p);
+            .children(runs.iter().take(8).map(|run| {
+                let color = run_color(run, p);
                 let at = run.finished_at.unwrap_or(run.started_at);
                 div()
                     .flex()
@@ -1060,7 +1040,7 @@ impl Workspace {
                         div()
                             .flex_shrink_0()
                             .text_color(rgb(p.muted))
-                            .child(format!("{} {}", run_word(&run), jobs::since(at, now))),
+                            .child(format!("{} {}", run_word(run), jobs::since(at, now))),
                     )
                     .when(!run.duration().is_empty(), |d| {
                         d.child(

@@ -109,7 +109,7 @@ impl Workspace {
     /// The (session, draft) a highlight or a dismissal belongs to, with the
     /// highlight's row (0 when only the owner is wanted).
     fn slash_owner(&self, cx: &App) -> Option<(String, String, usize)> {
-        let session = self.view.selected.clone()?;
+        let session = self.view.sessions.selected.clone()?;
         let draft = self.composer.read(cx).value().to_string();
         let ix = self.extras.slash_cursor.as_ref().map_or(0, |c| c.2);
         Some((session.to_string(), draft, ix))

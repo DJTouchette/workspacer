@@ -9,28 +9,27 @@ use super::*;
 use serde_json::Value;
 use wks_native::features::{Request, RequestState};
 
-fn open_doc(cleanup: Option<Value>) -> Arc<Value> {
+fn open_doc(cleanup: Option<Value>) -> wks_native::sessions::sets::OpenSet {
     let mut doc = serde_json::json!({"version":3,"open":{"a":1},"ended":{"a":2}});
     if let Some(cleanup) = cleanup {
         doc["cleanup"] = cleanup;
     }
-    Arc::new(doc)
+    wks_native::wire::dto::session_sets::open_set(&doc).unwrap()
 }
 
 fn base(cleanup: Option<Value>) -> View {
-    View {
-        connected: true,
-        sessions: Arc::new(vec![Session {
-            id: "a".into(),
-            label: "A".into(),
-            mode: Some("stopped".into()),
-            provider: "claude".into(),
-            ..Default::default()
-        }]),
-        selected: Some("a".into()),
-        session_open: Some(open_doc(cleanup)),
+    let mut view = View::default();
+    view.shell.connected = true;
+    view.sessions.roster = Arc::new(vec![Session {
+        id: "a".into(),
+        label: "A".into(),
+        mode: Some("stopped".into()),
+        provider: "claude".into(),
         ..Default::default()
-    }
+    }]);
+    view.sessions.selected = Some("a".into());
+    view.sessions.set_open(Some(open_doc(cleanup)));
+    view
 }
 
 fn suggested(ended: u64) -> Option<Value> {
@@ -73,16 +72,14 @@ fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Request>
 }
 
 fn reply(view: &mut View, key: &'static str, number: u64, request: Request, value: Value) {
-    view.requests.insert(
-        key,
-        RequestState {
-            number,
-            request,
-            loading: false,
-            value: Arc::new(value),
-            error: None,
-        },
-    );
+    assert_eq!(key, request.key());
+    view.put_request(RequestState {
+        number,
+        request,
+        loading: false,
+        value: Arc::new(value),
+        error: None,
+    });
 }
 
 #[gpui::test]
@@ -101,7 +98,7 @@ fn the_banner_follows_the_hub_document(cx: &mut TestAppContext) {
     }
     // A hub without the open set at all.
     let mut view = base(None);
-    view.session_open = None;
+    view.sessions.set_open(None);
     show(&workspace, &mut visual, view);
     assert_eq!(prompt(&workspace, &visual), None);
     assert!(visual.debug_bounds("cleanup-banner").is_none());
@@ -112,7 +109,7 @@ fn the_banner_follows_the_hub_document(cx: &mut TestAppContext) {
 
     // Offline, nothing to act on; back online, it returns.
     let mut offline = base(suggested(23));
-    offline.connected = false;
+    offline.shell.connected = false;
     show(&workspace, &mut visual, offline);
     assert_eq!(prompt(&workspace, &visual), None);
     show(&workspace, &mut visual, base(suggested(24)));
@@ -252,18 +249,16 @@ fn a_failed_cleanup_says_so_and_keeps_the_prompt(cx: &mut TestAppContext) {
     // Connected first: the failure arrives on a running connection.
     show(&workspace, &mut visual, base(suggested(23)));
     let mut view = base(suggested(23));
-    view.requests.insert(
-        "session-cleanup",
-        RequestState {
-            number: 1,
-            request: Request::CleanupSessions {
-                older_than_ms: None,
-            },
-            loading: false,
-            value: Arc::new(Value::Null),
-            error: Some("hub unavailable".into()),
+    view.sessions.cleanup = (RequestState {
+        number: 1,
+        request: Request::CleanupSessions {
+            older_than_ms: None,
         },
-    );
+        loading: false,
+        value: Arc::new(Value::Null),
+        error: Some("hub unavailable".into()),
+    })
+    .into();
     show(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| {
         assert!(

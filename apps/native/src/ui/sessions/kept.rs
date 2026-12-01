@@ -19,11 +19,7 @@ impl Workspace {
     pub(in crate::ui) fn paused(&self, session: &Session) -> bool {
         session.stopped()
             && session.provider.launchable()
-            && self
-                .view
-                .session_open
-                .as_ref()
-                .is_some_and(|open| wks_native::features::open_paused(open, session.id.as_str()))
+            && self.view.sessions.is_paused(session.id.as_str())
     }
 
     /// The composer's next message resumes this stopped session: it is
@@ -67,9 +63,11 @@ impl Workspace {
     pub(in crate::ui) fn finished_unseen(&self, session: &Session) -> bool {
         !session.busy()
             && !session.starting()
-            && self.view.session_unseen.as_ref().is_some_and(|doc| {
-                wks_native::features::unseen_since(doc, session.id.as_str()).is_some()
-            })
+            && self
+                .view
+                .sessions
+                .unseen_since(session.id.as_str())
+                .is_some()
     }
 
     pub(in crate::ui) fn status_of<'a>(&self, session: &'a Session, p: Palette) -> (&'a str, u32) {
@@ -79,7 +77,7 @@ impl Workspace {
         // background shell can outlive every turn, so it never hides one.
         if delegated == Some(Delegated::Agents) {
             (Delegated::Agents.label(), p.busy)
-        } else if self.view.connected && self.finished_unseen(session) {
+        } else if self.view.shell.connected && self.finished_unseen(session) {
             ("Finished", p.success)
         } else if self.paused(session) {
             ("Paused", p.accent)
@@ -95,15 +93,18 @@ impl Workspace {
     /// fleet is only the last one seen.
     pub(in crate::ui) fn delegated(&self, session: &Session) -> Option<Delegated> {
         self.view
+            .shell
             .connected
-            .then(|| wks_native::sessions::child_agents::delegated(session, &self.view.sessions))
+            .then(|| {
+                wks_native::sessions::child_agents::delegated(session, &self.view.sessions.roster)
+            })
             .flatten()
     }
 
     /// The session shows the working loader: mid-turn itself, or waiting on
     /// agents doing its work.
     pub(in crate::ui) fn shows_working(&self, session: &Session) -> bool {
-        self.view.connected
+        self.view.shell.connected
             && (session.working() || self.delegated(session) == Some(Delegated::Agents))
     }
 

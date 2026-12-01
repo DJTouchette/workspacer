@@ -1472,9 +1472,9 @@ pub async fn ui_intent_probe() -> Result<Value> {
     let controller = Controller::start(config);
     let mut views = controller.views.clone();
     let probe=tokio::time::timeout(Duration::from_secs(5),async{
-  loop {let view=views.borrow_and_update().clone();if view.ui_requests.len()==2{
-    anyhow::ensure!(view.ui_requests.iter().any(|r|matches!(&r.intent,Intent::Terminal{cwd,command,label,parent_session_id} if cwd=="/fixture/project"&&command=="echo request-only"&&label=="Fixture"&&parent_session_id=="fixture-parent")),"Terminal request metadata changed");
-    anyhow::ensure!(!view.creating&&view.spawn_receipt.is_none(),"Display request created an agent");
+  loop {let view=views.borrow_and_update().clone();if view.shell.ui_requests.len()==2{
+    anyhow::ensure!(view.shell.ui_requests.iter().any(|r|matches!(&r.intent,Intent::Terminal{cwd,command,label,parent_session_id} if cwd=="/fixture/project"&&command=="echo request-only"&&label=="Fixture"&&parent_session_id=="fixture-parent")),"Terminal request metadata changed");
+    anyhow::ensure!(!view.launch.creating&&view.launch.spawn_receipt.is_none(),"Display request created an agent");
     tokio::time::sleep(Duration::from_millis(100)).await;
     break anyhow::Ok(json!({"queuedUiRequests":2,"terminalParametersRetained":true,"backendMutations":0,"visiblePaneAcknowledged":false}));
    }views.changed().await?;
@@ -1632,11 +1632,11 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
             parent_rows
         };
         move |view: &View| {
-            view.connected
+            view.shell.connected
                 && view.selected_id() == Some(PARENT)
-                && view.child.as_ref().map(|c| c.agent.as_str()) == child.as_deref()
-                && !view.loading
-                && view.transcript.rows.len() >= rows
+                && view.sessions.child.as_ref().map(|c| c.agent.as_str()) == child.as_deref()
+                && !view.conversation.loading
+                && view.conversation.transcript.rows.len() >= rows
         }
     };
     until(&mut views, showing(None)).await?;
@@ -1665,10 +1665,12 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
             let shown_ms = started.elapsed().as_secs_f64() * 1000.;
             // A held transcript shows before its read; the read's fold then
             // publishes a later revision. A fresh one shows only as that fold.
-            let revision = shown.transcript.revision;
+            let revision = shown.conversation.transcript.revision;
             let folded = tokio::time::timeout(
                 Duration::from_millis(250),
-                until(&mut views, |v| v.transcript.revision > revision),
+                until(&mut views, |v| {
+                    v.conversation.transcript.revision > revision
+                }),
             )
             .await;
             let reconciled_ms = match folded {

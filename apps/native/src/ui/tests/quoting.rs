@@ -6,7 +6,7 @@ fn show_reply(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, tex
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut view = state("a");
-            view.transcript.snapshot(ConversationSnapshot {
+            view.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 1,
                 first_seq: 1,
                 items: vec![Item {
@@ -151,28 +151,31 @@ fn a_reply_carries_its_quotes_and_shows_them_once_sent(cx: &mut TestAppContext) 
     // Accepted: the draft and the quotes it carried are spent, and the
     // message is in the transcript.
     let mut accepted = state("a");
-    accepted.receipt = Some(ActionReceipt {
+    accepted.sessions.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::Send(sent.clone()),
         error: None,
     });
-    accepted.transcript.snapshot(ConversationSnapshot {
-        seq: 2,
-        first_seq: 1,
-        items: vec![
-            Item {
-                kind: "assistant_text".into(),
-                text: "alpha beta gamma delta".into(),
-                ..Default::default()
-            },
-            Item {
-                kind: "user_message".into(),
-                text: sent,
-                ..Default::default()
-            },
-        ],
-    });
+    accepted
+        .conversation
+        .transcript
+        .snapshot(ConversationSnapshot {
+            seq: 2,
+            first_seq: 1,
+            items: vec![
+                Item {
+                    kind: "assistant_text".into(),
+                    text: "alpha beta gamma delta".into(),
+                    ..Default::default()
+                },
+                Item {
+                    kind: "user_message".into(),
+                    text: sent,
+                    ..Default::default()
+                },
+            ],
+        });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(accepted), window, cx);
@@ -210,7 +213,7 @@ fn a_refused_send_keeps_its_quotes(cx: &mut TestAppContext) {
         .expect("a quote alone is sent");
     assert_eq!(sent, "> beta\n\n");
     let mut refused = state("a");
-    refused.receipt = Some(ActionReceipt {
+    refused.sessions.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::Send(sent),

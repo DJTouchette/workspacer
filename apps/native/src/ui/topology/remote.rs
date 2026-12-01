@@ -26,27 +26,15 @@ impl Default for RemoteUi {
 impl Workspace {
     /// The newest successful read or change, whichever finished last.
     fn remote_state(&self) -> Option<Remote> {
-        ["remote", "remote-action"]
-            .into_iter()
-            .filter_map(|key| self.view.requests.get(key))
-            .filter(|s| !s.loading && s.error.is_none() && s.value.is_object())
-            .max_by_key(|s| s.number)
-            .map(|s| Remote::parse(&s.value))
+        self.view.topology.remote_state().cloned()
     }
 
     fn remote_busy(&self) -> bool {
-        ["remote", "remote-action"]
-            .into_iter()
-            .any(|key| self.view.requests.get(key).is_some_and(|s| s.loading))
+        self.view.topology.remote.is_loading() || self.view.topology.remote_action.is_loading()
     }
 
     pub(in crate::ui) fn refresh_remote(&mut self, cx: &mut Context<Self>) {
-        if !self
-            .view
-            .requests
-            .get("remote-action")
-            .is_some_and(|s| s.loading)
-        {
+        if !self.view.topology.remote_action.is_loading() {
             self.request(Request::Remote, cx);
         }
     }

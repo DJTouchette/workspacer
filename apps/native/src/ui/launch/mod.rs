@@ -253,7 +253,7 @@ impl Workspace {
     /// composer's menus and fields take no changes until it lands. The
     /// render and every menu's pick handler ask this one question.
     pub(super) fn launch_busy(&self) -> bool {
-        self.spawn_pending || self.view.creating || self.extras.queue_sent
+        self.spawn_pending || self.view.launch.creating || self.extras.queue_sent
     }
 
     pub(super) fn on_model_pick(
@@ -466,7 +466,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let p = self.palette();
         let busy = self.launch_busy();
-        let can_create = self.view.connected && !busy && !self.demo;
+        let can_create = self.view.shell.connected && !busy && !self.demo;
         let resume = self.extras.resume.is_some();
         // Short windows give the page, not its margins, the height.
         let short = window.viewport_size().height < px(620.);
@@ -780,7 +780,7 @@ impl Workspace {
     fn render_launch_details(&self, busy: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let (status, status_color, loading, notable) = self.model_catalog_status(cx);
-        let can_reload = !busy && !loading && self.view.connected;
+        let can_reload = !busy && !loading && self.view.shell.connected;
         chrome::card(p)
             .debug_selector(|| "launch-details".into())
             .w_full()
@@ -890,7 +890,7 @@ impl Workspace {
     /// The catalog's state in words, its tone, and whether it is loading.
     fn model_catalog_status(&self, cx: &App) -> (String, u32, bool, bool) {
         let p = self.palette();
-        let catalog = &self.view.catalog;
+        let catalog = &self.view.launch.catalog;
         let current = catalog.key == self.catalog_key(cx);
         let loading = current && catalog.loading;
         // The last flag: worth a line of its own on a compact form (a plain
@@ -995,7 +995,7 @@ impl Workspace {
                 p.muted,
                 format!("Starting {provider} in {}…", project.unwrap_or_default()),
             ))
-        } else if !self.view.connected {
+        } else if !self.view.shell.connected {
             Some((
                 Some(IconName::TriangleAlert),
                 p.warning,
@@ -1355,7 +1355,7 @@ impl Workspace {
     }
 
     pub(super) fn sync_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let catalog = &self.view.catalog;
+        let catalog = &self.view.launch.catalog;
         if catalog.key != self.catalog_key(cx) || self.catalog_models == catalog.models {
             return;
         }
@@ -1415,7 +1415,7 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let (status, status_color, loading, _) = self.model_catalog_status(cx);
-        let can_reload = !busy && !loading && self.view.connected;
+        let can_reload = !busy && !loading && self.view.shell.connected;
         let model = div()
             .flex_1()
             .min_w(px(180.))
@@ -1698,7 +1698,7 @@ impl Workspace {
     /// The local folder the latest `queue.targets` read asked about, while
     /// it runs too (so a choice does not ask twice).
     fn targets_asked_cwd(&self) -> Option<String> {
-        match &self.view.requests.get("queue-targets")?.request {
+        match self.view.topology.targets.request.as_ref()? {
             wks_native::features::Request::QueueTargets { cwd, .. } => cwd.clone(),
             _ => None,
         }
@@ -1710,8 +1710,9 @@ impl Workspace {
         !self.projects.cwd.is_empty()
             && self
                 .view
-                .requests
-                .get("queue-targets")
+                .topology
+                .targets
+                .status()
                 .is_some_and(|s| !s.loading && s.error.is_none())
             && self.targets_asked_cwd().as_deref() == Some(self.projects.cwd.as_str())
     }
@@ -1764,11 +1765,7 @@ impl Workspace {
         if local_path.is_empty() || self.extras.link_use.is_some() {
             return;
         }
-        let after = self
-            .view
-            .requests
-            .get("link-action")
-            .map_or(0, |s| s.number);
+        let after = self.view.status("link-action").map_or(0, |s| s.number);
         self.extras.link_use = Some((after, peer.clone(), path.clone()));
         self.spawn_error.clear();
         self.command(
@@ -1886,13 +1883,18 @@ impl Workspace {
                                 "launch-hosts-refresh",
                                 "Check the hosts again",
                                 IconName::Redo,
-                                !busy && self.view.connected,
+                                !busy && self.view.shell.connected,
                             )
-                            .when(!busy && self.view.connected, |d| {
-                                d.on_click(
-                                    cx.listener(|this, _, _, cx| this.refresh_launch_targets(cx)),
-                                )
-                            }),
+                            .when(
+                                !busy && self.view.shell.connected,
+                                |d| {
+                                    d.on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.refresh_launch_targets(cx)
+                                        }),
+                                    )
+                                },
+                            ),
                         )
                         .when(local, |d| {
                             d.child(
@@ -2065,7 +2067,7 @@ impl Workspace {
             };
         }
         for (ix, suggestion) in suggestions.iter().enumerate() {
-            let enabled = !busy && !linking && self.view.connected;
+            let enabled = !busy && !linking && self.view.shell.connected;
             let (peer, path) = (peer.to_owned(), suggestion.path.clone());
             hints = hints.child(
                 div()

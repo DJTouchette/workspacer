@@ -4,7 +4,7 @@ use super::*;
 /// `state("a")` with both sessions working in `cwd`.
 fn state_at(cwd: &str) -> View {
     let mut view = state("a");
-    for session in Arc::make_mut(&mut view.sessions) {
+    for session in Arc::make_mut(&mut view.sessions.roster) {
         session.cwd = cwd.into();
     }
     view
@@ -16,7 +16,7 @@ fn project_navigation_filters_and_seeds_new_sessions(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            let rows = Arc::make_mut(&mut view.sessions);
+            let rows = Arc::make_mut(&mut view.sessions.roster);
             rows[0].cwd = "/one/app".into();
             rows[1].cwd = "/two/app".into();
             this.demo = false;
@@ -56,7 +56,7 @@ fn projects_with_running_agents_can_start_another(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            let rows = Arc::make_mut(&mut view.sessions);
+            let rows = Arc::make_mut(&mut view.sessions.roster);
             rows[0].cwd = "/one/app".into();
             rows[0].mode = Some("responding".into());
             rows[1].cwd = "/one/app".into();
@@ -145,9 +145,10 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
     };
     let with = |state: RequestState, extra: Option<(&'static str, RequestState)>| {
         let mut view = state_at("/work/app");
-        view.requests.insert("projects", state);
+        view.put_request(state);
         if let Some((key, extra)) = extra {
-            view.requests.insert(key, extra);
+            assert_eq!(key, extra.request.key());
+            view.put_request(extra);
         }
         Arc::new(view)
     };
@@ -333,16 +334,13 @@ fn project_bookmark_can_be_saved_without_launching_an_agent(cx: &mut TestAppCont
         move |window: &mut Window, cx: &mut App| {
             workspace.update(cx, |this, cx| {
                 let mut view = (*this.view).clone();
-                view.requests.insert(
-                    "project-save",
-                    RequestState {
-                        number,
-                        request: Request::SaveProject { path, change },
-                        loading: false,
-                        value: Arc::new(value),
-                        error,
-                    },
-                );
+                view.put_request(RequestState {
+                    number,
+                    request: Request::SaveProject { path, change },
+                    loading: false,
+                    value: Arc::new(value),
+                    error,
+                });
                 this.update_view(Arc::new(view), window, cx);
             })
         }
@@ -424,9 +422,8 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
     let mut next = state("a");
     // Newer request 9 returned pre-save state; acknowledged save 6 is
     // authoritative. This is the review's Pinned + empty-star regression.
-    next.requests.insert("projects", read(snapshot(1, false)));
-    next.requests
-        .insert("project-save", save(6, Patch::Pin(true), snapshot(2, true)));
+    next.put_request(read(snapshot(1, false)));
+    next.put_request(save(6, Patch::Pin(true), snapshot(2, true)));
     for (entity, visual) in [(&workspace, &mut visual), (&other, &mut second)] {
         visual.update(|window, cx| {
             entity.update(cx, |this, cx| {
@@ -455,13 +452,10 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
     );
     // A late old read cannot replace that acknowledged pin either.
     next.requests.remove("project-save");
-    next.requests.insert(
-        "projects",
-        RequestState {
-            number: 12,
-            ..read(snapshot(1, false))
-        },
-    );
+    next.put_request(RequestState {
+        number: 12,
+        ..read(snapshot(1, false))
+    });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(next.clone()), window, cx);
@@ -470,11 +464,9 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
     });
     // A later touch includes the unpin and must outlive an older save.
     let touched = snapshot(4, false);
-    next.project_registry = Some(touched);
-    next.requests.insert(
-        "project-save",
-        save(10, Patch::Pin(false), snapshot(3, false)),
-    );
+    next.workspace
+        .adopt_registry(wks_native::wire::dto::workspace::registry(&touched));
+    next.put_request(save(10, Patch::Pin(false), snapshot(3, false)));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(next.clone()), window, cx);
@@ -483,14 +475,11 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
             assert_eq!(this.projects.registry_revision, 4);
         })
     });
-    next.requests.insert(
-        "project-save",
-        save(
-            11,
-            Patch::Remove,
-            Arc::new(serde_json::json!({"revision":5,"projects":{}})),
-        ),
-    );
+    next.put_request(save(
+        11,
+        Patch::Remove,
+        Arc::new(serde_json::json!({"revision":5,"projects":{}})),
+    ));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(next.clone()), window, cx);
@@ -498,13 +487,10 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
             assert_eq!(this.projects.notice, "Removed from projects.");
         })
     });
-    next.requests.insert(
-        "project-save",
-        RequestState {
-            error: Some("refused".into()),
-            ..save(13, Patch::Pin(true), Arc::new(serde_json::Value::Null))
-        },
-    );
+    next.put_request(RequestState {
+        error: Some("refused".into()),
+        ..save(13, Patch::Pin(true), Arc::new(serde_json::Value::Null))
+    });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(next.clone()), window, cx);

@@ -206,10 +206,13 @@ async fn session_loading_and_read_retry_follow_actual_replies() {
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
-    view(&controller, |v| v.connected && v.sessions_loading).await;
+    view(&controller, |v| v.shell.connected && v.sessions.loading).await;
     fleet.result(json!([session("a")])).await;
     let read = hub.frame("call", Some("sessions.conversation")).await;
-    view(&controller, |v| !v.sessions_loading && v.loading).await;
+    view(&controller, |v| {
+        !v.sessions.loading && v.conversation.loading
+    })
+    .await;
     read.send
         .send(Message::Text(
             json!({"op":"error", "id":read.value["id"], "error":"Read failed"}).to_string(),
@@ -217,22 +220,25 @@ async fn session_loading_and_read_retry_follow_actual_replies() {
         .await
         .unwrap();
     view(&controller, |v| {
-        !v.loading && v.notice.starts_with("Conversation unavailable:")
+        !v.conversation.loading && v.shell.notice.starts_with("Conversation unavailable:")
     })
     .await;
     controller.command(Command::Refresh).unwrap();
     let retry_fleet = hub.frame("call", Some("sessions.snapshots")).await;
     let retry_read = hub.frame("call", Some("sessions.conversation")).await;
-    view(&controller, |v| v.sessions_loading && v.loading).await;
+    view(&controller, |v| {
+        v.sessions.loading && v.conversation.loading
+    })
+    .await;
     retry_fleet.result(json!([session("a")])).await;
     retry_read
         .result(snapshot(1, "Recovered conversation"))
         .await;
     let recovered = view(&controller, |v| {
-        !v.sessions_loading && !v.loading && !v.transcript.rows.is_empty()
+        !v.sessions.loading && !v.conversation.loading && !v.conversation.transcript.rows.is_empty()
     })
     .await;
-    assert!(recovered.notice.is_empty());
+    assert!(recovered.shell.notice.is_empty());
 }
 
 fn page(seq: u64, first: u64, count: u64) -> Value {
@@ -264,38 +270,59 @@ async fn conversations_open_on_the_newest_page_and_page_back_by_cursor() {
     assert!(read.value["params"]["beforeSeq"].is_null());
     // 500 retained items; the newest page starts at 301.
     read.result(page(500, 500 - page_size + 1, page_size)).await;
-    let opened = view(&controller, |v| !v.loading && !v.transcript.rows.is_empty()).await;
-    assert!(opened.transcript.has_older);
-    assert_eq!(opened.transcript.rows.len(), CONVERSATION_PAGE);
+    let opened = view(&controller, |v| {
+        !v.conversation.loading && !v.conversation.transcript.rows.is_empty()
+    })
+    .await;
+    assert!(opened.conversation.transcript.has_older);
+    assert_eq!(opened.conversation.transcript.rows.len(), CONVERSATION_PAGE);
     controller.command(Command::LoadOlder).unwrap();
     // The page before the window held, not the window again.
     let older = hub.frame("call", Some("sessions.conversation")).await;
     assert_eq!(older.value["params"]["beforeSeq"], 301);
     assert_eq!(older.value["params"]["limit"], CONVERSATION_PAGE);
-    view(&controller, |v| v.loading_older).await;
+    view(&controller, |v| v.conversation.loading_older).await;
     older.result(older_page(500, 101, page_size, 301)).await;
     let widened = view(&controller, |v| {
-        !v.loading_older && v.transcript.rows.len() > CONVERSATION_PAGE
+        !v.conversation.loading_older && v.conversation.transcript.rows.len() > CONVERSATION_PAGE
     })
     .await;
-    assert!(widened.transcript.has_older);
-    assert_eq!(widened.transcript.rows.len(), 2 * CONVERSATION_PAGE);
-    assert_eq!(widened.transcript.rows.front().unwrap().text, "message 101");
+    assert!(widened.conversation.transcript.has_older);
+    assert_eq!(
+        widened.conversation.transcript.rows.len(),
+        2 * CONVERSATION_PAGE
+    );
+    assert_eq!(
+        widened.conversation.transcript.rows.front().unwrap().text,
+        "message 101"
+    );
     // Rows already on screen keep their keys, so the reader's anchor holds.
-    let newest = opened.transcript.rows.back().unwrap().key;
-    assert_eq!(widened.transcript.rows.back().unwrap().key, newest);
+    let newest = opened.conversation.transcript.rows.back().unwrap().key;
+    assert_eq!(
+        widened.conversation.transcript.rows.back().unwrap().key,
+        newest
+    );
     controller.command(Command::LoadOlder).unwrap();
     let rest = hub.frame("call", Some("sessions.conversation")).await;
     assert_eq!(rest.value["params"]["beforeSeq"], 101);
     assert_eq!(rest.value["params"]["limit"], CONVERSATION_PAGE);
     rest.result(older_page(500, 1, 100, 101)).await;
     let all = view(&controller, |v| {
-        !v.loading_older && v.transcript.rows.len() == 500
+        !v.conversation.loading_older && v.conversation.transcript.rows.len() == 500
     })
     .await;
-    assert!(!all.transcript.has_older, "the whole log is loaded");
-    assert!(!all.transcript.omitted);
-    let texts: Vec<String> = all.transcript.rows.iter().map(|r| r.text.clone()).collect();
+    assert!(
+        !all.conversation.transcript.has_older,
+        "the whole log is loaded"
+    );
+    assert!(!all.conversation.transcript.omitted);
+    let texts: Vec<String> = all
+        .conversation
+        .transcript
+        .rows
+        .iter()
+        .map(|r| r.text.clone())
+        .collect();
     let expected: Vec<String> = (1..=500).map(|n| format!("message {n}")).collect();
     assert_eq!(
         texts, expected,
@@ -317,7 +344,10 @@ async fn a_hub_without_the_cursor_pages_by_rereading_a_larger_window() {
         .await
         .result(page(500, 500 - page_size + 1, page_size))
         .await;
-    let opened = view(&controller, |v| !v.loading && !v.transcript.rows.is_empty()).await;
+    let opened = view(&controller, |v| {
+        !v.conversation.loading && !v.conversation.transcript.rows.is_empty()
+    })
+    .await;
     controller.command(Command::LoadOlder).unwrap();
     // It ignores `beforeSeq`: the newest page again, and no echo.
     let ignored = hub.frame("call", Some("sessions.conversation")).await;
@@ -333,12 +363,16 @@ async fn a_hub_without_the_cursor_pages_by_rereading_a_larger_window() {
         .result(page(500, 500 - 2 * page_size + 1, 2 * page_size))
         .await;
     let widened = view(&controller, |v| {
-        !v.loading_older && v.transcript.rows.len() == 2 * CONVERSATION_PAGE
+        !v.conversation.loading_older
+            && v.conversation.transcript.rows.len() == 2 * CONVERSATION_PAGE
     })
     .await;
-    assert!(widened.transcript.has_older);
-    let newest = opened.transcript.rows.back().unwrap().key;
-    assert_eq!(widened.transcript.rows.back().unwrap().key, newest);
+    assert!(widened.conversation.transcript.has_older);
+    let newest = opened.conversation.transcript.rows.back().unwrap().key;
+    assert_eq!(
+        widened.conversation.transcript.rows.back().unwrap().key,
+        newest
+    );
     // And does not try the cursor on this hub again.
     controller.command(Command::LoadOlder).unwrap();
     let rest = hub.frame("call", Some("sessions.conversation")).await;
@@ -346,10 +380,10 @@ async fn a_hub_without_the_cursor_pages_by_rereading_a_larger_window() {
     assert_eq!(rest.value["params"]["limit"], 3 * CONVERSATION_PAGE);
     rest.result(page(500, 1, 500)).await;
     let all = view(&controller, |v| {
-        !v.loading_older && v.transcript.rows.len() == 500
+        !v.conversation.loading_older && v.conversation.transcript.rows.len() == 500
     })
     .await;
-    assert!(!all.transcript.has_older);
+    assert!(!all.conversation.transcript.has_older);
 }
 
 #[tokio::test]
@@ -364,8 +398,11 @@ async fn daemons_without_paging_read_completely_and_never_offer_older_pages() {
         .await
         .result(snapshot(3, "An older daemon ignores limit"))
         .await;
-    let v = view(&controller, |v| !v.loading && !v.transcript.rows.is_empty()).await;
-    assert!(!v.transcript.has_older);
+    let v = view(&controller, |v| {
+        !v.conversation.loading && !v.conversation.transcript.rows.is_empty()
+    })
+    .await;
+    assert!(!v.conversation.transcript.has_older);
     controller.command(Command::LoadOlder).unwrap();
     // No read follows; the next frame is the next unrelated call, if any.
     assert!(
@@ -392,7 +429,11 @@ async fn subagent_view_reads_the_child_ignores_parent_deltas_and_returns() {
     let read = hub.frame("call", Some("sessions.conversation")).await;
     read.result(snapshot(5, "Parent reply")).await;
     view(&controller, |v| {
-        v.transcript.rows.iter().any(|r| r.text == "Parent reply")
+        v.conversation
+            .transcript
+            .rows
+            .iter()
+            .any(|r| r.text == "Parent reply")
     })
     .await;
 
@@ -414,10 +455,21 @@ async fn subagent_view_reads_the_child_ignores_parent_deltas_and_returns() {
         )
         .await;
     let v = view(&controller, |v| {
-        v.child.is_some() && v.transcript.rows.iter().any(|r| r.text == "Child finding")
+        v.sessions.child.is_some()
+            && v.conversation
+                .transcript
+                .rows
+                .iter()
+                .any(|r| r.text == "Child finding")
     })
     .await;
-    assert!(!v.transcript.rows.iter().any(|r| r.text == "Parent reply"));
+    assert!(
+        !v.conversation
+            .transcript
+            .rows
+            .iter()
+            .any(|r| r.text == "Parent reply")
+    );
     // Parent deltas while the child is shown never land in its transcript.
     child
         .event(
@@ -428,7 +480,8 @@ async fn subagent_view_reads_the_child_ignores_parent_deltas_and_returns() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let v = controller.views.borrow().clone();
     assert!(
-        !v.transcript
+        !v.conversation
+            .transcript
             .rows
             .iter()
             .any(|r| r.text == "Parent moved on")
@@ -439,14 +492,21 @@ async fn subagent_view_reads_the_child_ignores_parent_deltas_and_returns() {
     assert_eq!(back.value["params"]["sessionId"], "a");
     back.result(snapshot(6, "Parent moved on")).await;
     let v = view(&controller, |v| {
-        v.child.is_none()
-            && v.transcript
+        v.sessions.child.is_none()
+            && v.conversation
+                .transcript
                 .rows
                 .iter()
                 .any(|r| r.text == "Parent moved on")
     })
     .await;
-    assert!(!v.transcript.rows.iter().any(|r| r.text == "Child finding"));
+    assert!(
+        !v.conversation
+            .transcript
+            .rows
+            .iter()
+            .any(|r| r.text == "Child finding")
+    );
 }
 
 fn child_reply(agent: &str, seq: u64, texts: &[&str]) -> Value {
@@ -455,8 +515,12 @@ fn child_reply(agent: &str, seq: u64, texts: &[&str]) -> Value {
 }
 
 fn shows(v: &View, child: Option<&str>, text: &str) -> bool {
-    v.child.as_ref().map(|c| c.agent.as_str()) == child
-        && v.transcript.rows.iter().any(|r| r.text == text)
+    v.sessions.child.as_ref().map(|c| c.agent.as_str()) == child
+        && v.conversation
+            .transcript
+            .rows
+            .iter()
+            .any(|r| r.text == text)
 }
 
 #[tokio::test]
@@ -487,8 +551,8 @@ async fn returning_to_a_parent_or_child_shows_it_at_once_and_still_reconciles() 
 
     controller.command(target("t1")).unwrap();
     // Never seen before: nothing to show until its read lands.
-    let v = view(&controller, |v| v.child.is_some()).await;
-    assert!(v.loading && v.transcript.rows.is_empty());
+    let v = view(&controller, |v| v.sessions.child.is_some()).await;
+    assert!(v.conversation.loading && v.conversation.transcript.rows.is_empty());
     hub.frame("call", Some("sessions.subagentConversation"))
         .await
         .result(child_reply("t1", 1, &["First finding"]))
@@ -506,12 +570,16 @@ async fn returning_to_a_parent_or_child_shows_it_at_once_and_still_reconciles() 
     // and the read it still issues folds into them.
     controller.command(target("t1")).unwrap();
     let v = view(&controller, |v| {
-        v.child.as_ref().is_some_and(|c| c.agent == "t1")
+        v.sessions.child.as_ref().is_some_and(|c| c.agent == "t1")
     })
     .await;
-    assert!(!v.loading, "a held child shows without a loading state");
+    assert!(
+        !v.conversation.loading,
+        "a held child shows without a loading state"
+    );
     assert_eq!(
-        v.transcript
+        v.conversation
+            .transcript
             .rows
             .iter()
             .map(|r| r.text.as_str())
@@ -526,12 +594,12 @@ async fn returning_to_a_parent_or_child_shows_it_at_once_and_still_reconciles() 
     read.result(child_reply("t1", 2, &["First finding", "First, continued"]))
         .await;
     let v = view(&controller, |v| shows(v, Some("t1"), "First, continued")).await;
-    assert_eq!(v.transcript.rows.len(), 2);
+    assert_eq!(v.conversation.transcript.rows.len(), 2);
 
     // The parent too, with its reconciling read of the same window.
     controller.command(Command::ViewChild(None)).unwrap();
-    let v = view(&controller, |v| v.child.is_none()).await;
-    assert!(!v.loading);
+    let v = view(&controller, |v| v.sessions.child.is_none()).await;
+    assert!(!v.conversation.loading);
     assert!(shows(&v, None, "Parent reply"));
     assert!(!shows(&v, None, "First finding"));
     let read = hub.frame("call", Some("sessions.conversation")).await;
@@ -552,7 +620,7 @@ async fn returning_to_a_parent_or_child_shows_it_at_once_and_still_reconciles() 
     read.result(child_reply("t2", 1, &["Second finding"])).await;
     view(&controller, |v| shows(v, Some("t2"), "Second finding")).await;
     read.send.send(Message::Close(None)).await.unwrap();
-    view(&controller, |v| !v.connected).await;
+    view(&controller, |v| !v.shell.connected).await;
     hub.frame("call", Some("sessions.snapshots"))
         .await
         .result(json!([parent]))
@@ -562,15 +630,15 @@ async fn returning_to_a_parent_or_child_shows_it_at_once_and_still_reconciles() 
         .result(child_reply("t2", 1, &["Second finding"]))
         .await;
     view(&controller, |v| {
-        v.connected && shows(v, Some("t2"), "Second finding")
+        v.shell.connected && shows(v, Some("t2"), "Second finding")
     })
     .await;
     controller.command(target("t1")).unwrap();
     let v = view(&controller, |v| {
-        v.child.as_ref().is_some_and(|c| c.agent == "t1")
+        v.sessions.child.as_ref().is_some_and(|c| c.agent == "t1")
     })
     .await;
-    assert!(v.loading && v.transcript.rows.is_empty());
+    assert!(v.conversation.loading && v.conversation.transcript.rows.is_empty());
 }
 
 #[tokio::test]
@@ -594,9 +662,9 @@ async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
         )
         .await;
     initial.result(snapshot(10, "hello")).await;
-    let next = view(&controller, |v| v.transcript.seq == Some(11)).await;
-    assert_eq!(next.transcript.rows[0].text, "hello world");
-    assert_eq!(next.sessions[0].label, "Fresh label");
+    let next = view(&controller, |v| v.conversation.transcript.seq == Some(11)).await;
+    assert_eq!(next.conversation.transcript.rows[0].text, "hello world");
+    assert_eq!(next.sessions.roster[0].label, "Fresh label");
 
     initial
         .event(
@@ -610,7 +678,7 @@ async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
     assert_eq!(changed.value["params"]["sessionId"], "b");
     changed.result(snapshot(2, "Session B")).await;
     view(&controller, |v| {
-        v.selected_id() == Some("b") && v.transcript.seq == Some(2)
+        v.selected_id() == Some("b") && v.conversation.transcript.seq == Some(2)
     })
     .await;
     resync.result(snapshot(13, "Stale session A")).await;
@@ -620,8 +688,11 @@ async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
             json!({"seq":3,"items":[{"kind":"assistant_text","text":" stays selected"}]}),
         )
         .await;
-    let next = view(&controller, |v| v.transcript.seq == Some(3)).await;
-    assert_eq!(next.transcript.rows[0].text, "Session B stays selected");
+    let next = view(&controller, |v| v.conversation.transcript.seq == Some(3)).await;
+    assert_eq!(
+        next.conversation.transcript.rows[0].text,
+        "Session B stays selected"
+    );
 }
 
 // #29: an older fleet read must not roll a finished child back to running, or
@@ -644,8 +715,8 @@ async fn fleet_reads_keep_child_status_from_events_seen_while_pending() {
     older["workflows"] = json!([{ "runId":"w", "status":"running" }]);
     older["subagents"] = json!([{"id":"t1","status":"running","startedAt":1000}]);
     fleet.result(json!([older, session("b")])).await;
-    let v = view(&controller, |v| v.sessions.len() == 2).await;
-    let parent = v.sessions.iter().find(|s| s.id == "a").unwrap();
+    let v = view(&controller, |v| v.sessions.roster.len() == 2).await;
+    let parent = v.sessions.roster.iter().find(|s| s.id == "a").unwrap();
     assert_eq!(
         parent.telemetry.tool_calls,
         Some(9),
@@ -669,7 +740,7 @@ async fn approval_contract_send_receipt_and_reconnect_reseed_use_real_websocket(
     fleet.result(json!([row])).await;
     let conversation = hub.frame("call", Some("sessions.conversation")).await;
     conversation.result(snapshot(1, "Start")).await;
-    view(&controller, |v| v.transcript.seq == Some(1)).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
     controller
         .command(Command::Act {
             session: "a".into(),
@@ -683,17 +754,23 @@ async fn approval_contract_send_receipt_and_reconnect_reseed_use_real_websocket(
     );
     approval.result(json!({"ok":true})).await;
     view(&controller, |v| {
-        v.receipt.as_ref().is_some_and(|r| r.error.is_none())
+        v.sessions
+            .receipt
+            .as_ref()
+            .is_some_and(|r| r.error.is_none())
     })
     .await;
     // Close with read requests in flight; old results may not revive old state.
     approval.send.send(Message::Close(None)).await.unwrap();
-    view(&controller, |v| !v.connected).await;
+    view(&controller, |v| !v.shell.connected).await;
     let reseed = hub.frame("call", Some("sessions.snapshots")).await;
     reseed.result(json!([session("a")])).await;
     let conversation = hub.frame("call", Some("sessions.conversation")).await;
     conversation.result(snapshot(20, "After reconnect")).await;
-    view(&controller, |v| v.connected && v.transcript.seq == Some(20)).await;
+    view(&controller, |v| {
+        v.shell.connected && v.conversation.transcript.seq == Some(20)
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -707,8 +784,8 @@ async fn decisions_carry_their_card_and_a_stale_card_is_reread_not_retried() {
     fleet.result(json!([row])).await;
     let conversation = hub.frame("call", Some("sessions.conversation")).await;
     conversation.result(snapshot(1, "Start")).await;
-    let v = view(&controller, |v| v.transcript.seq == Some(1)).await;
-    let card = v.sessions[0].card();
+    let v = view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
+    let card = v.sessions.roster[0].card();
     assert_eq!(card.as_ref().map(|id| id.as_str()), Some("req-1"));
     controller
         .command(Command::Act {
@@ -731,11 +808,14 @@ async fn decisions_carry_their_card_and_a_stale_card_is_reread_not_retried() {
         .await
         .unwrap();
     let v = view(&controller, |v| {
-        v.receipt.as_ref().is_some_and(|r| r.error.is_some())
+        v.sessions
+            .receipt
+            .as_ref()
+            .is_some_and(|r| r.error.is_some())
     })
     .await;
     assert_eq!(
-        v.notice,
+        v.shell.notice,
         wks_native::sessions::session_controls::STALE_NOTICE
     );
     // The current card is read again; nothing is resent.
@@ -745,11 +825,11 @@ async fn decisions_carry_their_card_and_a_stale_card_is_reread_not_retried() {
     row["pendingApproval"] = json!({"toolName":"Write","requestId":"req-2"});
     reread.result(json!([row])).await;
     let v = view(&controller, |v| {
-        v.sessions[0].card().as_ref().map(|id| id.as_str()) == Some("req-2")
+        v.sessions.roster[0].card().as_ref().map(|id| id.as_str()) == Some("req-2")
     })
     .await;
     assert_eq!(
-        v.sessions[0].approval.as_ref().unwrap()["toolName"],
+        v.sessions.roster[0].approval.as_ref().unwrap()["toolName"],
         "Write"
     );
 }
@@ -763,7 +843,7 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
     fleet.result(json!([session("a")])).await;
     let conversation = hub.frame("call", Some("sessions.conversation")).await;
     conversation.result(snapshot(1, "Start")).await;
-    view(&controller, |v| v.transcript.seq == Some(1)).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
     let rewind = |message: &str, preview: bool| {
         Command::Request(Request::RewindFiles {
             session: "a".into(),
@@ -817,7 +897,7 @@ async fn demo_fixture_completes_a_streaming_send_round_trip() {
     let server = tokio::spawn(wks_native::dev::fixture_hub::serve(listener, 100, 100));
     let controller = Controller::start(config);
     view(&controller, |v| {
-        v.connected && v.transcript.seq == Some(100)
+        v.shell.connected && v.conversation.transcript.seq == Some(100)
     })
     .await;
     controller
@@ -827,26 +907,28 @@ async fn demo_fixture_completes_a_streaming_send_round_trip() {
         })
         .unwrap();
     let v = view(&controller, |v| {
-        v.transcript.seq.is_some_and(|seq| seq > 102) && v.receipt.is_some()
+        v.conversation.transcript.seq.is_some_and(|seq| seq > 102) && v.sessions.receipt.is_some()
     })
     .await;
     assert!(
-        v.transcript
+        v.conversation
+            .transcript
             .rows
             .iter()
             .any(|r| r.text == "integration test")
     );
     assert!(
-        v.transcript
+        v.conversation
+            .transcript
             .rows
             .back()
             .unwrap()
             .text
             .contains("Streaming native text")
     );
-    assert!(!v.busy);
+    assert!(!v.shell.busy);
     assert!(
-        v.notice.is_empty(),
+        v.shell.notice.is_empty(),
         "routine send acknowledgements do not add a banner"
     );
     server.abort();
@@ -870,8 +952,8 @@ async fn reset_during_snapshot_requires_a_read_after_the_reset() {
     first.result(snapshot(3, "newer than reset")).await;
     let after_reset = hub.frame("call", Some("sessions.conversation")).await;
     after_reset.result(snapshot(3, "newer than reset")).await;
-    let v = view(&controller, |v| v.transcript.seq == Some(3)).await;
-    assert_eq!(v.transcript.rows[0].text, "newer than reset");
+    let v = view(&controller, |v| v.conversation.transcript.seq == Some(3)).await;
+    assert_eq!(v.conversation.transcript.rows[0].text, "newer than reset");
 }
 
 #[tokio::test]
@@ -882,7 +964,7 @@ async fn readiness_closes_the_gap_after_the_initial_snapshot() {
     fleet.result(json!([session("a")])).await;
     let first = hub.frame("call", Some("sessions.conversation")).await;
     first.result(snapshot(1, "before subscription")).await;
-    view(&controller, |v| v.transcript.seq == Some(1)).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
     // No delta for seq2 reaches this client: it occurred before demand became
     // active, and the session is now idle. Ready must trigger recovery itself.
     first
@@ -892,9 +974,9 @@ async fn readiness_closes_the_gap_after_the_initial_snapshot() {
     after_ready
         .result(snapshot(2, "final answer during subscription gap"))
         .await;
-    let v = view(&controller, |v| v.transcript.seq == Some(2)).await;
+    let v = view(&controller, |v| v.conversation.transcript.seq == Some(2)).await;
     assert_eq!(
-        v.transcript.rows[0].text,
+        v.conversation.transcript.rows[0].text,
         "final answer during subscription gap"
     );
 }
@@ -914,7 +996,7 @@ async fn readiness_during_an_inflight_read_queues_a_new_read() {
         .await;
     let after_ready = hub.frame("call", Some("sessions.conversation")).await;
     after_ready.result(snapshot(2, "after demand")).await;
-    view(&controller, |v| v.transcript.seq == Some(2)).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(2)).await;
 }
 
 #[tokio::test]
@@ -925,7 +1007,7 @@ async fn a_reset_processed_after_a_completed_snapshot_cannot_overwrite_it() {
     fleet.result(json!([session("a")])).await;
     let first = hub.frame("call", Some("sessions.conversation")).await;
     first.result(snapshot(3, "newer snapshot")).await;
-    view(&controller, |v| v.transcript.seq == Some(3)).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(3)).await;
     first
         .event(
             "agent.conversation.a",
@@ -934,8 +1016,11 @@ async fn a_reset_processed_after_a_completed_snapshot_cannot_overwrite_it() {
         .await;
     let after_reset = hub.frame("call", Some("sessions.conversation")).await;
     after_reset.result(snapshot(3, "newer snapshot")).await;
-    let v = view(&controller, |v| !v.loading && v.transcript.seq == Some(3)).await;
-    assert_eq!(v.transcript.rows[0].text, "newer snapshot");
+    let v = view(&controller, |v| {
+        !v.conversation.loading && v.conversation.transcript.seq == Some(3)
+    })
+    .await;
+    assert_eq!(v.conversation.transcript.rows[0].text, "newer snapshot");
 }
 
 #[tokio::test]
@@ -1098,7 +1183,7 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     let old_fleet = hub.frame("call", Some("sessions.snapshots")).await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     controller
         .command(Command::Create(launch_request()))
         .unwrap();
@@ -1115,11 +1200,12 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     spawn
         .result(json!({"sessionId":"new","messageQueued":true}))
         .await;
-    let created = view(&controller, |v| v.spawn_receipt.is_some()).await;
+    let created = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
     assert_eq!(created.selected_id(), Some("new"));
-    assert!(!created.creating);
+    assert!(!created.launch.creating);
     assert!(
         created
+            .launch
             .spawn_receipt
             .as_ref()
             .unwrap()
@@ -1129,9 +1215,12 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     old_fleet.result(json!([])).await;
     let conversation = hub.frame("call", Some("sessions.conversation")).await;
     conversation.result(snapshot(1, "Ready")).await;
-    let ready = view(&controller, |v| !v.loading && !v.transcript.rows.is_empty()).await;
+    let ready = view(&controller, |v| {
+        !v.conversation.loading && !v.conversation.transcript.rows.is_empty()
+    })
+    .await;
     assert_eq!(ready.selected_id(), Some("new"));
-    assert!(ready.sessions.iter().any(|s| s.id == "new"));
+    assert!(ready.sessions.roster.iter().any(|s| s.id == "new"));
     while let Ok(frame) = hub.frames.try_recv() {
         assert_ne!(frame.value["method"], "agents.spawn", "duplicate launch");
     }
@@ -1146,7 +1235,7 @@ async fn unnamed_launch_requests_a_hub_title_and_shows_it_when_published() {
     let controller = Controller::start(hub.config.clone());
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([])).await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     let mut request = launch_request();
     request.label = "   ".into();
     controller.command(Command::Create(request)).unwrap();
@@ -1162,10 +1251,14 @@ async fn unnamed_launch_requests_a_hub_title_and_shows_it_when_published() {
             json!({"sessionId":"new","provider":"codex","cwd":"/work/project","mode":"responding","autoTitle":{"state":"pending"}}),
         )
         .await;
-    let pending = view(&controller, |v| v.sessions.iter().any(|s| s.id == "new")).await;
+    let pending = view(&controller, |v| {
+        v.sessions.roster.iter().any(|s| s.id == "new")
+    })
+    .await;
     assert_eq!(
         pending
             .sessions
+            .roster
             .iter()
             .find(|s| s.id == "new")
             .unwrap()
@@ -1180,6 +1273,7 @@ async fn unnamed_launch_requests_a_hub_title_and_shows_it_when_published() {
         .await;
     view(&controller, |v| {
         v.sessions
+            .roster
             .iter()
             .any(|s| s.id == "new" && s.label == "Inspect the project")
     })
@@ -1194,7 +1288,7 @@ async fn create_session_retains_unconfirmed_prompt_without_resending() {
         .await
         .result(json!([]))
         .await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     controller
         .command(Command::Create(launch_request()))
         .unwrap();
@@ -1202,15 +1296,15 @@ async fn create_session_retains_unconfirmed_prompt_without_resending() {
         .await
         .result(json!({"sessionId":"new","messageQueued":false}))
         .await;
-    let created = view(&controller, |v| v.spawn_receipt.is_some()).await;
-    let receipt = created.spawn_receipt.as_ref().unwrap();
+    let created = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    let receipt = created.launch.spawn_receipt.as_ref().unwrap();
     assert_eq!(
         receipt.unsent_message.as_deref(),
         Some("Please inspect the project")
     );
     assert_eq!(receipt.session.as_ref().map(|id| id.as_str()), Some("new"));
     assert!(receipt.error.is_none());
-    assert!(created.notice.contains("not confirmed"));
+    assert!(created.shell.notice.contains("not confirmed"));
 }
 
 #[tokio::test]
@@ -1221,16 +1315,17 @@ async fn disconnected_spawn_is_reported_and_never_replayed() {
         .await
         .result(json!([]))
         .await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     controller
         .command(Command::Create(launch_request()))
         .unwrap();
     let spawn = hub.frame("call", Some("agents.spawn")).await;
     spawn.send.send(Message::Close(None)).await.unwrap();
-    let failed = view(&controller, |v| v.spawn_receipt.is_some()).await;
-    assert!(!failed.creating);
+    let failed = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    assert!(!failed.launch.creating);
     assert!(
         failed
+            .launch
             .spawn_receipt
             .as_ref()
             .unwrap()
@@ -1243,7 +1338,7 @@ async fn disconnected_spawn_is_reported_and_never_replayed() {
         .await
         .result(json!([]))
         .await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     while let Ok(frame) = hub.frames.try_recv() {
         assert_ne!(frame.value["method"], "agents.spawn");
     }
@@ -1271,7 +1366,7 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
         .await
         .result(json!([]))
         .await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     // Every connect reads the Claude catalog once for its alias versions;
     // that read fills nothing the view shows.
     hub.frame("call", Some("claude.listModels"))
@@ -1282,7 +1377,7 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
         wks_native::launch::model_catalog::model_display_name("haiku") == "Haiku 5"
     })
     .await;
-    assert!(seeded.catalog.models.is_empty());
+    assert!(seeded.launch.catalog.models.is_empty());
     let claude = CatalogKey {
         provider: "claude".into(),
         cwd: String::new(),
@@ -1313,10 +1408,10 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
         .result(json!([{"id":"exact-codex","label":"Codex model"}]))
         .await;
     let loaded = view(&controller, |v| {
-        !v.catalog.loading && !v.catalog.models.is_empty()
+        !v.launch.catalog.loading && !v.launch.catalog.models.is_empty()
     })
     .await;
-    assert_eq!(loaded.catalog.key, codex);
+    assert_eq!(loaded.launch.catalog.key, codex);
     old.result(json!({"aliases":[{"model":"opus","contextWindow":1000000}]}))
         .await;
     controller
@@ -1327,10 +1422,10 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
         .unwrap();
     let refresh = hub.frame("call", Some("providers.listModels")).await;
     refresh.result(json!([])).await;
-    let failed = view(&controller, |v| v.catalog.error.is_some()).await;
-    assert_eq!(failed.catalog.key, codex);
-    assert_eq!(failed.catalog.models[0].id, "exact-codex");
-    assert!(!failed.catalog.loading);
+    let failed = view(&controller, |v| v.launch.catalog.error.is_some()).await;
+    assert_eq!(failed.launch.catalog.key, codex);
+    assert_eq!(failed.launch.catalog.models[0].id, "exact-codex");
+    assert!(!failed.launch.catalog.loading);
     controller
         .command(Command::LoadModels {
             key: claude,
@@ -1342,11 +1437,11 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
         .result(json!({"aliases":[{"model":"sonnet","contextWindow":200000}]}))
         .await;
     let recovered = view(&controller, |v| {
-        !v.catalog.loading && v.catalog.key.provider == "claude"
+        !v.launch.catalog.loading && v.launch.catalog.key.provider == "claude"
     })
     .await;
-    assert_eq!(recovered.catalog.models[0].id, "sonnet");
-    assert!(recovered.catalog.error.is_none());
+    assert_eq!(recovered.launch.catalog.models[0].id, "sonnet");
+    assert!(recovered.launch.catalog.error.is_none());
 }
 
 #[tokio::test]
@@ -1358,7 +1453,7 @@ async fn the_connect_seed_renames_a_claude_catalog_already_on_screen() {
         .await
         .result(json!([]))
         .await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     // The connect-time read is slow; the New Agent menu's own read, which
     // carries no versions, lands first. Fable: the alias table is
     // process-wide here, and no other test in this binary names Fable.
@@ -1376,18 +1471,19 @@ async fn the_connect_seed_renames_a_claude_catalog_already_on_screen() {
         .await
         .result(json!({"aliases":[{"model":"fable"},{"model":"fable[1m]"}]}))
         .await;
-    let loaded = view(&controller, |v| !v.catalog.models.is_empty()).await;
-    assert_eq!(loaded.catalog.models[0].label, "Fable");
+    let loaded = view(&controller, |v| !v.launch.catalog.models.is_empty()).await;
+    assert_eq!(loaded.launch.catalog.models[0].label, "Fable");
     seed.result(json!({"aliases":[{"model":"fable","label":"Fable 9.1"}]}))
         .await;
     let renamed = view(&controller, |v| {
-        v.catalog
+        v.launch
+            .catalog
             .models
             .first()
             .is_some_and(|m| m.label == "Fable 9.1")
     })
     .await;
-    assert_eq!(renamed.catalog.models[0].windows, vec![1000000]);
+    assert_eq!(renamed.launch.catalog.models[0].windows, vec![1000000]);
 }
 
 #[tokio::test]
@@ -1399,7 +1495,7 @@ async fn model_discovery_allows_hub_home_before_project_and_rejects_relative_cod
         .await
         .result(json!([]))
         .await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     controller
         .command(Command::LoadModels {
             key: CatalogKey {
@@ -1416,10 +1512,10 @@ async fn model_discovery_allows_hub_home_before_project_and_rejects_relative_cod
         .result(json!([{"id":"initial-model", "label":"Initial model"}]))
         .await;
     let catalog = view(&controller, |v| {
-        !v.catalog.loading && !v.catalog.models.is_empty()
+        !v.launch.catalog.loading && !v.launch.catalog.models.is_empty()
     })
     .await;
-    assert_eq!(catalog.catalog.models[0].id, "initial-model");
+    assert_eq!(catalog.launch.catalog.models[0].id, "initial-model");
     controller
         .command(Command::LoadModels {
             key: CatalogKey {
@@ -1429,9 +1525,10 @@ async fn model_discovery_allows_hub_home_before_project_and_rejects_relative_cod
             refresh: false,
         })
         .unwrap();
-    let rejected = view(&controller, |v| v.catalog.error.is_some()).await;
+    let rejected = view(&controller, |v| v.launch.catalog.error.is_some()).await;
     assert!(
         rejected
+            .launch
             .catalog
             .error
             .as_deref()
@@ -1461,7 +1558,10 @@ async fn secondary_reads_are_superseded_and_never_cross_sessions() {
         .await
         .result(snapshot(1, "a"))
         .await;
-    view(&controller, |v| v.selected_id() == Some("a") && !v.loading).await;
+    view(&controller, |v| {
+        v.selected_id() == Some("a") && !v.conversation.loading
+    })
+    .await;
     controller
         .command(Command::Request(Request::Diff {
             cwd: "/test".into(),
@@ -1506,7 +1606,10 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
         .await
         .result(snapshot(1, "parent"))
         .await;
-    view(&controller, |v| v.selected_id() == Some("a") && !v.loading).await;
+    view(&controller, |v| {
+        v.selected_id() == Some("a") && !v.conversation.loading
+    })
+    .await;
     let request = |agent: &str| {
         Command::Request(Request::SubagentHistory {
             session: "a".into(),
@@ -1543,7 +1646,7 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
     })
     .await;
     assert_eq!(loaded.selected_id(), Some("a"));
-    assert_eq!(loaded.transcript.rows[0].text, "parent");
+    assert_eq!(loaded.conversation.transcript.rows[0].text, "parent");
     let rows = loaded.requests["subagent-history"].value["rows"]
         .as_array()
         .unwrap();
@@ -1574,9 +1677,15 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
         .await
         .result(snapshot(1, "other parent"))
         .await;
-    let switched = view(&controller, |v| v.selected_id() == Some("b") && !v.loading).await;
+    let switched = view(&controller, |v| {
+        v.selected_id() == Some("b") && !v.conversation.loading
+    })
+    .await;
     assert!(!switched.requests.contains_key("subagent-history"));
-    assert_eq!(switched.transcript.rows[0].text, "other parent");
+    assert_eq!(
+        switched.conversation.transcript.rows[0].text,
+        "other parent"
+    );
 }
 
 #[tokio::test]
@@ -1587,7 +1696,7 @@ async fn recent_session_can_be_read_without_launching_and_resume_is_explicit() {
         .await
         .result(json!([]))
         .await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     controller
         .command(Command::OpenRecent(Box::new(
             wks_native::sessions::session::Session {
@@ -1603,7 +1712,7 @@ async fn recent_session_can_be_read_without_launching_and_resume_is_explicit() {
     assert_eq!(history.value["params"]["sessionId"], "ended");
     history.result(snapshot(1, "old work")).await;
     view(&controller, |v| {
-        v.selected_id() == Some("ended") && !v.loading
+        v.selected_id() == Some("ended") && !v.conversation.loading
     })
     .await;
     controller
@@ -1612,8 +1721,8 @@ async fn recent_session_can_be_read_without_launching_and_resume_is_explicit() {
             action: Action::Send("new work".into()),
         })
         .unwrap();
-    let rejected = view(&controller, |v| v.receipt.is_some()).await;
-    assert!(rejected.receipt.as_ref().unwrap().error.is_some());
+    let rejected = view(&controller, |v| v.sessions.receipt.is_some()).await;
+    assert!(rejected.sessions.receipt.as_ref().unwrap().error.is_some());
     let mut resume = launch_request();
     resume.resume_session_id = Some("ended".into());
     controller.command(Command::Create(resume)).unwrap();
@@ -1636,7 +1745,10 @@ async fn end_model_and_question_controls_use_structured_contracts() {
         .await
         .result(snapshot(1, "a"))
         .await;
-    view(&controller, |v| v.selected_id() == Some("a") && !v.loading).await;
+    view(&controller, |v| {
+        v.selected_id() == Some("a") && !v.conversation.loading
+    })
+    .await;
     controller
         .command(Command::Act {
             session: "a".into(),
@@ -1647,7 +1759,10 @@ async fn end_model_and_question_controls_use_structured_contracts() {
     assert_eq!(answer.value["params"]["answers"], json!(["One"]));
     assert_eq!(answer.value["params"]["answerKinds"], json!(["text"]));
     answer.result(json!({"ok":true})).await;
-    view(&controller, |v| v.receipt.is_some() && !v.busy).await;
+    view(&controller, |v| {
+        v.sessions.receipt.is_some() && !v.shell.busy
+    })
+    .await;
     controller
         .command(Command::Act {
             session: "a".into(),
@@ -1667,7 +1782,10 @@ async fn end_model_and_question_controls_use_structured_contracts() {
     model
         .result(json!({"ok":true,"disposition":"queued"}))
         .await;
-    view(&controller, |v| v.notice.contains("queued") && !v.busy).await;
+    view(&controller, |v| {
+        v.shell.notice.contains("queued") && !v.shell.busy
+    })
+    .await;
     // Model and effort together: the model call first, then claude.setEffort,
     // which the hub routes per provider (Claude's /effort, Codex's thread).
     controller
@@ -1691,7 +1809,9 @@ async fn end_model_and_question_controls_use_structured_contracts() {
         .result(json!({"ok":false,"error":"this session can't take input right now (ended)"}))
         .await;
     view(&controller, |v| {
-        v.notice.contains("model change was accepted") && v.notice.contains("ended") && !v.busy
+        v.shell.notice.contains("model change was accepted")
+            && v.shell.notice.contains("ended")
+            && !v.shell.busy
     })
     .await;
     controller
@@ -1704,10 +1824,11 @@ async fn end_model_and_question_controls_use_structured_contracts() {
     assert_eq!(effort.value["params"]["effort"], "low");
     effort.result(json!({"ok":true,"effort":"low"})).await;
     view(&controller, |v| {
-        v.receipt
+        v.sessions
+            .receipt
             .as_ref()
             .is_some_and(|r| matches!(r.action, Action::SetEffort(_)) && r.error.is_none())
-            && !v.busy
+            && !v.shell.busy
     })
     .await;
     controller
@@ -1733,7 +1854,10 @@ async fn attachment_upload_is_bound_to_original_session_and_checks_limits() {
         .await
         .result(snapshot(1, "a"))
         .await;
-    view(&controller, |v| v.selected_id() == Some("a") && !v.loading).await;
+    view(&controller, |v| {
+        v.selected_id() == Some("a") && !v.conversation.loading
+    })
+    .await;
     controller
         .command(Command::Request(Request::Upload {
             session: "a".into(),
@@ -1751,14 +1875,14 @@ async fn attachment_upload_is_bound_to_original_session_and_checks_limits() {
         .result(json!({"path":"/remote/uploads/abc.png"}))
         .await;
     let result = view(&controller, |v| {
-        v.requests.get("upload").is_some_and(|s| !s.loading)
+        v.sessions.upload.status().is_some_and(|s| !s.loading)
     })
     .await;
     assert!(
-        matches!(&result.requests["upload"].request, Request::Upload { session, .. } if session == "a")
+        matches!(&result.sessions.upload.request, Some(Request::Upload { session, .. }) if session == "a")
     );
     assert_eq!(
-        result.requests["upload"].value["path"],
+        result.sessions.upload.ready().unwrap().path,
         "/remote/uploads/abc.png"
     );
 }
@@ -1774,7 +1898,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
     let read = hub.frame("call", Some("sessions.conversation")).await;
     let old = json!({"seq":2,"first_seq":1,"items":[{"kind":"user_message","text":"again"},{"kind":"assistant_text","text":"Working"}]});
     read.result(old.clone()).await;
-    view(&controller, |v| v.transcript.seq == Some(2)).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(2)).await;
     controller
         .command(Command::Act {
             session: "a".into(),
@@ -1782,29 +1906,33 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
         })
         .unwrap();
     let send = hub.frame("call", Some("agents.sendMessage")).await;
-    let pending = view(&controller, |v| !v.pending_messages.is_empty()).await;
+    let pending = view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
     assert!(
-        pending.pending_messages[0].steered,
+        pending.sessions.pending_messages[0].steered,
         "sent mid-turn: steered into it"
     );
     assert!(
-        !pending.pending_messages[0].queued,
+        !pending.sessions.pending_messages[0].queued,
         "only the daemon's reply says a send waits for the turn end"
     );
-    assert!(!pending.pending_messages[0].accepted);
+    assert!(!pending.sessions.pending_messages[0].accepted);
     send.result(json!({"ok":true,"queued":true})).await;
     let reread = hub.frame("call", Some("sessions.conversation")).await;
     reread.result(old).await;
     let accepted = view(&controller, |v| {
-        v.pending_messages.first().is_some_and(|p| p.accepted) && !v.loading
+        v.sessions
+            .pending_messages
+            .first()
+            .is_some_and(|p| p.accepted)
+            && !v.conversation.loading
     })
     .await;
     assert!(
-        accepted.notice.is_empty(),
+        accepted.shell.notice.is_empty(),
         "queued sends already have inline feedback"
     );
     assert_eq!(
-        accepted.pending_messages.len(),
+        accepted.sessions.pending_messages.len(),
         1,
         "an identical historical send is not acknowledgement"
     );
@@ -1818,7 +1946,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
     second.result(json!({"ok":true,"queued":true})).await;
     hub.frame("call",Some("sessions.conversation")).await.result(json!({"seq":2,"first_seq":1,"items":[{"kind":"user_message","text":"again"},{"kind":"assistant_text","text":"Working"}]})).await;
     view(&controller, |v| {
-        v.pending_messages.len() == 2 && v.pending_messages[1].accepted
+        v.sessions.pending_messages.len() == 2 && v.sessions.pending_messages[1].accepted
     })
     .await;
     reread
@@ -1828,7 +1956,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
         )
         .await;
     view(&controller, |v| {
-        v.transcript.seq == Some(3) && v.pending_messages.len() == 1
+        v.conversation.transcript.seq == Some(3) && v.sessions.pending_messages.len() == 1
     })
     .await;
     reread
@@ -1838,11 +1966,14 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
         )
         .await;
     let next = view(&controller, |v| {
-        v.sessions.iter().any(|s| s.label == "after first echo")
+        v.sessions
+            .roster
+            .iter()
+            .any(|s| s.label == "after first echo")
     })
     .await;
     assert_eq!(
-        next.pending_messages.len(),
+        next.sessions.pending_messages.len(),
         1,
         "the first echo cannot acknowledge a second identical send on the next frame"
     );
@@ -1853,7 +1984,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
         )
         .await;
     view(&controller, |v| {
-        v.transcript.seq == Some(4) && v.pending_messages.is_empty()
+        v.conversation.transcript.seq == Some(4) && v.sessions.pending_messages.is_empty()
     })
     .await;
 }
@@ -1877,8 +2008,11 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
         .await;
     let read = hub.frame("call", Some("sessions.conversation")).await;
     read.result(snapshot(1, "Working")).await;
-    let v = view(&controller, |v| v.transcript.seq == Some(1) && !v.loading).await;
-    let queue = &v.sessions[0].queue;
+    let v = view(&controller, |v| {
+        v.conversation.transcript.seq == Some(1) && !v.conversation.loading
+    })
+    .await;
+    let queue = &v.sessions.roster[0].queue;
     assert_eq!(queue.entries[0].text, "later");
     assert!(queue.paused);
     assert_eq!(queue.uncertain.as_ref().unwrap().id, "q0");
@@ -1891,10 +2025,15 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
     let send = hub.frame("call", Some("agents.sendMessage")).await;
     assert_eq!(send.value["params"]["delivery"], "now");
     assert_eq!(send.value["params"]["text"], "stop and look");
-    let pending = view(&controller, |v| !v.pending_messages.is_empty()).await;
-    assert!(pending.pending_messages[0].now && pending.pending_messages[0].steered);
+    let pending = view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
+    assert!(
+        pending.sessions.pending_messages[0].now && pending.sessions.pending_messages[0].steered
+    );
     send.result(json!({"ok":true})).await;
-    view(&controller, |v| v.receipt.is_some() && !v.busy).await;
+    view(&controller, |v| {
+        v.sessions.receipt.is_some() && !v.shell.busy
+    })
+    .await;
     let op = |op| Command::Act {
         session: "a".into(),
         action: Action::Queue(op),
@@ -1910,10 +2049,11 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
     );
     add.result(json!({"id":"q2","queue":[]})).await;
     view(&controller, |v| {
-        v.receipt
+        v.sessions
+            .receipt
             .as_ref()
             .is_some_and(|r| matches!(r.action, Action::Queue(Op::Add(_))) && r.error.is_none())
-            && !v.busy
+            && !v.shell.busy
     })
     .await;
     controller
@@ -1928,7 +2068,7 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
         .result(json!({"ok":false,"error":"queued message not found"}))
         .await;
     view(&controller, |v| {
-        v.notice == "Queue change failed: queued message not found" && !v.busy
+        v.shell.notice == "Queue change failed: queued message not found" && !v.shell.busy
     })
     .await;
     controller
@@ -1948,9 +2088,9 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
     );
     dismiss.result(json!({"queue":[]})).await;
     view(&controller, |v| {
-        v.receipt.as_ref().is_some_and(|r| {
+        v.sessions.receipt.as_ref().is_some_and(|r| {
             matches!(r.action, Action::Queue(Op::Resend { .. })) && r.error.is_none()
-        }) && !v.busy
+        }) && !v.shell.busy
     })
     .await;
     controller
@@ -1964,17 +2104,18 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
         .result(json!({"ok":false,"error":"the CLI rejected the effort switch"}))
         .await;
     view(&controller, |v| {
-        v.notice == "Effort change refused: the CLI rejected the effort switch" && !v.busy
+        v.shell.notice == "Effort change refused: the CLI rejected the effort switch"
+            && !v.shell.busy
     })
     .await;
     // A stopped session's queue can still be tidied, never added to.
     effort
         .event("agent.snapshot", json!({"sessionId":"a","mode":"stopped"}))
         .await;
-    view(&controller, |v| v.sessions[0].stopped()).await;
+    view(&controller, |v| v.sessions.roster[0].stopped()).await;
     controller.command(op(Op::Add("refused".into()))).unwrap();
     view(&controller, |v| {
-        v.receipt.as_ref().is_some_and(|r| {
+        v.sessions.receipt.as_ref().is_some_and(|r| {
             matches!(&r.action, Action::Queue(Op::Add(text)) if text == "refused")
                 && r.error.is_some()
         })
@@ -1997,7 +2138,7 @@ async fn native_card_diffs_use_the_owner_validated_desktop_service() {
         .await
         .result(snapshot(1, "Ready"))
         .await;
-    view(&controller, |v| v.transcript.seq == Some(1)).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
     controller
         .command(Command::Request(wks_native::features::Request::CardDiff {
             session: "a".into(),
@@ -2056,11 +2197,11 @@ async fn ui_events_are_bounded_display_intents_and_terminal_requests_never_spawn
     fleet.result(json!([])).await;
     let payload = json!({"cwd":"/workspace","command":"echo visible only","label":"Checks","parentSessionId":"manager"});
     fleet.event("facade.openTerminal", payload.clone()).await;
-    let pending = view(&controller, |v| v.ui_requests.len() == 1).await;
+    let pending = view(&controller, |v| v.shell.ui_requests.len() == 1).await;
     assert!(
-        matches!(&pending.ui_requests[0].intent,Intent::Terminal{command,..} if command=="echo visible only")
+        matches!(&pending.shell.ui_requests[0].intent,Intent::Terminal{command,..} if command=="echo visible only")
     );
-    assert_eq!(pending.ui_requests[0].payload, payload);
+    assert_eq!(pending.shell.ui_requests[0].payload, payload);
     tokio::time::sleep(Duration::from_millis(60)).await;
     while let Ok(frame) = hub.frames.try_recv() {
         assert_ne!(frame.value["method"], "terminals.create");
@@ -2068,18 +2209,20 @@ async fn ui_events_are_bounded_display_intents_and_terminal_requests_never_spawn
         assert_ne!(frame.value["method"], "sessions.terminalInput");
     }
     controller
-        .command(Command::ConsumeUiRequest(pending.ui_requests[0].number))
+        .command(Command::ConsumeUiRequest(
+            pending.shell.ui_requests[0].number,
+        ))
         .unwrap();
-    view(&controller, |v| v.ui_requests.is_empty()).await;
+    view(&controller, |v| v.shell.ui_requests.is_empty()).await;
     for _ in 0..MAX_PENDING + 2 {
         fleet
             .event("command.open_spawn_dialog", json!({"cwd":"/project"}))
             .await;
     }
-    let full = view(&controller, |v| !v.ui_request_warning.is_empty()).await;
-    assert_eq!(full.ui_requests.len(), MAX_PENDING);
-    assert!(!full.creating);
-    assert!(full.spawn_receipt.is_none());
+    let full = view(&controller, |v| !v.shell.ui_request_warning.is_empty()).await;
+    assert_eq!(full.shell.ui_requests.len(), MAX_PENDING);
+    assert!(!full.launch.creating);
+    assert!(full.launch.spawn_receipt.is_none());
 }
 
 #[tokio::test]
@@ -2088,7 +2231,7 @@ async fn foreign_ui_requests_cannot_navigate_the_local_workspace() {
     let controller = Controller::start(hub.config.clone());
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([])).await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     fleet.send.send(Message::Text(json!({"op":"event","event":{"type":"facade.openTerminal","hub":"other","data":{"cwd":"/remote","command":"no"}}}).to_string())).await.unwrap();
     fleet
         .event(
@@ -2099,10 +2242,10 @@ async fn foreign_ui_requests_cannot_navigate_the_local_workspace() {
     fleet
         .event("command.open_pane", json!({"paneType":"settings"}))
         .await;
-    let v = view(&controller, |v| !v.ui_requests.is_empty()).await;
-    assert_eq!(v.ui_requests.len(), 1);
+    let v = view(&controller, |v| !v.shell.ui_requests.is_empty()).await;
+    assert_eq!(v.shell.ui_requests.len(), 1);
     assert!(
-        matches!(&v.ui_requests[0].intent,wks_native::shell::ui_requests::Intent::OpenPane{pane_type,..} if pane_type=="settings")
+        matches!(&v.shell.ui_requests[0].intent,wks_native::shell::ui_requests::Intent::OpenPane{pane_type,..} if pane_type=="settings")
     );
 }
 
@@ -2233,7 +2376,7 @@ async fn controller_pauses_all_host_reads_until_user_refresh() {
     let controller = Controller::start(hub.config.clone());
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([])).await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     while hub.frames.try_recv().is_ok() {}
     fleet
         .send
@@ -2243,10 +2386,10 @@ async fn controller_pauses_all_host_reads_until_user_refresh() {
         })))
         .await
         .unwrap();
-    let paused = view(&controller, |v| v.power_paused).await;
-    assert!(!paused.connected);
-    assert!(paused.can_resume_power_pause);
-    assert!(!paused.notice.contains("Reconnecting"));
+    let paused = view(&controller, |v| v.shell.power_paused).await;
+    assert!(!paused.shell.connected);
+    assert!(paused.shell.can_resume_power_pause);
+    assert!(!paused.shell.notice.contains("Reconnecting"));
     controller
         .command(Command::Request(wks_native::features::Request::Recent))
         .unwrap();
@@ -2262,7 +2405,7 @@ async fn controller_pauses_all_host_reads_until_user_refresh() {
     controller.command(Command::Refresh).unwrap();
     let resumed = hub.frame("call", Some("sessions.snapshots")).await;
     resumed.result(json!([])).await;
-    view(&controller, |v| v.connected && !v.power_paused).await;
+    view(&controller, |v| v.shell.connected && !v.shell.power_paused).await;
     while hub.frames.try_recv().is_ok() {}
     resumed
         .send
@@ -2273,12 +2416,15 @@ async fn controller_pauses_all_host_reads_until_user_refresh() {
         .await
         .unwrap();
     let later = view(&controller, |v| {
-        v.power_paused && v.power_pause_generation != paused.power_pause_generation
+        v.shell.power_paused
+            && v.shell.power_pause_generation != paused.shell.power_pause_generation
     })
     .await;
-    assert!(later.power_pause_generation > paused.power_pause_generation);
+    assert!(later.shell.power_pause_generation > paused.shell.power_pause_generation);
     controller
-        .command(Command::ResumePowerPause(paused.power_pause_generation))
+        .command(Command::ResumePowerPause(
+            paused.shell.power_pause_generation,
+        ))
         .unwrap();
     tokio::time::sleep(Duration::from_millis(350)).await;
     assert!(
@@ -2304,7 +2450,7 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
         .await
         .result(snapshot(1, "See [main](src/main.rs:2)"))
         .await;
-    view(&controller, |v| v.transcript.seq == Some(1)).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
     let open = |raw: &str| {
         let Link::File(target) = classify("/test", raw) else {
             panic!("{raw} is a file link");
@@ -2442,8 +2588,8 @@ async fn overlapping_project_writes_queue_and_every_change_survives() {
             .result(json!([]))
             .await;
     }
-    view(&a, |v| v.connected).await;
-    view(&b, |v| v.connected).await;
+    view(&a, |v| v.shell.connected).await;
+    view(&b, |v| v.shell.connected).await;
 
     let mut state = json!({
         "projects": {"/keep": {"label": "Retain", "color": "#336699"}},
@@ -2543,7 +2689,7 @@ async fn skipped_legacy_only_removal_is_reported_as_refused() {
         .await
         .result(json!([]))
         .await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     let unchanged =
         json!({"projects": {}, "directories": {"favourites": ["/legacy"], "recent": ["/legacy"]}});
     controller
@@ -2581,7 +2727,7 @@ async fn registry_refresh_waits_for_pin_unpin_and_remove_transactions() {
         .await
         .result(json!([]))
         .await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     let mut state =
         json!({"projects":{"/web/":{"lastOpened":10},"/keep":{"label":"Keep","workflowId":"wf"}}});
     let mut revision = 0;
@@ -2635,8 +2781,9 @@ async fn registry_refresh_waits_for_pin_unpin_and_remove_transactions() {
         assert!(revision < write_revision && write_revision < read_revision);
         revision = read_revision;
         assert_eq!(
-            done.project_registry.as_ref().unwrap()["projects"],
-            state["projects"]
+            done.workspace.registry().unwrap().projects,
+            wks_native::wire::dto::workspace::registry(&json!({"projects": state["projects"]}))
+                .projects
         );
         assert_eq!(state["projects"]["/keep"]["workflowId"], "wf");
         wks_native::workspace::projects::verify(&state, "/web", &change).unwrap();
@@ -2652,7 +2799,7 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
         .await
         .result(json!([]))
         .await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     let mut state =
         json!({"projects":{"/a/":{"label":"A","lastOpened":50},"/gone/":{"lastOpened":1}}});
     controller
@@ -2706,12 +2853,13 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
         }
     }
     let done = view(&controller, |v| {
-        v.project_touch_receipts.len() == 5
+        v.workspace.touch_receipts.len() == 5
             && v.requests.get("projects").is_some_and(|s| !s.loading)
     })
     .await;
     let receipts: Vec<_> = done
-        .project_touch_receipts
+        .workspace
+        .touch_receipts
         .iter()
         .map(|r| (r.path.as_str(), r.at, r.error.is_some()))
         .collect();
@@ -2726,7 +2874,8 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
         ]
     );
     assert!(
-        done.project_touch_receipts
+        done.workspace
+            .touch_receipts
             .iter()
             .map(|r| r.number)
             .collect::<Vec<_>>()
@@ -2738,8 +2887,9 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
     assert_eq!(state["projects"]["/b"]["lastOpened"], 400);
     assert_eq!(state["projects"]["/b"]["favourite"], true);
     assert_eq!(
-        done.project_registry.as_ref().unwrap()["projects"],
-        state["projects"]
+        done.workspace.registry().unwrap().projects,
+        wks_native::wire::dto::workspace::registry(&json!({"projects": state["projects"]}))
+            .projects
     );
     // Removal queued after a touch must remove its alias, without resurrecting
     // it from an older read. Neither operation starts or retries an agent.
@@ -2769,7 +2919,7 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
         save.result(state.clone()).await;
     }
     let done = view(&controller, |v| {
-        v.project_touch_receipts.len() == 6
+        v.workspace.touch_receipts.len() == 6
             && v.requests.get("project-save").is_some_and(|s| {
                 !s.loading
                     && matches!(
@@ -2785,8 +2935,9 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
     assert!(done.requests["project-save"].error.is_none());
     assert!(state["projects"].get("/gone/").is_none());
     assert_eq!(
-        done.project_registry.as_ref().unwrap()["projects"],
-        state["projects"]
+        done.workspace.registry().unwrap().projects,
+        wks_native::wire::dto::workspace::registry(&json!({"projects": state["projects"]}))
+            .projects
     );
 }
 
@@ -2912,8 +3063,8 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
         },
     )
     .await;
-    let read = view(&controller, |v| v.session_archive.is_some()).await;
-    assert_eq!(read.session_archive.as_ref().unwrap()["version"], 3);
+    let read = view(&controller, |v| v.sessions.archive().is_some()).await;
+    assert_eq!(read.sessions.archive().unwrap().version, 3);
 
     // Another client (the web) archives b: the change arrives as an event.
     sender
@@ -2924,9 +3075,7 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
         .await
         .unwrap();
     view(&controller, |v| {
-        v.session_archive
-            .as_ref()
-            .is_some_and(|d| d["version"] == 4)
+        v.sessions.archive().is_some_and(|d| d.version == 4)
     })
     .await;
     // A late, older document never undoes a newer one.
@@ -2941,8 +3090,11 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
         .send(event("agent.snapshot", session("c")))
         .await
         .unwrap();
-    let after = view(&controller, |v| v.sessions.iter().any(|s| s.id == "c")).await;
-    assert_eq!(after.session_archive.as_ref().unwrap()["version"], 4);
+    let after = view(&controller, |v| {
+        v.sessions.roster.iter().any(|s| s.id == "c")
+    })
+    .await;
+    assert_eq!(after.sessions.archive().unwrap().version, 4);
 
     // Restoring b is exactly one sessionArchive.set — and nothing else.
     controller
@@ -2967,13 +3119,11 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
     .await;
     seen.extend(more);
     let restored = view(&controller, |v| {
-        v.session_archive
-            .as_ref()
-            .is_some_and(|d| d["version"] == 5)
-            && !v.archive_receipts.is_empty()
+        v.sessions.archive().is_some_and(|d| d.version == 5)
+            && !v.sessions.archive_receipts.is_empty()
     })
     .await;
-    let receipt = restored.archive_receipts.back().unwrap();
+    let receipt = restored.sessions.archive_receipts.back().unwrap();
     assert_eq!((receipt.session.as_str(), receipt.archived), ("b", false));
     assert!(receipt.error.is_none());
 
@@ -2996,9 +3146,9 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
     )
     .await;
     seen.extend(more);
-    let refused = view(&controller, |v| v.archive_receipts.len() == 2).await;
+    let refused = view(&controller, |v| v.sessions.archive_receipts.len() == 2).await;
     assert!(
-        refused.archive_receipts[1]
+        refused.sessions.archive_receipts[1]
             .error
             .as_deref()
             .is_some_and(|e| e.contains("did not save"))
@@ -3029,13 +3179,11 @@ async fn archive_reconnect_accepts_a_reset_version_without_replaying_old_visibil
     )
     .await;
     view(&controller, |v| {
-        v.session_archive
-            .as_ref()
-            .is_some_and(|d| d["version"] == 90)
+        v.sessions.archive().is_some_and(|d| d.version == 90)
     })
     .await;
     sender.send(Message::Close(None)).await.unwrap();
-    view(&controller, |v| !v.connected).await;
+    view(&controller, |v| !v.shell.connected).await;
     serve_until(
         &mut hub,
         |f| match f["method"].as_str().unwrap_or("") {
@@ -3047,15 +3195,12 @@ async fn archive_reconnect_accepts_a_reset_version_without_replaying_old_visibil
     )
     .await;
     let next = view(&controller, |v| {
-        v.connected
-            && v.session_archive
-                .as_ref()
-                .is_some_and(|d| d["version"] == 0)
+        v.shell.connected && v.sessions.archive().is_some_and(|d| d.version == 0)
     })
     .await;
     assert_eq!(
-        next.session_archive.as_ref().unwrap()["archived"],
-        json!({})
+        next.sessions.archive().unwrap().archived,
+        Default::default()
     );
 }
 
@@ -3091,7 +3236,7 @@ async fn handoff_hub(row: Value) -> (Hub, Controller) {
         .result(json!([row]))
         .await;
     view(&controller, |v| {
-        v.connected && v.sessions.iter().any(|s| s.id == "src")
+        v.shell.connected && v.sessions.roster.iter().any(|s| s.id == "src")
     })
     .await;
     (hub, controller)
@@ -3126,9 +3271,9 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
         .unwrap();
     let brief = hub.frame("call", Some("claude.handoffAgentBrief")).await;
     assert_eq!(brief.value["params"], json!({"sessionId":"src"}));
-    let writing = view(&controller, |v| v.handoff.is_some()).await;
+    let writing = view(&controller, |v| v.launch.handoff.is_some()).await;
     assert_eq!(
-        writing.handoff.as_ref().unwrap().stage,
+        writing.launch.handoff.as_ref().unwrap().stage,
         Stage::Brief(Brief::Agent)
     );
     // A repeated click (or another window) while the brief is written is
@@ -3136,8 +3281,8 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
     controller
         .command(Command::Handoff(handoff_request(Brief::Agent)))
         .unwrap();
-    let refused = view(&controller, |v| v.handoff_receipt.is_some()).await;
-    let receipt = refused.handoff_receipt.as_ref().unwrap();
+    let refused = view(&controller, |v| v.launch.handoff_receipt.is_some()).await;
+    let receipt = refused.launch.handoff_receipt.as_ref().unwrap();
     assert!(
         receipt
             .error
@@ -3145,7 +3290,7 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
             .unwrap()
             .contains("already in progress")
     );
-    assert!(receipt.successor.is_none() && refused.handoff.is_some());
+    assert!(receipt.successor.is_none() && refused.launch.handoff.is_some());
 
     let path = "/home/u/.workspacer/handoffs/20261005-120000-abcd1234-agent.md";
     brief
@@ -3158,18 +3303,22 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
         json!({"provider":"codex","cwd":"/work/repo-wt","transport":"stream",
             "skipPermissions":false,"permissionMode":"ask","autoTitle":true})
     );
-    let starting = view(&controller, |v| v.creating).await;
-    assert_eq!(starting.handoff.as_ref().unwrap().stage, Stage::Starting);
+    let starting = view(&controller, |v| v.launch.creating).await;
+    assert_eq!(
+        starting.launch.handoff.as_ref().unwrap().stage,
+        Stage::Starting
+    );
     spawn.result(json!({"sessionId":"succ"})).await;
     let done = view(&controller, |v| {
-        v.handoff_receipt
+        v.launch
+            .handoff_receipt
             .as_ref()
             .is_some_and(|r| r.successor.is_some())
     })
     .await;
-    assert!(done.handoff.is_none() && !done.creating);
+    assert!(done.launch.handoff.is_none() && !done.launch.creating);
     assert_eq!(done.selected_id(), Some("succ"));
-    let launched = done.spawn_receipt.as_ref().unwrap();
+    let launched = done.launch.spawn_receipt.as_ref().unwrap();
     assert_eq!(
         launched.session.as_ref().map(|id| id.as_str()),
         Some("succ")
@@ -3178,18 +3327,19 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
         launched.unsent_message.as_deref(),
         Some(wks_native::launch::handoff::successor_prompt(path).as_str())
     );
-    let receipt = done.handoff_receipt.as_ref().unwrap();
+    let receipt = done.launch.handoff_receipt.as_ref().unwrap();
     assert_eq!(receipt.source, "src");
     assert!(receipt.brief.as_ref().unwrap().fallback.is_some());
     assert!(
-        done.notice.contains("mechanical summary"),
+        done.shell.notice.contains("mechanical summary"),
         "{}",
-        done.notice
+        done.shell.notice
     );
     // The source stays listed; the successor is a new session beside it.
-    assert!(done.sessions.iter().any(|s| s.id == "src"));
+    assert!(done.sessions.roster.iter().any(|s| s.id == "src"));
     assert!(
         done.sessions
+            .roster
             .iter()
             .any(|s| s.id == "succ" && s.provider == "codex")
     );
@@ -3205,9 +3355,9 @@ async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the
     controller.command(Command::Handoff(request)).unwrap();
     let brief = hub.frame("call", Some("claude.handoffSummaryBrief")).await;
     assert_eq!(brief.value["params"], json!({"sessionId":"src"}));
-    let writing = view(&controller, |v| v.handoff.is_some()).await;
+    let writing = view(&controller, |v| v.launch.handoff.is_some()).await;
     assert_eq!(
-        writing.handoff.as_ref().unwrap().stage,
+        writing.launch.handoff.as_ref().unwrap().stage,
         Stage::Brief(Brief::Summary)
     );
     // The model failed: the hub's mechanical brief is used, and said so.
@@ -3224,14 +3374,16 @@ async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the
     assert!(spawn.value["params"].get("message").is_none());
     spawn.result(json!({"sessionId":"fresh"})).await;
     let done = view(&controller, |v| {
-        v.handoff_receipt
+        v.launch
+            .handoff_receipt
             .as_ref()
             .is_some_and(|r| r.successor.is_some())
     })
     .await;
     assert_eq!(done.selected_id(), Some("fresh"));
     assert_eq!(
-        done.spawn_receipt
+        done.launch
+            .spawn_receipt
             .as_ref()
             .unwrap()
             .unsent_message
@@ -3239,16 +3391,18 @@ async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the
         Some(wks_native::launch::handoff::successor_prompt(path).as_str())
     );
     assert!(
-        done.notice
+        done.shell
+            .notice
             .starts_with("Handoff ready with a fallback brief")
             && done
+                .shell
                 .notice
                 .contains("The summary model did not write the brief"),
         "{}",
-        done.notice
+        done.shell.notice
     );
     // The paused source stays listed as it was.
-    let source = done.sessions.iter().find(|s| s.id == "src").unwrap();
+    let source = done.sessions.roster.iter().find(|s| s.id == "src").unwrap();
     assert!(source.stopped());
     assert_no_side_effects(&mut hub);
 
@@ -3257,13 +3411,15 @@ async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the
     agent.successor.provider = "claude".into();
     controller.command(Command::Handoff(agent)).unwrap();
     let refused = view(&controller, |v| {
-        v.handoff_receipt
+        v.launch
+            .handoff_receipt
             .as_ref()
             .is_some_and(|r| r.successor.is_none())
     })
     .await;
     assert!(
         refused
+            .launch
             .handoff_receipt
             .as_ref()
             .unwrap()
@@ -3287,11 +3443,14 @@ async fn handoff_failure_of_brief_or_launch_is_reported_and_never_a_false_succes
         .await
         .result(json!({"ok":false,"error":"conversation not found"}))
         .await;
-    let failed = view(&controller, |v| v.handoff_receipt.is_some()).await;
-    let receipt = failed.handoff_receipt.as_ref().unwrap();
-    assert!(failed.handoff.is_none() && receipt.successor.is_none() && receipt.brief.is_none());
+    let failed = view(&controller, |v| v.launch.handoff_receipt.is_some()).await;
+    let receipt = failed.launch.handoff_receipt.as_ref().unwrap();
+    assert!(
+        failed.launch.handoff.is_none() && receipt.successor.is_none() && receipt.brief.is_none()
+    );
     assert!(
         failed
+            .shell
             .notice
             .starts_with("Could not prepare the handoff brief")
     );
@@ -3316,15 +3475,21 @@ async fn handoff_failure_of_brief_or_launch_is_reported_and_never_a_false_succes
         .await
         .unwrap();
     let failed = view(&controller, |v| {
-        v.handoff_receipt
+        v.launch
+            .handoff_receipt
             .as_ref()
             .is_some_and(|r| r.brief.is_some())
     })
     .await;
-    assert!(failed.handoff.is_none() && !failed.creating);
-    assert!(failed.spawn_receipt.is_none());
-    assert!(failed.notice.contains("/home/u/.workspacer/handoffs/b.md"));
-    assert!(failed.notice.contains("codex is not installed"));
+    assert!(failed.launch.handoff.is_none() && !failed.launch.creating);
+    assert!(failed.launch.spawn_receipt.is_none());
+    assert!(
+        failed
+            .shell
+            .notice
+            .contains("/home/u/.workspacer/handoffs/b.md")
+    );
+    assert!(failed.shell.notice.contains("codex is not installed"));
     assert_eq!(failed.selected_id(), Some("src"));
     assert_no_side_effects(&mut hub);
 }
@@ -3336,8 +3501,9 @@ async fn manager_and_mismatched_handoffs_are_refused_before_the_hub() {
     controller
         .command(Command::Handoff(handoff_request(Brief::Agent)))
         .unwrap();
-    let refused = view(&controller, |v| v.handoff_receipt.is_some()).await;
+    let refused = view(&controller, |v| v.launch.handoff_receipt.is_some()).await;
     let error = refused
+        .launch
         .handoff_receipt
         .as_ref()
         .unwrap()
@@ -3345,15 +3511,16 @@ async fn manager_and_mismatched_handoffs_are_refused_before_the_hub() {
         .clone()
         .unwrap();
     assert!(error.contains("manager replacement"), "{error}");
-    assert!(refused.handoff.is_none());
+    assert!(refused.launch.handoff.is_none());
 
     let (mut other, controller) = handoff_hub(handoff_source(json!({}))).await;
     let mut moved = handoff_request(Brief::Agent);
     moved.successor.cwd = "/work/repo".into();
     controller.command(Command::Handoff(moved)).unwrap();
-    let refused = view(&controller, |v| v.handoff_receipt.is_some()).await;
+    let refused = view(&controller, |v| v.launch.handoff_receipt.is_some()).await;
     assert!(
         refused
+            .launch
             .handoff_receipt
             .as_ref()
             .unwrap()
@@ -3378,7 +3545,7 @@ async fn agent_terminals_start_the_hubs_configured_default_shell() {
     let controller = Controller::start(hub.config.clone());
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([])).await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     let open = |agent: &str| {
         controller
             .command(Command::Terminal(T::Open {
@@ -3421,18 +3588,19 @@ async fn agent_terminals_start_the_hubs_configured_default_shell() {
         .await
         .unwrap();
     let failed = view(&controller, |v| {
-        v.terminals
+        v.sessions
+            .terminals
             .get("unreadable")
             .is_some_and(|t| t.status == Status::Failed)
     })
     .await;
     assert!(
-        failed.terminals["unreadable"]
+        failed.sessions.terminals["unreadable"]
             .error
             .as_deref()
             .is_some_and(|e| e.contains("config busy")),
         "{:?}",
-        failed.terminals["unreadable"].error
+        failed.sessions.terminals["unreadable"].error
     );
     tokio::time::sleep(Duration::from_millis(50)).await;
     while let Ok(frame) = hub.frames.try_recv() {
@@ -3457,8 +3625,17 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
         .await
         .result(snapshot(1, "a"))
         .await;
-    let ready = view(&controller, |v| v.selected_id() == Some("a") && !v.loading).await;
-    let tasks = &ready.sessions.iter().find(|s| s.id == "a").unwrap().tasks;
+    let ready = view(&controller, |v| {
+        v.selected_id() == Some("a") && !v.conversation.loading
+    })
+    .await;
+    let tasks = &ready
+        .sessions
+        .roster
+        .iter()
+        .find(|s| s.id == "a")
+        .unwrap()
+        .tasks;
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].pid, Some(77));
 
@@ -3572,7 +3749,7 @@ async fn a_fleet_read_omitting_the_selected_session_never_moves_selection() {
     )
     .await;
     view(&controller, |v| {
-        v.sessions.len() == 2 && v.selected_id() == Some("a")
+        v.sessions.roster.len() == 2 && v.selected_id() == Some("a")
     })
     .await;
     for row in [
@@ -3587,6 +3764,7 @@ async fn a_fleet_read_omitting_the_selected_session_never_moves_selection() {
         view(&controller, |v| {
             v.selected_id() == Some("b")
                 && v.sessions
+                    .roster
                     .iter()
                     .any(|s| s.id == "b" && s.starting() == starting)
         })
@@ -3599,9 +3777,12 @@ async fn a_fleet_read_omitting_the_selected_session_never_moves_selection() {
             |seen| called(seen, "sessions.snapshots"),
         )
         .await;
-        let after = view(&controller, |v| v.sessions.iter().any(|s| s.id == "c")).await;
+        let after = view(&controller, |v| {
+            v.sessions.roster.iter().any(|s| s.id == "c")
+        })
+        .await;
         assert_eq!(after.selected_id(), Some("b"), "selection moved");
-        let held = after.sessions.iter().find(|s| s.id == "b");
+        let held = after.sessions.roster.iter().find(|s| s.id == "b");
         assert!(held.is_some(), "the open session left the list");
         assert_eq!(held.unwrap().starting(), starting);
         // Reset for the next round: `b` back in the roster, `c` gone.
@@ -3612,7 +3793,10 @@ async fn a_fleet_read_omitting_the_selected_session_never_moves_selection() {
             |seen| called(seen, "sessions.snapshots"),
         )
         .await;
-        view(&controller, |v| !v.sessions.iter().any(|s| s.id == "c")).await;
+        view(&controller, |v| {
+            !v.sessions.roster.iter().any(|s| s.id == "c")
+        })
+        .await;
     }
 }
 
@@ -3646,14 +3830,10 @@ async fn shared_open_set_is_read_on_connect_followed_live_and_resynced() {
         },
     )
     .await;
-    let open = |v: &View| v.session_open.as_ref().map(|d| d["version"].clone());
+    let open = |v: &View| v.sessions.open_set().map(|d| json!(d.version));
     let v = view(&controller, |v| open(v) == Some(json!(4))).await;
-    let doc = v.session_open.clone().unwrap();
-    assert!(wks_native::features::open_paused(&doc, "a"));
-    assert!(
-        !wks_native::features::open_paused(&doc, "b"),
-        "ended on purpose"
-    );
+    assert!(v.sessions.is_paused("a"));
+    assert!(!v.sessions.is_paused("b"), "ended on purpose");
 
     // An older document is ignored; a newer one (no `ended` map) replaces it.
     sender
@@ -3671,15 +3851,12 @@ async fn shared_open_set_is_read_on_connect_followed_live_and_resynced() {
         .await
         .unwrap();
     let v = view(&controller, |v| open(v) == Some(json!(5))).await;
-    assert!(wks_native::features::open_paused(
-        v.session_open.as_ref().unwrap(),
-        "a"
-    ));
+    assert!(v.sessions.is_paused("a"));
 
     // After a reconnect, an error-shaped reply is not an empty open set, and
     // the next real document is adopted even though its version restarted.
     sender.send(Message::Close(None)).await.unwrap();
-    view(&controller, |v| !v.connected).await;
+    view(&controller, |v| !v.shell.connected).await;
     let (_, sender) = serve_until(
         &mut hub,
         |f| match f["method"].as_str().unwrap_or("") {
@@ -3691,7 +3868,7 @@ async fn shared_open_set_is_read_on_connect_followed_live_and_resynced() {
     )
     .await;
     let v = view(&controller, |v| {
-        v.connected
+        v.shell.connected
             && v.requests
                 .get("session-open")
                 .is_some_and(|s| !s.loading && s.error.is_some())
@@ -3706,10 +3883,7 @@ async fn shared_open_set_is_read_on_connect_followed_live_and_resynced() {
         .await
         .unwrap();
     let v = view(&controller, |v| open(v) == Some(json!(1))).await;
-    assert!(wks_native::features::open_paused(
-        v.session_open.as_ref().unwrap(),
-        "b"
-    ));
+    assert!(v.sessions.is_paused("b"));
 }
 
 /// The cleanup prompt's three hub calls carry the documented parameters; a
@@ -3732,7 +3906,7 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
     )
     .await;
     view(&controller, |v| {
-        v.session_open.is_some() && v.session_archive.is_some()
+        v.sessions.open_set().is_some() && v.sessions.archive().is_some()
     })
     .await;
 
@@ -3744,15 +3918,10 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
     assert_eq!(call.value["params"], json!({"olderThanMs":86_400_000}));
     call.result(json!({"hidden":["x","y"]})).await;
     let v = view(&controller, |v| {
-        v.requests
-            .get("session-cleanup")
-            .is_some_and(|s| !s.loading)
+        v.sessions.cleanup.status().is_some_and(|s| !s.loading)
     })
     .await;
-    assert_eq!(
-        v.requests["session-cleanup"].value["hidden"],
-        json!(["x", "y"])
-    );
+    assert_eq!(v.sessions.cleanup.ready().unwrap().0, ["x", "y"]);
 
     request(Request::CleanupSessions {
         older_than_ms: None,
@@ -3761,8 +3930,9 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
     assert_eq!(call.value["params"], json!({}));
     call.result(json!({"ok":true})).await;
     view(&controller, |v| {
-        v.requests
-            .get("session-cleanup")
+        v.sessions
+            .cleanup
+            .status()
             .is_some_and(|s| !s.loading && s.error.is_some())
     })
     .await;
@@ -3777,9 +3947,7 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
     );
     call.result(json!({"version":7,"archived":{}})).await;
     view(&controller, |v| {
-        v.session_archive
-            .as_ref()
-            .is_some_and(|d| d["version"] == 7)
+        v.sessions.archive().is_some_and(|d| d.version == 7)
     })
     .await;
 
@@ -3790,13 +3958,11 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
         "cleanup":{"ended":30,"threshold":20,"suggested":false,"snoozedAt":30}}))
         .await;
     let v = view(&controller, |v| {
-        v.session_open.as_ref().is_some_and(|d| d["version"] == 9)
+        v.sessions.open_set().is_some_and(|d| d.version == 9)
     })
     .await;
-    assert_eq!(
-        wks_native::features::cleanup_suggested(v.session_open.as_ref().unwrap()),
-        None
-    );
+    assert!(v.sessions.open_set().is_some());
+    assert_eq!(v.sessions.cleanup_suggested(), None);
 }
 
 /// History (docs/session-roster.md §5): the first page prefers
@@ -3816,7 +3982,10 @@ async fn history_pages_fall_back_append_and_forget() {
         |seen| called(seen, "sessions.snapshots"),
     )
     .await;
-    view(&controller, |v| v.connected && !v.sessions.is_empty()).await;
+    view(&controller, |v| {
+        v.shell.connected && !v.sessions.roster.is_empty()
+    })
+    .await;
     let request = |r: Request| controller.command(Command::Request(r)).unwrap();
 
     // An older hub: sessions.history is refused, sessions.recent answers.
@@ -3915,7 +4084,7 @@ async fn project_groups_list_watch_save_and_remove() {
     let controller = Controller::start(hub.config.clone());
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([])).await;
-    view(&controller, |v| v.connected).await;
+    view(&controller, |v| v.shell.connected).await;
     let request = |r: Request| controller.command(Command::Request(r)).unwrap();
     async fn next(hub: &mut Hub) -> Frame {
         timeout(DEADLINE, hub.frames.recv()).await.unwrap().unwrap()
@@ -3942,7 +4111,7 @@ async fn project_groups_list_watch_save_and_remove() {
     let list = list.unwrap();
     list.result(listed(1, &["acme"])).await;
     view(&controller, |v| {
-        v.requests.get("project-groups").is_some_and(|s| !s.loading)
+        v.workspace.groups.status().is_some_and(|s| !s.loading)
     })
     .await;
 
@@ -3952,13 +4121,10 @@ async fn project_groups_list_watch_save_and_remove() {
     let again = hub.frame("call", Some("projectGroups.list")).await;
     again.result(listed(2, &["acme", "mono"])).await;
     let v = view(&controller, |v| {
-        v.requests["project-groups"].value["revision"] == 2
+        v.workspace.groups.ready().is_some_and(|g| g.revision == 2)
     })
     .await;
-    assert_eq!(
-        v.requests["project-groups"].value["groups"][1]["name"],
-        "mono"
-    );
+    assert_eq!(v.workspace.groups.ready().unwrap().groups[1].name, "mono");
 
     let params = json!({"name":"web","folders":["/w/web"],"revision":2});
     request(Request::SaveProjectGroup {
@@ -3971,13 +4137,12 @@ async fn project_groups_list_watch_save_and_remove() {
     let relist = hub.frame("call", Some("projectGroups.list")).await;
     relist.result(listed(3, &["acme", "mono", "web"])).await;
     let v = view(&controller, |v| {
-        v.requests
-            .get("project-group-save")
-            .is_some_and(|s| !s.loading)
+        v.workspace.group_save.status().is_some_and(|s| !s.loading)
     })
     .await;
-    assert_eq!(v.requests["project-group-save"].value["saved"], "p_9");
-    assert_eq!(v.requests["project-group-save"].value["revision"], 3);
+    let saved = v.workspace.group_save.ready().unwrap();
+    assert_eq!(saved.saved.as_deref(), Some("p_9"));
+    assert_eq!(saved.revision, 3);
 
     request(Request::RemoveProjectGroup {
         id: "p_9".into(),
@@ -3989,8 +4154,9 @@ async fn project_groups_list_watch_save_and_remove() {
     let relist = hub.frame("call", Some("projectGroups.list")).await;
     relist.result(listed(4, &["acme", "mono"])).await;
     view(&controller, |v| {
-        v.requests
-            .get("project-group-remove")
+        v.workspace
+            .group_remove
+            .status()
             .is_some_and(|s| !s.loading)
     })
     .await;

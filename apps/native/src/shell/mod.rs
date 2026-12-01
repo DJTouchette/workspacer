@@ -7,5 +7,6 @@ pub mod diagnose;
 pub mod instance;
 pub mod navigation;
 pub mod perf;
+pub mod state;
 pub mod ui_requests;
 pub mod updates;

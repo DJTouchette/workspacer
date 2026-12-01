@@ -10,5 +10,7 @@ pub mod provider_status;
 pub mod questions;
 pub mod session;
 pub mod session_controls;
+pub mod sets;
 pub mod slash_commands;
+pub mod state;
 pub mod terminal;

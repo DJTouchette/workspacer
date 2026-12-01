@@ -16,9 +16,10 @@ fn deliver(
                 .unwrap()
                 .unwrap();
             let mut next = state("a");
-            Arc::make_mut(&mut next.sessions)[0].cwd = "/work/a".into();
-            Arc::make_mut(&mut next.sessions)[1].cwd = "/work/b".into();
-            next.ui_requests
+            Arc::make_mut(&mut next.sessions.roster)[0].cwd = "/work/a".into();
+            Arc::make_mut(&mut next.sessions.roster)[1].cwd = "/work/b".into();
+            next.shell
+                .ui_requests
                 .push(wks_native::shell::ui_requests::Request {
                     number,
                     intent,
@@ -90,8 +91,8 @@ fn a_command_for_another_session_waits_for_that_session_and_changes_folder_first
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.selected = Some("b".into());
-            view.ui_requests.clear();
+            view.sessions.selected = Some("b".into());
+            view.shell.ui_requests.clear();
             this.update_view(Arc::new(view), window, cx)
         })
     });
@@ -156,7 +157,8 @@ fn spawn_dialog_bus_request_only_prefills_and_decision_actions_are_refused(
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut next = state("a");
-            next.ui_requests
+            next.shell
+                .ui_requests
                 .push(wks_native::shell::ui_requests::Request {
                     number: 1,
                     intent: wks_native::shell::ui_requests::Intent::OpenSpawnDialog {
@@ -168,7 +170,8 @@ fn spawn_dialog_bus_request_only_prefills_and_decision_actions_are_refused(
             assert!(this.new_session);
             assert_eq!(this.projects.cwd.as_str(), "/requested/project");
             let mut next = state("a");
-            next.ui_requests
+            next.shell
+                .ui_requests
                 .push(wks_native::shell::ui_requests::Request {
                     number: 2,
                     intent: wks_native::shell::ui_requests::Intent::RunAction {
@@ -205,7 +208,7 @@ fn a_notification_is_shown_in_a_pinned_window_and_a_quiet_one_posts_no_alert(
             .unwrap()
             .unwrap();
             let mut next = state("a");
-            next.ui_requests.push(wks_native::shell::ui_requests::Request {
+            next.shell.ui_requests.push(wks_native::shell::ui_requests::Request {
                 number: 1,
                 intent,
                 payload,
@@ -229,7 +232,8 @@ fn focus_bus_request_preserves_pinned_window_and_reviews_keep_explicit_cwd(
         workspace.update(cx, |this, cx| {
             this.requested_session = Some("a".into());
             let mut next = state("a");
-            next.ui_requests
+            next.shell
+                .ui_requests
                 .push(wks_native::shell::ui_requests::Request {
                     number: 1,
                     intent: wks_native::shell::ui_requests::Intent::FocusAgent("b".into()),
@@ -239,7 +243,8 @@ fn focus_bus_request_preserves_pinned_window_and_reviews_keep_explicit_cwd(
             assert!(this.ui_bus.notice.contains("pinned"));
             this.requested_session = None;
             let mut next = state("a");
-            next.ui_requests
+            next.shell
+                .ui_requests
                 .push(wks_native::shell::ui_requests::Request {
                     number: 2,
                     intent: wks_native::shell::ui_requests::Intent::OpenPane {

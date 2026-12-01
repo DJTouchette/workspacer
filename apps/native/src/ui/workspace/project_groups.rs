@@ -10,7 +10,7 @@ use super::chrome::interactive_control;
 use super::*;
 use wks_native::features::Request;
 use wks_native::kernel::methods;
-use wks_native::workspace::project_groups::{self, Draft, Group, Groups};
+use wks_native::workspace::project_groups::{Draft, Group, Groups};
 
 const GROUP_FILTER: &str = "group:";
 /// Folders offered as one-click additions in the editor.
@@ -24,48 +24,37 @@ impl Workspace {
     /// The newest list the hub returned, from a read or from a write (which
     /// answers with the refreshed list).
     pub(in crate::ui) fn project_groups(&self) -> Groups {
-        [
-            "project-groups",
-            "project-group-save",
-            "project-group-remove",
-        ]
-        .iter()
-        .filter_map(|key| self.view.requests.get(*key))
-        .filter(|s| !s.loading && s.error.is_none() && s.value["groups"].is_array())
-        .max_by_key(|s| s.number)
-        .and_then(|s| project_groups::parse(&s.value))
-        .unwrap_or_default()
+        self.view
+            .workspace
+            .project_groups()
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Whether `feature_message(key)` has anything to say.
     pub(in crate::ui) fn has_feature_message(&self, key: &str) -> bool {
         self.view
-            .requests
-            .get(key)
-            .is_some_and(|s| s.loading || s.error.as_ref().is_some_and(|e| !e.is_empty()))
+            .status(key)
+            .is_some_and(|s| s.loading || s.error.is_some_and(|e| !e.is_empty()))
     }
 
     /// The project list has been read (or there is nothing to read from), so
     /// an empty one means no projects rather than not yet or not at all.
     fn groups_loaded(&self) -> bool {
         self.view
-            .requests
-            .get("project-groups")
+            .workspace
+            .groups
+            .status()
             .is_none_or(|s| !s.loading && s.error.is_none())
     }
 
     /// Projects, read with the folder registry on every (re)connection and
     /// visit to Projects.
     pub(in crate::ui) fn load_project_groups(&mut self, cx: &mut Context<Self>) {
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             return;
         }
-        if !self
-            .view
-            .requests
-            .get("project-groups")
-            .is_some_and(|s| s.loading)
-        {
+        if !self.view.workspace.groups.is_loading() {
             self.request(Request::ProjectGroups, cx);
         }
     }
@@ -98,7 +87,7 @@ impl Workspace {
     /// filter matches the folder exactly (workers stay visible through their
     /// lineage); a project matches any of its folders, worktrees included.
     pub(in crate::ui) fn filter_holds(&self, groups: &Groups, ix: usize) -> bool {
-        let sessions = &self.view.sessions;
+        let sessions = &self.view.sessions.roster;
         match self.project_filter.as_deref() {
             None => true,
             Some(f) if f.starts_with(GROUP_FILTER) => {
@@ -127,13 +116,13 @@ impl Workspace {
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         let root = self.worktree_root();
-        let session = (0..self.view.sessions.len())
+        let session = (0..self.view.sessions.roster.len())
             .find(|ix| {
                 groups
-                    .of_session(&self.view.sessions, *ix, root)
+                    .of_session(&self.view.sessions.roster, *ix, root)
                     .is_some_and(|g| g.id == id)
             })
-            .map(|ix| self.view.sessions[ix].id.clone());
+            .map(|ix| self.view.sessions.roster[ix].id.clone());
         match session {
             Some(session) => {
                 self.show_screen(Screen::Conversation, window, cx);
@@ -252,19 +241,18 @@ impl Workspace {
         if !self.extras.group_save_sent {
             return;
         }
-        let settled = ["project-group-save", "project-group-remove"]
+        let writes = [&next.workspace.group_save, &next.workspace.group_remove];
+        let settled = writes
             .iter()
-            .filter_map(|key| next.requests.get(*key))
+            .filter_map(|slot| slot.status())
             .filter(|s| !s.loading)
             .max_by_key(|s| s.number);
-        let still_loading = ["project-group-save", "project-group-remove"]
-            .iter()
-            .any(|key| next.requests.get(*key).is_some_and(|s| s.loading));
+        let still_loading = writes.iter().any(|slot| slot.is_loading());
         let Some(state) = settled.filter(|_| !still_loading) else {
             return;
         };
         self.extras.group_save_sent = false;
-        match &state.error {
+        match state.error {
             Some(error) => {
                 self.extras.group_error = error
                     .strip_prefix("conflict:")
@@ -272,7 +260,7 @@ impl Workspace {
                         "This project changed elsewhere. Close the editor and open it again."
                             .to_owned()
                     })
-                    .unwrap_or_else(|| error.clone());
+                    .unwrap_or_else(|| error.to_owned());
             }
             None => {
                 let removed = matches!(state.request, Request::RemoveProjectGroup { .. });
@@ -294,11 +282,11 @@ impl Workspace {
     fn group_sessions(&self, groups: &Groups) -> HashMap<String, (usize, usize)> {
         let root = self.worktree_root();
         let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
-        for ix in 0..self.view.sessions.len() {
-            if let Some(group) = groups.of_session(&self.view.sessions, ix, root) {
+        for ix in 0..self.view.sessions.roster.len() {
+            if let Some(group) = groups.of_session(&self.view.sessions.roster, ix, root) {
                 let entry = counts.entry(group.id.clone()).or_default();
                 entry.0 += 1;
-                if !self.view.sessions[ix].stopped() {
+                if !self.view.sessions.roster[ix].stopped() {
                     entry.1 += 1;
                 }
             }
@@ -315,7 +303,7 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let groups = self.project_groups();
-        let can_write = self.view.connected
+        let can_write = self.view.shell.connected
             && !self.demo
             && self.view.may_call(methods::PROJECT_GROUPS_SAVE)
             && !self.extras.group_save_sent;
@@ -431,7 +419,7 @@ impl Workspace {
         let open = group.id.clone();
         let spawn = group.folders.first().cloned();
         let edit = group.clone();
-        let can_spawn = self.view.connected && !self.demo && spawn.is_some();
+        let can_spawn = self.view.shell.connected && !self.demo && spawn.is_some();
         // A fill like the folder cards below, not another bordered box.
         div()
             .rounded(px(p.panel_radius))
@@ -601,7 +589,7 @@ impl Workspace {
             return div();
         };
         let busy = self.extras.group_save_sent;
-        let enabled = self.view.connected && !self.demo && !busy;
+        let enabled = self.view.shell.connected && !self.demo && !busy;
         let groups = self.project_groups();
         let other_group = |path: &str| {
             groups

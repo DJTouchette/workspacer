@@ -202,7 +202,7 @@ impl Workspace {
             });
             for (index, depth) in members {
                 rows.push(SidebarRow::Session { index, depth });
-                let parent = &self.view.sessions[index];
+                let parent = &self.view.sessions.roster[index];
                 let native = self.native_children(parent);
                 // Provider-native subagents stay under their parent through every
                 // turn and focus change, finished or not, until the user clears
@@ -211,6 +211,7 @@ impl Workspace {
                     !self.provider_cleared(parent.id.as_str(), child)
                         || self
                             .view
+                            .sessions
                             .child
                             .as_ref()
                             .is_some_and(|t| t.parent == parent.id && t.agent == child.id)
@@ -343,10 +344,11 @@ impl Workspace {
         let provider = self
             .view
             .sessions
+            .roster
             .iter()
             .find(|s| s.id == parent)
             .map_or_else(|| Provider::from(""), |s| s.provider.clone());
-        let viewing = self.view.child.as_ref().is_some_and(|t| {
+        let viewing = self.view.sessions.child.as_ref().is_some_and(|t| {
             t.parent == parent && t.agent == child.id && self.navigation_selected.is_none()
         });
         let parent = parent.to_owned();
@@ -361,13 +363,13 @@ impl Workspace {
         } else {
             title
         };
-        let state = if !self.view.connected {
+        let state = if !self.view.shell.connected {
             "Offline"
         } else {
             super::children::status(child, true)
         };
         if rail {
-            let ring = if !self.view.connected {
+            let ring = if !self.view.shell.connected {
                 p.border
             } else if child.failed() {
                 p.error
@@ -376,14 +378,14 @@ impl Workspace {
             } else {
                 p.border
             };
-            let running = child.running() && self.view.connected;
+            let running = child.running() && self.view.shell.connected;
             return rail_row(depth, viewing, p).child(
                 chrome::interactive_control(
                     div().id(SharedString::from(format!(
                         "sidebar-native-{parent}-{agent}"
                     ))),
                     p,
-                    self.view.connected,
+                    self.view.shell.connected,
                 )
                 .debug_selector(move || format!("sidebar-provider-{ix}"))
                 .relative()
@@ -399,7 +401,7 @@ impl Workspace {
                     )
                     .when(running, |d| d.child(rail_spinner(p))),
                 )
-                .when(self.view.connected, |d| {
+                .when(self.view.shell.connected, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.open_sidebar_child(&parent, &agent, cx);
                     }))
@@ -419,7 +421,7 @@ impl Workspace {
                         "sidebar-native-{parent}-{agent}"
                     ))),
                     p,
-                    self.view.connected,
+                    self.view.shell.connected,
                 )
                 .debug_selector(move || format!("sidebar-provider-{ix}"))
                 .h_full()
@@ -453,7 +455,7 @@ impl Workspace {
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(title),
                         )
-                        .when(child.running() && self.view.connected, |d| {
+                        .when(child.running() && self.view.shell.connected, |d| {
                             d.child(brand_spinner(12., p))
                         })
                         .when(child.settled(), |d| {
@@ -506,11 +508,11 @@ impl Workspace {
                                     11.,
                                 )),
                         )
-                        .when(!(child.running() && self.view.connected), |d| {
+                        .when(!(child.running() && self.view.shell.connected), |d| {
                             d.child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_color(rgb(if !self.view.connected {
+                                    .text_color(rgb(if !self.view.shell.connected {
                                         p.muted
                                     } else if child.failed() {
                                         p.error
@@ -527,7 +529,7 @@ impl Workspace {
                             )
                         }),
                 )
-                .when(self.view.connected, |d| {
+                .when(self.view.shell.connected, |d| {
                     d.cursor_pointer()
                         .hover(move |s| s.bg(rgb(p.surface)))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -571,7 +573,7 @@ impl Workspace {
     /// beneath it and its provider-native agents. Running ones never count.
     pub(in crate::ui) fn clearable_children(&self, parent: &Session) -> Vec<(String, ClearMark)> {
         let now = super::timing::now_ms();
-        let sessions = self.view.sessions.iter().filter(|s| {
+        let sessions = self.view.sessions.roster.iter().filter(|s| {
             s.parent_session_id == parent.id
                 && s.id != parent.id
                 && !self.archived(s.id.as_str())
@@ -604,6 +606,7 @@ impl Workspace {
         let eligible: BTreeMap<_, _> = self
             .view
             .sessions
+            .roster
             .iter()
             .flat_map(|parent| self.clearable_children(parent))
             .collect();
@@ -646,14 +649,14 @@ impl Workspace {
     /// A cleared child that is seen working again comes back and stays back
     /// once it finishes; the clear was for the work it had done.
     pub(in crate::ui) fn lift_child_clears(&mut self, cx: &mut Context<Self>) {
-        if !self.view.connected {
+        if !self.view.shell.connected {
             return;
         }
         let Some(marks) = self.settings.cleared_children.get(&self.project_scope) else {
             return;
         };
         let mut working = std::collections::BTreeSet::new();
-        for s in self.view.sessions.iter() {
+        for s in self.view.sessions.roster.iter() {
             let key = clear_key_session(s.id.as_str());
             if s.working()
                 || s.subagents.as_array().into_iter().flatten().any(|child| {
@@ -714,7 +717,7 @@ impl Workspace {
     pub(in crate::ui) fn footer_connection_label(&self) -> Option<&'static str> {
         if self.demo {
             Some("Demo")
-        } else if !self.view.connected {
+        } else if !self.view.shell.connected {
             Some(self.connection_copy().label)
         } else {
             None
@@ -728,7 +731,7 @@ impl Workspace {
         agent: &str,
         cx: &mut Context<Self>,
     ) {
-        if !self.view.connected {
+        if !self.view.shell.connected {
             return;
         }
         // A window pinned to another session never navigates away from it.
@@ -882,17 +885,18 @@ impl Workspace {
                                         );
                                     }
                                 };
-                                let session = &this.view.sessions[index];
+                                let session = &this.view.sessions.roster[index];
                                 let id = session.id.clone();
                                 // A viewed subagent owns the highlight, not its parent.
-                                let active = this
-                                    .navigation_selected
-                                    .as_ref()
-                                    .or(this.view.selected.as_ref())
+                                let active = this.navigation_selected.as_ref().or(this
+                                    .view
+                                    .sessions
+                                    .selected
+                                    .as_ref())
                                     == Some(&id)
                                     && (this.navigation_selected.is_some()
-                                        || this.view.child.is_none());
-                                let connected = this.view.connected;
+                                        || this.view.sessions.child.is_none());
+                                let connected = this.view.shell.connected;
                                 // The ring carries what needs noticing: work
                                 // under way, or a question or approval waiting.
                                 // Ready and ended sessions stay quiet.
@@ -980,16 +984,16 @@ impl Workspace {
                 .min_h_0()
                 .track_scroll(self.sidebar_scroll.clone()),
             )
-            .when(self.view.power_paused, |d| {
+            .when(self.view.shell.power_paused, |d| {
                 d.child(
                     self.icon_button(
                         "resume-rail",
                         "Reconnect and wake",
                         IconName::Redo,
-                        self.view.can_resume_power_pause,
+                        self.view.shell.can_resume_power_pause,
                     )
                     .text_color(rgb(p.warning))
-                    .when(self.view.can_resume_power_pause, |d| {
+                    .when(self.view.shell.can_resume_power_pause, |d| {
                         d.on_click(cx.listener(|this, _, _, cx| this.command(Command::Refresh, cx)))
                     }),
                 )
@@ -1014,7 +1018,7 @@ impl Workspace {
                         this.show_screen(Screen::Settings, window, cx)
                     })),
             )
-            .when(!self.view.connected, |d| {
+            .when(!self.view.shell.connected, |d| {
                 d.child(div().py_1().child(status_dot(p.warning)))
             })
             .into_any_element()
@@ -1120,15 +1124,15 @@ impl Workspace {
                 ),
             )
             .children(self.render_cleanup_banner(cx))
-            .when(self.view.power_paused, |d| {
+            .when(self.view.shell.power_paused, |d| {
                 d.child(
                     div()
                         .px_3()
                         .pb_3()
                         .text_size(px(chrome::scale::META))
                         .text_color(rgb(p.warning))
-                        .child(self.view.notice.clone())
-                        .when(self.view.can_resume_power_pause, |d| {
+                        .child(self.view.shell.notice.clone())
+                        .when(self.view.shell.can_resume_power_pause, |d| {
                             d.child(
                                 self.button("resume-power-pause", "Reconnect and wake", true)
                                     .mt_2()
@@ -1155,7 +1159,7 @@ impl Workspace {
                     .child(if filtered {
                         let total = self
                             .view
-                            .sessions
+                            .sessions.roster
                             .iter()
                             .filter(|s| !self.archived(s.id.as_str()) && !self.session_cleared(s))
                             .count();
@@ -1180,7 +1184,7 @@ impl Workspace {
                 };
                 let mark_path = known.as_ref().map_or(filter.clone(), |k| k.path.clone());
                 let spawn_in = folders.first().cloned();
-                let can_spawn = self.view.connected && !self.demo && spawn_in.is_some();
+                let can_spawn = self.view.shell.connected && !self.demo && spawn_in.is_some();
                 d.child(
                     div()
                         .px_3()
@@ -1234,9 +1238,9 @@ impl Workspace {
                         .flex_col()
                         .gap_2()
                         .text_size(px(chrome::scale::META))
-                        .child(if !self.view.connected {
+                        .child(if !self.view.shell.connected {
                             self.connection_copy().label
-                        } else if self.view.sessions_loading || self.archive_loading() {
+                        } else if self.view.sessions.loading || self.archive_loading() {
                             "Loading sessions…"
                         } else if filtered {
                             "No matching sessions"
@@ -1244,9 +1248,9 @@ impl Workspace {
                             "No sessions yet"
                         })
                         .child(div().text_color(rgb(p.muted)).text_size(px(chrome::scale::CAPTION)).child(
-                            if !self.view.connected {
+                            if !self.view.shell.connected {
                                 self.connection_copy().description
-                            } else if self.view.sessions_loading || self.archive_loading() {
+                            } else if self.view.sessions.loading || self.archive_loading() {
                                 "Checking your workspace for sessions."
                             } else if filtered {
                                 "Try another search or clear the filters."
@@ -1302,17 +1306,17 @@ impl Workspace {
                                         );
                                     }
                                 };
-                                let session = &this.view.sessions[index];
+                                let session = &this.view.sessions.roster[index];
                                 let id = session.id.clone();
                                 // A viewed subagent owns the highlight, not its parent.
                                 let active = this
                                     .navigation_selected
                                     .as_ref()
-                                    .or(this.view.selected.as_ref())
+                                    .or(this.view.sessions.selected.as_ref())
                                     == Some(&id)
-                                    && (this.navigation_selected.is_some() || this.view.child.is_none());
+                                    && (this.navigation_selected.is_some() || this.view.sessions.child.is_none());
                                 let title = this.session_title(session);
-                                let (status, color) = if this.view.connected {
+                                let (status, color) = if this.view.shell.connected {
                                     this.status_of(session, p)
                                 } else {
                                     ("Offline", p.muted)
@@ -1520,7 +1524,7 @@ impl Workspace {
                                                             .debug_selector(move || format!("sidebar-cold-{ix}")),
                                                     )
                                                 })
-                                                .when(!(working && this.view.connected), |d| {
+                                                .when(!(working && this.view.shell.connected), |d| {
                                                     d.child(
                                                         div()
                                                             .flex_shrink_0()
@@ -1602,7 +1606,7 @@ impl Workspace {
                                         .gap_2()
                                         .text_size(px(chrome::scale::CAPTION))
                                         .text_color(rgb(p.muted))
-                                        .when(!self.view.connected, |d| {
+                                        .when(!self.view.shell.connected, |d| {
                                             d.child(status_dot(p.warning))
                                         })
                                         .child(div().min_w_0().truncate().child(label)),

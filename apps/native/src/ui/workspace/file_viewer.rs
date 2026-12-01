@@ -926,6 +926,7 @@ impl PreviewPane {
                 ws.read(cx)
                     .view
                     .sessions
+                    .roster
                     .iter()
                     .find(|s| s.id == session)
                     .map(|s| s.cwd.clone())
@@ -1968,7 +1969,7 @@ impl Workspace {
         force: bool,
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
-        if !self.view.connected {
+        if !self.view.shell.connected {
             return Err("Reconnect to the hub to save. Your edits are kept.".into());
         }
         let current = self.view.requests.get("file-save");
@@ -2166,7 +2167,7 @@ impl Workspace {
         target: FileTarget,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if !self.view.connected {
+        if !self.view.shell.connected {
             return Err("Reconnect to the hub to open files.".into());
         }
         self.request(
@@ -2183,7 +2184,7 @@ impl Workspace {
     /// Relative paths resolve against the session cwd at click time.
     pub(in crate::ui) fn link_handler(&self, cx: &mut Context<Self>) -> Arc<LinkClickFn> {
         let workspace = cx.entity().downgrade();
-        let owner = self.view.selected.clone().unwrap_or_default();
+        let owner = self.view.sessions.selected.clone().unwrap_or_default();
         Arc::new(move |url, _, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 let cwd = this
@@ -2738,7 +2739,7 @@ pub(in crate::ui) fn output_link_handler(
 ) -> Arc<LinkClickFn> {
     Arc::new(move |url, _, cx| {
         let _ = workspace.update(cx, |this, cx| {
-            let Some(owner) = this.view.selected.clone() else {
+            let Some(owner) = this.view.sessions.selected.clone() else {
                 return;
             };
             let cwd = if wks_native::conversation::presentation::absolute(&cwd) {

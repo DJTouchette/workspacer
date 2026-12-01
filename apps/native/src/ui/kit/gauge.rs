@@ -395,7 +395,7 @@ impl Workspace {
     /// show at once. A subagent's capsule never carries it, because its
     /// chat has no composer and the gauge belongs to the parent.
     pub(in crate::ui) fn title_carries_context(&self) -> bool {
-        self.view.child.is_none() && capsule_fits(self.title_base_width)
+        self.view.sessions.child.is_none() && capsule_fits(self.title_base_width)
     }
 
     #[cfg(test)]

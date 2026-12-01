@@ -32,7 +32,7 @@ async fn owned_rust_host_survives_viewer_drop_and_joins_every_reported_listener(
     let controller = host.controller();
     let mut views = controller.views.clone();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !views.borrow_and_update().connected {
+        while !views.borrow_and_update().shell.connected {
             views.changed().await.unwrap();
         }
     })
@@ -256,7 +256,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         .await
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
     }
-    wait(&mut views, "connection", |v| v.connected).await;
+    wait(&mut views, "connection", |v| v.shell.connected).await;
 
     // Explorer listings: ignored entries only on request; `.git` never.
     let list = |include_ignored| {
@@ -359,18 +359,20 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     let view = wait(&mut views, "live terminal", |v| {
-        v.terminals
+        v.sessions
+            .terminals
             .get(agent.as_str())
             .is_some_and(|t| t.status == Status::Live)
-            || v.terminals
+            || v.sessions
+                .terminals
                 .get(agent.as_str())
                 .is_some_and(|t| t.status == Status::Failed)
     })
     .await;
-    let state = view.terminals[agent.as_str()].clone();
+    let state = view.sessions.terminals[agent.as_str()].clone();
     assert_eq!(state.status, Status::Live, "{:?}", state.error);
     let shell = state.shell.clone().unwrap();
-    let feed = view.terminal_feed.clone();
+    let feed = view.sessions.terminal_feed.clone();
     let mut screen = terminal::Emulator::new(30, 100);
     let read_until = async |screen: &mut terminal::Emulator,
                             views: &mut tokio::sync::watch::Receiver<Arc<View>>,
@@ -408,7 +410,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     controller.command(Command::Refresh).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let view = views.borrow().clone();
-    assert!(!view.sessions.iter().any(|s| s.id == shell));
+    assert!(!view.sessions.roster.iter().any(|s| s.id == shell));
 
     // Hidden and reopened: the same shell, its earlier output replayed.
     controller
@@ -417,7 +419,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     wait(&mut views, "detached", |v| {
-        v.terminals[agent.as_str()].status == Status::Detached
+        v.sessions.terminals[agent.as_str()].status == Status::Detached
     })
     .await;
     controller
@@ -429,11 +431,14 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     let view = wait(&mut views, "re-attached", |v| {
-        v.terminals[agent.as_str()].status == Status::Live
-            && v.terminals[agent.as_str()].attach > state.attach
+        v.sessions.terminals[agent.as_str()].status == Status::Live
+            && v.sessions.terminals[agent.as_str()].attach > state.attach
     })
     .await;
-    assert_eq!(view.terminals[agent.as_str()].shell.as_ref(), Some(&shell));
+    assert_eq!(
+        view.sessions.terminals[agent.as_str()].shell.as_ref(),
+        Some(&shell)
+    );
     let mut replay = terminal::Emulator::new(30, 100);
     read_until(&mut replay, &mut views, "wks-42").await;
 
@@ -453,12 +458,16 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     let second_view = wait(&mut views, "second shell", |v| {
-        v.terminals
+        v.sessions
+            .terminals
             .get("second-agent")
             .is_some_and(|t| t.status == Status::Live)
     })
     .await;
-    let second_shell = second_view.terminals["second-agent"].shell.clone().unwrap();
+    let second_shell = second_view.sessions.terminals["second-agent"]
+        .shell
+        .clone()
+        .unwrap();
     assert_ne!(second_shell, shell);
     controller
         .command(Command::Terminal(terminal::Command::Input {
@@ -484,7 +493,9 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     .unwrap();
     assert!(!second_screen.text().contains("wks-42"));
     assert_eq!(
-        views.borrow().terminals[agent.as_str()].shell.as_ref(),
+        views.borrow().sessions.terminals[agent.as_str()]
+            .shell
+            .as_ref(),
         Some(&shell)
     );
 
@@ -498,14 +509,17 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     let view = wait(&mut views, "restarted", |v| {
-        v.terminals[agent.as_str()].status == Status::Live
-            && v.terminals[agent.as_str()]
+        v.sessions.terminals[agent.as_str()].status == Status::Live
+            && v.sessions.terminals[agent.as_str()]
                 .shell
                 .as_ref()
                 .is_some_and(|s| s != &shell)
     })
     .await;
-    assert_ne!(view.terminals[agent.as_str()].shell.as_ref(), Some(&shell));
+    assert_ne!(
+        view.sessions.terminals[agent.as_str()].shell.as_ref(),
+        Some(&shell)
+    );
 
     drop(views);
     drop(controller);

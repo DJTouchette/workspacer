@@ -8,7 +8,7 @@ use wks_native::sessions::message_queue::{Entry, Op, Queue, UNCERTAIN_PREVIEW_CH
 /// Session "a" mid-turn.
 fn working() -> View {
     let mut next = state("a");
-    Arc::make_mut(&mut next.sessions)[0].mode = Some("responding".into());
+    Arc::make_mut(&mut next.sessions.roster)[0].mode = Some("responding".into());
     next
 }
 
@@ -148,7 +148,7 @@ fn steered_messages_read_as_sent_not_queued(cx: &mut TestAppContext) {
     );
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut next = working();
-    next.transcript.snapshot(ConversationSnapshot {
+    next.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 1,
         first_seq: 1,
         items: vec![Item {
@@ -157,7 +157,8 @@ fn steered_messages_read_as_sent_not_queued(cx: &mut TestAppContext) {
             ..Default::default()
         }],
     });
-    next.pending_messages
+    next.sessions
+        .pending_messages
         .push(pending(true, true, false, false));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(next), window, cx))
@@ -173,7 +174,7 @@ fn steered_messages_read_as_sent_not_queued(cx: &mut TestAppContext) {
 
 fn queued() -> View {
     let mut next = working();
-    Arc::make_mut(&mut next.sessions)[0].queue = Queue {
+    Arc::make_mut(&mut next.sessions.roster)[0].queue = Queue {
         entries: vec![
             Entry {
                 id: "q1".into(),
@@ -300,9 +301,9 @@ fn answer(
     action: Action,
     error: Option<&str>,
 ) {
-    view.receipt = Some(ActionReceipt {
+    view.sessions.receipt = Some(ActionReceipt {
         number,
-        session: view.selected.clone().unwrap(),
+        session: view.sessions.selected.clone().unwrap(),
         action,
         error: error.map(str::to_owned),
     });
@@ -314,7 +315,7 @@ fn answer(
 
 fn with_entry(view: View, ix: usize, text: &str) -> View {
     let mut view = view;
-    Arc::make_mut(&mut view.sessions)[0].queue.entries[ix].text = text.into();
+    Arc::make_mut(&mut view.sessions.roster)[0].queue.entries[ix].text = text.into();
     view
 }
 
@@ -469,7 +470,10 @@ fn a_refused_or_vanished_edit_keeps_the_text_to_requeue_or_copy(cx: &mut TestApp
     click(&mut visual, "queue-entry-1-edit");
     type_edit(&workspace, &mut visual, "my rewrite");
     let mut gone = queued();
-    Arc::make_mut(&mut gone.sessions)[0].queue.entries.pop();
+    Arc::make_mut(&mut gone.sessions.roster)[0]
+        .queue
+        .entries
+        .pop();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(gone.clone()), window, cx)
@@ -524,8 +528,11 @@ fn an_edit_survives_switching_sessions(cx: &mut TestAppContext) {
     click(&mut visual, "queue-entry-0-edit");
     type_edit(&workspace, &mut visual, "half written");
     let mut away = queued();
-    away.selected = Some("b".into());
-    Arc::make_mut(&mut away.sessions)[0].queue.entries.remove(0);
+    away.sessions.selected = Some("b".into());
+    Arc::make_mut(&mut away.sessions.roster)[0]
+        .queue
+        .entries
+        .remove(0);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(away), window, cx);
@@ -534,7 +541,10 @@ fn an_edit_survives_switching_sessions(cx: &mut TestAppContext) {
         })
     });
     let mut back = queued();
-    Arc::make_mut(&mut back.sessions)[0].queue.entries.remove(0);
+    Arc::make_mut(&mut back.sessions.roster)[0]
+        .queue
+        .entries
+        .remove(0);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(back), window, cx);
@@ -573,7 +583,7 @@ fn a_stopped_sessions_queue_can_still_be_tidied(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1200.), px(1000.)));
     let mut stopped = queued();
-    Arc::make_mut(&mut stopped.sessions)[0].mode = Some("stopped".into());
+    Arc::make_mut(&mut stopped.sessions.roster)[0].mode = Some("stopped".into());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(stopped), window, cx)
@@ -609,7 +619,7 @@ fn resend_wording_is_consistent(cx: &mut TestAppContext) {
     assert!(unknown.contains("outcome is unknown"), "{unknown}");
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut next = queued();
-    next.notice = unknown.clone();
+    next.shell.notice = unknown.clone();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(next), window, cx);
@@ -624,7 +634,7 @@ fn resend_wording_is_consistent(cx: &mut TestAppContext) {
 fn a_cut_uncertain_preview_is_copied_never_resent(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut next = queued();
-    let queue = &mut Arc::make_mut(&mut next.sessions)[0].queue;
+    let queue = &mut Arc::make_mut(&mut next.sessions.roster)[0].queue;
     queue.entries.clear();
     queue.uncertain.as_mut().unwrap().text = "x".repeat(UNCERTAIN_PREVIEW_CHARS);
     visual.update(|window, cx| {
@@ -648,13 +658,13 @@ fn a_cut_uncertain_preview_is_copied_never_resent(cx: &mut TestAppContext) {
 fn a_refused_effort_switch_is_a_notice_and_the_chip_keeps_its_value(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut next = state("a");
-    Arc::make_mut(&mut next.sessions)[0].effort = "medium".into();
-    next.notice = "Effort change refused: the CLI rejected the effort switch".into();
-    next.receipt = Some(ActionReceipt {
+    Arc::make_mut(&mut next.sessions.roster)[0].effort = "medium".into();
+    next.shell.notice = "Effort change refused: the CLI rejected the effort switch".into();
+    next.sessions.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::SetEffort("high".into()),
-        error: Some(next.notice.clone()),
+        error: Some(next.shell.notice.clone()),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

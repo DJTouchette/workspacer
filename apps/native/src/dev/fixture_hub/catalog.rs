@@ -1516,7 +1516,13 @@ mod tests {
         let now = wall_now();
         let config = json!({"projects": projects(now)});
         let rows = live(12);
-        let known = projects::list(Some(&projects::registry(&config)), &sessions(&rows), &[]);
+        let known = projects::list(
+            Some(&crate::wire::dto::workspace::registry(&projects::registry(
+                &config,
+            ))),
+            &sessions(&rows),
+            &[],
+        );
         assert_eq!(known.len(), 5, "{known:#?}");
         assert_eq!(known.iter().filter(|p| p.favourite).count(), 4);
         let get = |path: &str| known.iter().find(|p| p.path == path).unwrap();

@@ -11,12 +11,12 @@ const UUID: &str = "6f1c2e1a-0b5e-4bd8-9f7e-2d6a8a1b9c3d";
 /// `row` merged into its snapshot.
 fn chat(provider: &str, transport: &str, items: serde_json::Value, row: serde_json::Value) -> View {
     let mut view = state("a");
-    let session = &mut Arc::make_mut(&mut view.sessions)[0];
+    let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
     session.provider = provider.into();
     session.transport = transport.into();
     session.merge(&row);
     let items: Vec<Item> = serde_json::from_value(items).unwrap();
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: items.len() as u64,
         first_seq: 1,
         items,
@@ -159,7 +159,7 @@ fn thinking_starts_collapsed_and_compaction_reads_as_a_divider(cx: &mut TestAppC
     assert!(visual.debug_bounds("thinking-body").is_none());
     assert!(visual.debug_bounds("compaction-row").is_some());
     workspace.read_with(&visual, |this, _| {
-        let rows = &this.view.transcript.rows;
+        let rows = &this.view.conversation.transcript.rows;
         assert_eq!(rows[1].role, "Thinking");
         assert_eq!(rows[2].text, "Fixed.", "reasoning never joins the reply");
         assert_eq!(rows[3].text, "Context compacted (auto) · 25k → 2.8k tokens");
@@ -187,7 +187,7 @@ fn sent_mcp_prompts_read_by_server_and_prompt_and_keep_the_raw_command(cx: &mut 
     show(&workspace, &mut visual, view);
     let line = visual.debug_bounds("mcp-command").unwrap();
     workspace.read_with(&visual, |this, _| {
-        let rows = &this.view.transcript.rows;
+        let rows = &this.view.conversation.transcript.rows;
         assert_eq!(rows[0].text, "/compact");
         assert_eq!(rows[1].role, "Command");
         assert_eq!(rows[1].copy_text(), "/mcp__demo__greet Bob");
@@ -326,7 +326,7 @@ fn a_tier_without_the_calls_shows_no_history_controls(cx: &mut TestAppContext) {
         json!([{"kind":"user_message","text":"Refactor it","uuid":"u-1"}]),
         json!({}),
     );
-    limited.methods = Some(Arc::new(vec!["agents.sendMessage".into()]));
+    limited.shell.methods = Some(Arc::new(vec!["agents.sendMessage".into()]));
     show(&workspace, &mut visual, limited);
     assert!(visual.debug_bounds("message-receipt").is_none());
     assert!(visual.debug_bounds("undo-from-here").is_none());
@@ -584,7 +584,7 @@ fn nothing_reported_means_no_status_chips_and_no_plan_toggle(cx: &mut TestAppCon
 /// elicitation from `server` when one is given.
 fn asking(card: &str, server: Option<&str>, questions: serde_json::Value) -> View {
     let mut view = state("a");
-    let session = &mut Arc::make_mut(&mut view.sessions)[0];
+    let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
     session.mode = Some("question".into());
     let mut row = json!({"pendingRequestId":card,"pendingQuestions":questions,
         "pendingQuestionSource":"question"});
@@ -619,7 +619,7 @@ fn an_mcp_link_opens_only_once_its_open_answer_is_accepted(cx: &mut TestAppConte
     );
     // A refusal opens nothing.
     let mut refused = view.clone();
-    refused.receipt = Some(ActionReceipt {
+    refused.sessions.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::Answers(vec!["Open".into()], Some("e-1".into())),
@@ -631,7 +631,7 @@ fn an_mcp_link_opens_only_once_its_open_answer_is_accepted(cx: &mut TestAppConte
     tap(&mut visual, "elicitation-open");
     effects(&mut commands);
     let mut accepted = view;
-    accepted.receipt = Some(ActionReceipt {
+    accepted.sessions.receipt = Some(ActionReceipt {
         number: 2,
         session: "a".into(),
         action: Action::Answers(vec!["Open".into()], Some("e-1".into())),
@@ -668,7 +668,7 @@ fn a_look_alike_agent_question_is_never_an_mcp_elicitation(cx: &mut TestAppConte
         [Action::Answers(answers, Some(card))] if answers == &["Open"] && card == "q-1"));
     let accepted = {
         let mut view = asking("q-1", None, link_card());
-        view.receipt = Some(ActionReceipt {
+        view.sessions.receipt = Some(ActionReceipt {
             number: 1,
             session: "a".into(),
             action: Action::Answers(vec!["Open".into()], Some("q-1".into())),
@@ -776,7 +776,7 @@ fn a_card_that_changes_before_the_click_gets_a_fresh_answer(cx: &mut TestAppCont
     // the card changes under it.
     let approval = |card: &str| {
         let mut view = state("a");
-        Arc::make_mut(&mut view.sessions)[0].merge(&json!({"provider":"claude",
+        Arc::make_mut(&mut view.sessions.roster)[0].merge(&json!({"provider":"claude",
             "pendingRequestId":card,"pendingApproval":{"toolName":"Bash","requestId":card}}));
         view
     };

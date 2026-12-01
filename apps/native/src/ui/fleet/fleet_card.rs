@@ -133,6 +133,7 @@ impl Workspace {
             [entry] => self
                 .view
                 .sessions
+                .roster
                 .iter()
                 .find(|s| s.id == entry.session_id)
                 .map(|s| self.session_title(s))
@@ -145,8 +146,8 @@ impl Workspace {
     /// Opening is offered only for this conversation's own workers (or an
     /// agent with no recorded parent), and rechecked at click time.
     fn fleet_openable(&self, owner: &str, id: &str) -> bool {
-        self.view.connected
-            && self.view.sessions.iter().any(|s| {
+        self.view.shell.connected
+            && self.view.sessions.roster.iter().any(|s| {
                 s.id == id && (s.parent_session_id.is_empty() || s.parent_session_id == owner)
             })
     }
@@ -160,10 +161,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let owner = self.view.selected.clone().unwrap_or_default();
+        let owner = self.view.sessions.selected.clone().unwrap_or_default();
         let (overline, icon, tone) = kind_face(fleet.kind, p);
         let single = fleet.entries.len() == 1;
-        let lookup = |id: &str| self.view.sessions.iter().find(|s| s.id == id).cloned();
+        let lookup = |id: &str| {
+            self.view
+                .sessions
+                .roster
+                .iter()
+                .find(|s| s.id == id)
+                .cloned()
+        };
         let header_status = single.then(|| {
             let entry = &fleet.entries[0];
             entry_status(fleet.kind, entry, lookup(&entry.session_id).as_ref(), p)
@@ -548,7 +556,7 @@ fn interactive_reply(
         gpui::svg()
             .path("lucide/reply.svg")
             .size(px(icon_size::MD))
-            .text_color(rgb(if ws.view.connected {
+            .text_color(rgb(if ws.view.shell.connected {
                 p.muted
             } else {
                 p.disabled

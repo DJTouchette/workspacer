@@ -117,16 +117,14 @@ fn hosts_page_lists_each_host_and_cancels_queued_work(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "host-action",
-                wks_native::features::RequestState {
-                    request: Request::HostAction(HostAction::SetConfig(patch.clone())),
-                    number: 9,
-                    loading: false,
-                    error: Some("queue.setConfig requires the server owner".into()),
-                    value: Arc::new(serde_json::Value::Null),
-                },
-            );
+            view.topology.host_action = (wks_native::features::RequestState {
+                request: Request::HostAction(HostAction::SetConfig(patch.clone())),
+                number: 9,
+                loading: false,
+                error: Some("queue.setConfig requires the server owner".into()),
+                value: Arc::new(serde_json::Value::Null),
+            })
+            .into();
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -166,7 +164,7 @@ fn a_launch_on_a_peer_submits_to_its_queue_and_opens_hosts(cx: &mut TestAppConte
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/work/alpha".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/work/alpha".into();
             this.update_view(Arc::new(view), window, cx);
             this.show_new_session(window, cx);
         })
@@ -253,7 +251,7 @@ fn this_machine_still_spawns_directly_unless_queued(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/work/alpha".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/work/alpha".into();
             this.update_view(Arc::new(view), window, cx);
             this.show_new_session(window, cx);
         })
@@ -288,7 +286,7 @@ fn this_machine_still_spawns_directly_unless_queued(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/work/alpha".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/work/alpha".into();
             this.update_view(Arc::new(view), window, cx);
             this.show_new_session(window, cx);
             this.prompt
@@ -492,7 +490,7 @@ fn a_peer_launch_preselects_the_linked_folder_and_links_a_suggestion(cx: &mut Te
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/work/alpha".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/work/alpha".into();
             this.update_view(Arc::new(view), window, cx);
             this.show_new_session(window, cx);
         })

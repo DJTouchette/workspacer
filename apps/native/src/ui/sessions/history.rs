@@ -116,7 +116,7 @@ impl Workspace {
         if self.archived(id) {
             return true;
         }
-        if self.view.session_archive.is_some() {
+        if self.view.sessions.archive().is_some() {
             return false;
         }
         let row = row.or_else(|| {
@@ -164,7 +164,7 @@ impl Workspace {
                 }
             }
         }
-        let live = &self.view.sessions;
+        let live = &self.view.sessions.roster;
         let root = self.worktree_root();
         let entries = rows
             .into_iter()
@@ -288,8 +288,7 @@ impl Workspace {
         self.projects
             .registry
             .as_deref()
-            .and_then(|r| r["worktreeRoot"].as_str())
-            .unwrap_or("")
+            .map_or("", |r| r.worktree_root.as_str())
     }
 
     pub(in crate::ui) fn recent_page(&self, cx: &App) -> RecentPage {
@@ -401,7 +400,7 @@ impl Workspace {
     }
 
     fn open_recent(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.view.connected {
+        if !self.view.shell.connected {
             return;
         }
         self.show_screen(Screen::Conversation, window, cx);
@@ -577,12 +576,8 @@ impl Workspace {
             }
         }
         if !page.searching && self.history_next().is_some() {
-            let loading_more = self
-                .view
-                .requests
-                .get("recent-more")
-                .is_some_and(|s| s.loading);
-            let enabled = self.view.connected && !loading_more;
+            let loading_more = self.view.loading("recent-more");
+            let enabled = self.view.shell.connected && !loading_more;
             items.push(
                 div()
                     .pt_2()
@@ -888,7 +883,7 @@ impl Workspace {
         let open = s.clone();
         let resume = s.clone();
         let id = s.id.clone();
-        let connected = self.view.connected;
+        let connected = self.view.shell.connected;
         // Inside its group the header names the folder; a row says only
         // where it differs: a subfolder, or which worktree.
         let place = recent_place(&s.cwd, group, self.worktree_root());
@@ -1160,12 +1155,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
         let stopped = s.stopped();
-        let forgetting = self
-            .view
-            .requests
-            .get("session-forget")
-            .is_some_and(|state| state.loading);
-        let enabled = stopped && self.view.connected && !forgetting;
+        let forgetting = self.view.loading("session-forget");
+        let enabled = stopped && self.view.shell.connected && !forgetting;
         let id = s.id.clone();
         if confirming {
             let cancel = s.id.clone();

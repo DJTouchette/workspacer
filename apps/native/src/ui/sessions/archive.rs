@@ -11,12 +11,7 @@ impl Workspace {
         if let Some(&pending) = self.extras.archive_pending.get(id) {
             return pending;
         }
-        self.locally_archived(id)
-            || self
-                .view
-                .session_archive
-                .as_ref()
-                .is_some_and(|doc| wks_native::features::archive_contains(doc, id))
+        self.locally_archived(id) || self.view.sessions.is_archived(id)
     }
 
     fn locally_archived(&self, id: &str) -> bool {
@@ -28,18 +23,14 @@ impl Workspace {
 
     /// The connected hub keeps a shared archive (older hubs do not).
     fn hub_archive(&self) -> bool {
-        self.view.connected && !self.demo && self.view.session_archive.is_some()
+        self.view.shell.connected && !self.demo && self.view.sessions.archive().is_some()
     }
 
     pub(in crate::ui) fn archive_loading(&self) -> bool {
         !self.demo
-            && self.view.connected
-            && self.view.session_archive.is_none()
-            && self
-                .view
-                .requests
-                .get("archive")
-                .is_some_and(|request| request.loading)
+            && self.view.shell.connected
+            && self.view.sessions.archive().is_none()
+            && self.view.loading("archive")
     }
 
     fn send_archive(&mut self, id: &str, archived: bool) {
@@ -67,7 +58,7 @@ impl Workspace {
     /// so a session archived here before archives were shared hides on the
     /// web too. A device copy is dropped only once the hub holds it.
     pub(in crate::ui) fn sync_archive(&mut self, next: &View, cx: &mut Context<Self>) {
-        if !next.connected {
+        if !next.shell.connected {
             // The backend fences old-connection receipts. Keep no optimistic
             // choice stranded forever waiting for one; reconnect reads truth.
             self.extras.archive_pending.clear();
@@ -76,6 +67,7 @@ impl Workspace {
         }
         let mut followups = Vec::new();
         for receipt in next
+            .sessions
             .archive_receipts
             .iter()
             .filter(|r| r.number > self.extras.archive_receipt)
@@ -103,13 +95,13 @@ impl Workspace {
         for (id, archived) in followups {
             self.send_archive(&id, archived);
         }
-        if let Some(last) = next.archive_receipts.back() {
+        if let Some(last) = next.sessions.archive_receipts.back() {
             self.extras.archive_receipt = self.extras.archive_receipt.max(last.number);
         }
-        let Some(doc) = next.session_archive.clone() else {
+        let Some(doc) = next.sessions.archive().cloned() else {
             return;
         };
-        if !next.connected || self.demo {
+        if !next.shell.connected || self.demo {
             return;
         }
         let local = self
@@ -120,7 +112,7 @@ impl Workspace {
             .unwrap_or_default();
         let mut moved = false;
         for id in local {
-            if wks_native::features::archive_contains(&doc, &id) {
+            if doc.contains(&id) {
                 if let Some(ids) = self.settings.archived.get_mut(&self.project_scope) {
                     ids.retain(|s| s != &id);
                 }
@@ -144,7 +136,7 @@ impl Workspace {
     /// Shared through the hub when it supports it; otherwise kept on this
     /// device for this connection, as before.
     pub(in crate::ui) fn toggle_archive(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.view.connected && self.view.session_archive.is_some() {
+        if !self.view.shell.connected && self.view.sessions.archive().is_some() {
             self.extras.notice = "Reconnect to archive or restore this session.".into();
             cx.notify();
             return;
@@ -160,12 +152,7 @@ impl Workspace {
             self.settings.archived.retain(|_, ids| !ids.is_empty());
             self.save_settings(cx);
         }
-        let shared = !archive
-            && self
-                .view
-                .session_archive
-                .as_ref()
-                .is_some_and(|doc| wks_native::features::archive_contains(doc, id));
+        let shared = !archive && self.view.sessions.is_archived(id);
         if self.hub_archive() && (archive || shared || self.extras.archive_pending.contains_key(id))
         {
             self.extras.notice.clear();
@@ -200,7 +187,7 @@ impl Workspace {
         let before: Vec<String> = self
             .visible_sessions(cx)
             .into_iter()
-            .map(|ix| self.view.sessions[ix].id.to_string())
+            .map(|ix| self.view.sessions.roster[ix].id.to_string())
             .collect();
         self.toggle_archive(id, cx);
         if !open || !archiving || !self.archived(id) {
@@ -209,7 +196,7 @@ impl Workspace {
         let after: Vec<String> = self
             .visible_sessions(cx)
             .into_iter()
-            .map(|ix| self.view.sessions[ix].id.to_string())
+            .map(|ix| self.view.sessions.roster[ix].id.to_string())
             .collect();
         let next = wks_native::shell::navigation::next_after_removal(&before, &after, id);
         let on_chat = matches!(self.screen, Screen::Conversation | Screen::Session);
@@ -232,9 +219,10 @@ impl Workspace {
         let live = self
             .view
             .sessions
+            .roster
             .iter()
             .any(|s| s.id == id && !s.stopped());
-        if !live || !self.view.connected {
+        if !live || !self.view.shell.connected {
             return;
         }
         if let Err(error) = self

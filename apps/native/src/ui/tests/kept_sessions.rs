@@ -5,22 +5,24 @@
 use super::*;
 
 fn fleet(sessions: Vec<Session>, selected: &str) -> View {
-    View {
-        connected: true,
-        selected: Some(selected.into()),
-        sessions: Arc::new(sessions),
-        session_open: Some(open_set(&["a"], &[])),
-        ..Default::default()
-    }
+    let mut view = View::default();
+    view.shell.connected = true;
+    view.sessions.selected = Some(selected.into());
+    view.sessions.roster = Arc::new(sessions);
+    view.sessions.set_open(Some(open_set(&["a"], &[])));
+    view
 }
 
-fn open_set(open: &[&str], ended: &[&str]) -> Arc<serde_json::Value> {
+fn open_set(open: &[&str], ended: &[&str]) -> wks_native::sessions::sets::OpenSet {
     let ids = |ids: &[&str]| {
         ids.iter()
             .map(|id| (id.to_string(), serde_json::json!(1)))
             .collect::<serde_json::Map<_, _>>()
     };
-    Arc::new(serde_json::json!({"version":1,"open":ids(open),"ended":ids(ended)}))
+    wks_native::wire::dto::session_sets::open_set(
+        &serde_json::json!({"version":1,"open":ids(open),"ended":ids(ended)}),
+    )
+    .unwrap()
 }
 
 fn session(id: &str, state: &str) -> Session {
@@ -55,11 +57,12 @@ fn paused_and_ended_follow_the_hub_open_set(cx: &mut TestAppContext) {
     // `a` stopped while open (the app closed): Paused. `b` is open but the
     // hub saw it end on purpose: Ended, still listed. `c` is not open.
     let mut view = fleet(sessions.clone(), "a");
-    view.session_open = Some(open_set(&["a", "b", "d"], &["b"]));
+    view.sessions
+        .set_open(Some(open_set(&["a", "b", "d"], &["b"])));
     show(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| {
         let p = this.palette();
-        let [a, b, c, d] = &this.view.sessions[..] else {
+        let [a, b, c, d] = &this.view.sessions.roster[..] else {
             panic!("four sessions")
         };
         assert!(this.paused(a));
@@ -75,10 +78,10 @@ fn paused_and_ended_follow_the_hub_open_set(cx: &mut TestAppContext) {
     // A hub without the shared open set (or before its first read) pauses
     // nothing; there is no local fallback list.
     let mut view = fleet(sessions, "a");
-    view.session_open = None;
+    view.sessions.set_open(None);
     show(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| {
-        assert!(this.view.sessions.iter().all(|s| !this.paused(s)));
+        assert!(this.view.sessions.roster.iter().all(|s| !this.paused(s)));
     });
 }
 
@@ -98,7 +101,7 @@ fn starting_rows_read_starting(cx: &mut TestAppContext) {
     );
     workspace.read_with(&visual, |this, _| {
         let p = this.palette();
-        let [a, b, c] = &this.view.sessions[..] else {
+        let [a, b, c] = &this.view.sessions.roster[..] else {
             panic!("three sessions")
         };
         assert!(a.starting() && !a.stopped());
@@ -152,7 +155,7 @@ fn sending_from_a_paused_session_resumes_it_with_the_message(cx: &mut TestAppCon
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = fleet(vec![session("a", "responding")], "a");
-            view.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            view.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
                 number: 1,
                 session: Some("a".into()),
                 error: None,
@@ -165,7 +168,7 @@ fn sending_from_a_paused_session_resumes_it_with_the_message(cx: &mut TestAppCon
     workspace.read_with(&visual, |this, cx| {
         assert!(this.resuming.is_none());
         assert_eq!(this.composer.read(cx).value(), "");
-        assert!(!this.paused(&this.view.sessions[0]));
+        assert!(!this.paused(&this.view.sessions.roster[0]));
     });
 }
 
@@ -174,11 +177,11 @@ fn history_resume_opens_the_transcript_and_the_next_message_resumes(cx: &mut Tes
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     // "b" ended on purpose: not paused, so only History's Resume reopens it.
     let mut view = fleet(vec![session("a", "stopped"), session("b", "stopped")], "a");
-    view.session_open = Some(open_set(&["a", "b"], &["b"]));
+    view.sessions.set_open(Some(open_set(&["a", "b"], &["b"])));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(view.clone()), window, cx);
-            let old = this.view.sessions[1].clone();
+            let old = this.view.sessions.roster[1].clone();
             assert!(!this.resumable(&old));
             this.open_to_resume(&old, window, cx);
             assert!(!this.new_session, "no New Agent form");
@@ -190,9 +193,9 @@ fn history_resume_opens_the_transcript_and_the_next_message_resumes(cx: &mut Tes
     assert!(selected, "the transcript is requested at once");
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            view.selected = Some("b".into());
+            view.sessions.selected = Some("b".into());
             this.update_view(Arc::new(view), window, cx);
-            assert!(this.resumable(&this.view.sessions[1]));
+            assert!(this.resumable(&this.view.sessions.roster[1]));
             this.composer
                 .update(cx, |input, cx| input.set_value("pick up", window, cx));
             this.send(&SendMessage, window, cx);
@@ -222,7 +225,7 @@ fn a_failed_resume_keeps_the_draft_and_says_why(cx: &mut TestAppContext) {
                 .update(cx, |input, cx| input.set_value("carry on", window, cx));
             this.send(&SendMessage, window, cx);
             let mut view = fleet(vec![session("a", "stopped")], "a");
-            view.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            view.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
                 number: 1,
                 session: None,
                 error: Some("provider unavailable".into()),
@@ -236,7 +239,7 @@ fn a_failed_resume_keeps_the_draft_and_says_why(cx: &mut TestAppContext) {
         assert!(this.extras.notice.contains("provider unavailable"));
         assert_eq!(this.composer.read(cx).value(), "carry on");
         assert!(
-            this.paused(&this.view.sessions[0]),
+            this.paused(&this.view.sessions.roster[0]),
             "still paused, still resumable"
         );
     });

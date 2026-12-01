@@ -61,15 +61,19 @@ fn show(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, session: 
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(
-                Arc::new(View {
-                    connected: true,
-                    selected: Some("a".into()),
-                    sessions: Arc::new(vec![session]),
+                Arc::new({
+                    let mut view = View::default();
+                    view.shell.connected = true;
+                    view.sessions.selected = Some("a".into());
+                    view.sessions.roster = Arc::new(vec![session]);
                     // The hub's open set lists it, not ended: Paused.
-                    session_open: Some(Arc::new(
-                        serde_json::json!({"version":1,"open":{"a":1},"ended":{}}),
-                    )),
-                    ..Default::default()
+                    view.sessions.set_open(Some(
+                        wks_native::wire::dto::session_sets::open_set(
+                            &serde_json::json!({"version":1,"open":{"a":1},"ended":{}}),
+                        )
+                        .unwrap(),
+                    ));
+                    view
                 }),
                 window,
                 cx,
@@ -94,7 +98,7 @@ fn a_paused_session_goes_cold_while_you_watch(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("cold-cache-note").is_none());
     assert!(visual.debug_bounds("sidebar-cold-0").is_none());
     workspace.read_with(&visual, |this, _| {
-        assert!(this.paused(&this.view.sessions[0]));
+        assert!(this.paused(&this.view.sessions.roster[0]));
         assert_eq!(
             this.cache_clock_at(),
             Some(T0 + 5 * MINUTE),

@@ -655,11 +655,13 @@ impl Workspace {
         let cwd = self
             .view
             .sessions
+            .roster
             .iter()
             .find(|s| s.id == agent)
             .map(|s| s.cwd.clone())
             .or_else(|| {
                 self.view
+                    .sessions
                     .terminals
                     .get(agent.as_str())
                     .map(|t| t.cwd.clone())
@@ -736,9 +738,9 @@ impl Workspace {
     /// Hand queued output to each terminal. Runs on the feed's wake and on
     /// every view update (which may change a terminal's attach).
     pub(in crate::ui) fn drain_terminals(&mut self, cx: &mut Context<Self>) {
-        let feed = self.view.terminal_feed.clone();
+        let feed = self.view.sessions.terminal_feed.clone();
         for (agent, view) in &self.terminal.views {
-            let state = self.view.terminals.get(agent.as_str());
+            let state = self.view.sessions.terminals.get(agent.as_str());
             view.update(cx, |view, cx| view.sync(state, &feed, cx));
         }
     }
@@ -753,7 +755,7 @@ impl Workspace {
                     term::load_remembered(&term::remembered_path(path, &self.project_scope));
             }
         }
-        if self.view.connected && !self.terminal.adopted {
+        if self.view.shell.connected && !self.terminal.adopted {
             self.terminal.adopted = true;
             if !self.terminal.remembered.is_empty() {
                 let known = self.terminal.remembered.clone();
@@ -762,7 +764,7 @@ impl Workspace {
         }
         self.drain_terminals(cx);
         // The panel follows the selected agent: its own shell, if it has one.
-        if self.terminal.open && self.view.selected != self.terminal.agent {
+        if self.terminal.open && self.view.sessions.selected != self.terminal.agent {
             let focused = self.terminal_has_focus(window, cx);
             if let Some(agent) = self.terminal.agent.take()
                 && !self.terminal_popped_out(agent.as_str())
@@ -774,10 +776,11 @@ impl Workspace {
                     cx,
                 );
             }
-            self.terminal.agent = self.view.selected.clone();
+            self.terminal.agent = self.view.sessions.selected.clone();
             if let Some(session) = self.selected_session().cloned()
                 && self
                     .view
+                    .sessions
                     .terminals
                     .get(&session.id)
                     .is_some_and(term::Terminal::running)
@@ -802,7 +805,7 @@ impl Workspace {
         });
         // Persist agent → shell for this hub.
         let mut remembered = self.terminal.remembered.clone();
-        for (agent, state) in &self.view.terminals {
+        for (agent, state) in &self.view.sessions.terminals {
             match (&state.shell, state.status) {
                 (Some(shell), _) => {
                     remembered.insert(agent.to_string(), shell.clone());
@@ -837,7 +840,7 @@ impl Workspace {
             return None;
         }
         let agent = self.terminal.agent.as_ref()?;
-        let state = self.view.terminals.get(agent.as_str())?;
+        let state = self.view.sessions.terminals.get(agent.as_str())?;
         (state.running() || state.status == Status::Failed)
             .then(|| self.terminal.views.get(agent.as_str()).cloned())
             .flatten()
@@ -880,8 +883,14 @@ impl Workspace {
         let p = self.palette();
         self.set_terminal_palette(cx);
         let agent = self.terminal.agent.clone()?;
-        let session = self.view.sessions.iter().find(|s| s.id == agent).cloned();
-        let state = self.view.terminals.get(agent.as_str()).cloned();
+        let session = self
+            .view
+            .sessions
+            .roster
+            .iter()
+            .find(|s| s.id == agent)
+            .cloned();
+        let state = self.view.sessions.terminals.get(agent.as_str()).cloned();
         let view = self.terminal.views.get(agent.as_str()).cloned();
         let height = window.viewport_size().height
             * if self.terminal.tall {
@@ -909,7 +918,7 @@ impl Workspace {
             .and_then(|t| t.error.clone())
             .or_else(|| view.as_ref().and_then(|v| v.read(cx).error.clone()));
         let has_shell = state.as_ref().is_some_and(term::Terminal::running);
-        let can_start = self.view.connected && session.is_some();
+        let can_start = self.view.shell.connected && session.is_some();
         let title = session
             .as_ref()
             .map(|s| self.session_title(s))
@@ -1151,6 +1160,7 @@ impl Workspace {
         let title = self
             .view
             .sessions
+            .roster
             .iter()
             .find(|s| s.id == agent)
             .map(|s| self.session_title(s))
@@ -1236,7 +1246,14 @@ impl Render for TerminalWindow {
         let (status, cwd) = self
             .workspace
             .upgrade()
-            .and_then(|ws| ws.read(cx).view.terminals.get(self.agent.as_str()).cloned())
+            .and_then(|ws| {
+                ws.read(cx)
+                    .view
+                    .sessions
+                    .terminals
+                    .get(self.agent.as_str())
+                    .cloned()
+            })
             .map(|t| {
                 (
                     match t.status {

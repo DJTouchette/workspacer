@@ -24,7 +24,7 @@ fn keyboard_send_preserves_unicode_and_failed_drafts(cx: &mut TestAppContext) {
     assert_eq!(session, "a");
     assert_eq!(text, "résumé 🦀");
     let mut failed = state("a");
-    failed.receipt = Some(ActionReceipt {
+    failed.sessions.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::Send(text.clone()),
@@ -47,7 +47,7 @@ fn enter_sends_setting_swaps_send_and_newline_in_the_composer_only(cx: &mut Test
     use gpui::EntityInputHandler;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut working = state("a");
-    Arc::make_mut(&mut working.sessions)[0].mode = Some("responding".into());
+    Arc::make_mut(&mut working.sessions.roster)[0].mode = Some("responding".into());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.settings.enter_sends = true;
@@ -107,7 +107,7 @@ fn enter_sends_setting_swaps_send_and_newline_in_the_composer_only(cx: &mut Test
         other => panic!("Enter sends: {:?}", other.map(|_| ())),
     }
     let mut busy = state("a");
-    busy.busy = true;
+    busy.shell.busy = true;
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(busy), window, cx);
@@ -257,7 +257,7 @@ fn late_send_completion_does_not_clear_another_sessions_draft(cx: &mut TestAppCo
             this.composer
                 .update(cx, |input, cx| input.set_value("Beta draft", window, cx));
             let mut acknowledged = state("b");
-            acknowledged.receipt = Some(ActionReceipt {
+            acknowledged.sessions.receipt = Some(ActionReceipt {
                 number: 1,
                 session: "a".into(),
                 action: Action::Send("Alpha draft".into()),
@@ -276,7 +276,7 @@ fn conversation_retry_and_first_message_keep_the_draft(cx: &mut TestAppContext) 
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.loading = true;
+            next.conversation.loading = true;
             this.update_view(Arc::new(next), window, cx);
             this.composer.update(cx, |input, cx| {
                 input.set_value("Retain my draft", window, cx)
@@ -288,7 +288,7 @@ fn conversation_retry_and_first_message_keep_the_draft(cx: &mut TestAppContext) 
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.notice = "Conversation unavailable: request timed out".into();
+            next.shell.notice = "Conversation unavailable: request timed out".into();
             this.update_view(Arc::new(next), window, cx);
         })
     });
@@ -324,7 +324,7 @@ fn conversation_retry_and_first_message_keep_the_draft(cx: &mut TestAppContext) 
 fn chat_and_composer_share_centered_edges_with_compact_approval(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = state("a");
-    view.sessions = Arc::new(vec![Session {
+    view.sessions.roster = Arc::new(vec![Session {
         id: "a".into(),
         label: "Alpha".into(),
         approval: Some(serde_json::json!({
@@ -332,7 +332,7 @@ fn chat_and_composer_share_centered_edges_with_compact_approval(cx: &mut TestApp
         })),
         ..Default::default()
     }]);
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 1,
         first_seq: 1,
         items: vec![Item {
@@ -369,7 +369,7 @@ fn floating_composer_keeps_the_last_message_clear_without_shortening_the_viewpor
 ) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 30,
         first_seq: 1,
         items: (0..30)
@@ -434,11 +434,11 @@ fn conversation_dock_wheel_never_clips_the_composer_top(cx: &mut TestAppContext)
             state("a")
         };
         if approval {
-            Arc::make_mut(&mut view.sessions)[0].approval = Some(serde_json::json!({
+            Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(serde_json::json!({
                 "toolName": "Bash", "toolInput": {"command": "cargo test"}
             }));
         }
-        view.transcript.snapshot(ConversationSnapshot {
+        view.conversation.transcript.snapshot(ConversationSnapshot {
             seq: 20,
             first_seq: 1,
             items: (0..20)
@@ -583,10 +583,10 @@ fn short_physical_windows_bound_long_notices_and_many_attachments(cx: &mut TestA
             workspace.update(cx, |this, cx| {
                 this.apply_typography(cx);
                 let mut next = question_state();
-                Arc::make_mut(&mut next.sessions)[0].merge(&serde_json::json!({
+                Arc::make_mut(&mut next.sessions.roster)[0].merge(&serde_json::json!({
                     "statusLine": {"contextUsedPct": 42.0, "contextWindowSize": 200000}
                 }));
-                next.notice = format!(
+                next.shell.notice = format!(
                     "Model change refused: {}",
                     "The host returned a detailed explanation. ".repeat(40)
                 );
@@ -694,7 +694,7 @@ fn an_explicit_target_never_sends_to_the_default_session(cx: &mut TestAppContext
             });
             this.update_view(Arc::new(state("a")), window, cx);
             this.send(&SendMessage, window, cx);
-            assert!(this.view.selected.is_none());
+            assert!(this.view.sessions.selected.is_none());
         })
     });
     assert!(matches!(commands.try_recv().unwrap(),Command::Select(id) if id == "b"));
@@ -706,10 +706,10 @@ fn an_explicit_target_never_sends_to_the_default_session(cx: &mut TestAppContext
                 input.set_value("still targeted", window, cx)
             });
             let mut disappeared = state("a");
-            disappeared.sessions = Arc::new(vec![disappeared.sessions[0].clone()]);
+            disappeared.sessions.roster = Arc::new(vec![disappeared.sessions.roster[0].clone()]);
             this.update_view(Arc::new(disappeared), window, cx);
             this.send(&SendMessage, window, cx);
-            assert!(!this.view.connected);
+            assert!(!this.view.shell.connected);
             assert_eq!(this.view.selected_id(), Some("b"));
         })
     });
@@ -755,7 +755,7 @@ fn attachment_receipts_preserve_new_drafts_and_other_sessions(cx: &mut TestAppCo
             this.composer
                 .update(cx, |input, cx| input.set_value("other draft", window, cx));
             let mut next = state("b");
-            next.receipt = Some(ActionReceipt {
+            next.sessions.receipt = Some(ActionReceipt {
                 number: 1,
                 session: "a".into(),
                 action: Action::Send("[Image: /remote/screen.png]\ninspect this".into()),
@@ -786,7 +786,7 @@ fn failed_attachment_send_keeps_original_draft_and_file(cx: &mut TestAppContext)
                 .update(cx, |input, cx| input.set_value("inspect this", window, cx));
             this.send(&SendMessage, window, cx);
             let mut next = state("a");
-            next.receipt = Some(ActionReceipt {
+            next.sessions.receipt = Some(ActionReceipt {
                 number: 1,
                 session: "a".into(),
                 action: Action::Send("[Image: /remote/screen.png]\ninspect this".into()),
@@ -829,7 +829,7 @@ fn deny_with_note_sends_the_note_and_closes_with_its_approval(cx: &mut TestAppCo
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut view = state("a");
-                Arc::make_mut(&mut view.sessions)[0].approval = approval;
+                Arc::make_mut(&mut view.sessions.roster)[0].approval = approval;
                 this.update_view(Arc::new(view), window, cx);
             })
         });
@@ -879,7 +879,7 @@ fn a_finished_plan_reads_as_a_plan_with_approve_and_keep_planning(cx: &mut TestA
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].approval = Some(serde_json::json!({
+            Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(serde_json::json!({
                 "toolName": "ExitPlanMode",
                 "toolInput": {"plan": "## Plan\n\n1. Add the parser\n2. Wire the CLI"},
             }));
@@ -915,7 +915,7 @@ fn a_spent_usage_window_offers_the_other_agent_or_waiting(cx: &mut TestAppContex
             workspace.update(cx, |this, cx| {
                 this.demo = false;
                 let mut view = state("a");
-                let session = &mut Arc::make_mut(&mut view.sessions)[0];
+                let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
                 session.provider = "claude".into();
                 session.merge(&serde_json::json!({"statusLine": status}));
                 this.update_view(Arc::new(view), window, cx);
@@ -944,7 +944,7 @@ fn a_spent_usage_window_offers_the_other_agent_or_waiting(cx: &mut TestAppContex
             Some(("a".into(), "5-hour", Some(reset)))
         );
         assert!(
-            this.view.sessions[0].limits.exhausted().is_some(),
+            this.view.sessions.roster[0].limits.exhausted().is_some(),
             "dismissing hides the card, not the limit"
         );
     });
@@ -982,7 +982,7 @@ fn sent_actions(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Acti
 /// A Claude stream session mid-turn, and a Claude terminal session beside it.
 fn image_sessions() -> View {
     let mut next = state("a");
-    let sessions = Arc::make_mut(&mut next.sessions);
+    let sessions = Arc::make_mut(&mut next.sessions.roster);
     sessions[0].provider = "claude".into();
     sessions[0].transport = "stream".into();
     sessions[0].mode = Some("responding".into());
@@ -1075,7 +1075,7 @@ fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppCo
     };
     let mut next = state("a");
     {
-        let session = &mut Arc::make_mut(&mut next.sessions)[0];
+        let session = &mut Arc::make_mut(&mut next.sessions.roster)[0];
         session.mode = Some("responding".into());
         session.slash_commands = vec![
             command("compact", "/compact"),
@@ -1194,7 +1194,7 @@ fn slash_catalog_view() -> View {
     ));
     commands.push(entry("mcp__github__review-pr", "command", ""));
     let mut view = state("a");
-    Arc::make_mut(&mut view.sessions)[0].slash_commands = commands;
+    Arc::make_mut(&mut view.sessions.roster)[0].slash_commands = commands;
     view
 }
 
@@ -1311,7 +1311,7 @@ fn slash_view_with_mcp_after(commands: usize) -> View {
     rows.push(entry("mcp__demo__greet".into()));
     rows.push(entry("mcp__demo__wave".into()));
     let mut view = state("a");
-    Arc::make_mut(&mut view.sessions)[0].slash_commands = rows;
+    Arc::make_mut(&mut view.sessions.roster)[0].slash_commands = rows;
     view
 }
 
@@ -1437,7 +1437,7 @@ fn slash_menu_beside_a_tall_question_card_keeps_the_title_reserve(cx: &mut TestA
     let options: Vec<_> = (0..6)
         .map(|ix| serde_json::json!({"label": format!("Option {ix}"), "description": "A choice that needs a line of its own to explain itself"}))
         .collect();
-    Arc::make_mut(&mut view.sessions)[0].questions = Some(serde_json::json!([
+    Arc::make_mut(&mut view.sessions.roster)[0].questions = Some(serde_json::json!([
         {"question": "Which way should the migration go?", "options": options}
     ]));
     let view = Arc::new(view);
@@ -1489,7 +1489,7 @@ fn slash_menu_never_squeezes_the_approval_cards_actions(cx: &mut TestAppContext)
     let _reset = Reset;
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = slash_catalog_view();
-    Arc::make_mut(&mut view.sessions)[0].approval = Some(serde_json::json!({
+    Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(serde_json::json!({
         "toolName": "Bash", "toolInput": {"command": "cargo test"}
     }));
     let view = Arc::new(view);

@@ -51,14 +51,10 @@ impl Workspace {
     }
 
     fn hub_writable(&self) -> bool {
-        self.view.connected
+        self.view.shell.connected
             && !self.demo
             && self.hub_value().is_some()
-            && !self
-                .view
-                .requests
-                .get("hub-settings")
-                .is_some_and(|s| s.loading)
+            && !self.view.loading("hub-settings")
     }
 
     fn change_hub(&mut self, change: HubChange, cx: &mut Context<Self>) {
@@ -91,7 +87,7 @@ impl Workspace {
         }
         match self.hub_value() {
             Some(_) => None,
-            None if self.view.connected && !self.demo => {
+            None if self.view.shell.connected && !self.demo => {
                 Some(("Reading the hub's setting…".into(), chrome::Tone::Loading))
             }
             None => Some((

@@ -37,6 +37,8 @@ pub struct Group {
 pub struct Groups {
     pub revision: u64,
     pub groups: Vec<Group>,
+    /// The id a save just wrote, when this list answers one.
+    pub saved: Option<String>,
 }
 
 fn parse_color(value: &Value) -> Option<u32> {
@@ -75,6 +77,7 @@ pub fn parse(value: &Value) -> Option<Groups> {
     Some(Groups {
         revision: value["revision"].as_u64().unwrap_or(0),
         groups,
+        saved: value["saved"].as_str().map(str::to_owned),
     })
 }
 

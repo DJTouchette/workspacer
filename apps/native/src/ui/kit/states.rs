@@ -10,18 +10,18 @@ pub(in crate::ui) struct ConnectionCopy {
 
 impl Workspace {
     pub(in crate::ui) fn connection_copy(&self) -> ConnectionCopy {
-        let (label, title, description, animated) = if self.view.connected {
+        let (label, title, description, animated) = if self.view.shell.connected {
             (
                 "Connected",
                 "Workspace connected",
                 "Your sessions are up to date.",
                 false,
             )
-        } else if self.view.power_paused {
+        } else if self.view.shell.power_paused {
             (
                 "Paused",
                 "Connection paused",
-                if self.view.can_resume_power_pause {
+                if self.view.shell.can_resume_power_pause {
                     "Reconnect when you’re ready. This may wake the workspace."
                 } else {
                     "Restart the local workspace through its owning host when you’re ready."
@@ -29,7 +29,8 @@ impl Workspace {
                 false,
             )
         } else if self.extras.local_paths {
-            if self.view.notice.is_empty() || self.view.notice.starts_with("Starting Rust backend")
+            if self.view.shell.notice.is_empty()
+                || self.view.shell.notice.starts_with("Starting Rust backend")
             {
                 (
                     "Starting…",
@@ -102,7 +103,7 @@ impl Workspace {
                 ),
             )
             .when(
-                self.view.power_paused && self.view.can_resume_power_pause,
+                self.view.shell.power_paused && self.view.shell.can_resume_power_pause,
                 |d| d.child(self.wake_button(cx)),
             )
     }
@@ -115,12 +116,16 @@ impl Workspace {
     ) -> Stateful<Div> {
         let p = self.palette();
         let copy = self.connection_copy();
-        let conversation_error =
-            self.view.connected && self.view.notice.starts_with("Conversation unavailable:");
-        let workspace_error = self.view.connected
-            && self.view.selected.is_none()
-            && self.view.notice.starts_with("Sessions unavailable:")
-            && !self.view.sessions_loading;
+        let conversation_error = self.view.shell.connected
+            && self
+                .view
+                .shell
+                .notice
+                .starts_with("Conversation unavailable:");
+        let workspace_error = self.view.shell.connected
+            && self.view.sessions.selected.is_none()
+            && self.view.shell.notice.starts_with("Sessions unavailable:")
+            && !self.view.sessions.loading;
         let requested_unavailable =
             self.requested_session.is_some() && self.local_notice.starts_with("Requested session ");
         let (key, title, description, animated) = if self.requested_session.is_some()
@@ -139,21 +144,21 @@ impl Workspace {
                 "Refresh the session list to check for this session, or start a new session.",
                 false,
             )
-        } else if !self.view.connected {
+        } else if !self.view.shell.connected {
             (
                 "state-connection",
                 copy.title,
                 copy.description,
                 copy.animated,
             )
-        } else if self.view.loading {
+        } else if self.view.conversation.loading {
             (
                 "state-conversation-loading",
                 "Loading conversation",
                 "Fetching this session’s messages. Your draft stays here while we load.",
                 true,
             )
-        } else if self.view.sessions_loading && self.view.sessions.is_empty() {
+        } else if self.view.sessions.loading && self.view.sessions.roster.is_empty() {
             (
                 "state-sessions-loading",
                 "Loading your sessions",
@@ -174,7 +179,7 @@ impl Workspace {
                 "We couldn’t complete the workspace request. Refresh to check your sessions again.",
                 false,
             )
-        } else if self.view.child.is_some() {
+        } else if self.view.sessions.child.is_some() {
             (
                 "state-child-empty",
                 "No subagent messages yet",
@@ -195,7 +200,7 @@ impl Workspace {
                 "Ask a question, explore your code, or describe what you want to build.",
                 false,
             )
-        } else if self.view.sessions.is_empty() {
+        } else if self.view.sessions.roster.is_empty() {
             (
                 "state-no-sessions",
                 "Your next idea starts here",
@@ -215,7 +220,7 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .pt(self.header_bounds.size.height + px(12.))
-            .pb(if self.view.selected.is_some() {
+            .pb(if self.view.sessions.selected.is_some() {
                 self.composer_dock_bounds.size.height + px(12.)
             } else {
                 px(20.)
@@ -266,7 +271,7 @@ impl Workspace {
                             .child(description),
                     )
                     .when(
-                        self.view.power_paused && self.view.can_resume_power_pause,
+                        self.view.shell.power_paused && self.view.shell.can_resume_power_pause,
                         |d| d.child(self.wake_button(cx)),
                     )
                     .when(
@@ -282,9 +287,9 @@ impl Workspace {
                         },
                     )
                     .when(
-                        self.view.connected
-                            && !self.view.loading
-                            && !self.view.sessions_loading
+                        self.view.shell.connected
+                            && !self.view.conversation.loading
+                            && !self.view.sessions.loading
                             && !conversation_error
                             && !workspace_error
                             && self.selected_session().is_none(),
@@ -316,9 +321,9 @@ impl Workspace {
                         },
                     )
                     .when(
-                        self.view.connected
-                            && !self.view.loading
-                            && !self.view.sessions_loading
+                        self.view.shell.connected
+                            && !self.view.conversation.loading
+                            && !self.view.sessions.loading
                             && self.selected_session().is_some_and(|s| !s.stopped())
                             && !conversation_error,
                         |d| {
@@ -339,8 +344,8 @@ impl Workspace {
                         },
                     )
                     .when(
-                        self.view.connected
-                            && !self.view.loading
+                        self.view.shell.connected
+                            && !self.view.conversation.loading
                             && self.selected_session().is_some_and(Session::stopped),
                         |d| {
                             d.child(

@@ -52,15 +52,16 @@ impl Workspace {
     ) {
         let session = next
             .sessions
+            .roster
             .iter()
-            .find(|s| Some(&s.id) == next.selected.as_ref());
+            .find(|s| Some(&s.id) == next.sessions.selected.as_ref());
         let pending = session.and_then(|s| s.questions.as_ref());
         // The card id is part of the set: the same words on a new card are a
         // new question, answered fresh and bound to that card.
         let card = session.and_then(Session::card);
         let signature = format!(
             "{:?}:{:?}:{:?}:{}",
-            next.selected,
+            next.sessions.selected,
             card,
             session.and_then(|s| s.elicitation_server.as_deref()),
             pending.map(Value::to_string).unwrap_or_default()
@@ -205,14 +206,14 @@ impl Workspace {
         // reach a session the user is navigating away from.
         if self.extras.answers_sent
             || self.extras.answer_submission.is_some()
-            || self.view.child.is_some()
-            || self.view.busy
-            || !self.view.connected
-            || self.view.loading
+            || self.view.sessions.child.is_some()
+            || self.view.shell.busy
+            || !self.view.shell.connected
+            || self.view.conversation.loading
             || self
                 .navigation_selected
                 .as_ref()
-                .is_some_and(|id| Some(id) != self.view.selected.as_ref())
+                .is_some_and(|id| Some(id) != self.view.sessions.selected.as_ref())
             || !self
                 .selected_session()
                 .is_some_and(|s| s.questions.is_some() && !s.stopped())
@@ -221,7 +222,7 @@ impl Workspace {
             return;
         }
         let answers = self.question_answers(cx);
-        let Some(session) = self.view.selected.clone() else {
+        let Some(session) = self.view.sessions.selected.clone() else {
             return;
         };
         match self.controller.command(Command::Act {
@@ -256,8 +257,8 @@ impl Workspace {
         }
         .message(question);
         let enabled = interactive
-            && !self.view.busy
-            && !self.view.loading
+            && !self.view.shell.busy
+            && !self.view.conversation.loading
             && self.tools.opened.as_ref() != Some(&self.extras.question_signature);
         let open = url.to_owned();
         div()
@@ -370,8 +371,8 @@ impl Workspace {
     ) {
         if self.extras.answers_sent
             || self.extras.answer_submission.is_some()
-            || self.view.busy
-            || !self.view.connected
+            || self.view.shell.busy
+            || !self.view.shell.connected
         {
             return;
         }
@@ -589,7 +590,7 @@ impl Workspace {
                     )
                     .into_any_element(),
             )
-        } else if self.view.busy || self.extras.answer_submission.is_some() {
+        } else if self.view.shell.busy || self.extras.answer_submission.is_some() {
             Some(chrome::notice_line("Sending…", chrome::Tone::Loading, p).into_any_element())
         } else if compact {
             // Short windows: the header's progress and Send carry this.
@@ -650,7 +651,7 @@ impl Workspace {
             .primary_button(
                 "submit-answers",
                 label,
-                interactive && ready && !self.view.busy,
+                interactive && ready && !self.view.shell.busy,
             )
             .debug_selector(|| "submit-answers".into())
             .flex_shrink_0()

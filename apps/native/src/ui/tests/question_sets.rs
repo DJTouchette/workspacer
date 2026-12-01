@@ -6,7 +6,7 @@ fn question_choices_preserve_punctuation_and_custom_answers(cx: &mut TestAppCont
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     visual.update(|window, cx| workspace.update(cx, |this, cx| {
         let mut next = state("a");
-        Arc::make_mut(&mut next.sessions)[0].questions = Some(serde_json::json!([{"question":"Which?", "options":[{"label":"Yes, please"},{"label":"No"}],"multiSelect":true}]));
+        Arc::make_mut(&mut next.sessions.roster)[0].questions = Some(serde_json::json!([{"question":"Which?", "options":[{"label":"Yes, please"},{"label":"No"}],"multiSelect":true}]));
         this.update_view(Arc::new(next), window, cx);
         this.extras.selected_options[0].insert(0);
         assert_eq!(this.question_answers(cx), vec!["Yes, please"]);
@@ -54,7 +54,7 @@ fn question_picker_answers_by_click_and_keyboard_without_touching_the_draft(
     };
     // Busy: rows are inert.
     let mut busy = question_state();
-    busy.busy = true;
+    busy.shell.busy = true;
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(busy), window, cx))
     });
@@ -138,7 +138,7 @@ fn question_picker_answers_by_click_and_keyboard_without_touching_the_draft(
     visual.simulate_input("Ship it, 2");
     // Offline, the keyboard is held to the same gate as the button.
     let mut offline = question_state();
-    offline.connected = false;
+    offline.shell.connected = false;
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(offline), window, cx)
@@ -174,7 +174,7 @@ fn question_picker_answers_by_click_and_keyboard_without_touching_the_draft(
     // Accepted: read-only (no second send) until the user edits or the
     // question set changes.
     let mut accepted = question_state();
-    accepted.receipt = Some(wks_native::controller::ActionReceipt {
+    accepted.sessions.receipt = Some(wks_native::controller::ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::Answers(expected, None),
@@ -233,11 +233,11 @@ fn old_answer_receipt_does_not_lock_a_new_question_set(cx: &mut TestAppContext) 
     let sent = sent_actions(&mut commands);
     assert_eq!(sent.len(), 1, "an in-flight answer is submitted once");
     let mut next = question_state();
-    Arc::make_mut(&mut next.sessions)[0]
+    Arc::make_mut(&mut next.sessions.roster)[0]
         .questions
         .as_mut()
         .unwrap()[0]["question"] = serde_json::json!("A different request");
-    next.receipt = Some(wks_native::controller::ActionReceipt {
+    next.sessions.receipt = Some(wks_native::controller::ActionReceipt {
         number: 1,
         session: "a".into(),
         action: sent[0].clone(),
@@ -267,7 +267,7 @@ fn old_answer_receipt_does_not_lock_a_new_question_set(cx: &mut TestAppContext) 
 fn single_question_needs_an_explicit_send_and_keeps_typed_numbers_literal(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut next = state("a");
-    Arc::make_mut(&mut next.sessions)[0].questions = Some(serde_json::json!([
+    Arc::make_mut(&mut next.sessions.roster)[0].questions = Some(serde_json::json!([
         {"question":"Ship now?","options":[{"label":"Yes, please"},{"label":"No"}]}
     ]));
     visual.update(|window, cx| {
@@ -385,7 +385,7 @@ fn question_picker_keeps_send_reachable_in_every_theme_and_window(cx: &mut TestA
 fn secret_answers_are_sent_then_never_kept(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut next = state("a");
-    Arc::make_mut(&mut next.sessions)[0].questions = Some(serde_json::json!([
+    Arc::make_mut(&mut next.sessions.roster)[0].questions = Some(serde_json::json!([
         {"question":"API token?","options":[],"secret":true},
         {"question":"Which region?","options":[]}
     ]));
@@ -401,7 +401,7 @@ fn secret_answers_are_sent_then_never_kept(cx: &mut TestAppContext) {
     let sent = sent_actions(&mut commands);
     assert!(matches!(&sent[..], [Action::Answers(a, _)] if a == &["s3cr3t", "eu-west"]));
     let mut accepted = pending;
-    accepted.receipt = Some(ActionReceipt {
+    accepted.sessions.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: sent[0].clone(),
@@ -419,7 +419,7 @@ fn secret_answers_are_sent_then_never_kept(cx: &mut TestAppContext) {
 
 fn async_view(extra: Vec<Item>) -> View {
     let mut next = state("a");
-    let session = &mut Arc::make_mut(&mut next.sessions)[0];
+    let session = &mut Arc::make_mut(&mut next.sessions.roster)[0];
     session.provider = "codex".into();
     session.mode = Some("responding".into());
     let mut items: Vec<Item> = serde_json::from_value(serde_json::json!([
@@ -430,7 +430,7 @@ fn async_view(extra: Vec<Item>) -> View {
     ]))
     .unwrap();
     items.extend(extra);
-    next.transcript.snapshot(ConversationSnapshot {
+    next.conversation.transcript.snapshot(ConversationSnapshot {
         seq: items.len() as u64,
         first_seq: 1,
         items,
@@ -502,7 +502,7 @@ fn async_questions_answer_from_the_transcript_without_blocking_the_composer(
         ]
     );
     let mut accepted = async_view(Vec::new());
-    accepted.receipt = Some(ActionReceipt {
+    accepted.sessions.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: sent[0].clone(),
@@ -586,7 +586,7 @@ fn ctrl_enter_in_an_async_answer_sends_the_card_not_the_composer(cx: &mut TestAp
     });
     // Switching away and back keeps the typed answer.
     let mut away = async_view(Vec::new());
-    away.selected = Some("b".into());
+    away.sessions.selected = Some("b".into());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(away), window, cx);

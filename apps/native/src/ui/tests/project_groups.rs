@@ -19,16 +19,17 @@ fn sessions() -> View {
         mode: Some("input".into()),
         ..Default::default()
     };
-    View {
-        connected: true,
-        selected: Some("api".into()),
-        sessions: Arc::new(vec![
+    {
+        let mut view = View::default();
+        view.shell.connected = true;
+        view.sessions.selected = Some("api".into());
+        view.sessions.roster = Arc::new(vec![
             session("api", "/w/acme-api", ""),
             session("web", "/w/acme-web/src", ""),
             session("worker", "/h/.workspacer/worktrees/acme-api/fix", "api"),
             session("other", "/w/other", ""),
-        ]),
-        ..Default::default()
+        ]);
+        view
     }
 }
 
@@ -68,7 +69,7 @@ fn projects_page_shows_projects_with_sessions_and_tags_their_folders(cx: &mut Te
         let root = this.worktree_root().to_owned();
         let of = |ix| {
             groups
-                .of_session(&this.view.sessions, ix, &root)
+                .of_session(&this.view.sessions.roster, ix, &root)
                 .map(|g| g.name.clone())
         };
         assert_eq!(of(1).as_deref(), Some("Acme"));
@@ -160,16 +161,14 @@ fn a_refused_save_keeps_the_editor_open_and_deleting_asks_twice(cx: &mut TestApp
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "project-group-save",
-                wks_native::features::RequestState {
-                    request: Request::SaveProjectGroup { params },
-                    number: 6,
-                    loading: false,
-                    error: Some("conflict: revision 1 is not 3".into()),
-                    value: Arc::new(serde_json::Value::Null),
-                },
-            );
+            view.workspace.group_save = (wks_native::features::RequestState {
+                request: Request::SaveProjectGroup { params },
+                number: 6,
+                loading: false,
+                error: Some("conflict: revision 1 is not 3".into()),
+                value: Arc::new(serde_json::Value::Null),
+            })
+            .into();
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -205,7 +204,7 @@ fn filtering_the_sidebar_to_a_project_shows_every_folder_and_its_workers(cx: &mu
         let visible: Vec<_> = this
             .visible_sessions(cx)
             .into_iter()
-            .map(|ix| this.view.sessions[ix].id.to_string())
+            .map(|ix| this.view.sessions.roster[ix].id.to_string())
             .collect();
         assert!(visible.contains(&"api".to_owned()));
         assert!(visible.contains(&"web".to_owned()));

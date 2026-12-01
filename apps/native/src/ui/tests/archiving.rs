@@ -69,14 +69,17 @@ fn archiving_the_open_session_opens_the_next_then_the_new_agent_screen(cx: &mut 
     });
 }
 
-fn archive_doc(version: i64, ids: &[&str]) -> Option<Arc<serde_json::Value>> {
+fn archive_doc(version: i64, ids: &[&str]) -> Option<wks_native::sessions::sets::ArchiveSet> {
     let archived: serde_json::Map<_, _> = ids
         .iter()
         .map(|id| (id.to_string(), serde_json::json!(1)))
         .collect();
-    Some(Arc::new(
-        serde_json::json!({"version":version,"archived":archived}),
-    ))
+    Some(
+        wks_native::wire::dto::session_sets::archive_set(
+            &serde_json::json!({"version":version,"archived":archived}),
+        )
+        .unwrap(),
+    )
 }
 
 #[gpui::test]
@@ -87,8 +90,8 @@ fn sidebar_archive_is_shared_through_the_hub_and_ends_the_agent(cx: &mut TestApp
         std::env::temp_dir().join(format!("native-shared-archive-{}.json", std::process::id()));
     let with = |version, ids: &[&str], receipts: Vec<ArchiveReceipt>| {
         let mut view = state("a");
-        view.session_archive = archive_doc(version, ids);
-        view.archive_receipts = receipts.into();
+        view.sessions.set_archive(archive_doc(version, ids));
+        view.sessions.archive_receipts = receipts.into();
         Arc::new(view)
     };
     visual.update(|window, cx| {
@@ -171,7 +174,7 @@ fn device_archives_move_to_the_hub_once_and_stay_hidden(cx: &mut TestAppContext)
                 .archived
                 .insert("test".into(), vec!["a".into()]);
             let mut view = state("b");
-            view.session_archive = archive_doc(1, &[]);
+            view.sessions.set_archive(archive_doc(1, &[]));
             this.update_view(Arc::new(view.clone()), window, cx);
             assert_eq!(this.visible_sessions(cx), vec![1]);
             // A second update before the hub answers does not resend.
@@ -187,7 +190,7 @@ fn device_archives_move_to_the_hub_once_and_stay_hidden(cx: &mut TestAppContext)
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("b");
-            view.session_archive = archive_doc(2, &["a"]);
+            view.sessions.set_archive(archive_doc(2, &["a"]));
             this.update_view(Arc::new(view), window, cx);
             // Now the hub holds it: the device copy is gone, still hidden.
             assert!(!this.settings.archived.contains_key("test"));
@@ -214,7 +217,7 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
                 .archived
                 .insert("test".into(), vec!["a".into()]);
             let mut next = state("a");
-            next.session_archive = archive_doc(1, &[]);
+            next.sessions.set_archive(archive_doc(1, &[]));
             this.update_view(Arc::new(next), window, cx);
             this.composer
                 .update(cx, |input, cx| input.set_value("retain draft", window, cx));
@@ -229,8 +232,8 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.session_archive = archive_doc(2, &["a"]);
-            next.archive_receipts.push_back(ArchiveReceipt {
+            next.sessions.set_archive(archive_doc(2, &["a"]));
+            next.sessions.archive_receipts.push_back(ArchiveReceipt {
                 number: 1,
                 session: "a".into(),
                 archived: true,
@@ -258,8 +261,8 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.session_archive = archive_doc(3, &[]);
-            next.archive_receipts.push_back(ArchiveReceipt {
+            next.sessions.set_archive(archive_doc(3, &[]));
+            next.sessions.archive_receipts.push_back(ArchiveReceipt {
                 number: 2,
                 session: "a".into(),
                 archived: false,
@@ -277,8 +280,8 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
         workspace.update(cx, |this, cx| {
             this.toggle_archive("a", cx);
             let mut offline = state("a");
-            offline.connected = false;
-            offline.session_archive = archive_doc(3, &[]);
+            offline.shell.connected = false;
+            offline.sessions.set_archive(archive_doc(3, &[]));
             this.update_view(Arc::new(offline), window, cx);
             assert!(this.extras.archive_pending.is_empty());
             assert!(this.extras.archive_migrating.is_empty());
@@ -321,7 +324,7 @@ fn archive_first_read_hides_rows_until_visibility_is_known(cx: &mut TestAppConte
             );
             this.update_view(Arc::new(next.clone()), window, cx);
             assert!(this.visible_sessions(cx).is_empty());
-            next.session_archive = archive_doc(1, &["a"]);
+            next.sessions.set_archive(archive_doc(1, &["a"]));
             this.update_view(Arc::new(next), window, cx);
             assert_eq!(this.visible_sessions(cx), vec![1]);
         })
@@ -352,8 +355,8 @@ fn archiving_a_stopped_session_or_restoring_one_never_signals(cx: &mut TestAppCo
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[1].mode = Some("stopped".into());
-            view.session_archive = archive_doc(1, &[]);
+            Arc::make_mut(&mut view.sessions.roster)[1].mode = Some("stopped".into());
+            view.sessions.set_archive(archive_doc(1, &[]));
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -369,9 +372,9 @@ fn archiving_a_stopped_session_or_restoring_one_never_signals(cx: &mut TestAppCo
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            view.session_archive = archive_doc(2, &["b"]);
-            Arc::make_mut(&mut view.sessions)[1].mode = Some("stopped".into());
-            view.archive_receipts = vec![wks_native::controller::ArchiveReceipt {
+            view.sessions.set_archive(archive_doc(2, &["b"]));
+            Arc::make_mut(&mut view.sessions.roster)[1].mode = Some("stopped".into());
+            view.sessions.archive_receipts = vec![wks_native::controller::ArchiveReceipt {
                 number: 1,
                 session: "b".into(),
                 archived: true,

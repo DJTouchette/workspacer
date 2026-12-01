@@ -20,7 +20,7 @@ async fn wait_for(controller: &Controller, predicate: impl Fn(&View) -> bool) ->
             if predicate(&view) {
                 return Ok(view);
             }
-            if let Some(receipt) = &view.receipt
+            if let Some(receipt) = &view.sessions.receipt
                 && let Some(error) = &receipt.error
             {
                 return Err(anyhow!("Live action failed: {error}"));
@@ -33,14 +33,18 @@ async fn wait_for(controller: &Controller, predicate: impl Fn(&View) -> bool) ->
 }
 
 async fn select(controller: &Controller, id: &str) -> Result<Arc<View>> {
-    wait_for(controller, |v| v.sessions.iter().any(|s| s.id == id)).await?;
+    wait_for(controller, |v| v.sessions.roster.iter().any(|s| s.id == id)).await?;
     controller.command(Command::Select(id.into()))?;
-    wait_for(controller, |v| v.selected_id() == Some(id) && !v.loading).await
+    wait_for(controller, |v| {
+        v.selected_id() == Some(id) && !v.conversation.loading
+    })
+    .await
 }
 
 fn answered(view: &View, session: &str, marker: &str) -> bool {
     view.selected_id() == Some(session)
         && view
+            .conversation
             .transcript
             .rows
             .iter()
@@ -95,8 +99,8 @@ pub async fn run(
         let first_reply_ms = started.elapsed().as_millis();
         controller.command(Command::Act {session:id.as_str().into(),action:Action::Send(
             "Do not use tools. Reply with exactly NATIVE_FOLLOWUP_OK.".into())})?;
-        let reply = wait_for(&controller, |v| answered(v,&id,"NATIVE_FOLLOWUP_OK") && v.receipt.as_ref().is_some_and(|r| r.error.is_none() && r.session == id)).await?;
-        let transcript_rows = reply.transcript.rows.len();
+        let reply = wait_for(&controller, |v| answered(v,&id,"NATIVE_FOLLOWUP_OK") && v.sessions.receipt.as_ref().is_some_and(|r| r.error.is_none() && r.session == id)).await?;
+        let transcript_rows = reply.conversation.transcript.rows.len();
         drop(controller);
         // A new client must reconstruct the server's conversation without the
         // old client's cache. Socket-drop recovery itself is covered by tests.

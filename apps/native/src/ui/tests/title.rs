@@ -55,8 +55,8 @@ fn island_controls_do_not_select_the_transcript_under_them(cx: &mut TestAppConte
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut view = state("a");
-                view.notice = "Model change accepted: claude-opus-5-5 · High effort".into();
-                view.transcript.snapshot(ConversationSnapshot {
+                view.shell.notice = "Model change accepted: claude-opus-5-5 · High effort".into();
+                view.conversation.transcript.snapshot(ConversationSnapshot {
                     seq: 1,
                     first_seq: 1,
                     items: vec![Item {
@@ -157,7 +157,7 @@ fn title_notice_dismiss_supports_tab_enter_and_space_without_sending(cx: &mut Te
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut next = state("a");
-                next.notice = format!("Session created {key}");
+                next.shell.notice = format!("Session created {key}");
                 this.update_view(Arc::new(next), window, cx);
                 this.composer
                     .update(cx, |input, cx| input.set_value("KEEP_DRAFT", window, cx));
@@ -216,8 +216,8 @@ fn title_notices_grow_the_capsule_into_one_island(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let with_notice = |notice: &str| {
         let mut view = state("a");
-        view.notice = notice.into();
-        view.transcript.snapshot(ConversationSnapshot {
+        view.shell.notice = notice.into();
+        view.conversation.transcript.snapshot(ConversationSnapshot {
             seq: 12,
             first_seq: 1,
             items: (0..12)
@@ -384,8 +384,8 @@ fn title_island_springs_into_notices_and_lets_go(cx: &mut TestAppContext) {
     visual.update(|_, cx| workspace.update(cx, |this, _| this.settings.tool_rail = false));
     let with_notice = |notice: &str| {
         let mut view = state("a");
-        view.notice = notice.into();
-        view.transcript.snapshot(ConversationSnapshot {
+        view.shell.notice = notice.into();
+        view.conversation.transcript.snapshot(ConversationSnapshot {
             seq: 12,
             first_seq: 1,
             items: (0..12)
@@ -523,9 +523,9 @@ fn title_actions_show_only_on_hover_focus_or_tap(cx: &mut TestAppContext) {
     visual.update(|_, cx| workspace.update(cx, |this, _| this.settings.tool_rail = false));
     let with_notice = |notice: &str| {
         let mut view = state("a");
-        Arc::make_mut(&mut view.sessions)[0].model = "claude-opus-5-5".into();
-        view.notice = notice.into();
-        view.transcript.snapshot(ConversationSnapshot {
+        Arc::make_mut(&mut view.sessions.roster)[0].model = "claude-opus-5-5".into();
+        view.shell.notice = notice.into();
+        view.conversation.transcript.snapshot(ConversationSnapshot {
             seq: 12,
             first_seq: 1,
             items: (0..12)
@@ -825,7 +825,7 @@ fn title_actions_show_only_on_hover_focus_or_tap(cx: &mut TestAppContext) {
 fn with_context(selected: &str, pct: Option<f64>) -> View {
     let mut next = state(selected);
     if let Some(pct) = pct {
-        Arc::make_mut(&mut next.sessions)[0].merge(&serde_json::json!({
+        Arc::make_mut(&mut next.sessions.roster)[0].merge(&serde_json::json!({
             "statusLine": {"contextUsedPct": pct, "contextWindowSize": 200000}
         }));
     }
@@ -911,7 +911,7 @@ fn title_capsule_carries_the_context_hairline_once_the_runtime_reports(cx: &mut 
 fn waiting_context_shows_an_empty_track(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _updates) = fixture(cx);
     let mut next = state("a");
-    Arc::make_mut(&mut next.sessions)[0].merge(&serde_json::json!({
+    Arc::make_mut(&mut next.sessions.roster)[0].merge(&serde_json::json!({
         "statusLine": {
             "contextWindowSize": 200000,
             "contextUsageState": "waitingForRuntimeUsage"
@@ -931,7 +931,7 @@ fn waiting_context_shows_an_empty_track(cx: &mut TestAppContext) {
 fn context_hairline_stays_on_the_title_row_as_notices_grow_the_island(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _updates) = fixture(cx);
     let mut next = with_context("a", Some(40.));
-    next.notice = "Change queued".into();
+    next.shell.notice = "Change queued".into();
     show_view(&workspace, &mut visual, next);
     let bar = visual.debug_bounds("title-bar").unwrap();
     let island = visual.debug_bounds("title-island").unwrap();
@@ -1048,7 +1048,7 @@ fn context_hairline_springs_to_new_readings_and_snaps_across_chats(cx: &mut Test
     show_view(&workspace, &mut visual, with_context("a", Some(60.)));
     assert!(workspace.read_with(&visual, |this, _| this.gauge_moving()));
     let mut other = with_context("b", None);
-    Arc::make_mut(&mut other.sessions)[1].merge(&serde_json::json!({
+    Arc::make_mut(&mut other.sessions.roster)[1].merge(&serde_json::json!({
         "statusLine": {"contextUsedPct": 80.0, "contextWindowSize": 200000}
     }));
     show_view(&workspace, &mut visual, other);
@@ -1066,7 +1066,7 @@ fn title_model_chip_switches_model_and_effort_without_substitution(cx: &mut Test
     use wks_native::launch::{Catalog, ModelChoice};
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let codex = |next: &mut View| {
-        Arc::make_mut(&mut next.sessions)[0].merge(&serde_json::json!({
+        Arc::make_mut(&mut next.sessions.roster)[0].merge(&serde_json::json!({
             "provider":"codex","cwd":"/project","transport":"stream",
             "settings":{"model":"gpt-5.5","effort":"medium"}}));
     };
@@ -1094,7 +1094,7 @@ fn title_model_chip_switches_model_and_effort_without_substitution(cx: &mut Test
             assert_eq!(this.model.read(cx).value().as_ref(), "gpt-5.5");
             let mut next = state("a");
             codex(&mut next);
-            next.catalog = Catalog {
+            next.launch.catalog = Catalog {
                 key: this.catalog_key(cx),
                 loading: false,
                 error: None,
@@ -1265,7 +1265,7 @@ fn an_error_notice_offers_diagnose(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let show = |visual: &mut VisualTestContext, notice: &str| {
         let mut view = state("a");
-        view.notice = notice.into();
+        view.shell.notice = notice.into();
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 this.demo = false;

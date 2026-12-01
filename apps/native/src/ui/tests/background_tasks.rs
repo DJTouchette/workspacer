@@ -17,7 +17,7 @@ fn task_rows() -> serde_json::Value {
 /// Session `a` with the given daemon task fields.
 fn with_tasks(fields: serde_json::Value) -> View {
     let mut view = state("a");
-    Arc::make_mut(&mut view.sessions)[0].merge(&fields);
+    Arc::make_mut(&mut view.sessions.roster)[0].merge(&fields);
     view
 }
 
@@ -92,7 +92,7 @@ fn the_chip_counts_running_tasks_and_hides_without_any(cx: &mut TestAppContext) 
     );
     assert!(visual.debug_bounds("title-tasks").is_some());
     let running = workspace.read_with(&visual, |this, _| {
-        wks_native::sessions::background_tasks::running(&this.view.sessions[0].tasks)
+        wks_native::sessions::background_tasks::running(&this.view.sessions.roster[0].tasks)
     });
     assert_eq!(running, 2, "the finished build does not count");
 }

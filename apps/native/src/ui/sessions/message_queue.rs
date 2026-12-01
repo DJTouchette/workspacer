@@ -88,7 +88,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.queue.shown != next.selected {
+        if self.queue.shown != next.sessions.selected {
             let typed = self.queue.editor.read(cx).value().to_string();
             if let Some(edit) = self
                 .queue
@@ -98,8 +98,9 @@ impl Workspace {
             {
                 edit.text = typed;
             }
-            self.queue.shown = next.selected.clone();
+            self.queue.shown = next.sessions.selected.clone();
             if let Some(text) = next
+                .sessions
                 .selected
                 .as_ref()
                 .and_then(|s| self.queue.edits.get(s.as_str()))
@@ -111,12 +112,13 @@ impl Workspace {
             }
         }
         let receipt = next
+            .sessions
             .receipt
             .as_ref()
             .filter(|r| r.number > self.last_receipt);
         let mut done = Vec::new();
         for (session, edit) in self.queue.edits.iter_mut() {
-            let row = next.sessions.iter().find(|s| s.id == *session);
+            let row = next.sessions.roster.iter().find(|s| s.id == *session);
             let current = row.and_then(|s| s.queue.entries.iter().find(|e| e.id == edit.id));
             if let Some(pending) = edit.pending.clone() {
                 let ours = receipt.filter(|r| {
@@ -138,7 +140,7 @@ impl Workspace {
                         });
                     }
                     // Another control won admission first: nothing was sent.
-                    None if receipt.is_some() && !next.busy => {
+                    None if receipt.is_some() && !next.shell.busy => {
                         edit.pending = None;
                         edit.problem = Some(Problem::Refused(
                             "The change was not sent; try again.".into(),
@@ -168,7 +170,7 @@ impl Workspace {
     }
 
     fn start_queue_edit(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.view.selected.clone() else {
+        let Some(session) = self.view.sessions.selected.clone() else {
             return;
         };
         self.queue.edits.insert(
@@ -194,6 +196,7 @@ impl Workspace {
     fn send_edit(&mut self, op: Op, cx: &mut Context<Self>) {
         let Some(edit) = self
             .view
+            .sessions
             .selected
             .clone()
             .and_then(|s| self.queue.edits.get_mut(s.as_str()))
@@ -249,7 +252,7 @@ impl Workspace {
 
     /// Conflict: save mine over the newer text the hub now holds.
     fn overwrite_queue_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.view.selected.clone() else {
+        let Some(session) = self.view.sessions.selected.clone() else {
             return;
         };
         if let Some(edit) = self.queue.edits.get_mut(session.as_str())
@@ -279,7 +282,7 @@ impl Workspace {
 
     /// Cancel / Discard mine: the edit ends and nothing is sent.
     pub(in crate::ui) fn close_queue_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(session) = self.view.selected.clone() {
+        if let Some(session) = self.view.sessions.selected.clone() {
             self.queue.edits.remove(session.as_str());
         }
         self.composer
@@ -291,6 +294,7 @@ impl Workspace {
     /// how a vanished entry is told sent from removed.
     fn queue_text_sent(&self, text: &str) -> bool {
         self.view
+            .conversation
             .transcript
             .rows
             .iter()
@@ -313,12 +317,13 @@ impl Workspace {
     ) -> Option<Div> {
         let queue = &session.queue;
         let edit = self.queue_edit();
-        if !(queue.visible() || edit.is_some()) || self.view.child.is_some() {
+        if !(queue.visible() || edit.is_some()) || self.view.sessions.child.is_some() {
             return None;
         }
         let p = self.palette();
         let live = enabled && !session.stopped();
-        let tidy = self.view.connected && !self.view.busy && !self.view.loading;
+        let tidy =
+            self.view.shell.connected && !self.view.shell.busy && !self.view.conversation.loading;
         let count = queue.entries.len();
         let header = div()
             .flex()

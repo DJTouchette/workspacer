@@ -35,17 +35,13 @@ impl Workspace {
     /// cleanup and none of its actions is on its way. A hub without the
     /// prompt (no `cleanup` block) shows nothing.
     pub(in crate::ui) fn cleanup_prompt(&self) -> Option<u64> {
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             return None;
         }
-        let ended = self
-            .view
-            .session_open
-            .as_deref()
-            .and_then(wks_native::features::cleanup_suggested)?;
+        let ended = self.view.sessions.cleanup_suggested()?;
         let busy = ["session-cleanup", "session-snooze"]
             .iter()
-            .any(|key| self.view.requests.get(key).is_some_and(|s| s.loading));
+            .any(|key| self.view.loading(key));
         (!busy).then_some(ended)
     }
 
@@ -60,19 +56,16 @@ impl Workspace {
     /// Settle cleanup and undo replies: a cleanup that hid something offers
     /// its Undo; a failure says so.
     pub(in crate::ui) fn sync_cleanup(&mut self, view: &View, cx: &mut Context<Self>) {
-        if let Some(state) = view.requests.get("session-cleanup")
-            && !state.loading
-            && state.number > self.cleanup.seen_cleanup
-        {
+        let state = &view.sessions.cleanup;
+        if state.request.is_some() && !state.loading && state.number > self.cleanup.seen_cleanup {
             self.cleanup.seen_cleanup = state.number;
             match &state.error {
                 None => {
-                    let ids: Vec<String> = state.value["hidden"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|id| id.as_str().map(str::to_owned))
-                        .collect();
+                    let ids = state
+                        .value
+                        .as_deref()
+                        .map(|h| h.0.clone())
+                        .unwrap_or_default();
                     if !ids.is_empty() {
                         self.offer_undo(ids, cx);
                     }
@@ -82,12 +75,12 @@ impl Workspace {
                 }
             }
         }
-        if let Some(state) = view.requests.get("session-undo")
+        if let Some(state) = view.status("session-undo")
             && !state.loading
             && state.number > self.cleanup.seen_undo
         {
             self.cleanup.seen_undo = state.number;
-            if let Some(error) = &state.error {
+            if let Some(error) = state.error {
                 self.extras.notice = format!("Could not bring the sessions back: {error}");
             }
         }

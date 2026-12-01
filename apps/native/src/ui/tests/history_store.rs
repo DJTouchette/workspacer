@@ -39,18 +39,19 @@ fn history_fixture(
     let (workspace, mut visual, commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            let view = View {
-                connected: true,
-                sessions: Arc::new(vec![Session {
+            let view = {
+                let mut view = View::default();
+                view.shell.connected = true;
+                view.sessions.roster = Arc::new(vec![Session {
                     id: "live".into(),
                     label: "Live one".into(),
                     cwd: "/work/app".into(),
                     mode: Some("input".into()),
                     provider: "claude".into(),
                     ..Default::default()
-                }]),
-                selected: Some("live".into()),
-                ..Default::default()
+                }]);
+                view.sessions.selected = Some("live".into());
+                view
             };
             this.update_view(Arc::new(view), window, cx);
             this.open_feature(Screen::Recent, window, cx);
@@ -103,7 +104,12 @@ fn hidden_sessions_stay_in_history_with_a_badge_and_their_own_filter(cx: &mut Te
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.session_archive = Some(Arc::new(json!({"version":2,"archived":{"h1":5}})));
+            view.sessions.set_archive(Some(
+                wks_native::wire::dto::session_sets::archive_set(
+                    &json!({"version":2,"archived":{"h1":5}}),
+                )
+                .unwrap(),
+            ));
             this.update_view(Arc::new(view), window, cx);
         })
     });

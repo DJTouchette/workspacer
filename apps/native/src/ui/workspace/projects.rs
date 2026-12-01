@@ -31,7 +31,7 @@ impl PickRow {
 /// Holds what it was built from, so an `Arc` it names cannot be freed and
 /// its address reused by a different list.
 struct KnownKey {
-    registry: Option<Arc<serde_json::Value>>,
+    registry: Option<Arc<projects::Registry>>,
     sessions: Arc<Vec<Session>>,
     bookmarks: Vec<String>,
 }
@@ -55,7 +55,7 @@ pub(in crate::ui) struct ProjectUi {
     pub picker_open: bool,
     pub cursor: usize,
     /// The newest registry the hub returned, from a read or a verified write.
-    pub registry: Option<Arc<serde_json::Value>>,
+    pub registry: Option<Arc<projects::Registry>>,
     /// `known_projects` for the registry, session list and bookmarks it was
     /// built from (by pointer): views ask for it per publish and per row.
     known: std::cell::RefCell<Option<(KnownKey, Arc<Vec<KnownProject>>)>>,
@@ -166,7 +166,7 @@ impl Workspace {
         let bookmarks = self.settings.bookmarks(&self.project_scope);
         let key = KnownKey {
             registry: self.projects.registry.clone(),
-            sessions: self.view.sessions.clone(),
+            sessions: self.view.sessions.roster.clone(),
             bookmarks: bookmarks.to_vec(),
         };
         let mut known = self.projects.known.borrow_mut();
@@ -177,7 +177,7 @@ impl Workspace {
         }
         let rows = Arc::new(projects::list(
             self.projects.registry.as_deref(),
-            &self.view.sessions,
+            &self.view.sessions.roster,
             bookmarks,
         ));
         *known = Some((key, rows.clone()));
@@ -233,15 +233,10 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn load_projects(&mut self, cx: &mut Context<Self>) {
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             return;
         }
-        if self
-            .view
-            .requests
-            .get("projects")
-            .is_some_and(|state| state.loading)
-        {
+        if self.view.loading("projects") {
             return;
         }
         self.request(Request::Projects, cx);
@@ -251,7 +246,7 @@ impl Workspace {
     /// Ask the hub about the chosen folder again (fresh form, reconnect).
     pub(in crate::ui) fn refresh_project_inspection(&mut self, cx: &mut Context<Self>) {
         if self.demo
-            || !self.view.connected
+            || !self.view.shell.connected
             || !wks_native::launch::absolute_directory(&self.projects.cwd)
         {
             return;
@@ -292,7 +287,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.spawn_pending || self.view.creating {
+        if self.spawn_pending || self.view.launch.creating {
             return;
         }
         let path = projects::project_key(path);
@@ -338,7 +333,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.spawn_pending || self.view.creating {
+        if self.spawn_pending || self.view.launch.creating {
             return;
         }
         self.projects.picker_open = true;
@@ -422,17 +417,12 @@ impl Workspace {
         pinned: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             self.projects.notice = "Connect to the hub to change its projects.".into();
             cx.notify();
             return;
         }
-        if self
-            .view
-            .requests
-            .get("project-save")
-            .is_some_and(|s| s.loading)
-        {
+        if self.view.loading("project-save") {
             return;
         }
         self.projects.notice.clear();
@@ -455,12 +445,7 @@ impl Workspace {
                 self.save_settings(cx);
             }
             Source::Hub if project.removable() => {
-                if self
-                    .view
-                    .requests
-                    .get("project-save")
-                    .is_some_and(|s| s.loading)
-                {
+                if self.view.loading("project-save") {
                     return;
                 }
                 self.projects.notice.clear();
@@ -513,7 +498,7 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn browse_to(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             return;
         }
         self.projects.picker_open = true;
@@ -536,30 +521,22 @@ impl Workspace {
     /// Fold registry reads and verified writes into the newest registry, and
     /// surface the outcome of the user's own saves.
     pub(in crate::ui) fn sync_projects(&mut self, next: &View) {
-        if let Some(state) = next.requests.get("projects")
+        if let Some(state) = next.status("projects")
             && !state.loading
             && state.number > self.projects.read_receipt
         {
             self.projects.read_receipt = state.number;
-            self.projects.registry_error = state.error.clone();
+            self.projects.registry_error = state.error.map(str::to_owned);
         }
         // Request numbers describe start order, not snapshot freshness. Reads
-        // and writes carry revisions assigned inside the same per-hub barrier.
-        // The controller's retained snapshot also survives queued touch slots.
-        let snapshots = next.project_registry.iter().chain(
-            ["projects", "project-save", "project-touch"]
-                .into_iter()
-                .filter_map(|key| next.requests.get(key))
-                .filter(|s| !s.loading && s.error.is_none())
-                .map(|s| &s.value),
-        );
-        for value in snapshots {
-            let revision = value["revision"].as_u64().unwrap_or(0);
-            if revision > self.projects.registry_revision {
-                self.projects.registry = Some(value.clone());
-                self.projects.registry_revision = revision;
-                self.projects.registry_error = None;
-            }
+        // and writes carry revisions assigned inside the same per-hub barrier;
+        // the controller holds the newest snapshot any of them returned.
+        if let Some(registry) = next.workspace.registry()
+            && registry.revision > self.projects.registry_revision
+        {
+            self.projects.registry = Some(registry.clone());
+            self.projects.registry_revision = registry.revision;
+            self.projects.registry_error = None;
         }
         if let Some(state) = next.requests.get("project-icons")
             && !state.loading
@@ -581,13 +558,13 @@ impl Workspace {
                 }
             }
         }
-        if let Some(state) = next.requests.get("project-save")
+        if let Some(state) = next.status("project-save")
             && !state.loading
             && state.number > self.projects.save_receipt
         {
             self.projects.save_receipt = state.number;
-            if let Request::SaveProject { path, change } = &state.request {
-                match (&state.error, change) {
+            if let Request::SaveProject { path, change } = state.request {
+                match (state.error, change) {
                     (Some(error), Patch::Pin(true)) => {
                         self.projects.notice = format!("Couldn't pin on the hub: {error}");
                         self.projects.fallback = Some(path.clone());
@@ -695,14 +672,7 @@ impl Workspace {
     /// Read the downloaded icons the listed projects name and the client has
     /// not read yet (bounded batches; a failure is cached as unavailable).
     pub(in crate::ui) fn ensure_project_icons(&mut self, cx: &mut Context<Self>) {
-        if self.demo
-            || !self.view.connected
-            || self
-                .view
-                .requests
-                .get("project-icons")
-                .is_some_and(|s| s.loading)
-        {
+        if self.demo || !self.view.shell.connected || self.view.loading("project-icons") {
             return;
         }
         let files: Vec<String> = self
@@ -725,7 +695,7 @@ impl Workspace {
         self.projects
             .registry
             .as_deref()
-            .and_then(|registry| projects::registry_label(registry, cwd))
+            .and_then(|registry| registry.label(cwd))
             .unwrap_or_else(|| chrome::project_label(cwd).to_owned())
     }
 
@@ -766,7 +736,7 @@ impl Workspace {
             .unwrap_or_default();
         let remote = input(&git_base.remote, "origin", window, cx);
         // What the hub sees in the folder, and whether its CLIs are signed in.
-        if self.view.connected && !self.demo {
+        if self.view.shell.connected && !self.demo {
             self.request(Request::PrDetect { cwd: path.clone() }, cx);
             self.request(Request::PrProviders, cx);
         }
@@ -790,17 +760,12 @@ impl Workspace {
         let Some(editor) = &self.projects.editor else {
             return;
         };
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             self.projects.notice = "Connect to the hub to change its projects.".into();
             cx.notify();
             return;
         }
-        if self
-            .view
-            .requests
-            .get("project-save")
-            .is_some_and(|s| s.loading)
-        {
+        if self.view.loading("project-save") {
             return;
         }
         let identity = if reset {
@@ -869,12 +834,8 @@ impl Workspace {
     pub(in crate::ui) fn render_identity_editor(&self, cx: &mut Context<Self>) -> Option<Div> {
         let editor = self.projects.editor.as_ref()?;
         let p = self.palette();
-        let saving = self
-            .view
-            .requests
-            .get("project-save")
-            .is_some_and(|s| s.loading);
-        let can_write = self.view.connected && !self.demo && !saving;
+        let saving = self.view.loading("project-save");
+        let can_write = self.view.shell.connected && !self.demo && !saving;
         // The preview follows the form as typed.
         let mut preview = self.known_project(&editor.path).unwrap_or(KnownProject {
             path: editor.path.clone(),
@@ -1139,12 +1100,8 @@ impl Workspace {
             return None;
         }
         let pinned = self.known_project(&cwd).is_some_and(|p| p.favourite);
-        let saving = self
-            .view
-            .requests
-            .get("project-save")
-            .is_some_and(|s| s.loading);
-        let can_pin = !busy && !saving && self.view.connected && !self.demo;
+        let saving = self.view.loading("project-save");
+        let can_pin = !busy && !saving && self.view.shell.connected && !self.demo;
         Some(
             self.icon_button(
                 "launch-project-pin",
@@ -1219,12 +1176,7 @@ impl Workspace {
         let rows = self.pick_rows(cx);
         let has_rows = !rows.is_empty();
         let query = self.project_query.read(cx).value().trim().to_owned();
-        let registry_loading = self
-            .view
-            .requests
-            .get("projects")
-            .is_some_and(|s| s.loading)
-            && self.projects.registry.is_none();
+        let registry_loading = self.view.loading("projects") && self.projects.registry.is_none();
         let cursor = self.projects.cursor.min(rows.len().saturating_sub(1));
         let can_cancel = !self.projects.cwd.is_empty();
         let browse_label = if self.extras.local_paths {
@@ -1256,7 +1208,7 @@ impl Workspace {
                     "launch-project-browse",
                     browse_label,
                     IconName::FolderOpen,
-                    !busy && (self.extras.local_paths || self.view.connected),
+                    !busy && (self.extras.local_paths || self.view.shell.connected),
                 )
                 .debug_selector(|| "launch-project-browse".into())
                 .when(!busy, |d| {
@@ -1385,9 +1337,9 @@ impl Workspace {
                                 "launch-project-retry",
                                 "Retry",
                                 IconName::Redo,
-                                self.view.connected,
+                                self.view.shell.connected,
                             )
-                            .when(self.view.connected, |d| {
+                            .when(self.view.shell.connected, |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| this.load_projects(cx)))
                             }),
                         ),
@@ -1416,11 +1368,7 @@ impl Workspace {
         let p = self.palette();
         let path = row.path().to_owned();
         let choose = path.clone();
-        let saving = self
-            .view
-            .requests
-            .get("project-save")
-            .is_some_and(|s| s.loading);
+        let saving = self.view.loading("project-save");
         let enabled = !busy;
         let base =
             chrome::interactive_control(div().id(("launch-project-row", ix)), p, enabled)
@@ -1484,7 +1432,7 @@ impl Workspace {
             PickRow::Project(project) => {
                 let pinned = project.favourite;
                 let pin_path = project.path.clone();
-                let can_pin = enabled && !saving && self.view.connected && !self.demo;
+                let can_pin = enabled && !saving && self.view.shell.connected && !self.demo;
                 let detail = match (project.live_sessions, project.sessions) {
                     (0, 0) => None,
                     (0, n) => Some(format!("{n} ended")),

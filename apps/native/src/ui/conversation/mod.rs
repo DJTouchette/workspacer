@@ -139,17 +139,17 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let selected = self.selected_session().cloned();
-        let enabled = self.view.connected
-            && !self.view.loading
+        let enabled = self.view.shell.connected
+            && !self.view.conversation.loading
             && self
                 .navigation_selected
                 .as_ref()
-                .is_none_or(|id| Some(id) == self.view.selected.as_ref())
-            && !self.view.busy
+                .is_none_or(|id| Some(id) == self.view.sessions.selected.as_ref())
+            && !self.view.shell.busy
             && selected
                 .as_ref()
                 .is_some_and(|s| !s.stopped() || self.resumable(s) && self.resuming.is_none());
-        let working = self.view.connected && selected.as_ref().is_some_and(Session::working);
+        let working = self.view.shell.connected && selected.as_ref().is_some_and(Session::working);
         let layout = ChatLayout {
             narrow,
             compact,
@@ -174,9 +174,10 @@ impl Workspace {
         });
         let terminal_panel = self.render_terminal_panel(window, cx);
         let header = self.render_chat_header(layout, selected.as_ref(), window, cx);
-        let empty = self.view.transcript.rows.is_empty();
-        let only_children =
-            empty && self.view.child.is_none() && !self.child_ui.agents.unanchored.is_empty();
+        let empty = self.view.conversation.transcript.rows.is_empty();
+        let only_children = empty
+            && self.view.sessions.child.is_none()
+            && !self.child_ui.agents.unanchored.is_empty();
         let chat = div()
             .relative()
             .flex_1()
@@ -386,15 +387,18 @@ impl Workspace {
     pub(super) fn title_notice(&self) -> String {
         if !self.local_notice.is_empty() {
             self.local_notice.clone()
-        } else if !self.view.connected && self.view.notice.starts_with("Starting Rust backend") {
+        } else if !self.view.shell.connected
+            && self.view.shell.notice.starts_with("Starting Rust backend")
+        {
             String::new()
-        } else if !self.view.connected {
+        } else if !self.view.shell.connected {
             self.view
+                .shell
                 .notice
                 .trim_end_matches(". Reconnecting…")
                 .to_owned()
         } else {
-            self.view.notice.clone()
+            self.view.shell.notice.clone()
         }
     }
 
@@ -418,7 +422,7 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.follow = true;
                         this.list.scroll_to(ListOffset {
-                            item_ix: this.view.transcript.rows.len(),
+                            item_ix: this.view.conversation.transcript.rows.len(),
                             offset_in_item: px(0.),
                         });
                         cx.notify();
@@ -438,7 +442,7 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let compact = layout.compact;
-        let composer_docked = selected.is_some() && self.view.child.is_none();
+        let composer_docked = selected.is_some() && self.view.sessions.child.is_none();
         // Gutters and the gap above the composer stay inside this clip, so
         // card shadows keep their room.
         let cards = chrome::chat_column()
@@ -456,7 +460,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(if compact { 4. } else { 8. }))
-            .when(self.view.child.is_none(), |d| {
+            .when(self.view.sessions.child.is_none(), |d| {
                 d.child(self.render_pending(window, cx))
             })
             .when_some(selected.and_then(|s| s.approval.as_ref()), |d, approval| {
@@ -553,7 +557,7 @@ impl Workspace {
         // A pending question set takes more of the dock: it is what the agent
         // is waiting on, and its own list scrolls inside the card.
         let questions_pending =
-            self.view.child.is_none() && selected.is_some_and(|s| s.questions.is_some());
+            self.view.sessions.child.is_none() && selected.is_some_and(|s| s.questions.is_some());
         let dock_share = height
             * match (questions_pending, compact) {
                 (true, _) => 0.7,
@@ -934,7 +938,7 @@ impl Workspace {
         } else {
             "Continue with Codex…"
         };
-        let can_hand_off = self.supported_session() && self.view.connected && !self.demo;
+        let can_hand_off = self.supported_session() && self.view.shell.connected && !self.demo;
         let key = (session.id.clone(), window, resets_at);
         Some(
             card()
@@ -1096,7 +1100,7 @@ impl Workspace {
         // Mid-turn the send steers the running turn; Queue holds the draft
         // for the turn's end and Send now has the agent read it at once.
         let steering = self.composer_busy();
-        let send_label = if self.view.busy {
+        let send_label = if self.view.shell.busy {
             "Sending…"
         } else {
             "Send message"
@@ -1216,7 +1220,7 @@ impl Workspace {
             .child(
                 Input::new(&self.composer)
                     .appearance(false)
-                    .disabled(self.view.busy),
+                    .disabled(self.view.shell.busy),
             )
             .child(
                 div()
@@ -1302,6 +1306,7 @@ impl Workspace {
     /// file chip). Loading and failure fall back to the name.
     fn draft_files(&mut self, cx: &mut Context<Self>) -> Vec<attachments::DraftFile> {
         self.view
+            .sessions
             .selected
             .as_ref()
             .and_then(|id| self.extras.attachments.get(id.as_str()))
@@ -1327,18 +1332,19 @@ impl Workspace {
         let now = timing::now_ms();
         let clock = self
             .view
+            .sessions
             .selected
             .as_ref()
             .and_then(|id| self.turn_clocks.get(id.as_str()));
-        let animate = (!self.view.connected && self.connection_copy().animated)
-            || self.view.loading
-            || self.view.busy
+        let animate = (!self.view.shell.connected && self.connection_copy().animated)
+            || self.view.conversation.loading
+            || self.view.shell.busy
             || layout.working;
-        let live = if !self.view.connected {
+        let live = if !self.view.shell.connected {
             Some(self.connection_copy().label.to_owned())
-        } else if self.view.loading {
+        } else if self.view.conversation.loading {
             Some("Loading conversation…".to_owned())
-        } else if self.view.busy {
+        } else if self.view.shell.busy {
             Some("Sending…".to_owned())
         } else if layout.working {
             Some(
@@ -1360,7 +1366,7 @@ impl Workspace {
             };
         }
         let label = clock
-            .and_then(|clock| clock.latest_completion_for(&self.view.transcript))
+            .and_then(|clock| clock.latest_completion_for(&self.view.conversation.transcript))
             .unwrap_or_else(|| {
                 if layout.enabled {
                     "Ready"

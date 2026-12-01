@@ -242,6 +242,7 @@ pub(in crate::ui) fn card(
             let _ = workspace.update(cx, |this, cx| {
                 if this
                     .view
+                    .conversation
                     .transcript
                     .rows
                     .iter()
@@ -252,8 +253,8 @@ pub(in crate::ui) fn card(
                     this.tool_expansion
                         .insert(stable_identity.clone(), !expanded);
                     this.list.splice(
-                        0..this.view.transcript.rows.len(),
-                        this.view.transcript.rows.len(),
+                        0..this.view.conversation.transcript.rows.len(),
+                        this.view.conversation.transcript.rows.len(),
                     );
                     this.list.scroll_to(anchor);
                 }

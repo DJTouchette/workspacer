@@ -61,13 +61,15 @@ fn history_fixture(
     let (workspace, mut visual, commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.projects.registry = Some(Arc::new(json!({
-                "projects": {"/work/shop": {"label": "Shop", "lastOpened": 5}},
-                "favourites": [], "recent": [], "configured": [],
-                "worktreeRoot": "/trees",
-            })));
+            this.projects.registry = Some(Arc::new(wks_native::wire::dto::workspace::registry(
+                &json!({
+                    "projects": {"/work/shop": {"label": "Shop", "lastOpened": 5}},
+                    "favourites": [], "recent": [], "configured": [],
+                    "worktreeRoot": "/trees",
+                }),
+            )));
             let mut view = state("a");
-            let sessions = Arc::make_mut(&mut view.sessions);
+            let sessions = Arc::make_mut(&mut view.sessions.roster);
             sessions.push(Session {
                 id: "manager".into(),
                 label: "Manager".into(),

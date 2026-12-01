@@ -64,20 +64,23 @@ impl Workspace {
     /// parent's (or a sibling's) parsed text views and paint their content
     /// until the deferred reparse.
     pub(in crate::ui) fn chat_owner(&self) -> String {
-        let session = self.view.selected.clone().unwrap_or_default();
-        match &self.view.child {
+        let session = self.view.sessions.selected.clone().unwrap_or_default();
+        match &self.view.sessions.child {
             Some(child) => format!("{session}/{}", child.agent),
             None => session.to_string(),
         }
     }
     /// Opening or switching to a conversation always lands on the latest message.
     pub(in crate::ui) fn land_on_latest(&mut self) {
-        if self.chat.restored || self.view.loading || self.view.transcript.rows.is_empty() {
+        if self.chat.restored
+            || self.view.conversation.loading
+            || self.view.conversation.transcript.rows.is_empty()
+        {
             return;
         }
         self.follow = true;
         self.list.scroll_to(ListOffset {
-            item_ix: self.view.transcript.rows.len(),
+            item_ix: self.view.conversation.transcript.rows.len(),
             offset_in_item: px(0.),
         });
         self.chat.restored = true;
@@ -134,8 +137,8 @@ impl Workspace {
             }
             // Invalidate heights after asynchronous thumbnail arrival.
             self.list.splice(
-                0..self.view.transcript.rows.len(),
-                self.view.transcript.rows.len(),
+                0..self.view.conversation.transcript.rows.len(),
+                self.view.conversation.transcript.rows.len(),
             );
         }
         if let Some(state) = view
@@ -181,11 +184,11 @@ impl Workspace {
         }
         // Freeze on the observed end of a live turn. Historical rows use clearly
         // labelled tool estimates, rather than querying today's repository state.
-        if view.selected == self.view.selected
-            && let Some(id) = &view.selected
+        if view.sessions.selected == self.view.sessions.selected
+            && let Some(id) = &view.sessions.selected
         {
-            let old = self.view.sessions.iter().find(|s| &s.id == id);
-            let new = view.sessions.iter().find(|s| &s.id == id);
+            let old = self.view.sessions.roster.iter().find(|s| &s.id == id);
+            let new = view.sessions.roster.iter().find(|s| &s.id == id);
             if old.is_some_and(|s| {
                 !matches!(
                     s.mode_str(),
@@ -194,7 +197,7 @@ impl Workspace {
             }) && new
                 .is_some_and(|s| matches!(s.mode_str(), "idle" | "input" | "done" | "background"))
             {
-                let rows = &view.transcript.rows;
+                let rows = &view.conversation.transcript.rows;
                 let start = rows
                     .iter()
                     .rposition(|r| r.role == "You")
@@ -258,12 +261,8 @@ impl Workspace {
         if self.chat.preview_inflight
             || self.chat.preview_scheduled
             || self.chat.wanted.is_empty()
-            || self
-                .view
-                .requests
-                .get("previews")
-                .is_some_and(|s| s.loading)
-            || !self.view.connected
+            || self.view.loading("previews")
+            || !self.view.shell.connected
         {
             return;
         }
@@ -272,12 +271,7 @@ impl Workspace {
         cx.defer(move |cx| {
             let _ = entity.update(cx, |this, _cx| {
                 this.chat.preview_scheduled = false;
-                if this
-                    .view
-                    .requests
-                    .get("previews")
-                    .is_some_and(|s| s.loading)
-                {
+                if this.view.loading("previews") {
                     return;
                 }
                 let paths = this.chat.wanted.iter().take(8).cloned().collect::<Vec<_>>();
@@ -307,7 +301,7 @@ impl Workspace {
         #[cfg(feature = "ui-tests")]
         self.rendered_rows.borrow_mut().insert(ix);
         let view = self.view.clone();
-        let rows = &view.transcript.rows;
+        let rows = &view.conversation.transcript.rows;
         let Some(row) = rows.get(ix) else {
             return div().into_any_element();
         };
@@ -321,7 +315,7 @@ impl Workspace {
         if group.as_ref().is_some_and(|span| ix + 1 < span.end) {
             return div().w_full().h(px(0.)).into_any_element();
         }
-        let session = self.view.selected.clone().unwrap_or_default();
+        let session = self.view.sessions.selected.clone().unwrap_or_default();
         let mut body = div()
             .group("message")
             .w_full()
@@ -404,10 +398,10 @@ impl Workspace {
                                         "turn-changes",
                                         "Changes",
                                         IconName::ArrowRight,
-                                        self.view.connected,
+                                        self.view.shell.connected,
                                     )
                                     .when(
-                                        self.view.connected,
+                                        self.view.shell.connected,
                                         |d| {
                                             d.on_click(cx.listener(|this, _, window, cx| {
                                                 this.open_feature(Screen::Changes, window, cx)
@@ -448,9 +442,10 @@ impl Workspace {
         if let Some(children) = self.child_ui.overview.get(&ix).cloned() {
             body = body.child(self.render_overview(session.as_str(), &children, window, cx));
         }
-        let earlier = (ix == 0 && self.view.transcript.has_older).then(|| self.render_earlier(cx));
+        let earlier = (ix == 0 && self.view.conversation.transcript.has_older)
+            .then(|| self.render_earlier(cx));
         // Sends the transcript has not echoed yet follow its last message.
-        let pending = if ix + 1 == rows.len() && self.view.child.is_none() {
+        let pending = if ix + 1 == rows.len() && self.view.sessions.child.is_none() {
             self.render_pending_messages(window, cx)
         } else {
             Vec::new()
@@ -477,8 +472,8 @@ impl Workspace {
     /// fetch the next page, keeping the scroll anchored on the current row.
     fn render_earlier(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette();
-        let loading = self.view.loading_older;
-        if !loading && !self.view.loading && self.view.connected {
+        let loading = self.view.conversation.loading_older;
+        if !loading && !self.view.conversation.loading && self.view.shell.connected {
             let this = cx.entity().downgrade();
             cx.defer(move |cx| {
                 let _ = this.update(cx, |this, cx| this.command(Command::LoadOlder, cx));
@@ -621,7 +616,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let session = self.view.selected.clone().unwrap_or_default();
+        let session = self.view.sessions.selected.clone().unwrap_or_default();
         let key = format!("{namespace}:{}:{}", self.chat_owner(), row.key);
         // Rows that are not anyone's message: task-list markers, the
         // daemon's notices and the agent's non-blocking questions.
@@ -686,7 +681,8 @@ impl Workspace {
         let copy = row.copy_text();
         // A live message of yours: what the agent did with it, and the
         // history controls that can name it.
-        let live_you = row.role == "You" && namespace == "live" && self.view.child.is_none();
+        let live_you =
+            row.role == "You" && namespace == "live" && self.view.sessions.child.is_none();
         let receipt = live_you
             .then(|| {
                 self.selected_session()
@@ -1153,7 +1149,7 @@ impl Workspace {
                     // icon and a tooltip naming what the host will actually do.
                     let enabled = namespace != "child-history"
                         && self.selected_session().is_some_and(|s| !s.stopped())
-                        && self.view.connected;
+                        && self.view.shell.connected;
                     let actions = card
                         .actions
                         .into_iter()
@@ -1238,7 +1234,7 @@ impl Workspace {
         label: &str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let owner = self.view.selected.clone().unwrap_or_default();
+        let owner = self.view.sessions.selected.clone().unwrap_or_default();
         let p = self.palette();
         let label = match &link {
             wks_native::conversation::links::Link::File(target) => target.path.clone(),
@@ -1251,7 +1247,7 @@ impl Workspace {
         chrome::interactive_control(
             div().id(SharedString::from(key.to_owned())),
             p,
-            self.view.connected,
+            self.view.shell.connected,
         )
         .rounded(px(p.control_radius))
         .min_w_0()
@@ -1261,7 +1257,7 @@ impl Workspace {
         .gap_2()
         .py_1()
         .text_size(px(scale::CAPTION))
-        .text_color(rgb(if self.view.connected {
+        .text_color(rgb(if self.view.shell.connected {
             p.muted
         } else {
             p.disabled
@@ -1276,7 +1272,7 @@ impl Workspace {
             .flex_shrink_0(),
         )
         .child(div().min_w_0().truncate().child(label))
-        .when(self.view.connected, |d| {
+        .when(self.view.shell.connected, |d| {
             d.cursor_pointer()
                 .hover_text_style(|s| s.text_color(rgb(p.accent)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1443,7 +1439,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.view.selected_id() != Some(owner)
-            || !self.view.connected
+            || !self.view.shell.connected
             || self.selected_session().is_none_or(|s| s.stopped())
         {
             return;
@@ -1454,6 +1450,7 @@ impl Workspace {
                 if self
                     .view
                     .sessions
+                    .roster
                     .iter()
                     .any(|s| s.id == *session_id && s.parent_session_id == owner && !s.stopped())
                 {
@@ -1501,9 +1498,10 @@ impl Workspace {
     ) -> Vec<gpui::AnyElement> {
         let p = self.palette();
         self.view
+            .sessions
             .pending_messages
             .iter()
-            .filter(|p| Some(&p.session) == self.view.selected.as_ref())
+            .filter(|p| Some(&p.session) == self.view.sessions.selected.as_ref())
             .map(|pending| {
                 let status = pending_status(pending);
                 let content = match wks_native::sessions::questions::parse_reply(&pending.text) {
@@ -1556,7 +1554,7 @@ impl Workspace {
             .gap_2();
         // With a transcript they follow its last message; before the first
         // echo of a new conversation they wait here.
-        if self.view.transcript.rows.is_empty() {
+        if self.view.conversation.transcript.rows.is_empty() {
             body = body.children(self.render_pending_messages(window, cx));
         }
         if let Some(state) = self

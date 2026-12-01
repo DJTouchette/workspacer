@@ -12,7 +12,7 @@ fn wheel_notches_glide_instead_of_jumping(cx: &mut TestAppContext) {
         })
         .collect();
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 40,
         first_seq: 1,
         items,
@@ -99,7 +99,7 @@ fn wheel_over_a_scrollable_panel_stays_with_the_panel(cx: &mut TestAppContext) {
         ..Default::default()
     });
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: items.len() as u64,
         first_seq: 1,
         items,
@@ -143,7 +143,7 @@ fn reading_history_stays_anchored_through_updates_and_scroll_stop(cx: &mut TestA
         })
         .collect();
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 40,
         first_seq: 1,
         items: items.clone(),
@@ -184,12 +184,12 @@ fn reading_history_stays_anchored_through_updates_and_scroll_stop(cx: &mut TestA
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut next = (*this.view).clone();
-                next.notice = if round % 2 == 0 {
+                next.shell.notice = if round % 2 == 0 {
                     "Refreshing conversation".into()
                 } else {
                     String::new()
                 };
-                next.transcript.snapshot(ConversationSnapshot {
+                next.conversation.transcript.snapshot(ConversationSnapshot {
                     seq: items.len() as u64,
                     first_seq: 1,
                     items: items.clone(),
@@ -223,7 +223,7 @@ fn reading_history_stays_anchored_through_updates_and_scroll_stop(cx: &mut TestA
 fn scrolling_to_the_end_hides_jump_and_resumes_following(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 40,
         first_seq: 1,
         items: (0..40)
@@ -261,7 +261,7 @@ fn scrolling_to_the_end_hides_jump_and_resumes_following(cx: &mut TestAppContext
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = (*this.view).clone();
-            next.transcript.delta(
+            next.conversation.transcript.delta(
                 wks_native::conversation::transcript::Delta {
                     seq: 41,
                     items: vec![Item {
@@ -292,7 +292,7 @@ fn reaching_the_tail_after_layout_resumes_follow_without_an_extra_wheel_event(
 ) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 60,
         first_seq: 1,
         items: (0..60)
@@ -330,7 +330,7 @@ fn reaching_the_tail_after_layout_resumes_follow_without_an_extra_wheel_event(
 fn page_up_leaves_the_tail_and_repeated_pages_keep_moving(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 100,
         first_seq: 1,
         items: (0..100)
@@ -377,7 +377,7 @@ fn switching_back_lands_on_the_latest_message(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut a = state("a");
-            a.transcript.snapshot(ConversationSnapshot {
+            a.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 50,
                 first_seq: 1,
                 items: (0..50)
@@ -398,9 +398,9 @@ fn switching_back_lands_on_the_latest_message(cx: &mut TestAppContext) {
             });
             this.update_view(Arc::new(state("b")), window, cx);
             let mut loading = state("a");
-            loading.loading = true;
+            loading.conversation.loading = true;
             this.update_view(Arc::new(loading), window, cx);
-            a.transcript.delta(
+            a.conversation.transcript.delta(
                 wks_native::conversation::transcript::Delta {
                     seq: 51,
                     items: vec![Item {

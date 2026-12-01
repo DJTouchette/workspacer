@@ -373,15 +373,15 @@ async fn rust_probe(directory: std::path::PathBuf) -> Result<()> {
         owned_listeners=ready.owned_listeners.clone();
         anyhow::ensure!(owned_listeners.len()==4,"Missing actual owned listener receipts");
         anyhow::ensure!(ready.bus_url=="in-process","Rust preview must own its in-process hub");
-        while !views.borrow_and_update().connected {
+        while !views.borrow_and_update().shell.connected {
             views.changed().await.context("Controller closed before connection")?;
         }
         let key=CatalogKey{provider:wks_native::kernel::Provider::Claude,cwd:String::new()};
         controller.command(BackendCommand::LoadModels{key:key.clone(),refresh:true})?;
         loop {
-            {let view=views.borrow_and_update();if view.catalog.key==key && !view.catalog.loading {
-                anyhow::ensure!(view.catalog.error.is_none() && !view.catalog.models.is_empty(),"Rust catalog failed");
-                return anyhow::Ok(json!({"backend":"rust","connected":true,"bus":"in-process","models":view.catalog.models.len(),"sessions":view.sessions.len(),"agents_launched":0}));
+            {let view=views.borrow_and_update();if view.launch.catalog.key==key && !view.launch.catalog.loading {
+                anyhow::ensure!(view.launch.catalog.error.is_none() && !view.launch.catalog.models.is_empty(),"Rust catalog failed");
+                return anyhow::Ok(json!({"backend":"rust","connected":true,"bus":"in-process","models":view.launch.catalog.models.len(),"sessions":view.sessions.roster.len(),"agents_launched":0}));
             }}
             views.changed().await.context("Controller closed during catalog query")?;
         }

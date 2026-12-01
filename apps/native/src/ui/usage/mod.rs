@@ -211,7 +211,8 @@ impl Render for UsageHover {
 impl Workspace {
     pub(super) fn usage_accounts(&self) -> Option<(Vec<Account>, i64)> {
         let now = timing::now_ms() / 1000;
-        let accounts = usage::accounts(self.view.usage.as_deref()?, now);
+        self.view.usage.report()?;
+        let accounts = self.view.usage.accounts(now);
         (!accounts.is_empty()).then_some((accounts, now))
     }
 
@@ -274,7 +275,7 @@ impl Workspace {
     /// Install prompts for agents the hub's host lacks, and sign-in prompts
     /// for accounts whose token has expired. Unknown install state never nags.
     pub(super) fn usage_notes(&self, accounts: &[Account]) -> Vec<(IconName, String)> {
-        let installed = |provider: &str| self.view.installed.get(provider).copied();
+        let installed = |provider: &str| self.view.launch.installed.get(provider).copied();
         let mut notes: Vec<(IconName, String)> = [
             (Provider::Claude, "Claude Code"),
             (Provider::Codex, "Codex"),
@@ -303,7 +304,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let p = self.palette();
-        let error = self.view.usage_error.clone();
+        let error = self.view.usage.error.clone();
         if accounts.is_empty() && error.is_none() {
             return None;
         }
@@ -418,8 +419,7 @@ impl Workspace {
         let updated = self
             .view
             .usage
-            .as_deref()
-            .and_then(usage::evaluated_at)
+            .evaluated_at()
             .map(|at| format!("Updated {}", usage::ago(at, now)));
         let card = div()
             .id("usage-modal")
@@ -543,7 +543,7 @@ impl Workspace {
                             })
                     }))
             }))
-            .when_some(self.view.usage_error.clone(), |d, error| {
+            .when_some(self.view.usage.error.clone(), |d, error| {
                 d.child(
                     div()
                         .debug_selector(|| "usage-modal-error".into())
@@ -558,7 +558,7 @@ impl Workspace {
                             }, chrome::Tone::Warning, p)),
                 )
             })
-            .when(accounts.is_empty() && self.view.usage_error.is_none(), |d| {
+            .when(accounts.is_empty() && self.view.usage.error.is_none(), |d| {
                 d.child(
                     div()
                         .px_5()

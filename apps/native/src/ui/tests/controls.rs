@@ -186,7 +186,7 @@ fn font_controls_preserve_drafts_and_survive_theme_changes(cx: &mut TestAppConte
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            view.transcript.snapshot(ConversationSnapshot {
+            view.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 50,
                 first_seq: 1,
                 items: (0..50)
