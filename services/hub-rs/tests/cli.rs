@@ -1,4 +1,4 @@
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use serde_json::{Value, json};
 use workspacer_hub::{
     Hub, Options, Status,
@@ -530,10 +530,32 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
         CommandLine::try_parse_from(["workspacer", "serve", "--tokens-file", ""]).is_err(),
         "owned launcher must not disable its session credential store implicitly"
     );
-    assert!(
-        CommandLine::try_parse_from(["workspacer", "serve", "--webapp-dir", "web"]).is_err(),
-        "the full web client and its directory option were removed"
-    );
+    // The /app web client is gone, but a deployed launcher or Fly supervisor
+    // that still passes its directory (or an empty one, the old "disabled")
+    // must keep starting: the option parses, hidden, and is ignored.
+    for value in ["web", ""] {
+        let args = CommandLine::try_parse_from(["workspacer", "serve", "--webapp-dir", value])
+            .expect("--webapp-dir still parses");
+        let workspacer_hub::cli::Command::Serve(serve) = &args.command else {
+            panic!()
+        };
+        assert_eq!(
+            serve.webapp_dir.as_deref(),
+            Some(std::path::Path::new(value))
+        );
+        assert!(plan_serve(&args, serve).is_ok());
+    }
+    let mut command = CommandLine::command();
+    let serve_help = command
+        .find_subcommand_mut("serve")
+        .unwrap()
+        .render_long_help()
+        .to_string();
+    assert!(!serve_help.contains("webapp"), "the option stays hidden");
+    assert!(workspacer_hub::cli::webapp_dir_notice(None, None).is_none());
+    assert!(workspacer_hub::cli::webapp_dir_notice(None, Some("".into())).is_none());
+    assert!(workspacer_hub::cli::webapp_dir_notice(None, Some("web".into())).is_some());
+    assert!(workspacer_hub::cli::webapp_dir_notice(Some(std::path::Path::new("")), None).is_some());
     for (origin_override, expected_origin) in [
         (None, "https://environment.fixture:8443"),
         (Some(""), ""),
@@ -553,7 +575,8 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
             }
         }
         // The full web client (/app) is gone: a leftover environment setting
-        // that used to point at it must not serve anything.
+        // or flag that used to point at it is ignored with one warning and
+        // serves nothing.
         let env_web = root.path().join("env-web");
         std::fs::create_dir(&env_web).unwrap();
         std::fs::write(env_web.join("index.html"), "environment web fixture").unwrap();
@@ -604,6 +627,9 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
             .stderr(Stdio::piped());
         if let Some(origin) = origin_override {
             command.arg("--plugin-origin").arg(origin);
+        }
+        if origin_override.is_none() {
+            command.arg("--webapp-dir").arg(&env_web);
         }
         if origin_override == Some("") {
             for flag in [
@@ -811,6 +837,11 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
             .read_to_string(&mut output)
             .unwrap();
         assert!(!output.contains("SUPERVISED_HOST_SECRET"));
+        assert_eq!(
+            output.matches("the /app web client was removed").count(),
+            1,
+            "one warning for the ignored web client directory: {output}"
+        );
     }
 }
 
@@ -1503,3 +1534,26 @@ async fn plugin_dev_isolates_source_reloads_after_build_and_preserves_live_plugi
 
 #[path = "mcp/cli.rs"]
 mod mcp_cli_contract;
+
+/// The low-level `wks-hub` binary had the same option; a launch that still
+/// passes it parses, warns once, and carries on.
+#[test]
+fn wks_hub_still_accepts_the_removed_webapp_directory() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_wks-hub"))
+        .args([
+            "--webapp-dir",
+            "/usr/local/share/workspacer/web",
+            "--mcp-inventory",
+        ])
+        .env_remove("WORKSPACER_WEBAPP_DIR")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("the /app web client was removed").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(serde_json::from_slice::<Value>(&output.stdout).is_ok());
+}

@@ -42,6 +42,10 @@ standalone, native) or owns none (`--hub-only`, whose upstream workers serve
 execution through the provider relay). `--hub-only` itself stays; the Fly hub
 runs it.
 
+`--webapp-dir` and `WORKSPACER_WEBAPP_DIR` name the removed `/app` web client.
+`serve` and `wks-hub` still accept them, hidden and ignored with one warning,
+so a deployed launcher or Fly supervisor that passes them keeps starting.
+
 ## Per-file evidence responsibility
 
 | Go launcher files | Rust replacement and evidence |

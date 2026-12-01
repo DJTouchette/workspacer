@@ -47,7 +47,8 @@ supervisor under `deploy/fly/rust/fixtures` is not copied into the Rust images.
 - `--plugins-stream-logs` is controlled by `plugin dev`; plain serve remains
   quiet. `--plugins-dir`, `--examples-dir`, `--sidecar-node`, `--plugin-origin`,
   `--trusted-host`, `--peers-file`, `--nodes-file`, `--push-dir`, `--jobs-file`,
-  `--tokens-file` and `--webapp-dir` remain launcher selections.
+  `--tokens-file` remain launcher selections. `--webapp-dir` is accepted and
+  ignored, with a warning, since the `/app` web client was removed.
   `--nodes-keep-failed-wakes-running` still passes directly to the node owner;
   its default remains false, preserving stop-on-failed-wake behavior.
 

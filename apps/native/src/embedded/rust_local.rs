@@ -120,6 +120,12 @@ pub(super) async fn run(
     let (preferred_hub_port, preferred_mcp_port) =
         (options.preferred_hub_port, options.preferred_mcp_port);
     let mut hub_options = workspacer_hub::Options::default();
+    // The /app web client this once pointed at is gone; say so once.
+    if let Some(notice) =
+        workspacer_hub::cli::webapp_dir_notice(None, std::env::var_os("WORKSPACER_WEBAPP_DIR"))
+    {
+        tracing::warn!("{notice}");
+    }
     // Tailscale Serve forwards to a fixed loopback port and keeps doing so
     // across restarts, so the bus listener reuses the port it first got.
     let port_file = options.config_dir.join("hub-port");

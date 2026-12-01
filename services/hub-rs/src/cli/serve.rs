@@ -227,6 +227,12 @@ pub(super) async fn run(
         .transpose()?;
     let plan = plan_serve(args, serve)?;
     preflight(&plan)?;
+    if let Some(notice) = super::webapp_dir_notice(
+        serve.webapp_dir.as_deref(),
+        std::env::var_os("WORKSPACER_WEBAPP_DIR"),
+    ) {
+        writeln!(err, "{notice}")?;
+    }
     let mut shutdown_signal = Box::pin(signal());
     let mut parent_signal = Box::pin(super::parent::gone());
     let relay = relay_config(serve)?;
