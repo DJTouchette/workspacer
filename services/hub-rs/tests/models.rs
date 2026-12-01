@@ -127,7 +127,9 @@ fn provider_detection_and_spawn_override_are_isolated_from_parent_environment() 
         .env("PATH", root.path())
         .env("WKS_CLAUDE_BIN", " escaped claude ")
         .env("WKS_PI_BIN", root.path().join("codex"))
+        // `~/` is the platform's home variable (`USERPROFILE` on Windows).
         .env("HOME", root.path())
+        .env("USERPROFILE", root.path())
         .status()
         .unwrap();
     assert!(status.success());

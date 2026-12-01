@@ -79,9 +79,17 @@ pub fn configured(config: &Value, provider: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// This process's home folder, for `~/`.
+/// This process's home folder, for `~/`: the platform's home variable
+/// (`HOME`, or `USERPROFILE` on Windows), else the OS account's profile. The
+/// variable comes first on Windows too, as for the hub's own home
+/// (`workspacer-rust` identity), so whoever starts the process can point
+/// `~/` somewhere else on every platform; for a normal login it already
+/// names the profile folder.
 pub fn home_dir() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
 }
 
 /// `raw` with a leading `~/` (or `~\` on Windows) replaced by `home`. Every

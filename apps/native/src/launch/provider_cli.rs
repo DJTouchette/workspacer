@@ -82,9 +82,14 @@ pub fn auto_detect(provider: &str) -> Option<PathBuf> {
     )
 }
 
-/// The user's home folder, for `~/` in a typed path.
+/// The user's home folder, for `~/` in a typed path: the same rule as
+/// `harness_bin::home_dir` (`HOME`, or `USERPROFILE` on Windows, else the OS
+/// account's profile), so Settings checks the file a launch runs.
 pub fn home_dir() -> Option<PathBuf> {
-    directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
 }
 
 /// A typed path as the hub resolves it: trimmed, with a leading `~/` (`~\`
@@ -1181,6 +1186,7 @@ mod tests {
                 );
             }
         }
+        assert_eq!(home_dir(), harness_bin::home_dir());
         let home = Path::new("/home/u");
         for windows in [false, true] {
             for typed in ["~/bin/x", "~", "~user/x", "~\\bin\\x", "/abs/x", " ~/pad "] {
