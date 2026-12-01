@@ -48,7 +48,7 @@ struct Controls {
     hub: Handle,
     home: PathBuf,
     config: PathBuf,
-    utilities: Option<Arc<super::provider_utilities::Service>>,
+    utilities: Option<Arc<crate::services::shell::provider_utilities::Service>>,
 }
 impl Controls {
     async fn request(&self, method: &str, path: String, payload: Option<Value>) -> Result<Value> {

@@ -2,7 +2,7 @@
 //! view-scoped, whereas downloading a project icon is an authenticated owner
 //! operation.
 use crate::Options;
-use crate::services::{config::atomic_bytes, files::bounded_bytes, platform::paths};
+use crate::services::{files::bounded_bytes, platform::paths, shell::config::atomic_bytes};
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use serde_json::{Value, json};
@@ -43,7 +43,7 @@ pub fn family(name: &str) -> String {
     let display = regex::Regex::new(r"[-_.]+")
         .unwrap()
         .replace_all(&style, " ");
-    let display = super::dispatch_templates::trim_js(&display);
+    let display = crate::services::dispatch_templates::trim_js(&display);
     if display.is_empty() {
         name.into()
     } else {
@@ -91,7 +91,9 @@ impl Assets {
                             .to_ascii_lowercase()
                     )
                 } else {
-                    super::image_preview::mime(Path::new(name)).unwrap().into()
+                    crate::services::image_preview::mime(Path::new(name))
+                        .unwrap()
+                        .into()
                 };
                 let mut out = json!({"dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes),"mime":mime});
                 if kind == "font" {

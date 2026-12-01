@@ -115,7 +115,7 @@ renderer IPC alone proves. See [IPC boundary](../modules/ipc-boundary.md).
 
 **Subagent background-task bookkeeping:** live_subagents and parent_turn_ended are non-serialized internal state. They survive stop-then-resume ONLY if the SessionState object isn't reconstructed from disk; resuming a stopped session from SQLite must zero these fields to avoid idle false-negatives.
 
-**Config mtime gate + lock:** Both the Rust config service (`services/hub-rs/src/services/config.rs`) and the deprecated Electron TS config service write config.yaml. Each mtime-gates its refresh, and since 2026-07-31 an O_EXCL cross-process lockfile (`config.yaml.lock`, held across refresh→merge→write by both writers; parameters pinned in `contracts/config-lock.json`) closes the interleaved-write window — see `domains/config.md`.
+**Config mtime gate + lock:** Both the Rust config service (`services/hub-rs/src/services/shell/config.rs`) and the deprecated Electron TS config service write config.yaml. Each mtime-gates its refresh, and since 2026-07-31 an O_EXCL cross-process lockfile (`config.yaml.lock`, held across refresh→merge→write by both writers; parameters pinned in `contracts/config-lock.json`) closes the interleaved-write window — see `domains/config.md`.
 
 **TUI bus token discovery:** Explicit CLI/environment credentials take precedence
 over configured/discovered tokens. The default discovery uses the shared

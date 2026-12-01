@@ -13,7 +13,7 @@ use workspacer_hub::{
     Options, Status,
     backend::Backend,
     client::Client,
-    services::{config::Config, library::Library},
+    services::{library::Library, shell::config::Config},
 };
 fn rows(root: &Path, id: &str) -> Vec<Value> {
     std::fs::read_to_string(root.join(format!("received-{id}.jsonl")))

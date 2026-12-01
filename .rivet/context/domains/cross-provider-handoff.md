@@ -15,7 +15,7 @@ related_paths:
   - "apps/desktop/src/renderer/src/backend/webBackend.ts"
   - "services/hub-rs/src/services/live_controls/handoff.rs"
   - "services/hub-rs/src/services/live_controls/summary.rs"
-  - "services/hub-rs/src/services/provider_utilities/completion.rs"
+  - "services/hub-rs/src/services/shell/provider_utilities/completion.rs"
   - "services/hub-rs/src/services/live_controls.rs"
   - "apps/native/src/launch/handoff.rs"
   - "apps/native/src/controller.rs"

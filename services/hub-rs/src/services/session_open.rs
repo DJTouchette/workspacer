@@ -183,7 +183,7 @@ pub struct SessionOpen {
     /// Ids observed live right now; never counted as ended.
     live_now: Mutex<BTreeSet<String>>,
     /// Hub config, for `sessions.cleanupThreshold` (absent before config).
-    config: Mutex<Option<Arc<super::config::Config>>>,
+    config: Mutex<Option<Arc<crate::services::shell::config::Config>>>,
     /// Finished-turn marks, fed every row this set observes.
     unseen: Mutex<Option<Arc<super::session_seen::SessionSeen>>>,
     stop: tokio::sync::watch::Sender<bool>,
@@ -265,7 +265,7 @@ impl SessionOpen {
     }
 
     /// Read `sessions.cleanupThreshold` from this hub's config from now on.
-    pub fn set_config(&self, config: Arc<super::config::Config>) {
+    pub fn set_config(&self, config: Arc<crate::services::shell::config::Config>) {
         *self.config.lock().unwrap() = Some(config);
     }
 

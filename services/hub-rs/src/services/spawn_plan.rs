@@ -462,7 +462,7 @@ pub fn resolve(
         Some(Value::Bool(true)) => {
             if text(params, "label").trim().is_empty() {
                 metadata["autoTitle"] = json!({"state":"pending",
-                    "prompt":super::provider_utilities::clip_prompt(text(params, "message"))});
+                    "prompt":crate::services::shell::provider_utilities::clip_prompt(text(params, "message"))});
             }
         }
         Some(_) => bail!("autoTitle must be a boolean"),

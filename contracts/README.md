@@ -10,7 +10,7 @@ Six Go-to-Rust migration corpora use explicit [captured-reference baselines](ref
 
 | Fixture | Owners | Guards |
 |---|---|---|
-| `backend-capabilities.json` | `services/hub-rs/src/services/capability_inventory.rs` (Rust) · `scripts/generate-rust-brain-capabilities.cjs` (reference generator) | Reference method registration strings and source hashes, compared with actual full-backend health. Method coverage is not behavioral parity. |
+| `backend-capabilities.json` | `services/hub-rs/src/services/shell/capability_inventory.rs` (Rust) · `scripts/generate-rust-brain-capabilities.cjs` (reference generator) | Reference method registration strings and source hashes, compared with actual full-backend health. Method coverage is not behavioral parity. |
 | `http-route-registry.json` | `apps/desktop/src/main/services/httpRouteRegistry.test.ts` · `apps/desktop/tests/support/rustHttpSource.ts` | Current Rust hub, MCP and daemon route bindings, authentication layers, dynamic operation closure and cross-plane mutation guards, derived independently from the source. |
 | `analytics-history-cases.json` | `services/hub-rs/tests/analytics.rs` (Rust) · `apps/desktop/scripts/test-headless-analytics.mjs` (TypeScript/Node test) | Persistent session usage, model splits, deduplication and filtering across restarts. |
 | `fleet-quiescence-cases.json` | `services/hub-rs/tests/quiescence.rs` (Rust) · `services/hub/internal/quiescence/rust_contract_test.go` (Go reference) | Quiet-state blockers and monitored power-down delays from actual session/workflow evidence. |

@@ -8,7 +8,7 @@
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/profiles.rs",
-        "services/hub-rs/src/services/stores.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/git.rs"
       ],
@@ -52,7 +52,7 @@
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/profiles.rs",
-        "services/hub-rs/src/services/stores.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/git.rs"
       ],
@@ -94,7 +94,7 @@
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/profiles.rs",
-        "services/hub-rs/src/services/stores.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/git.rs",
         "contracts/spawn-parameter-support.json",

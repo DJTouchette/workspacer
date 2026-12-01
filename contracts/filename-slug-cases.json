@@ -75,7 +75,7 @@
     }
   },
   "owners": {
-    "services/hub-rs/src/services/stores.rs": [
+    "services/hub-rs/src/services/shell/stores.rs": [
       "layout",
       "session"
     ],

@@ -12,7 +12,7 @@ use std::{
 };
 
 pub fn defaults() -> Value {
-    serde_json::from_str(include_str!("../../assets/config-defaults.json"))
+    serde_json::from_str(include_str!("../../../assets/config-defaults.json"))
         .expect("valid compiled config defaults")
 }
 
@@ -403,7 +403,8 @@ mod failure_tests {
     #[test]
     fn shared_lock_contract_diagnostic_failure_and_error_release_are_exact() {
         let contract: Value =
-            serde_json::from_str(include_str!("../../../../contracts/config-lock.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../../contracts/config-lock.json"))
+                .unwrap();
         assert_eq!(
             CONFIG_LOCK_SUFFIX,
             contract["lockFileSuffix"].as_str().unwrap()

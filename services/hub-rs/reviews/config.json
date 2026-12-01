@@ -4,12 +4,12 @@
       "sha256": "4f307f5e6a9fbd7853680bcfa1247cf4d1186d909fafd3eacd2a83b76d438a1d",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ],
       "review": {
@@ -27,12 +27,12 @@
       "sha256": "98f7efe9d559ca2727635c2d267c717116549e325452457a9feddc19ca7056fe",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ],
       "review": {
@@ -50,12 +50,12 @@
       "sha256": "b7868ded12e892bb888e764a30772e9d884c5679f186f90fbc9ff3dc68f60869",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ],
       "review": {
@@ -72,12 +72,12 @@
       "sha256": "3ad6d5ff94356fc7b47797788fee11724cac579ff140598f5c51f62ad0ce4856",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ],
       "review": {
@@ -96,12 +96,12 @@
       "sha256": "1c0109b003e4c41da8462c0cd548d99b909472a4bfa214ab83ece5502eb1db5c",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ],
       "review": {
@@ -120,12 +120,12 @@
       "sha256": "bfd958a4c4ed47fce2dc1346958e7e3bd57daa6fb1fa08eba6eedf9d9d7ea51d",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ],
       "review": {
@@ -143,12 +143,12 @@
       "sha256": "9ec49ee10363d2d6f0d1963478271a6f5855744dc9ff0f3f2829aadb22f66169",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ],
       "review": {
@@ -165,12 +165,12 @@
       "sha256": "188aa33ac8e0ec096ba9135ecb44b3f4880b92ac1a63269be2d4c51cf36eb9b9",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/src/services/models.rs"
       ],
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/models.rs"
       ],
       "review": {
@@ -189,12 +189,12 @@
       "sha256": "800714c12ec8fde4ffa53bedbb1acfcd61f1fdc1389710a2949c7ff9ae607305",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/src/services/models.rs"
       ],
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/models.rs"
       ],
       "review": {

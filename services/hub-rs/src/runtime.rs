@@ -61,7 +61,7 @@ pub struct Options {
     pub mcp_static_token: Option<String>,
     mcp_access: Option<Arc<crate::mcp::access::Policy>>,
     pub(crate) external_claudemon: Option<Arc<crate::services::external_claudemon::ExternalDaemon>>,
-    pub(crate) provider_utilities: Option<Arc<crate::services::provider_utilities::Service>>,
+    pub(crate) provider_utilities: Option<Arc<crate::services::shell::provider_utilities::Service>>,
     pub(crate) workflow_artifacts: Option<Arc<crate::services::workflow_artifacts::Service>>,
     /// Claude settings file to strip legacy claudemon hook entries from at
     /// startup. Nothing is written into it; PTY launches carry their hooks.
@@ -84,7 +84,7 @@ pub struct Options {
     pub work_queue_file: Option<std::path::PathBuf>,
     pub(crate) work_queue: Option<Arc<crate::services::work_queue::WorkQueue>>,
     /// The shared config.yaml owner, when this hub installed one.
-    pub(crate) shared_config: Option<Arc<crate::services::config::Config>>,
+    pub(crate) shared_config: Option<Arc<crate::services::shell::config::Config>>,
     pub(crate) terminals: Option<Arc<crate::services::terminals::Terminals>>,
     pub machine_power_provider: Option<Arc<dyn crate::services::machine_power::PowerProvider>>,
     pub(crate) analytics_watcher: Option<Arc<crate::services::analytics::Watcher>>,
@@ -128,7 +128,7 @@ pub struct Options {
     pub(crate) wakes: Option<Arc<crate::services::wakes::Wakes>>,
     pub(crate) mcp_ready: Arc<AtomicBool>,
     pub engine: Option<claudemon::daemon::embedded::EmbeddedClient>,
-    pub(crate) layout: Option<Arc<crate::services::layout::Layout>>,
+    pub(crate) layout: Option<Arc<crate::services::shell::layout::Layout>>,
     pub(crate) session_open: Option<Arc<crate::services::session_open::SessionOpen>>,
     pub call_timeout: Duration,
     pub event_buffer: usize,
@@ -2364,7 +2364,7 @@ async fn run(
         service.start();
     }
     options = crate::services::desktop_workflows::install(configured);
-    options = crate::services::html_card::install(options);
+    options = crate::services::shell::html_card::install(options);
     options = crate::services::live_controls::install(options, handle.clone());
     options = crate::services::live_streams::install(options);
     let live_streams = options.live_streams.clone();

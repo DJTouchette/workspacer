@@ -1,5 +1,5 @@
-use super::config::{ConfigLock, atomic_bytes};
 use crate::Options;
+use crate::services::shell::config::{ConfigLock, atomic_bytes};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

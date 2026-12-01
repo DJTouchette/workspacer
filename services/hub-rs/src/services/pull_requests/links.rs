@@ -176,7 +176,7 @@ impl Links {
             let bytes = serde_json::to_vec_pretty(&File {
                 sessions: next.clone(),
             })?;
-            crate::services::config::atomic_bytes(path, &bytes)?;
+            crate::services::shell::config::atomic_bytes(path, &bytes)?;
         }
         *state = next;
         Ok(())

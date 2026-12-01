@@ -14,7 +14,7 @@ use std::{
     process::Command,
     time::Duration,
 };
-use workspacer_hub::{Options, backend::Backend, client::Client, services::config::Config};
+use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
 
 const TEST: &str = "history_controls_reach_the_stream_cli_through_the_bus";
 

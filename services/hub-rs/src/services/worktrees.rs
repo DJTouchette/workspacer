@@ -1,6 +1,8 @@
 //! Host-owned worktree allocation and dependency linking. Nothing in the hub
 //! removes a worktree; artifact cleanup only prunes build output inside one.
-use crate::services::{config::Config, files::GIT_NO_EXEC, platform::atomic_json, platform::paths};
+use crate::services::{
+    files::GIT_NO_EXEC, platform::atomic_json, platform::paths, shell::config::Config,
+};
 use anyhow::{Result, anyhow, bail};
 use claudemon::daemon::{WorktreeAdmission, WorktreeMaintenance};
 use serde_json::{Value, json};

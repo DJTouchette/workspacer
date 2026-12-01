@@ -9,7 +9,7 @@
         "services/hub-rs/src/services/terminals.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/stores.rs"
+        "services/hub-rs/src/services/shell/stores.rs"
       ],
       "tests": [
         "services/hub-rs/tests/spawn_cwd.rs",
@@ -43,7 +43,7 @@
         "services/hub-rs/src/services/terminals.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/stores.rs"
+        "services/hub-rs/src/services/shell/stores.rs"
       ],
       "tests": [
         "services/hub-rs/tests/spawn_cwd.rs",
@@ -79,7 +79,7 @@
         "services/hub-rs/src/services/terminals.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/stores.rs"
+        "services/hub-rs/src/services/shell/stores.rs"
       ],
       "tests": [
         "services/hub-rs/tests/spawn_cwd.rs",

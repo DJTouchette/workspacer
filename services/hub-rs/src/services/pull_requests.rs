@@ -126,7 +126,7 @@ pub(crate) struct Service {
     github: github::GitHub,
     azure: azure::Azure,
     credentials: Arc<Credentials>,
-    config: Option<Arc<super::config::Config>>,
+    config: Option<Arc<crate::services::shell::config::Config>>,
     pub(crate) links: Arc<links::Links>,
     /// Comments this hub posted (from the app or an agent): never news to
     /// the agent that is watching the pull request.
@@ -143,7 +143,10 @@ pub(crate) struct Settings {
 }
 
 impl Service {
-    pub(crate) fn new(config: Arc<super::config::Config>, links: Arc<links::Links>) -> Self {
+    pub(crate) fn new(
+        config: Arc<crate::services::shell::config::Config>,
+        links: Arc<links::Links>,
+    ) -> Self {
         let credentials = Arc::new(Credentials::cli());
         Self {
             github: github::GitHub::new(credentials.clone(), None),

@@ -103,11 +103,11 @@ pub(crate) fn install(mut options: Options) -> Options {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        config::Config, task_store::TaskStore, workflow_runtime::WorkflowRuntime,
+    use super::*;
+    use crate::services::{
+        shell::config::Config, task_store::TaskStore, workflow_runtime::WorkflowRuntime,
         workflows::WorkflowStore,
     };
-    use super::*;
     use crate::{Hub, client::Client};
     use serde_json::json;
     use std::sync::Arc;

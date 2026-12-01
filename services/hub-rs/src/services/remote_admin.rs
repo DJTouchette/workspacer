@@ -178,7 +178,7 @@ impl Proxy {
         }
         let mut text = names.join("\n");
         text.push('\n');
-        super::config::atomic_bytes(file, text.as_bytes())
+        crate::services::shell::config::atomic_bytes(file, text.as_bytes())
     }
     /// Serve terminates TLS for `name` and forwards to loopback, which the
     /// Host/Origin pins otherwise refuse as DNS rebinding.

@@ -3,7 +3,7 @@ title: Rust saved YAML timestamps lost desktop scalar typing
 date: 2026-09-29
 suggested_doc: renderer-backend-seam
 related_paths:
-  - services/hub-rs/src/services/stores.rs
+  - services/hub-rs/src/services/shell/stores.rs
   - services/hub-rs/tests/provider_parity.rs
 promoted: false
 ---

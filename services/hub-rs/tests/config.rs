@@ -4,7 +4,7 @@ use workspacer_hub::{
         ModelSelection, claude_argv_model, manager_preferences, normalize_model_input,
         normalize_model_selection,
     },
-    services::config::{
+    services::shell::config::{
         Config, deep_merge, defaults, drop_host_trusted, merge_patch, strip_top_level_block,
     },
 };

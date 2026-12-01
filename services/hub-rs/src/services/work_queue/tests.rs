@@ -204,7 +204,7 @@ fn config_patches_are_strict_and_section_reads_are_tolerant() {
 
 #[test]
 fn the_shared_config_defaults_match_the_queue_defaults() {
-    let defaults = crate::services::config::defaults();
+    let defaults = crate::services::shell::config::defaults();
     assert_eq!(
         QueueConfig::from_section(&defaults["queue"]).wire(),
         QueueConfig::default().wire()

@@ -839,7 +839,7 @@ fn pairing_identity_changes_with_credential_and_rejects_url_authority() {
 #[test]
 fn paired_result_validation_uses_local_schema_and_rejects_peer_claimed_result_authority() {
     use crate::services::{
-        config::Config, task_store::TaskStore, workflow_runtime::WorkflowRuntime,
+        shell::config::Config, task_store::TaskStore, workflow_runtime::WorkflowRuntime,
         workflows::WorkflowStore,
     };
     let root = tempfile::tempdir().unwrap();

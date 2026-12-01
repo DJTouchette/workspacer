@@ -4,7 +4,7 @@ date: 2026-10-05
 confidence: high
 suggested_doc: config
 related_paths:
-  - services/hub-rs/src/services/provider_utilities/text.rs
+  - services/hub-rs/src/services/shell/provider_utilities/text.rs
   - apps/desktop/src/main/lib/roleModels.ts
   - apps/desktop/src/main/services/agentTitler.ts
   - apps/native/src/features.rs

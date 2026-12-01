@@ -12,7 +12,7 @@ use std::{
     process::Command,
     time::Duration,
 };
-use workspacer_hub::{Options, backend::Backend, client::Client, services::config::Config};
+use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
 
 fn calls(root: &Path) -> Vec<Value> {
     std::fs::read_to_string(root.join("titler-calls.jsonl"))

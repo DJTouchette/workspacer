@@ -13,7 +13,7 @@
 //! failed call: a failure records the first line of the request as a
 //! `fallback` with its reason, never as a model title.
 use super::Sessions;
-use crate::services::provider_utilities::{Service as Utilities, TitleOutcome};
+use crate::services::shell::provider_utilities::{Service as Utilities, TitleOutcome};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, VecDeque},

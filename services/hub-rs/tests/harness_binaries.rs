@@ -14,7 +14,7 @@ use std::{
     process::Command,
     time::Duration,
 };
-use workspacer_hub::{Options, backend::Backend, client::Client, services::config::Config};
+use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
 
 const FIXTURE: &str = "WKS_HARNESS_BINARIES_FIXTURE";
 

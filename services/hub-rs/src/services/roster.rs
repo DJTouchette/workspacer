@@ -118,7 +118,7 @@ pub fn mark(mut row: Value, ctx: &Ctx) -> Value {
 /// Where a hub reads the roster's shared inputs from.
 #[derive(Clone, Default)]
 pub struct Sources {
-    pub layout: Option<Arc<super::layout::Layout>>,
+    pub layout: Option<Arc<crate::services::shell::layout::Layout>>,
     /// A full-scope provider relay curates with the central hub's layout.
     pub upstream_layout: Option<Arc<RwLock<Value>>>,
     pub open: Option<Arc<super::session_open::SessionOpen>>,

@@ -5,7 +5,7 @@
       "status": "ported",
       "sha256": "52d2d77916de51584c5d537f7171bf767e6f8243318af692aa1db44bee0b3493",
       "replacement": [
-        "services/hub-rs/src/services/layout.rs",
+        "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/services/mod.rs"
       ],
       "tests": [
@@ -18,7 +18,7 @@
       "status": "ported",
       "sha256": "8cfc806f00f760040aec7d203021a755fbb715dd756d5634805fc6b0ee09ef39",
       "replacement": [
-        "services/hub-rs/src/services/layout.rs",
+        "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/services/mod.rs"
       ],
       "tests": [
@@ -31,7 +31,7 @@
       "status": "ported",
       "sha256": "16f55886e88a5a123ff8a379f18b36e64a5a5e93037f8733a0a6a9a982d954df",
       "replacement": [
-        "services/hub-rs/src/services/layout.rs",
+        "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/services/mod.rs"
       ],
       "tests": [
@@ -44,7 +44,7 @@
       "status": "ported",
       "sha256": "eaba882adeeeb62996a91a1b9fada20836a878a21d398de101a3cbdc589d6d2f",
       "replacement": [
-        "services/hub-rs/src/services/layout.rs",
+        "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/services/mod.rs"
       ],
       "tests": [

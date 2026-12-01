@@ -1,7 +1,7 @@
 use serde_json::json;
 use std::{path::Path, process::Command, sync::Arc, time::Duration};
 use workspacer_hub::services::{
-    config::Config,
+    shell::config::Config,
     worktrees::{Worktrees, info, resolve_setup, run_setup, slug},
 };
 fn git(cwd: &Path, args: &[&str]) -> String {

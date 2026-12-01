@@ -80,7 +80,7 @@ pub fn may_spawn(caller: &Caller) -> bool {
 /// Where the `queue.*` limits live: the shared config file when this hub
 /// owns one, otherwise process memory (bare test and embedded hubs).
 pub(crate) enum Limits {
-    Shared(Arc<super::config::Config>),
+    Shared(Arc<crate::services::shell::config::Config>),
     Memory(Mutex<Value>),
 }
 impl Limits {
@@ -104,7 +104,7 @@ impl Limits {
             )),
             Self::Memory(value) => {
                 let mut value = value.lock().unwrap();
-                *value = super::config::deep_merge(&value, &patch);
+                *value = crate::services::shell::config::deep_merge(&value, &patch);
                 Ok(QueueConfig::from_section(&value))
             }
         }

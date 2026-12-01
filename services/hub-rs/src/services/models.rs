@@ -1,4 +1,4 @@
-use crate::services::{config::Config, platform::paths};
+use crate::services::{platform::paths, shell::config::Config};
 use crate::{
     Options,
     model_selection::{ModelSelection, claude_argv_model, normalize_model_selection, window_for},

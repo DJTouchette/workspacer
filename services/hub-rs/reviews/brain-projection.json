@@ -7,7 +7,7 @@
         "services/hub-rs/src/services/snapshots.rs",
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/layout.rs",
+        "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/provider_relay/caller.rs"
       ],
       "tests": [

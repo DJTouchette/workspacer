@@ -9,7 +9,7 @@ use std::{
     process::Command,
     time::Duration,
 };
-use workspacer_hub::{Options, backend::Backend, client::Client, services::config::Config};
+use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
 /// Whether the stream fixture received the live effort switch as the CLI's
 /// structural `apply_flag_settings` control — never as a `/effort` chat line.
 fn effort_switched(root: &Path, id: &str, level: &str) -> bool {

@@ -60,7 +60,7 @@
       "replacement": [
         "contracts/desktop-service-methods.json",
         "services/hub-rs/src/auth.rs",
-        "services/hub-rs/src/services/ui_assets.rs",
+        "services/hub-rs/src/services/shell/ui_assets.rs",
         "apps/desktop/tests/support/capabilityParameterDecisions.ts"
       ],
       "tests": [

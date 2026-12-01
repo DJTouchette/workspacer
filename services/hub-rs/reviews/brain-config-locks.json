@@ -4,11 +4,11 @@
       "sha256": "a637b56066b6a7395d0cffb54eea504c2adff47ccc49989aafd75088996094b1",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/lib/fileLock.ts"
       ],
       "tests": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/config.rs",
         "apps/desktop/src/main/lib/fileLock.test.ts",
         "apps/desktop/src/main/lib/configLock.test.ts",
@@ -30,12 +30,12 @@
       "sha256": "fc2b021cc8f4b364aac4a2fd6d30572a13b53cd310116f1e0c578ccfcaad7f08",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/lib/fileLock.ts",
         "services/hub-rs/src/services/briefs/mod.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/config.rs",
         "apps/desktop/src/main/lib/fileLock.test.ts",
         "apps/desktop/src/main/lib/configLock.test.ts",
@@ -58,11 +58,11 @@
       "sha256": "d00b45e83ad305dd75dfea1209ee5175b1fb44839fe730e057b20e8ae1bfb09b",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/lib/fileLock.ts"
       ],
       "tests": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/config.rs",
         "apps/desktop/src/main/lib/fileLock.test.ts",
         "apps/desktop/src/main/lib/configLock.test.ts",

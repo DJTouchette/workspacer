@@ -3,7 +3,7 @@ use std::time::Duration;
 use workspacer_hub::{
     Caller, Hub, Options,
     client::Client,
-    services::layout::{Layout, scrub_boot_document},
+    services::shell::layout::{Layout, scrub_boot_document},
 };
 
 fn caller(trusted: bool) -> Caller {

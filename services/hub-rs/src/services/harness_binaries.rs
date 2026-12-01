@@ -11,7 +11,7 @@
 //! instead, read through this hub's own [`Config`], so the path only ever comes
 //! from the owner's config file and both sides apply the same rule
 //! (`claudemon::harness_bin`).
-use super::config::Config;
+use crate::services::shell::config::Config;
 use claudemon::daemon::embedded::EmbeddedClient;
 use std::sync::Arc;
 

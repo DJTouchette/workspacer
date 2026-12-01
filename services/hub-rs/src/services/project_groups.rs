@@ -14,7 +14,7 @@
 //! A folder belongs to at most one group. Folders are membership labels only:
 //! they are normalised like the native `project_key` (forward slashes, no
 //! trailing slash) and compared, never opened, joined or canonicalized.
-use super::config::ConfigLock;
+use crate::services::shell::config::ConfigLock;
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 use std::{

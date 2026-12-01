@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use workspacer_hub::services::{files, library::Library, stores::Stores};
+use workspacer_hub::services::{files, library::Library, shell::stores::Stores};
 #[path = "support/sweepguard.rs"]
 mod sweepguard;
 

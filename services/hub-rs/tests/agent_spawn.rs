@@ -11,8 +11,8 @@ use std::{
 use workspacer_hub::services::{
     agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation},
     agent_spawn::SpawnCoordinator,
-    config::Config,
     routing::RoutingService,
+    shell::config::Config,
     spawn_plan::Plan,
     task_store::TaskStore,
     workflow_runtime::WorkflowRuntime,

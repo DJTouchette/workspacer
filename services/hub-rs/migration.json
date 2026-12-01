@@ -401,8 +401,8 @@
     },
     "services/hub/cmd/brain/bootdoc.go": {
       "replacement": [
-        "services/hub-rs/src/services/layout.rs",
-        "services/hub-rs/src/services/stores.rs"
+        "services/hub-rs/src/services/shell/layout.rs",
+        "services/hub-rs/src/services/shell/stores.rs"
       ],
       "review": {
         "behaviors": [
@@ -426,8 +426,8 @@
     },
     "services/hub/cmd/brain/bootdoc_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/layout.rs",
-        "services/hub-rs/src/services/stores.rs"
+        "services/hub-rs/src/services/shell/layout.rs",
+        "services/hub-rs/src/services/shell/stores.rs"
       ],
       "review": {
         "behaviors": [
@@ -788,7 +788,7 @@
     },
     "services/hub/cmd/brain/config.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/src/services/models.rs"
       ],
       "review": {
@@ -806,14 +806,14 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/models.rs"
       ]
     },
     "services/hub/cmd/brain/config_atomic_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/stores.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
@@ -834,7 +834,7 @@
     },
     "services/hub/cmd/brain/config_defaults.json": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "review": {
@@ -850,13 +850,13 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ]
     },
     "services/hub/cmd/brain/config_orphans.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "review": {
@@ -873,13 +873,13 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ]
     },
     "services/hub/cmd/brain/config_orphans_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "review": {
@@ -896,13 +896,13 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ]
     },
     "services/hub/cmd/brain/config_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/src/services/models.rs"
       ],
       "review": {
@@ -920,13 +920,13 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/models.rs"
       ]
     },
     "services/hub/cmd/brain/config_vanished_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "review": {
@@ -942,13 +942,13 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ]
     },
     "services/hub/cmd/brain/config_wholesale_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "review": {
@@ -966,13 +966,13 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ]
     },
     "services/hub/cmd/brain/config_wholesale_typeguard_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "review": {
@@ -990,13 +990,13 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ]
     },
     "services/hub/cmd/brain/config_wipeguard_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/assets/config-defaults.json"
       ],
       "review": {
@@ -1013,13 +1013,13 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/services/configService.test.ts"
       ]
     },
     "services/hub/cmd/brain/config_writefailure_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/lib/fileLock.ts"
       ],
       "review": {
@@ -1036,7 +1036,7 @@
       "sha256": "d00b45e83ad305dd75dfea1209ee5175b1fb44839fe730e057b20e8ae1bfb09b",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/config.rs",
         "apps/desktop/src/main/lib/fileLock.test.ts",
         "apps/desktop/src/main/lib/configLock.test.ts",
@@ -1045,7 +1045,7 @@
     },
     "services/hub/cmd/brain/configlock.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/lib/fileLock.ts"
       ],
       "review": {
@@ -1062,7 +1062,7 @@
       "sha256": "a637b56066b6a7395d0cffb54eea504c2adff47ccc49989aafd75088996094b1",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/config.rs",
         "apps/desktop/src/main/lib/fileLock.test.ts",
         "apps/desktop/src/main/lib/configLock.test.ts",
@@ -1071,7 +1071,7 @@
     },
     "services/hub/cmd/brain/configlock_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/lib/fileLock.ts",
         "services/hub-rs/src/services/briefs/mod.rs"
       ],
@@ -1089,7 +1089,7 @@
       "sha256": "fc2b021cc8f4b364aac4a2fd6d30572a13b53cd310116f1e0c578ccfcaad7f08",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/config.rs",
         "apps/desktop/src/main/lib/fileLock.test.ts",
         "apps/desktop/src/main/lib/configLock.test.ts",
@@ -1915,7 +1915,7 @@
     },
     "services/hub/cmd/brain/fleet_workflows.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/src/services/workflows.rs",
         "services/hub-rs/src/services/workflow_runtime.rs",
         "services/hub-rs/src/services/manager_requests.rs",
@@ -1949,7 +1949,7 @@
     },
     "services/hub/cmd/brain/fleet_workflows_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/src/services/workflows.rs",
         "services/hub-rs/src/services/workflow_runtime.rs",
         "services/hub-rs/src/services/manager_requests.rs",
@@ -2325,7 +2325,7 @@
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/profiles.rs",
-        "services/hub-rs/src/services/stores.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/git.rs"
       ],
@@ -2369,7 +2369,7 @@
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/profiles.rs",
-        "services/hub-rs/src/services/stores.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/git.rs"
       ],
@@ -2853,7 +2853,7 @@
     },
     "services/hub/cmd/brain/managerrequests.go": {
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/src/services/workflows.rs",
         "services/hub-rs/src/services/workflow_runtime.rs",
         "services/hub-rs/src/services/manager_requests.rs",
@@ -2996,8 +2996,8 @@
     },
     "services/hub/cmd/brain/parity_ordering_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/stores.rs",
-        "services/hub-rs/src/services/stores/yaml_strings.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
+        "services/hub-rs/src/services/shell/stores/yaml_strings.rs",
         "services/hub-rs/src/services/library.rs",
         "apps/desktop/src/main/lib/providerParity.ts",
         "apps/desktop/src/main/services/layoutService.ts",
@@ -3036,7 +3036,7 @@
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/profiles.rs",
-        "services/hub-rs/src/services/stores.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/git.rs",
         "contracts/spawn-parameter-support.json",
@@ -3648,7 +3648,7 @@
     },
     "services/hub/cmd/brain/slug.go": {
       "replacement": [
-        "services/hub-rs/src/services/stores.rs"
+        "services/hub-rs/src/services/shell/stores.rs"
       ],
       "sha256": "27a5463c6dc165557c1056a4115b42cfd699f4dbbd5dacc4fb7d581e040ca8e9",
       "status": "ported",
@@ -3659,7 +3659,7 @@
     "services/hub/cmd/brain/slug_test.go": {
       "replacement": [
         "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/stores.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
         "contracts/filename-slug-cases.json"
       ],
       "review": {
@@ -3853,7 +3853,7 @@
         "services/hub-rs/src/services/terminals.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/stores.rs"
+        "services/hub-rs/src/services/shell/stores.rs"
       ],
       "review": {
         "behaviors": [
@@ -3887,7 +3887,7 @@
         "services/hub-rs/src/services/terminals.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/stores.rs"
+        "services/hub-rs/src/services/shell/stores.rs"
       ],
       "review": {
         "behaviors": [
@@ -4043,8 +4043,8 @@
     },
     "services/hub/cmd/brain/stores.go": {
       "replacement": [
-        "services/hub-rs/src/services/stores.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
@@ -4067,8 +4067,8 @@
     },
     "services/hub/cmd/brain/stores_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/stores.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
@@ -4233,7 +4233,7 @@
         "services/hub-rs/src/services/terminals.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/stores.rs"
+        "services/hub-rs/src/services/shell/stores.rs"
       ],
       "review": {
         "behaviors": [
@@ -4267,7 +4267,7 @@
         "services/hub-rs/src/services/snapshots.rs",
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/layout.rs",
+        "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/provider_relay/caller.rs"
       ],
       "review": {
@@ -8440,7 +8440,7 @@
       "replacement": [
         "contracts/desktop-service-methods.json",
         "services/hub-rs/src/auth.rs",
-        "services/hub-rs/src/services/ui_assets.rs",
+        "services/hub-rs/src/services/shell/ui_assets.rs",
         "apps/desktop/tests/support/capabilityParameterDecisions.ts"
       ],
       "sha256": "fe7d1c0f348706d01bb2503554217348c3981e6c1f3c74109e5cf1d4fdb50625",
@@ -9267,7 +9267,7 @@
     },
     "services/hub/internal/layout/layout.go": {
       "replacement": [
-        "services/hub-rs/src/services/layout.rs",
+        "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/services/mod.rs"
       ],
       "review": "Shared Rust Layout retains versioned opaque data, identity-based boot-document scrubbing, URL credential removal, atomic persistence under the same mutex and live layout.changed delivery even after persistence failure. Corrected omitted/null persisted version to Go zero-default without discarding data. JSON is represented semantically through serde_json rather than retaining original whitespace/key order; integer evidence through signed/unsigned64 remains exact. Rust refuses version overflow instead of wrapping. Incoming stale scrub receipts are removed consistently, including a clean write. No broad UI hydration or cross-process ownership claim.",
@@ -9280,7 +9280,7 @@
     },
     "services/hub/internal/layout/layout_concurrent_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/layout.rs",
+        "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/services/mod.rs"
       ],
       "review": "Preserved original8writer\u00d7300round assertion with an independent continuously-reading disk observer: every observation parses complete JSON and its version never decreases. Final version2401 includes seeded document, equals in-memory state and freshly reloaded disk; reader observation floor prevents vacuous pass. Uses actual atomic files/mutex, not mocked writer ordering.",
@@ -9293,7 +9293,7 @@
     },
     "services/hub/internal/layout/layout_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/layout.rs",
+        "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/services/mod.rs"
       ],
       "review": "Actual Layout and broker client tests cover initial/null state, missing data refusal, trusted field retention, all five agent and three pane field scrubs with per-agent receipt, retained unrelated fields, redacted publication/get/load and arbitrary unrelated shapes. Real disk reload tests include nested writes, old credentials, missing/null version, invalid document types and exact large integer evidence. services.rs additionally starts/restarts real Hub and exercises public layout RPCs. Serialization formatting is not treated as data parity.",
@@ -9306,7 +9306,7 @@
     },
     "services/hub/internal/layout/persist_failure_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/layout.rs",
+        "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/services/mod.rs"
       ],
       "review": "Subprocess capture verifies silent first-run absence, audible malformed JSON and unreadable-directory errors, and audible persistence failure with lost-on-restart/version diagnostic. A real occupied destination deterministically forces atomic rename failure on all platforms, rather than chmod test skipping root. Both accepted events and current state still advance; surviving previous document reloads unchanged and occupied contents remain intact. Temporary file cleanup is asserted.",
@@ -10787,7 +10787,7 @@
       "replacement": [
         "services/hub-rs/src/state_loss.rs",
         "services/hub-rs/src/cli/identity.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/src/services/push/mod.rs"
       ],
       "sha256": "cccbc8dc34ea7c4eb1c8b165449efd2e4ba31c20a920bd3eeb537530cbfc37e9",
@@ -10804,7 +10804,7 @@
       "replacement": [
         "services/hub-rs/src/state_loss.rs",
         "services/hub-rs/src/cli/identity.rs",
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/src/services/push/mod.rs"
       ],
       "sha256": "f6c5bad605630c969aef467f12fa1e03f88e61fbf95545c51286fd0026cf3190",

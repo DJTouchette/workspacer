@@ -4,8 +4,6 @@ pub mod agent_ops;
 pub mod agent_spawn;
 pub mod analytics;
 pub mod briefs;
-pub mod capability_inventory;
-pub mod config;
 pub mod desktop_workflows;
 pub mod discovery;
 pub mod dispatch_templates;
@@ -17,13 +15,11 @@ pub mod git;
 pub mod harness_binaries;
 pub(crate) mod host_chores;
 pub mod host_resources;
-pub mod html_card;
 pub mod image_preview;
 pub mod jobs;
 pub(crate) mod keep_warm;
 pub mod kept_sessions;
 pub mod launch_instructions;
-pub mod layout;
 pub mod library;
 pub(crate) mod library_watch;
 pub mod limits;
@@ -40,7 +36,6 @@ pub mod profile_accounts;
 pub mod profiles;
 pub mod progress;
 pub mod project_groups;
-pub mod provider_utilities;
 pub mod pull_requests;
 pub(crate) mod push;
 pub mod quiescence;
@@ -54,13 +49,12 @@ pub mod session_facade;
 pub mod session_open;
 pub mod session_seen;
 pub mod sessions;
+pub mod shell;
 pub mod snapshots;
 pub mod spawn_plan;
-pub mod stores;
 pub mod task_store;
 pub mod terminals;
 pub mod thresholds;
-pub mod ui_assets;
 pub mod uploads;
 pub mod wakes;
 pub mod work_queue;
@@ -196,9 +190,9 @@ pub(crate) fn install_config(
         }
     });
     options = library::install(options, directory.clone(), handle.clone());
-    options = stores::install(options, directory.clone());
+    options = shell::stores::install(options, directory.clone());
     options = profiles::install(options, directory.clone());
-    let config = Arc::new(config::Config::open(directory.join("config.yaml")));
+    let config = Arc::new(shell::config::Config::open(directory.join("config.yaml")));
     // The work queue's `queue.*` limits live in this same shared file.
     options.shared_config = Some(config.clone());
     // The sidebar cleanup prompt's threshold (`sessions.cleanupThreshold`).
@@ -216,11 +210,11 @@ pub(crate) fn install_config(
         }
     }
     if let Some(home) = options.home_dir.clone() {
-        options = provider_utilities::install(options, config.clone(), home);
+        options = shell::provider_utilities::install(options, config.clone(), home);
     }
     if let Some(home) = options.home_dir.clone() {
         options = discovery::install(options, home.clone());
-        options = ui_assets::install(options, home.clone(), directory.clone());
+        options = shell::ui_assets::install(options, home.clone(), directory.clone());
         options = briefs::install(options, handle.clone());
     }
     options = worktrees::install(options, config.clone());
@@ -390,7 +384,7 @@ pub(crate) fn install(
     handle: Handle,
     directory: PathBuf,
 ) -> anyhow::Result<Options> {
-    let layout = Arc::new(layout::Layout::open(
+    let layout = Arc::new(shell::layout::Layout::open(
         Some(directory.join("layout.json")),
         handle.clone(),
     ));

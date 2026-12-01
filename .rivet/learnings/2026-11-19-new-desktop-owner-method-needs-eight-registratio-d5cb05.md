@@ -4,7 +4,7 @@ date: 2026-11-19
 confidence: high
 suggested_doc: registration-checklists
 related_paths:
-  - services/hub-rs/src/services/provider_utilities/**
+  - services/hub-rs/src/services/shell/provider_utilities/**
   - contracts/desktop-service-methods.json
   - apps/native/src/diagnose.rs
   - apps/native/src/ui/diagnose.rs

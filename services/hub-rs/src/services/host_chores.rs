@@ -1,9 +1,9 @@
 //! Periodic host chores of a backend that owns its engine: keep-warm pings
 //! and worktree artifact cleanup. A hub that merely attaches to someone
 //! else's engine never runs them; the owner of that engine does.
-use super::{
-    config::Config,
+use crate::services::{
     keep_warm::{KeepWarm, OwnedEngine},
+    shell::config::Config,
     worktrees::artifact_cleanup_scheduler::{Scheduler, owned_pass, process_in_flight},
 };
 use claudemon::daemon::embedded::EmbeddedClient;

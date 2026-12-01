@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::sync::{Arc, RwLock};
 use workspacer_hub::services::{
-    config::Config, task_store::TaskStore, workflow_runtime::WorkflowRuntime,
+    shell::config::Config, task_store::TaskStore, workflow_runtime::WorkflowRuntime,
     workflows::WorkflowStore,
 };
 struct Fixture {

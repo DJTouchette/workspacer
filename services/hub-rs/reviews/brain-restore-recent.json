@@ -25,8 +25,8 @@
       "status": "ported",
       "sha256": "5be14c253f2565618cf812bd701960712039698c1600b1dde3461f79b2ae90c3",
       "replacement": [
-        "services/hub-rs/src/services/layout.rs",
-        "services/hub-rs/src/services/stores.rs"
+        "services/hub-rs/src/services/shell/layout.rs",
+        "services/hub-rs/src/services/shell/stores.rs"
       ],
       "tests": [
         "services/hub-rs/tests/stores.rs",
@@ -50,8 +50,8 @@
       "status": "ported",
       "sha256": "1bdd33a5a9e9c70f65c845c89ba97fe4ac2bd9eeec6c4149fee8102f564a16e6",
       "replacement": [
-        "services/hub-rs/src/services/layout.rs",
-        "services/hub-rs/src/services/stores.rs"
+        "services/hub-rs/src/services/shell/layout.rs",
+        "services/hub-rs/src/services/shell/stores.rs"
       ],
       "tests": [
         "services/hub-rs/tests/stores.rs",

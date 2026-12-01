@@ -17,7 +17,7 @@ last_reviewed: 2026-09-26
 
 `config.yaml` has two active writer implementations: TypeScript
 `apps/desktop/src/main/services/configService.ts` inside Electron and Rust
-`services/hub-rs/src/services/config.rs` inside the standalone or embedded backend.
+`services/hub-rs/src/services/shell/config.rs` inside the standalone or embedded backend.
 The private Node companion has been removed. Go
 `services/hub/cmd/brain/config.go` remains a reference during the retirement audit;
 it is no longer the default backend. “Two writers” does not mean exactly two

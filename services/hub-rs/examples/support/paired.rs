@@ -265,7 +265,7 @@ pub async fn run(scratch: &Path) -> Result<()> {
         ],
     )
     .await?;
-    let mut config = workspacer_hub::services::config::defaults();
+    let mut config = workspacer_hub::services::shell::config::defaults();
     config["agents"]["binaries"] =
         json!({"claude":root.join("never-executed-provider"),"codex":root.join("missing-codex")});
     config["projects"] =

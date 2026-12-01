@@ -17,7 +17,7 @@ pub fn compare(health: &Value) -> Result<Value> {
         })
         .collect::<Result<_>>()?;
     let reference: Value =
-        serde_json::from_str(include_str!("../../assets/brain-capabilities.json"))?;
+        serde_json::from_str(include_str!("../../../assets/brain-capabilities.json"))?;
     let retired: BTreeSet<String> = reference["architecturalRetirements"]
         .as_object()
         .into_iter()
@@ -58,7 +58,7 @@ pub async fn probe() -> Result<Value> {
     options.plugins_dir = Some(config.join("plugins"));
     options.jobs_file = Some(config.join("jobs.json"));
     let nodes = config.join("nodes.json");
-    super::config::atomic_bytes(&nodes, br#"[{"id":"inventory-manual-node"}]"#)?;
+    crate::services::shell::config::atomic_bytes(&nodes, br#"[{"id":"inventory-manual-node"}]"#)?;
     options.nodes_file = Some(nodes);
     options.token = uuid::Uuid::new_v4().to_string();
     options.listen = Some("127.0.0.1:0".parse()?);

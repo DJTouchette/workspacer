@@ -3,12 +3,12 @@
 //! plugin launch callbacks remain explicit admission adapters, not fallbacks.
 use crate::services::{
     agent_lifecycle::Lifecycle,
-    config::Config,
     dispatch_templates,
     library::Library,
     platform::paths,
     profiles::Profiles,
     routing::RoutingService,
+    shell::config::Config,
     spawn_plan::{self, Plan},
     task_store,
     workflow_runtime::{Admission, WorkflowRuntime},
