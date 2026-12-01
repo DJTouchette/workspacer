@@ -23,8 +23,9 @@ All payloads carry `sessionId` and `cwd` so rules can route a notification or
 ## What is *not* here (and why)
 
 - **Agent attention** (needs-approval / question / input / Stop) is already on the
-  bus as `sessions.stateChanged`, published by the claudemon event bridge. Match those
-  events instead.
+  bus: every `sessions.snapshot` row carries the session's `mode`. Match those
+  events instead. (`sessions.stateChanged` came from the Electron app's claudemon
+  event bridge, removed with the app; no current hub publishes it.)
 - **Cost / budget** is covered by the rules engine's `sessions.snapshots` poll loop, which
   synthesizes `agents.poll` events carrying `costUSD`. See the `over-budget` rule.
 

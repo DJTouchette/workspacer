@@ -1,5 +1,5 @@
 //! Bus-level coverage for the hub-owned `projectGroups.*` methods: installed on
-//! a control-plane-only hub with a config directory (the Electron `--hub-only`
+//! a control-plane-only hub with a config directory (the Fly hub's `--hub-only`
 //! shape), mutations publish `projectGroups.changed {revision}`, and the store
 //! is `<config_dir>/project-groups.json`.
 use serde_json::json;

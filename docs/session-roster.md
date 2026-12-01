@@ -190,9 +190,8 @@ seen, including hidden (archived) ones, which are labelled as such.
   `name` uses the same precedence as `sessions.recent`: launch label, then
   cwd rename, then auto title. `archived` keeps its legacy meaning
   (claudemon's 7-day flag); `hidden` is the user's Hide. With an engine, the
-  hub's `live_controls` serves both methods. When desktop main is the session
-  provider (external claudemon), desktop main serves them from the same
-  claudemon routes. `sessions.recent` keeps its shape and is served from the
+  hub's `live_controls` serves both methods. A hub-only hub has no engine:
+  its upstream worker, which owns one, serves them. `sessions.recent` keeps its shape and is served from the
   first page.
 - **Sidebar ids idle more than 7 days.** The roster fills an `open` id with no
   in-memory row from `GET /sessions/{id}` (cached, refreshed on

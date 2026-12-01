@@ -70,7 +70,6 @@ pub struct Options {
     pub listen: Option<SocketAddr>,
     pub mcp_listen: Option<SocketAddr>,
     pub token: String,
-    pub external_claudemon_url: Option<String>,
     pub mcp_untokened: Option<crate::mcp::UntokenedAccess>,
     pub mcp_static_token: Option<String>,
     /// Claude settings file to strip legacy claudemon hook entries from at
@@ -136,7 +135,6 @@ impl Default for Options {
             listen: None,
             mcp_listen: None,
             token: String::new(),
-            external_claudemon_url: None,
             mcp_untokened: None,
             mcp_static_token: None,
             claude_hook_settings: None,
@@ -295,18 +293,8 @@ impl Hub {
             !options.control_plane_only || options.engine.is_none(),
             "control-plane-only cannot own an execution engine"
         );
-        // Built before the runtime thread so a bad URL or MCP policy fails
-        // `start` itself.
-        let external_claudemon = match &options.external_claudemon_url {
-            Some(url) => {
-                anyhow::ensure!(
-                    options.control_plane_only && options.engine.is_none(),
-                    "external claudemon observation requires the control-plane-only role"
-                );
-                Some(crate::services::sessions::external_claudemon::ExternalDaemon::new(url)?)
-            }
-            None => None,
-        };
+        // Built before the runtime thread so a bad MCP policy fails `start`
+        // itself.
         let mcp_access = match options.mcp_listen {
             Some(address) => Some(crate::mcp::access::Policy::new(
                 options
@@ -319,10 +307,7 @@ impl Hub {
             )?),
             None => None,
         };
-        let prepared = Prepared {
-            external_claudemon,
-            mcp_access,
-        };
+        let prepared = Prepared { mcp_access };
         if options.event_buffer == 0 || options.event_buffer > 65536 {
             bail!("invalid event buffer");
         }
@@ -1342,7 +1327,6 @@ impl Core {
                 mcp_address: None,
                 trusted_hosts: Default::default(),
             },
-            None,
         )
         .expect("an unconfigured hub builds no services");
         Self {
@@ -2241,9 +2225,8 @@ impl Core {
 }
 
 /// What [`Hub::start`] built from the options before the runtime thread
-/// existed, so that a bad URL or MCP policy fails `start` itself.
+/// existed, so that a bad MCP policy fails `start` itself.
 struct Prepared {
-    external_claudemon: Option<Arc<crate::services::sessions::external_claudemon::ExternalDaemon>>,
     mcp_access: Option<Arc<crate::mcp::access::Policy>>,
 }
 
@@ -2286,7 +2269,6 @@ async fn run(
             mcp_address,
             trusted_hosts: trusted_hosts.clone(),
         },
-        prepared.external_claudemon,
     )?;
     let running = crate::services::install(&mut registrar, &services).await?;
     #[cfg(test)]
@@ -2476,11 +2458,6 @@ async fn run(
             service.run().await
         })
     });
-    let external_claudemon = services.external_claudemon.clone();
-    let mut external_task = external_claudemon.clone().map(|daemon| {
-        let handle = handle.clone();
-        tokio::spawn(async move { daemon.run(handle).await })
-    });
     let mut core = Core {
         federation: federation.routes(),
         peers: HashMap::new(),
@@ -2542,9 +2519,6 @@ async fn run(
             }
             provider_utilities_result=async{provider_utilities_task.as_mut().unwrap().await},if provider_utilities_task.is_some()=>{
                 result=match provider_utilities_result{Ok(Ok(()))=>Err(anyhow!("provider readiness observer stopped unexpectedly")),Ok(Err(error))=>Err(error),Err(error)=>Err(error.into())};provider_utilities_task=None;break;
-            }
-            external_result=async{external_task.as_mut().unwrap().await},if external_task.is_some()=>{
-                result=match external_result{Ok(Ok(()))=>Err(anyhow!("external daemon observer stopped unexpectedly")),Ok(Err(error))=>Err(error),Err(error)=>Err(error.into())};external_task=None;break;
             }
             stream_result=async{live_stream_task.as_mut().unwrap().await},if live_stream_task.is_some()=>{
                 result=match stream_result{Ok(Ok(()))=>Err(anyhow!("live stream observer stopped unexpectedly")),Ok(Err(error))=>Err(error),Err(error)=>Err(error.into())};
@@ -2722,12 +2696,6 @@ async fn run(
         service.close();
     }
     if let Some(task) = provider_utilities_task {
-        let _ = task.await;
-    }
-    if let Some(daemon) = external_claudemon {
-        daemon.close();
-    }
-    if let Some(task) = external_task {
         let _ = task.await;
     }
     if let Some(streams) = live_streams {

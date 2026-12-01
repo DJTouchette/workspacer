@@ -14,7 +14,7 @@ async fn saved_owner_preferences_reach_select_preview_and_reopened_service() {
     let mut options = Options::default();
     options.control_plane_only = true;
     options.scoped_tokens = Some(tokens);
-    install(options.registrar(), routing, None, None, sink.handle());
+    install(options.registrar(), routing, None, sink.handle());
     let hub = Hub::start(options).unwrap();
     hub.ready().await.unwrap();
     let owner = Client::connect(&hub.handle()).await.unwrap();
@@ -179,11 +179,8 @@ async fn operator_preview_reads_fresh_usage_redacts_private_policy_and_never_pro
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let external = crate::services::sessions::external_claudemon::ExternalDaemon::new(&format!(
-        "http://{}",
-        listener.local_addr().unwrap()
-    ))
-    .unwrap();
+    let daemon =
+        super::fixture::HttpDaemon::new(&format!("http://{}", listener.local_addr().unwrap()));
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         axum::serve(listener, app)
@@ -223,8 +220,7 @@ async fn operator_preview_reads_fresh_usage_redacts_private_policy_and_never_pro
     install(
         options.registrar(),
         routing.clone(),
-        None,
-        Some(external.clone()),
+        Some(Daemon::Fixture(daemon.clone())),
         sink.handle(),
     );
     let hub = Hub::start(options).unwrap();
@@ -302,7 +298,7 @@ async fn operator_preview_reads_fresh_usage_redacts_private_policy_and_never_pro
     sink_client.close();
     hub.shutdown().unwrap();
     sink.shutdown().unwrap();
-    external.close();
+    daemon.close();
     stop.send(()).unwrap();
     server.await.unwrap();
 }

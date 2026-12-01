@@ -402,10 +402,10 @@ Decisions taken on the way:
 - The surface contract records each rename in `renamedMethods` and each
   merge as a `droppedMethods` entry with `mergedInto`;
   `tools/capability-source-check` carries the policy decisions and original
-  bindings over to the new names. Two generated assets keep old names
-  because their source is the frozen Electron app:
-  `assets/library-starters.json` (a plugin-writing prompt) and the captured
-  `contracts/hub-bus-cases.json` corpus.
+  bindings over to the new names. The captured `contracts/hub-bus-cases.json`
+  corpus keeps old names because its source is the frozen Electron app.
+  `assets/library-starters.json` (a plugin-writing prompt seeded into new
+  Libraries) once did too; it now names the current methods.
 
 **Done: the rest of the namespaces (part 2 of step 16).** One commit per
 family; every in-tree caller moved with it.

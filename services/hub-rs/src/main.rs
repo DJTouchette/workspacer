@@ -1,4 +1,4 @@
-use clap::Parser;
+use clap::{Parser, builder::TypedValueParser};
 use std::{net::SocketAddr, path::PathBuf};
 use workspacer_hub::{Hub, Options};
 
@@ -45,6 +45,9 @@ struct Args {
     trusted_hosts: Vec<String>,
     #[arg(long)]
     push_dir: Option<PathBuf>,
+    /// Deprecated and ignored: the `/app` web client it served was removed.
+    #[arg(long, hide = true, value_parser = clap::builder::OsStringValueParser::new().map(PathBuf::from))]
+    webapp_dir: Option<PathBuf>,
 }
 
 enum Owner {
@@ -69,6 +72,12 @@ impl Owner {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    if let Some(notice) = workspacer_hub::cli::webapp_dir_notice(
+        args.webapp_dir.as_deref(),
+        std::env::var_os("WORKSPACER_WEBAPP_DIR"),
+    ) {
+        eprintln!("{notice}");
+    }
     if args.mcp_inventory {
         println!(
             "{}",

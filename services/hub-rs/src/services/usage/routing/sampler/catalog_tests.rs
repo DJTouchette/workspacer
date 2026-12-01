@@ -74,11 +74,8 @@ async fn actual_catalog_producer_distinguishes_empty_malformed_and_positive_ttl(
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let external = crate::services::sessions::external_claudemon::ExternalDaemon::new(&format!(
-        "http://{}",
-        listener.local_addr().unwrap()
-    ))
-    .unwrap();
+    let daemon =
+        super::fixture::HttpDaemon::new(&format!("http://{}", listener.local_addr().unwrap()));
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         axum::serve(listener, app)
@@ -92,8 +89,7 @@ async fn actual_catalog_producer_distinguishes_empty_malformed_and_positive_ttl(
     let service = Arc::new(RoutingService::open(root.path().into()).unwrap());
     service.state.lock().unwrap().matrix["profiles"] =
         json!({"fixture":{"cheap":{"provider":"codex","model":"fixture"}}});
-    let mut sampler = UsageSampler::new(None);
-    sampler.external = Some(external.clone());
+    let sampler = UsageSampler::new(Some(Daemon::Fixture(daemon.clone())));
     let sampler = Arc::new(sampler);
     assert!(service.catalog_pending());
     async fn refresh(sampler: &Arc<UsageSampler>, service: &Arc<RoutingService>) {
@@ -148,7 +144,7 @@ async fn actual_catalog_producer_distinguishes_empty_malformed_and_positive_ttl(
         "unknown",
         "transport failure is not evidence of an installed CLI having zero models"
     );
-    external.close();
+    daemon.close();
     stop.send(()).unwrap();
     server.await.unwrap();
 }

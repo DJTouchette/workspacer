@@ -31,12 +31,12 @@ pub(crate) fn install(
         routing::install(
             registrar,
             service,
-            host.engine.clone(),
-            services.external_claudemon.clone(),
+            host.engine.clone().map(routing::Daemon::Engine),
             services.handle.clone(),
         );
     }
-    // Catalog-only composition leaves analytics to the desktop provider.
+    // Catalog-only composition leaves analytics to the provider that owns the
+    // engine (a hub-only control plane's upstream worker).
     // An unavailable local source must not claim and shadow that capability.
     let mut watcher = None;
     if let (Some(directory), Some(home)) = (services.configured_dir(), host.home_dir.clone())

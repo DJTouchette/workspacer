@@ -405,7 +405,7 @@ workspacer-plugins repos.
 - `plugins/examples/editor/` — bus-native, origin-isolated webview plugin to copy.
 - `plugins/examples/clock-plugin/` — minimal self-contained plugin (manifest + static webview).
 - `services/hub-rs/src/protocol.rs`, `runtime.rs` and `server.rs` — frames, capability routing and HTTP/WebSocket adapters; `services/hub-rs/tests/bus_remaining.rs` for test patterns.
-- `services/hub-rs/src/services/sessions/external_claudemon.rs` — source of `sessions.stateChanged` (shows exact payload mapping).
+- `sessions.stateChanged` was bridged from claudemon's event stream by the hub-only link the Electron app used; that link was removed with the app, and no current hub publishes the event. Each session's `sessions.snapshot` row carries the same `mode`.
 - `services/hub-rs/src/plugins/` — manifest schema (`manifest.rs`) and installer (`install.rs`).
 - Capability providers (what `sessions.snapshots` etc. return): `src/main/services/hubCapabilities.ts`.
 - UI event emitter (`ui.*`) and command listener (`command.*`): `src/renderer/src/hooks/useUiEventBus.ts`, `useUiCommands.ts`.

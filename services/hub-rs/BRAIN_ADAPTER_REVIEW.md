@@ -24,15 +24,13 @@ queued replies and joins observers before the owned engine is joined.
 Upstream workers use explicit `provider_relay::Scope::{Full,Catalog}` and
 reviewed export sets intersected with installed methods. Their named
 `brain.info` receipt identifies the scope/node. Unknown scope values are
-refused rather than silently becoming full scope. Electron now supplies both
-its catalog and live methods (`DELEGATE_CATALOG_TO_BRAIN=false`) behind a
-hub-only control plane. This avoids running a competing catalog provider.
+refused rather than silently becoming full scope. A hub-only control plane
+(the Fly hub) owns no catalog or live methods of its own; its upstream worker
+supplies them, so no competing catalog provider runs.
 
-`ExternalDaemon` is a separate, explicitly borrowed hub-only observation link:
-event bridging, usage and model catalogs, with bounded reads and joined
-cancellation. It never becomes a remote execution engine or assumes ownership
-of that daemon. Its event bridge is the replacement for the old lightweight
-hub bridge, not a substitute for the full brain's seeded session store.
+The `ExternalDaemon` observation link (a hub-only hub reading a separately run
+claudemon's events, usage and model catalogs) served only the Electron app and
+was removed with it.
 
 ## Request and response mapping
 

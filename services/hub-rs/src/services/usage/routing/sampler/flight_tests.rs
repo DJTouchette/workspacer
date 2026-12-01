@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicUsize;
 
 struct Fixture {
     sampler: Arc<UsageSampler>,
+    daemon: Arc<super::fixture::HttpDaemon>,
     entered: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Semaphore>,
     reads: Arc<AtomicUsize>,
@@ -27,11 +28,8 @@ async fn fixture() -> Fixture {
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let external = crate::services::sessions::external_claudemon::ExternalDaemon::new(&format!(
-        "http://{}",
-        listener.local_addr().unwrap()
-    ))
-    .unwrap();
+    let daemon =
+        super::fixture::HttpDaemon::new(&format!("http://{}", listener.local_addr().unwrap()));
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         axum::serve(listener, app)
@@ -41,10 +39,10 @@ async fn fixture() -> Fixture {
             .await
             .unwrap();
     });
-    let mut sampler = UsageSampler::new(None);
-    sampler.external = Some(external);
+    let sampler = UsageSampler::new(Some(Daemon::Fixture(daemon.clone())));
     Fixture {
         sampler: Arc::new(sampler),
+        daemon,
         entered,
         release,
         reads,
@@ -65,7 +63,7 @@ async fn cache_published(sampler: &UsageSampler) {
     .expect("owned fetch did not publish after all waiters left");
 }
 async fn finish(f: Fixture) {
-    f.sampler.external.as_ref().unwrap().close();
+    f.daemon.close();
     f.stop.send(()).unwrap();
     f.server.await.unwrap();
 }

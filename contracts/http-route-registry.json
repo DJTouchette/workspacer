@@ -36,7 +36,7 @@
         "GET": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "the daemon event feed the hub bridges onto the bus. Downstream it becomes sessions.stateChanged / sessions.snapshot, both classified open-by-decision, so the feed itself discloses what the view tier already receives",
+      "reason": "the daemon event feed (wks-tui reads it in direct mode). The same session facts reach the bus as sessions.snapshot, classified open-by-decision, so the feed itself discloses what the view tier already receives",
       "twin": "sessions.snapshot",
       "twinKind": "event-topic"
     },

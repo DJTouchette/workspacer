@@ -22,11 +22,39 @@ struct Flight {
 #[cfg(test)]
 mod catalog_tests;
 #[cfg(test)]
+mod fixture;
+#[cfg(test)]
 mod flight_tests;
 #[cfg(test)]
 mod preview_tests;
 #[cfg(test)]
 mod report_tests;
+/// Where the sampler reads usage reports and provider model catalogs: the
+/// engine this hub embeds. Tests stand an HTTP fixture daemon in its place.
+#[derive(Clone)]
+pub(crate) enum Daemon {
+    Engine(EmbeddedClient),
+    #[cfg(test)]
+    Fixture(Arc<fixture::HttpDaemon>),
+}
+impl Daemon {
+    async fn request(&self, method: &str, path: &str, payload: Option<Value>) -> Result<Value> {
+        match self {
+            Self::Engine(engine) => {
+                engine
+                    .request(Command::Request {
+                        method: method.into(),
+                        path: path.into(),
+                        payload,
+                    })
+                    .await
+            }
+            #[cfg(test)]
+            Self::Fixture(daemon) => daemon.request(method, path, payload).await,
+        }
+    }
+}
+
 fn claude_models(catalog: &Value) -> Option<Vec<Value>> {
     #[derive(serde::Deserialize)]
     struct Alias {
@@ -90,7 +118,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     #[tokio::test]
-    async fn external_usage_joins_inflight_but_decisions_do_not_reuse_completed_cache() {
+    async fn daemon_usage_joins_inflight_but_decisions_do_not_reuse_completed_cache() {
         let reads = Arc::new(AtomicUsize::new(0));
         let count = reads.clone();
         let app = axum::Router::new().route(
@@ -105,10 +133,8 @@ mod tests {
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let external = crate::services::sessions::external_claudemon::ExternalDaemon::new(
-            &format!("http://{}", listener.local_addr().unwrap()),
-        )
-        .unwrap();
+        let daemon =
+            fixture::HttpDaemon::new(&format!("http://{}", listener.local_addr().unwrap()));
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             axum::serve(listener, app)
@@ -118,8 +144,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let mut sampler = UsageSampler::new(None);
-        sampler.external = Some(external.clone());
+        let sampler = UsageSampler::new(Some(Daemon::Fixture(daemon.clone())));
         let (a, b) = tokio::join!(
             sampler.report(Duration::ZERO),
             sampler.report(Duration::ZERO)
@@ -134,7 +159,7 @@ mod tests {
             sampler.report(Duration::ZERO).await.unwrap()["fixtureSample"],
             2
         );
-        external.close();
+        daemon.close();
         assert!(sampler.report(Duration::ZERO).await.is_err());
         assert!(sampler.cache.lock().unwrap().report.is_none());
         assert!(
@@ -190,8 +215,7 @@ struct Cache {
 /// Host-owned report transport. Concurrent callers join the same fetch; decisions
 /// never consume a completed cache entry. Overview may reuse one for one minute.
 pub struct UsageSampler {
-    engine: Option<EmbeddedClient>,
-    external: Option<Arc<crate::services::sessions::external_claudemon::ExternalDaemon>>,
+    daemon: Option<Daemon>,
     hub: Option<crate::Handle>,
     cache: Arc<Mutex<Cache>>,
     catalog_flight: AtomicBool,
@@ -210,10 +234,9 @@ impl Drop for UsageSampler {
 }
 
 impl UsageSampler {
-    pub fn new(engine: Option<EmbeddedClient>) -> Self {
+    pub(crate) fn new(daemon: Option<Daemon>) -> Self {
         Self {
-            engine,
-            external: None,
+            daemon,
             hub: None,
             cache: Arc::new(Mutex::new(Cache::default())),
             catalog_flight: AtomicBool::new(false),
@@ -262,14 +285,14 @@ impl UsageSampler {
                             .is_none_or(|at| chrono::Utc::now().timestamp_millis() - at >= 600_000)
                 })
                 .map(|p| {
-                    let engine = sampler.engine.clone();
-                    let external = sampler.external.clone();
+                    let daemon = sampler.daemon.clone();
                     let hub = sampler.hub.clone();
                     let service = service.clone();
                     async move {
                         if p == "claude" {
-                            // Ask the actual model owner after startup. Electron may own
-                            // this method in hub-only mode; an empty response is unknown.
+                            // Ask the actual model owner after startup: a hub-only
+                            // control plane leaves this method to its upstream worker.
+                            // An empty response is unknown.
                             let result = async {
                                 let hub = hub.ok_or_else(|| {
                                     anyhow::anyhow!("model catalog bus unavailable")
@@ -296,18 +319,13 @@ impl UsageSampler {
                             return;
                         }
                         let result = tokio::time::timeout(Duration::from_secs(20), async {
-                            if let Some(engine) = engine {
-                                engine
-                                    .request(Command::Request {
-                                        method: "GET".into(),
-                                        path: format!("/providers/{p}/models"),
-                                        payload: None,
-                                    })
-                                    .await
-                            } else if let Some(external) = external {
-                                external.models(&p).await
-                            } else {
-                                bail!("model catalog has no daemon")
+                            match daemon {
+                                Some(daemon) => {
+                                    daemon
+                                        .request("GET", &format!("/providers/{p}/models"), None)
+                                        .await
+                                }
+                                None => bail!("model catalog has no daemon"),
                             }
                         })
                         .await;
@@ -326,18 +344,13 @@ impl UsageSampler {
     /// [`Self::report`] this waits for the daemon: a person asked for it.
     pub async fn refresh(&self) -> Result<Value> {
         let report = tokio::time::timeout(REFRESH_TIMEOUT, async {
-            if let Some(engine) = &self.engine {
-                engine
-                    .request(Command::Request {
-                        method: "POST".into(),
-                        path: "/usage/refresh".into(),
-                        payload: Some(json!({})),
-                    })
-                    .await
-            } else if let Some(external) = &self.external {
-                external.usage_refresh().await
-            } else {
-                bail!("usage sampler has no daemon")
+            match &self.daemon {
+                Some(daemon) => {
+                    daemon
+                        .request("POST", "/usage/refresh", Some(json!({})))
+                        .await
+                }
+                None => bail!("usage sampler has no daemon"),
             }
         })
         .await
@@ -365,8 +378,7 @@ impl UsageSampler {
             if let Some(flight) = &cache.flight {
                 flight.result.clone()
             } else {
-                let engine = self.engine.clone();
-                let external = self.external.clone();
+                let daemon = self.daemon.clone();
                 let saved = self.cache.clone();
                 cache.generation += 1;
                 let generation = cache.generation;
@@ -383,18 +395,9 @@ impl UsageSampler {
                 // cancelled/expired waiter must not discard a late observation.
                 let task = tokio::spawn(async move {
                     let fetched = tokio::time::timeout(FETCH_TIMEOUT, async {
-                        let report = if let Some(engine) = engine {
-                            engine
-                                .request(Command::Request {
-                                    method: "GET".into(),
-                                    path: "/usage/report".into(),
-                                    payload: None,
-                                })
-                                .await?
-                        } else if let Some(external) = external {
-                            external.usage_report().await?
-                        } else {
-                            bail!("usage sampler has no daemon");
+                        let report = match daemon {
+                            Some(daemon) => daemon.request("GET", "/usage/report", None).await?,
+                            None => bail!("usage sampler has no daemon"),
                         };
                         if !report["providers"].is_array() {
                             bail!("invalid usage report: providers absent");
@@ -440,12 +443,10 @@ impl UsageSampler {
 pub(crate) fn install(
     registrar: &mut crate::Registrar,
     routing: Arc<RoutingService>,
-    engine: Option<EmbeddedClient>,
-    external: Option<Arc<crate::services::sessions::external_claudemon::ExternalDaemon>>,
+    daemon: Option<Daemon>,
     hub: crate::Handle,
 ) {
-    let mut sampler = UsageSampler::new(engine);
-    sampler.external = external;
+    let mut sampler = UsageSampler::new(daemon);
     sampler.hub = Some(hub.clone());
     let sampler = Arc::new(sampler);
     for method in [

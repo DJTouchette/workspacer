@@ -33,11 +33,8 @@ async fn view_usage_report_joins_twelve_readers_preserves_uncertainty_and_has_no
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let external = crate::services::sessions::external_claudemon::ExternalDaemon::new(&format!(
-        "http://{}",
-        listener.local_addr().unwrap()
-    ))
-    .unwrap();
+    let daemon =
+        super::fixture::HttpDaemon::new(&format!("http://{}", listener.local_addr().unwrap()));
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         axum::serve(listener, app)
@@ -83,13 +80,11 @@ async fn view_usage_report_joins_twelve_readers_preserves_uncertainty_and_has_no
         install(
             options.registrar(),
             routing.clone(),
-            None,
-            Some(external.clone()),
+            Some(Daemon::Fixture(daemon.clone())),
             sink.handle(),
         );
-        // Test the real installed handlers and sampler in isolation from the
-        // independent external-daemon SSE lifecycle adapter. The sampler has
-        // captured this transport; production handler code is not duplicated.
+        // The real installed handlers and sampler, reading a fixture daemon
+        // in place of the embedded engine; handler code is not duplicated.
         Hub::start(options).unwrap()
     };
     let hub = make_hub();
@@ -202,7 +197,7 @@ async fn view_usage_report_joins_twelve_readers_preserves_uncertainty_and_has_no
     failing_hub.shutdown().unwrap();
     hub.shutdown().unwrap();
     sink.shutdown().unwrap();
-    external.close();
+    daemon.close();
     stop.send(()).unwrap();
     server.await.unwrap();
 }
@@ -232,11 +227,8 @@ async fn usage_refresh_rereads_through_the_daemon_and_feeds_later_reports() {
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let external = crate::services::sessions::external_claudemon::ExternalDaemon::new(&format!(
-        "http://{}",
-        listener.local_addr().unwrap()
-    ))
-    .unwrap();
+    let daemon =
+        super::fixture::HttpDaemon::new(&format!("http://{}", listener.local_addr().unwrap()));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let sink = Hub::start(Options::default()).unwrap();
     sink.ready().await.unwrap();
@@ -247,8 +239,7 @@ async fn usage_refresh_rereads_through_the_daemon_and_feeds_later_reports() {
     install(
         options.registrar(),
         routing,
-        None,
-        Some(external.clone()),
+        Some(Daemon::Fixture(daemon.clone())),
         sink.handle(),
     );
     let hub = Hub::start(options).unwrap();

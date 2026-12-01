@@ -14,7 +14,7 @@ mod windows_audit;
 use anyhow::{Context, Result, bail};
 pub use raw::validate_preferences_raw;
 pub use sampler::UsageSampler;
-pub(crate) use sampler::install;
+pub(crate) use sampler::{Daemon, install};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{

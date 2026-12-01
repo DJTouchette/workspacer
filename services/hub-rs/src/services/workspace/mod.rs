@@ -42,8 +42,8 @@ pub(crate) fn open_pull_requests(
 }
 
 /// Registers Workspace: the library and pull requests of a configured hub,
-/// project groups (every hub with a config directory, including an Electron
-/// `--hub-only` control plane: desktop never writes project-groups.json),
+/// project groups (every hub with a config directory, including a
+/// `--hub-only` control plane, which owns them: no worker serves them),
 /// files, git and search, and file watches. Returns the file watches and the
 /// library watcher the runtime runs.
 pub(crate) fn install(

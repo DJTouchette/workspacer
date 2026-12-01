@@ -8,7 +8,6 @@ mod install;
 mod launcher_paths;
 mod parent;
 mod presentation;
-mod readiness;
 mod serve;
 mod usage;
 use anyhow::Result;
@@ -73,9 +72,6 @@ pub enum Command {
 pub struct ServeArgs {
     #[arg(long, conflicts_with = "upstream")]
     pub hub_only: bool,
-    /// Borrow a daemon only in explicit --hub-only mode; a bare flag uses its API port.
-    #[arg(long, num_args=0..=1, default_missing_value="")]
-    pub external_claudemon: Option<String>,
     #[arg(long)]
     pub quiet: bool,
     #[arg(long)]
@@ -120,6 +116,11 @@ pub struct ServeArgs {
     pub plugin_origin: Option<String>,
     #[arg(long, value_delimiter = ',')]
     pub trusted_host: Vec<String>,
+    /// Deprecated and ignored: the `/app` web client it served was removed.
+    /// Accepted (empty too) so a launcher or Fly supervisor that still passes
+    /// it keeps starting; see [`webapp_dir_notice`].
+    #[arg(long,hide=true,value_parser=clap::builder::OsStringValueParser::new().map(PathBuf::from))]
+    pub webapp_dir: Option<PathBuf>,
     #[arg(long,value_parser=clap::builder::OsStringValueParser::new().map(PathBuf::from))]
     pub push_dir: Option<PathBuf>,
     #[arg(long)]
@@ -139,7 +140,6 @@ impl Default for ServeArgs {
     fn default() -> Self {
         Self {
             hub_only: false,
-            external_claudemon: None,
             quiet: false,
             upstream: None,
             upstream_token_file: None,
@@ -162,6 +162,7 @@ impl Default for ServeArgs {
             sidecar_node: None,
             plugin_origin: None,
             trusted_host: Vec::new(),
+            webapp_dir: None,
             push_dir: None,
             data_dir: None,
             home_dir: None,
@@ -171,6 +172,18 @@ impl Default for ServeArgs {
             peers_file: None,
         }
     }
+}
+/// The one warning for a launch that still names the removed `/app` web
+/// client's directory (`--webapp-dir`, or a non-empty
+/// `WORKSPACER_WEBAPP_DIR`); `None` when it names neither. The hub ignores
+/// both, so an already-deployed launcher that passes them still starts.
+pub fn webapp_dir_notice(
+    flag: Option<&std::path::Path>,
+    environment: Option<std::ffi::OsString>,
+) -> Option<&'static str> {
+    (flag.is_some() || environment.is_some_and(|value| !value.is_empty())).then_some(
+        "warning: --webapp-dir and WORKSPACER_WEBAPP_DIR are ignored: the /app web client was removed (browsers use /remote, phones /m)",
+    )
 }
 #[derive(Subcommand, Debug)]
 pub enum TokenCommand {

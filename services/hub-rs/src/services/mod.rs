@@ -44,7 +44,8 @@ type Task = tokio::task::JoinHandle<anyhow::Result<()>>;
 pub(crate) use sessions::row::Rows;
 
 /// The config directory of a hub that serves its own configuration: set, and
-/// not an Electron `--hub-only` control plane.
+/// not a `--hub-only` control plane (the Fly hub), whose upstream worker
+/// serves configuration through the provider relay.
 pub(crate) fn configured_dir(options: &Options) -> Option<PathBuf> {
     options
         .config_dir
@@ -112,7 +113,6 @@ pub struct Services {
     pub(crate) terminals: Option<Arc<sessions::terminals::Terminals>>,
     pub(crate) roster: sessions::roster::Sources,
     pub(crate) live_streams: Option<Arc<sessions::live_streams::LiveStreams>>,
-    pub(crate) external_claudemon: Option<Arc<sessions::external_claudemon::ExternalDaemon>>,
 
     // Scheduling
     pub(crate) work_queue: Option<Arc<scheduling::work_queue::WorkQueue>>,
@@ -126,7 +126,6 @@ impl Services {
         mut host: Options,
         handle: Handle,
         endpoints: Endpoints,
-        external_claudemon: Option<Arc<sessions::external_claudemon::ExternalDaemon>>,
     ) -> anyhow::Result<Self> {
         let configured = configured_dir(&host);
         let session_snapshots = host.session_snapshots.clone();
@@ -361,7 +360,6 @@ impl Services {
             terminals,
             roster,
             live_streams,
-            external_claudemon,
             work_queue,
             jobs,
         })
