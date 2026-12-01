@@ -44,6 +44,7 @@ use workspacer_kernel::methods;
 
 use crate::app::AppMsg;
 use crate::bus::BusClient;
+use crate::types::HostName;
 
 // ── the state machine ───────────────────────────────────────────────────────
 
@@ -134,7 +135,8 @@ pub struct NodeLastExit {
 /// `node.state_changed` all carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeView {
-    pub id: String,
+    /// The Node's name in the hub's registry: a Host name.
+    pub id: HostName,
     pub label: String,
     pub state: NodeState,
     /// One human sentence, written to be read. Empty is normal for `available`.
@@ -187,7 +189,7 @@ pub fn node_from_row(raw: &Value) -> Option<NodeView> {
         (exit != NodeLastExit::default()).then_some(exit)
     });
     Some(NodeView {
-        id: id.to_string(),
+        id: HostName::from(id),
         label: label.to_string(),
         state: raw
             .get("state")
@@ -504,7 +506,7 @@ pub async fn seed_nodes(bus: BusClient, tx: UnboundedSender<AppMsg>) {
 /// That is the design, not a missing await: a real `waking` state beats a
 /// spinner on a held request, and it is why there is no queue for input typed
 /// during a wake.
-pub async fn wake_node(bus: BusClient, id: String, tx: UnboundedSender<AppMsg>) {
+pub async fn wake_node(bus: BusClient, id: HostName, tx: UnboundedSender<AppMsg>) {
     let msg = match bus.call(methods::NODES_WAKE, json!({ "id": id })).await {
         Ok(v) => AppMsg::NodeWake {
             id,

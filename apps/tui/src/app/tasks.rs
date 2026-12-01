@@ -12,7 +12,7 @@ use workspacer_kernel::methods;
 use crate::bus::BusClient;
 use crate::claudemon::Claudemon;
 use crate::profiles;
-use crate::types::{search_lines, turns_from_conversation};
+use crate::types::{search_lines, turns_from_conversation, SessionMode};
 
 use super::{AppMsg, SpawnForm};
 
@@ -58,7 +58,7 @@ pub(super) async fn fetch_transcript(
 ) {
     if let Ok(v) = cm.conversation(&session_id).await {
         let _ = tx.send(AppMsg::Transcript {
-            session_id,
+            session_id: session_id.into(),
             snapshot: Box::new(v),
         });
     }
@@ -75,7 +75,7 @@ pub(super) async fn fetch_search_index(
     transport: crate::types::Transport,
 ) {
     let lines = match cm.conversation(&session_id).await {
-        Ok(v) => search_lines(&turns_from_conversation(&v, transport.as_str())),
+        Ok(v) => search_lines(&turns_from_conversation(&v, &transport)),
         Err(_) => Vec::new(),
     };
     let _ = tx.send(AppMsg::SearchEntries {
@@ -121,7 +121,7 @@ pub(super) async fn seed_prompt(
     // never does, the paste goes nowhere — say so rather than claiming success.
     let mut ready = false;
     for _ in 0..40 {
-        if cm.session_mode(sid).await.as_deref() == Some("input") {
+        if cm.session_mode(sid).await == Some(SessionMode::Input) {
             ready = true;
             break;
         }

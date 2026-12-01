@@ -64,7 +64,7 @@ impl App {
             v.errors.remove(&id);
             // A confirmation left armed for a node the hub just moved is stale;
             // never let it apply to whatever the row has become.
-            if v.confirm.as_deref() == Some(id.as_str()) {
+            if v.confirm.as_ref().map(|h| h.as_str()) == Some(id.as_str()) {
                 v.confirm = None;
             }
         }
@@ -180,7 +180,12 @@ impl App {
         let Some(id) = self.nodes_view.as_mut().and_then(|v| v.confirm.take()) else {
             return;
         };
-        let Some(node) = self.nodes.as_ref().and_then(|r| r.get(&id)).cloned() else {
+        let Some(node) = self
+            .nodes
+            .as_ref()
+            .and_then(|r| r.get(id.as_str()))
+            .cloned()
+        else {
             self.set_toast("this machine is no longer in the registry.");
             return;
         };
@@ -210,7 +215,7 @@ impl App {
     /// the only notice anyone gets that the machine did not start.
     pub(in crate::app) fn apply_node_wake(
         &mut self,
-        id: String,
+        id: HostName,
         node: Option<NodeView>,
         error: Option<String>,
     ) {

@@ -17,24 +17,39 @@
 //!  - **Never vanish what's in use.** A caller may pin one provider (the
 //!    session being handed off) that stays listed even when it isn't detected.
 
+use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc::UnboundedSender;
 use workspacer_kernel::methods;
 
 use crate::app::AppMsg;
 use crate::bus::BusClient;
+use crate::types::{lenient, Provider};
 
 /// Every harness the spawn modal / handoff picker knows how to launch.
-pub const ALL_PROVIDERS: &[&str] = &["claude", "codex", "copilot", "opencode", "pi"];
+pub const ALL_PROVIDERS: &[Provider] = &[
+    Provider::Claude,
+    Provider::Codex,
+    Provider::Copilot,
+    Provider::OpenCode,
+    Provider::Pi,
+];
 
-/// Provider ids reported as `found` by a `launch.providers` answer.
-pub fn installed_from_rows(v: &serde_json::Value) -> Vec<String> {
+/// Provider ids reported as `found` by a `launch.providers` answer. A row
+/// that is not `{provider: <string>, found: true}` is skipped.
+pub fn installed_from_rows(v: &serde_json::Value) -> Vec<Provider> {
+    #[derive(Deserialize)]
+    struct Row {
+        provider: Provider,
+        #[serde(default, deserialize_with = "lenient")]
+        found: Option<bool>,
+    }
     v.as_array()
         .map(|rows| {
             rows.iter()
-                .filter(|r| r.get("found").and_then(|f| f.as_bool()).unwrap_or(false))
-                .filter_map(|r| r.get("provider").and_then(|p| p.as_str()))
-                .map(str::to_string)
+                .filter_map(|r| Row::deserialize(r).ok())
+                .filter(|r| r.found == Some(true))
+                .map(|r| r.provider)
                 .collect()
         })
         .unwrap_or_default()
@@ -45,14 +60,14 @@ pub fn installed_from_rows(v: &serde_json::Value) -> Vec<String> {
 /// `installed` is `None` when detection has not answered (offer everything).
 /// `keep` is a provider that must stay listed regardless — the source harness
 /// of a handoff, or whatever the form currently has selected.
-pub fn offered<'a>(installed: Option<&[String]>, keep: Option<&str>) -> Vec<&'a str> {
+pub fn offered(installed: Option<&[Provider]>, keep: Option<&Provider>) -> Vec<Provider> {
     let Some(found) = installed else {
         return ALL_PROVIDERS.to_vec();
     };
-    let offered: Vec<&str> = ALL_PROVIDERS
+    let offered: Vec<Provider> = ALL_PROVIDERS
         .iter()
-        .copied()
-        .filter(|p| found.iter().any(|f| f == p) || keep == Some(p))
+        .filter(|p| found.contains(p) || keep == Some(p))
+        .cloned()
         .collect();
     // An answer that found nothing at all is not a usable picker — treat it the
     // same as no answer rather than rendering an empty modal.
@@ -82,6 +97,8 @@ mod tests {
             { "provider": "claude", "found": true, "resolvedPath": "/usr/bin/claude" },
             { "provider": "codex", "found": false, "resolvedPath": null },
             { "provider": "pi", "found": true, "resolvedPath": "/usr/bin/pi" },
+            { "provider": 7, "found": true },
+            { "provider": "copilot", "found": "yes" },
         ]);
         assert_eq!(installed_from_rows(&v), vec!["claude", "pi"]);
     }
@@ -93,15 +110,15 @@ mod tests {
 
     #[test]
     fn hides_what_is_not_installed() {
-        let found = vec!["claude".to_string(), "codex".to_string()];
+        let found = vec![Provider::Claude, Provider::Codex];
         assert_eq!(offered(Some(&found), None), vec!["claude", "codex"]);
     }
 
     #[test]
     fn keeps_the_pinned_provider_even_when_missing() {
-        let found = vec!["claude".to_string()];
+        let found = vec![Provider::Claude];
         assert_eq!(
-            offered(Some(&found), Some("opencode")),
+            offered(Some(&found), Some(&Provider::OpenCode)),
             vec!["claude", "opencode"]
         );
     }
