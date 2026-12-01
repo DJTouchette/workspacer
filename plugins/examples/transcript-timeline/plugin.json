@@ -14,10 +14,7 @@
     "agents.list",
     "claude.sessionsForDir",
     "sessions.conversation",
-    "sessions.transcript",
-    "replay.open",
-    "replay.seek",
-    "replay.close"
+    "sessions.transcript"
   ],
   "consumes": ["agent.state_changed"]
 }
