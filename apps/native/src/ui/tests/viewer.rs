@@ -641,7 +641,7 @@ fn viewer_ignores_stale_states_and_reports_interrupted_loads(cx: &mut TestAppCon
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.remove("file-preview");
+            view.workspace.file_preview = Default::default();
             view.sessions.selected = Some("b".into());
             this.update_view(Arc::new(view), window, cx);
         })
@@ -1018,7 +1018,7 @@ fn viewer_pops_out_into_its_own_window_and_docks_back(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.remove("file-preview");
+            view.workspace.file_preview = Default::default();
             view.sessions.selected = Some("b".into());
             this.update_view(Arc::new(view), window, cx);
         })

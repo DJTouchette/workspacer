@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use crate::requests::Reply;
+use crate::workspace::files::{FilePreview, Picture, Pictures, SaveOutcome};
 use crate::workspace::git::{
     CardDiff, Commit, DiffText, GitLog, GitStatus, Numstat, StatusFile, TurnChanges,
 };
@@ -281,5 +282,58 @@ impl Reply for DirListing {
                 })
                 .collect(),
         })
+    }
+}
+
+/// A `{png, width, height}` picture, its PNG decoded.
+fn picture(value: &Value) -> Option<Picture> {
+    let png = value["png"].as_str()?;
+    let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).ok()?;
+    Some(Picture {
+        png: std::sync::Arc::new(png),
+        width: value["width"].as_u64().unwrap_or(0),
+        height: value["height"].as_u64().unwrap_or(0),
+    })
+}
+
+/// `WorkspaceRequest::FilePreview`: `fs.read`'s `{contents, size}` or the
+/// re-encoded image.
+impl Reply for FilePreview {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(FilePreview {
+            contents: text(&reply["contents"]),
+            size: reply["size"].as_u64(),
+            image: picture(reply),
+        })
+    }
+}
+
+/// `fs.compareWrite`: `{saved, contents}` or `{saved: false, conflict,
+/// current | error}`.
+impl Reply for SaveOutcome {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(if reply["saved"] == true {
+            SaveOutcome::Saved(text(&reply["contents"]).unwrap_or_default())
+        } else if reply["conflict"] == "changed" {
+            SaveOutcome::Changed(text(&reply["current"]).unwrap_or_default())
+        } else {
+            SaveOutcome::Unreadable(
+                text(&reply["error"]).unwrap_or_else(|| "The file could not be read.".into()),
+            )
+        })
+    }
+}
+
+/// `WorkspaceRequest::DocumentImages`: `{path: {png, width, height} |
+/// {error}}`.
+impl Reply for Pictures {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Pictures(
+            reply
+                .as_object()?
+                .iter()
+                .map(|(path, value)| (path.clone(), picture(value)))
+                .collect(),
+        ))
     }
 }

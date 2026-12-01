@@ -2485,8 +2485,9 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
     };
     let done = |number: u64| {
         move |v: &View| {
-            v.requests
-                .get("file-preview")
+            v.workspace
+                .file_preview
+                .status()
                 .is_some_and(|r| !r.loading && r.number > number)
         }
     };
@@ -2500,11 +2501,13 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
     )
     .await;
     let v = view(&controller, done(0)).await;
-    let state = &v.requests["file-preview"];
+    let state = &v.workspace.file_preview;
     assert!(state.error.is_none());
-    assert_eq!(state.value["contents"], "fn main() {\n    start();\n}\n");
-    let ContextRequest::Workspace(WorkspaceRequest::FilePreview { target, .. }) = &state.request
-    else {
+    assert_eq!(
+        state.ready().unwrap().contents.as_deref(),
+        Some("fn main() {\n    start();\n}\n")
+    );
+    let Some(WorkspaceRequest::FilePreview { target, .. }) = &state.request else {
         unreachable!()
     };
     assert_eq!(
@@ -2525,10 +2528,10 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
         .unwrap();
     let v = view(&controller, done(last)).await;
     assert_eq!(
-        v.requests["file-preview"].error.as_deref(),
+        v.workspace.file_preview.error.as_deref(),
         Some("No file at this path on the session's machine.")
     );
-    let last = v.requests["file-preview"].number;
+    let last = v.workspace.file_preview.number;
 
     open("big.log");
     hub.frame("call", Some("fs.read"))
@@ -2537,13 +2540,14 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
         .await;
     let v = view(&controller, done(last)).await;
     assert!(
-        v.requests["file-preview"]
+        v.workspace
+            .file_preview
             .error
             .as_deref()
             .unwrap()
             .contains("lines")
     );
-    let last = v.requests["file-preview"].number;
+    let last = v.workspace.file_preview.number;
 
     // Images use the bounded image read and arrive as a PNG for the viewer.
     open("out/shot.png");
@@ -2559,16 +2563,11 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
     )
     .await;
     let v = view(&controller, done(last)).await;
-    let state = &v.requests["file-preview"];
+    let state = &v.workspace.file_preview;
     assert!(state.error.is_none(), "{:?}", state.error);
-    assert_eq!(
-        (
-            state.value["width"].as_u64(),
-            state.value["height"].as_u64()
-        ),
-        (Some(40), Some(20))
-    );
-    assert!(state.value["png"].as_str().is_some_and(|s| !s.is_empty()));
+    let picture = state.ready().unwrap().image.clone().unwrap();
+    assert_eq!((picture.width, picture.height), (40, 20));
+    assert!(!picture.png.is_empty());
 }
 
 /// The hub's `config.save` contract as far as projects need it: a deep merge,

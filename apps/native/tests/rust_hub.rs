@@ -1,6 +1,7 @@
 #![cfg(feature = "rust-hub")]
 use serde_json::json;
 use std::time::Duration;
+use wks_native::workspace::files::SaveOutcome;
 use wks_native::{wire::backend::Backend, wire::bus::Event};
 
 #[tokio::test]
@@ -321,19 +322,20 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     let mut last = 0;
     let mut saved = async |views: &mut tokio::sync::watch::Receiver<Arc<View>>| {
         let view = wait(views, "save", |v| {
-            v.requests
-                .get("file-save")
+            v.workspace
+                .file_save
+                .status()
                 .is_some_and(|s| !s.loading && s.number > last)
         })
         .await;
-        last = view.requests["file-save"].number;
-        let state = view.requests["file-save"].clone();
+        let state = view.workspace.file_save.clone();
+        last = state.number;
         assert_eq!(state.error, None);
-        (*state.value).clone()
+        state.ready().unwrap().clone()
     };
     save("fn two() {}\n", "fn one() {}\n", false);
     let result = saved(&mut views).await;
-    assert_eq!(result["saved"], true);
+    assert!(matches!(result, SaveOutcome::Saved(_)));
     assert_eq!(
         std::fs::read_to_string(project.join("src/lib.rs")).unwrap(),
         "fn two() {}\n"
@@ -342,14 +344,13 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     std::fs::write(project.join("src/lib.rs"), "fn theirs() {}\n").unwrap();
     save("fn mine() {}\n", "fn two() {}\n", false);
     let result = saved(&mut views).await;
-    assert_eq!(result["conflict"], "changed");
-    assert_eq!(result["current"], "fn theirs() {}\n");
+    assert_eq!(result, SaveOutcome::Changed("fn theirs() {}\n".into()));
     assert_eq!(
         std::fs::read_to_string(project.join("src/lib.rs")).unwrap(),
         "fn theirs() {}\n"
     );
     save("fn mine() {}\n", "fn two() {}\n", true);
-    assert_eq!(saved(&mut views).await["saved"], true);
+    assert!(matches!(saved(&mut views).await, SaveOutcome::Saved(_)));
     assert_eq!(
         std::fs::read_to_string(project.join("src/lib.rs")).unwrap(),
         "fn mine() {}\n"

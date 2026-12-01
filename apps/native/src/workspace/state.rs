@@ -3,6 +3,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use crate::requests::{Done, Slot, WorkspaceRequest};
+use crate::workspace::files::{FilePreview, Pictures, SaveOutcome};
 use crate::workspace::git::{CardDiff, DiffText, GitLog, GitStatus, TurnChanges};
 use crate::workspace::project_groups::Groups;
 use crate::workspace::project_links;
@@ -55,6 +56,12 @@ pub struct WorkspaceState {
     pub pr_detect: Slot<Detected, WorkspaceRequest>,
     /// Whether `gh` and `az` are installed and signed in on the hub.
     pub pr_providers: Slot<ProviderClis, WorkspaceRequest>,
+    /// A chat-linked file for the viewer; its request names it.
+    pub file_preview: Slot<FilePreview, WorkspaceRequest>,
+    /// An editor save; its request names the file.
+    pub file_save: Slot<SaveOutcome, WorkspaceRequest>,
+    /// A previewed document's pictures.
+    pub document_images: Slot<Pictures, WorkspaceRequest>,
     /// Last 128 completed touches; pending touches are never evicted or coalesced.
     pub touch_receipts: VecDeque<ProjectTouchReceipt>,
 }
@@ -79,6 +86,9 @@ crate::typed_slots!(WorkspaceState {
     "pr-branch" => pr_branch,
     "pr-detect" => pr_detect,
     "pr-providers" => pr_providers,
+    "file-preview" => file_preview,
+    "file-save" => file_save,
+    "document-images" => document_images,
 });
 
 impl WorkspaceState {

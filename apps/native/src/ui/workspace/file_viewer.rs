@@ -12,7 +12,6 @@
 //! asks first, and a save refuses to overwrite a file that changed on disk.
 use super::portrait::Dock;
 use super::*;
-use base64::Engine;
 use gpui::{AnyElement, KeyDownEvent, Pixels, Subscription, WeakEntity, WindowHandle, deferred};
 use gpui_component::Root;
 use gpui_component::input::{Input, InputEvent, InputState, Position};
@@ -20,12 +19,15 @@ use gpui_component::text::{LinkClickFn, TextViewHandle};
 use std::collections::BTreeSet;
 use wks_native::{
     conversation::links::{self, DocumentLink, FileKind, FileTarget, Link},
-    requests::ContextRequest,
-    requests::RequestState,
+    requests::Slot,
     requests::WorkspaceRequest,
+    workspace::files::{FilePreview, Pictures as DocumentPictures, SaveOutcome},
 };
 
 const KEY: &str = "file-preview";
+
+/// The viewer's file: the `file-preview` slot as a pane holds it.
+pub(in crate::ui) type PreviewState = Slot<FilePreview, WorkspaceRequest>;
 /// The conversation keeps at least this much width beside a docked viewer.
 pub(in crate::ui) const MIN_CHAT_BESIDE: f32 = 400.;
 /// Rendered documents keep a comfortable reading measure.
@@ -82,7 +84,7 @@ pub(in crate::ui) struct PreviewPane {
     pub(in crate::ui) presentation: Presentation,
     /// Laid-out width, for the document's reading margins.
     width: Pixels,
-    state: RequestState,
+    state: PreviewState,
     /// Request number whose content the widgets below were built from.
     shown: u64,
     mode: Mode,
@@ -114,7 +116,7 @@ pub(in crate::ui) struct PreviewPane {
     /// What runs once unsaved edits are saved or discarded.
     pending: Option<Pending>,
     /// A newer file (a chat link) that arrived while edits were unsaved.
-    deferred: Option<RequestState>,
+    deferred: Option<PreviewState>,
     /// A quiet confirmation ("Saved") under the header.
     note: Option<SharedString>,
     explorer: ExplorerState,
@@ -188,7 +190,7 @@ pub(in crate::ui) struct ExplorerState {
 /// Everything a pane carries when it moves between windows.
 #[derive(Clone)]
 pub(in crate::ui) struct Snapshot {
-    state: RequestState,
+    state: PreviewState,
     mode: Mode,
     history: Vec<FileTarget>,
     /// Editor text and its base, when the editor holds a file.
@@ -200,7 +202,7 @@ impl PreviewPane {
     fn new(
         workspace: WeakEntity<Workspace>,
         presentation: Presentation,
-        state: &RequestState,
+        state: &PreviewState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -243,9 +245,7 @@ impl PreviewPane {
     /// The file shown; `None` for an editor opened on a folder only.
     fn target(&self) -> Option<&FileTarget> {
         match &self.state.request {
-            ContextRequest::Workspace(WorkspaceRequest::FilePreview { target, .. })
-                if self.state.number != 0 =>
-            {
+            Some(WorkspaceRequest::FilePreview { target, .. }) if self.state.number != 0 => {
                 Some(target)
             }
             _ => None,
@@ -290,7 +290,7 @@ impl PreviewPane {
 
     fn session(&self) -> &str {
         match &self.state.request {
-            ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, .. }) => session,
+            Some(WorkspaceRequest::FilePreview { session, .. }) => session,
             _ => "",
         }
     }
@@ -321,7 +321,7 @@ impl PreviewPane {
 
     /// Adopt a newer state of the request, or a new request. Widgets are
     /// rebuilt only when a request finishes loading.
-    fn load(&mut self, state: &RequestState, window: &mut Window, cx: &mut Context<Self>) {
+    fn load(&mut self, state: &PreviewState, window: &mut Window, cx: &mut Context<Self>) {
         // A file the user did not ask for from here (a chat link) waits while
         // edits are unsaved; the pane asks what to do with them first.
         if state.number != self.state.number && self.dirty() && self.navigation.is_none() {
@@ -378,7 +378,11 @@ impl PreviewPane {
         }
         match target.kind {
             FileKind::Text => {
-                let contents = state.value["contents"].as_str().unwrap_or("").to_owned();
+                let contents = state
+                    .value
+                    .as_deref()
+                    .and_then(|p| p.contents.clone())
+                    .unwrap_or_default();
                 let markdown = target.markdown();
                 self.renderable = markdown && contents.len() <= links::MAX_RENDERED_MARKDOWN_BYTES;
                 if markdown && !self.renderable {
@@ -443,16 +447,12 @@ impl PreviewPane {
                 self.place_cursor(target.line, target.column, window, cx);
             }
             FileKind::Image => {
-                let image = state.value["png"]
-                    .as_str()
-                    .and_then(|png| base64::engine::general_purpose::STANDARD.decode(png).ok())
-                    .map(|bytes| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)));
-                if let Some(image) = image {
-                    self.image = Some((
-                        image,
-                        state.value["width"].as_u64().unwrap_or(0),
-                        state.value["height"].as_u64().unwrap_or(0),
+                if let Some(picture) = state.value.as_deref().and_then(|p| p.image.as_ref()) {
+                    let image = Arc::new(gpui::Image::from_bytes(
+                        gpui::ImageFormat::Png,
+                        picture.png.as_ref().clone(),
                     ));
+                    self.image = Some((image, picture.width, picture.height));
                 }
             }
         }
@@ -477,9 +477,12 @@ impl PreviewPane {
     }
 
     /// Pictures the shown document asked for have been read.
-    pub(in crate::ui) fn receive_pictures(&mut self, state: &RequestState, cx: &mut Context<Self>) {
-        let ContextRequest::Workspace(WorkspaceRequest::DocumentImages { paths }) = &state.request
-        else {
+    pub(in crate::ui) fn receive_pictures(
+        &mut self,
+        state: &Slot<DocumentPictures, WorkspaceRequest>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(WorkspaceRequest::DocumentImages { paths }) = &state.request else {
             return;
         };
         if state.loading
@@ -500,8 +503,8 @@ impl PreviewPane {
             .wanted
             .iter()
             .filter_map(|(written, path)| {
-                let png = state.value[path.as_str()]["png"].as_str()?;
-                let bytes = base64::engine::general_purpose::STANDARD.decode(png).ok()?;
+                let picture = state.value.as_deref()?.0.get(path.as_str())?.as_ref()?;
+                let bytes = picture.png.as_ref().clone();
                 Some((
                     written.clone(),
                     Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)),
@@ -765,15 +768,14 @@ impl PreviewPane {
     /// The answer to this pane's save, when `state` is it.
     pub(in crate::ui) fn save_result(
         &mut self,
-        state: &RequestState,
+        state: &Slot<SaveOutcome, WorkspaceRequest>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(ticket) = &self.saving else {
             return;
         };
-        let ContextRequest::Workspace(WorkspaceRequest::SaveFile { path, .. }) = &state.request
-        else {
+        let Some(WorkspaceRequest::SaveFile { path, .. }) = &state.request else {
             return;
         };
         if state.loading || state.number <= ticket.after || path != &ticket.path {
@@ -786,9 +788,12 @@ impl PreviewPane {
             cx.notify();
             return;
         }
-        let value = &state.value;
-        if value["saved"] == true {
-            let saved = value["contents"].as_str().unwrap_or_default().to_owned();
+        let outcome = state
+            .value
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| SaveOutcome::Unreadable("The file could not be read.".into()));
+        if let SaveOutcome::Saved(saved) = outcome {
             self.base = saved.into();
             self.dirty = self
                 .editor
@@ -802,17 +807,10 @@ impl PreviewPane {
             {
                 self.resolve(pending, window, cx);
             }
-        } else if value["conflict"] == "changed" {
-            self.conflict = Some(Conflict::Changed {
-                current: value["current"].as_str().unwrap_or_default().to_owned(),
-            });
-        } else {
-            self.conflict = Some(Conflict::Unreadable {
-                error: value["error"]
-                    .as_str()
-                    .unwrap_or("The file could not be read.")
-                    .to_owned(),
-            });
+        } else if let SaveOutcome::Changed(current) = outcome {
+            self.conflict = Some(Conflict::Changed { current });
+        } else if let SaveOutcome::Unreadable(error) = outcome {
+            self.conflict = Some(Conflict::Unreadable { error });
         }
         cx.notify();
     }
@@ -1475,8 +1473,10 @@ impl Render for PreviewPane {
             let size = if editable {
                 Some(self.base.len() as u64)
             } else {
-                self.state.value["size"]
-                    .as_u64()
+                self.state
+                    .value
+                    .as_deref()
+                    .and_then(|p| p.size)
                     .filter(|_| !self.state.loading)
             };
             if let Some(size) = size {
@@ -1693,10 +1693,7 @@ impl Render for PreviewPane {
                 Pending::CloseWindow => "before quitting".into(),
                 Pending::FinishUpdate => "before installing the update".into(),
                 Pending::Replace => match self.deferred.as_ref().map(|s| &s.request) {
-                    Some(ContextRequest::Workspace(WorkspaceRequest::FilePreview {
-                        target,
-                        ..
-                    })) => {
+                    Some(Some(WorkspaceRequest::FilePreview { target, .. })) => {
                         format!("before opening {} from the chat", target.name())
                     }
                     _ => "before opening another file".into(),
@@ -1983,11 +1980,11 @@ impl Workspace {
         if !self.view.shell.connected {
             return Err("Reconnect to the hub to save. Your edits are kept.".into());
         }
-        let current = self.view.requests.get("file-save");
-        if current.is_some_and(|s| s.loading) {
+        let current = &self.view.workspace.file_save;
+        if current.is_loading() {
             return Err("Another save is still in progress; try again in a moment.".into());
         }
-        let after = current.map_or(0, |s| s.number);
+        let after = current.number;
         self.controller
             .command(Command::Request(
                 wks_native::requests::ContextRequest::Workspace(WorkspaceRequest::SaveFile {
@@ -2034,9 +2031,8 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let state = RequestState {
-            number: 0,
-            request: WorkspaceRequest::FilePreview {
+        let state = PreviewState {
+            request: Some(WorkspaceRequest::FilePreview {
                 session: session.to_owned(),
                 target: FileTarget {
                     path: root.clone(),
@@ -2044,11 +2040,8 @@ impl Workspace {
                     column: None,
                     kind: FileKind::Text,
                 },
-            }
-            .into(),
-            loading: false,
-            value: Arc::new(serde_json::Value::Null),
-            error: None,
+            }),
+            ..Default::default()
         };
         let presentation = if self.dock(window).is_some() {
             Presentation::Docked
@@ -2221,12 +2214,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let dismissed = self.chat.dismissed.get(KEY).copied().unwrap_or(0);
-        let incoming = next.requests.get(KEY).filter(|s| {
-            s.number > dismissed
-                && matches!(
-                    s.request,
-                    ContextRequest::Workspace(WorkspaceRequest::FilePreview { .. })
-                )
+        let incoming = Some(&next.workspace.file_preview).filter(|s| {
+            s.number > dismissed && matches!(s.request, Some(WorkspaceRequest::FilePreview { .. }))
         });
         // A popped-out window destroyed without a close request (killed by
         // the window system) docks its content back instead of swallowing
@@ -2241,7 +2230,10 @@ impl Workspace {
             Some(popout) => Some((popout.pane.clone(), Some(popout.window))),
             None => self.chat.viewer.pane.clone().map(|pane| (pane, None)),
         };
-        if let (Some((pane, popout)), Some(save)) = (&showing, next.requests.get("file-save")) {
+        if let (Some((pane, popout)), Some(save)) = (
+            &showing,
+            Some(&next.workspace.file_save).filter(|s| s.request.is_some()),
+        ) {
             let save = save.clone();
             match popout {
                 Some(handle) => {
@@ -2252,8 +2244,10 @@ impl Workspace {
                 None => pane.update(cx, |pane, cx| pane.save_result(&save, window, cx)),
             }
         }
-        if let (Some((pane, _)), Some(pictures)) = (&showing, next.requests.get("document-images"))
-        {
+        if let (Some((pane, _)), Some(pictures)) = (
+            &showing,
+            Some(&next.workspace.document_images).filter(|s| s.request.is_some()),
+        ) {
             let pictures = pictures.clone();
             pane.update(cx, |pane, cx| pane.receive_pictures(&pictures, cx));
         }
@@ -2648,9 +2642,7 @@ fn open_popout(
     snapshot: Snapshot,
     cx: &mut App,
 ) -> anyhow::Result<OpenedPopout> {
-    let ContextRequest::Workspace(WorkspaceRequest::FilePreview { target, .. }) =
-        &snapshot.state.request
-    else {
+    let Some(WorkspaceRequest::FilePreview { target, .. }) = &snapshot.state.request else {
         anyhow::bail!("nothing to show");
     };
     let name = if snapshot.state.number == 0 {
@@ -2799,7 +2791,7 @@ impl Workspace {
 
 #[cfg(all(test, feature = "ui-tests"))]
 impl PreviewPane {
-    pub(in crate::ui) fn state(&self) -> &RequestState {
+    pub(in crate::ui) fn state(&self) -> &PreviewState {
         &self.state
     }
     pub(in crate::ui) fn mode(&self) -> Mode {
