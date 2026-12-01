@@ -7,9 +7,11 @@
 //! questions about the state it holds.
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::kernel::{JobId, PendingRequestId, Provider, SessionMode, Transport};
+use super::decode::{lenient, non_empty, present};
+use crate::kernel::{JobId, PendingRequestId, Provider, SessionId, SessionMode, Transport};
 use crate::launch::model_catalog::learn_alias_version;
 use crate::sessions::session::Session;
 use crate::sessions::slash_commands::SlashCommand;
@@ -25,6 +27,256 @@ pub fn session_id(row: &Value) -> Option<&str> {
 /// fields it omits keep their value (see [`Session::merge`]).
 pub fn merge_session_row(session: &mut Session, row: &Value) {
     session.merge(row);
+}
+
+/// The rows of a `sessions.snapshots` reply this hub owns, up to `limit`
+/// (a row a peer relayed names its `hub`); `None` unless an array.
+pub fn roster_rows(reply: Value, limit: usize) -> Option<Vec<Value>> {
+    let Value::Array(rows) = reply else {
+        return None;
+    };
+    Some(
+        rows.into_iter()
+            .take(limit)
+            .filter(|row| !relayed(row))
+            .collect(),
+    )
+}
+
+/// Whether a row or event names another hub (`hub`): a federated session
+/// this client never treats as its own.
+pub fn relayed(row: &Value) -> bool {
+    #[derive(Default, Deserialize)]
+    struct Owner {
+        #[serde(default, deserialize_with = "lenient")]
+        hub: Option<String>,
+    }
+    non_empty(super::decode::object::<Owner>(row).hub).is_some()
+}
+
+/// The session a reply or event names (`{sessionId}`: a spawn, a fork, a
+/// started shell, a PTY exit), when it names a non-empty one.
+pub fn named_session(value: &Value) -> Option<SessionId> {
+    #[derive(Default, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Named {
+        #[serde(default, deserialize_with = "lenient")]
+        session_id: Option<SessionId>,
+    }
+    non_empty(super::decode::object::<Named>(value).session_id)
+}
+
+/// The part of a session row a fleet read already in flight could roll back,
+/// and what a launch receipt says about a session the hub has not listed
+/// yet: a typed, bounded projection (`ControllerLoop::fleet_overlay` and
+/// `created_row`), never a whole snapshot with its transcript. It folds into
+/// a [`Session`] as the row it projects ([`SessionPatch::row`]).
+///
+/// `status` and `cwd` are one field each, so the kernel's `SessionStatus`
+/// and `ProjectPath` can replace their text.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPatch {
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub session_id: Option<SessionId>,
+    /// The engine's spelling of `sessionId`.
+    #[serde(
+        rename = "session_id",
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub engine_session_id: Option<SessionId>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub custom_name: Option<String>,
+    /// The project path the session runs in.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cwd: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mode: Option<SessionMode>,
+    /// The hub's overlay of `mode`.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ambient_state: Option<SessionMode>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub starting: Option<bool>,
+    /// The hub's session status (`ended`, ...).
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub transport: Option<Transport>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub provider: Option<Provider>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parent_session_id: Option<SessionId>,
+    /// The engine's spelling of `parentSessionId`.
+    #[serde(
+        rename = "parent_session_id",
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub engine_parent_session_id: Option<SessionId>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub model: Option<String>,
+    // Nested documents [`Session::merge`] reads itself, kept as sent:
+    // `Some(Value::Null)` is an explicit clear.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub requested_selection: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub settings: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pending: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pending_approval: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pending_questions: Option<Value>,
+    /// Completed tool calls as the session last counted them (`Some(None)`:
+    /// none reported). Set from the folded [`Session`], never read off a row.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Option<u64>>,
+    /// The session's bounded subagent and workflow inventories, as folded.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<Value>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub workflows: Option<Value>,
+}
+
+impl SessionPatch {
+    /// The projection of a snapshot event's row (whatever else it carries).
+    pub fn project(row: &Value) -> Self {
+        super::decode::object(row)
+    }
+
+    /// The session this patch is about (`sessionId`, else `session_id`).
+    pub fn id(&self) -> Option<&SessionId> {
+        self.session_id
+            .as_ref()
+            .or(self.engine_session_id.as_ref())
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Whether the row this was projected from counted tool calls.
+    pub fn counts_tool_calls(row: &Value) -> bool {
+        ["toolCalls", "totalToolCalls", "tool_calls"]
+            .iter()
+            .any(|key| row.get(*key).is_some())
+    }
+
+    /// Whether the row carried `key` (`subagents`, `workflows`).
+    pub fn carries(row: &Value, key: &str) -> bool {
+        row.get(key).is_some()
+    }
+
+    /// Lay `newer` over this patch: every field it carries replaces this
+    /// one's, every field it omits stays.
+    pub fn absorb(&mut self, newer: SessionPatch) {
+        macro_rules! over {
+            ($($field:ident),*) => {
+                $(if newer.$field.is_some() {
+                    self.$field = newer.$field;
+                })*
+            };
+        }
+        over!(
+            session_id,
+            engine_session_id,
+            label,
+            custom_name,
+            cwd,
+            mode,
+            ambient_state,
+            starting,
+            status,
+            transport,
+            provider,
+            parent_session_id,
+            engine_parent_session_id,
+            model,
+            requested_selection,
+            settings,
+            pending,
+            pending_approval,
+            pending_questions,
+            tool_calls,
+            subagents,
+            workflows
+        );
+    }
+
+    /// The session row this patch projects, as [`Session::merge`] folds it.
+    pub fn row(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
 }
 
 impl Session {
@@ -563,5 +815,71 @@ impl crate::requests::Reply for crate::sessions::terminal::ShellSettings {
 impl crate::requests::Reply for crate::sessions::session_controls::Rewind {
     fn parse(reply: &Value) -> Option<Self> {
         Some(Self::parse(reply))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The fields a patch keeps fold into a session exactly as the raw row
+    /// they came from would.
+    #[test]
+    fn a_patch_folds_like_the_row_it_projects() {
+        let row = json!({
+            "sessionId": "s1", "label": "Fix", "customName": "Fixer", "cwd": "/w",
+            "mode": "responding", "ambientState": "working", "starting": false,
+            "status": "ended", "transport": "stream", "provider": "codex",
+            "parentSessionId": "p1", "model": "gpt", "settings": {"effort": "high"},
+            "requestedSelection": {"model": "gpt-5", "contextWindow": 9},
+            "pendingApproval": null, "pending": {"kind": "question", "questions": [{"question": "?"}]},
+            "transcript": ["dropped"]
+        });
+        let patch = SessionPatch::project(&row);
+        assert_eq!(patch.id().map(SessionId::as_str), Some("s1"));
+        assert_eq!(patch.pending_approval, Some(Value::Null));
+        assert!(patch.row().get("transcript").is_none());
+        let (mut raw, mut typed) = (Session::default(), Session::default());
+        raw.merge(&row);
+        typed.merge(&patch.row());
+        assert_eq!(raw, typed);
+    }
+
+    #[test]
+    fn a_newer_patch_overrides_only_what_it_carries() {
+        let mut held =
+            SessionPatch::project(&json!({"sessionId": "s1", "label": "A", "cwd": "/a"}));
+        held.absorb(SessionPatch::project(
+            &json!({"session_id": "s1", "label": "B", "pendingQuestions": null}),
+        ));
+        assert_eq!(held.label.as_deref(), Some("B"));
+        assert_eq!(held.cwd.as_deref(), Some("/a"));
+        assert_eq!(held.pending_questions, Some(Value::Null));
+        assert_eq!(
+            held.row(),
+            json!({"sessionId": "s1", "session_id": "s1", "label": "B", "cwd": "/a", "pendingQuestions": null})
+        );
+        assert!(
+            SessionPatch::project(&json!({"sessionId": ""}))
+                .id()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn roster_rows_drop_peer_rows_after_the_cap() {
+        let rows = roster_rows(
+            json!([{"sessionId": "a"}, {"sessionId": "b", "hub": "peer"}, {"sessionId": "c", "hub": ""}, {"sessionId": "d"}]),
+            3,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(roster_rows(json!({}), 3).is_none());
+        assert_eq!(
+            named_session(&json!({"sessionId": "x"})).unwrap().as_str(),
+            "x"
+        );
+        assert!(named_session(&json!({"sessionId": ""})).is_none());
     }
 }

@@ -140,7 +140,7 @@ impl Request {
                 }
                 let value = backend.call(methods::LAUNCH_FORK, params).await?;
                 ensure!(
-                    value["sessionId"].as_str().is_some_and(|id| !id.is_empty()),
+                    crate::wire::dto::session::named_session(&value).is_some(),
                     "The fork returned no session id; refresh before trying again"
                 );
                 Ok(value)
@@ -154,10 +154,10 @@ impl Request {
 pub fn apply(request: &Request, settled: &Settled<'_>) -> Option<FollowUp> {
     match request {
         Request::Fork { session, label, .. } if settled.ok() => {
-            let fork = settled.reply["sessionId"].as_str()?;
+            let fork = crate::wire::dto::session::named_session(settled.reply)?;
             Some(FollowUp::Forked {
                 source: session.as_str().into(),
-                fork: fork.into(),
+                fork,
                 label: label.clone(),
             })
         }

@@ -1,9 +1,56 @@
 //! Launch replies read into the Launch slice's slots: provider setup checks,
 //! provider CLI reports and updates, forks.
+use serde::Deserialize;
 use serde_json::Value;
 
+use super::decode::{exactly_true, lenient, object};
+use crate::kernel::SessionId;
 use crate::launch::state::{CliReport, CliRow, CliUpdated, Forked, Setup, UpdatePlan};
 use crate::requests::Reply;
+
+/// `sessions.spawn`'s receipt: the new session and whether its first
+/// message was queued with it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Spawned {
+    #[serde(default, deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(default, deserialize_with = "exactly_true")]
+    pub message_queued: bool,
+}
+
+impl Spawned {
+    pub fn parse(reply: &Value) -> Self {
+        object(reply)
+    }
+
+    /// The session the hub made, when it named one.
+    pub fn session(&self) -> Option<&SessionId> {
+        self.session_id.as_ref().filter(|id| !id.is_empty())
+    }
+}
+
+/// The provider CLIs found on the hub's host (`agents.installed`, or a
+/// setup reply's `installed`): `(provider, found)`, rows missing either
+/// skipped; `None` unless an array.
+pub fn installed<C: FromIterator<(String, bool)>>(rows: &Value) -> Option<C> {
+    #[derive(Default, Deserialize)]
+    struct Row {
+        #[serde(default, deserialize_with = "lenient")]
+        provider: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        found: Option<bool>,
+    }
+    Some(
+        rows.as_array()?
+            .iter()
+            .filter_map(|row| {
+                let row: Row = object(row);
+                Some((row.provider?, row.found?))
+            })
+            .collect(),
+    )
+}
 
 fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
@@ -13,12 +60,7 @@ fn text(value: &Value) -> Option<String> {
 impl Reply for Setup {
     fn parse(reply: &Value) -> Option<Self> {
         Some(Setup {
-            installed: reply["installed"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|row| Some((text(&row["provider"])?, row["found"].as_bool()?)))
-                .collect(),
+            installed: installed(&reply["installed"]).unwrap_or_default(),
             readiness: text(&reply["readiness"]["state"]),
             readiness_error: text(&reply["readinessError"]),
         })
@@ -68,10 +110,7 @@ impl Reply for CliUpdated {
 impl Reply for Forked {
     fn parse(reply: &Value) -> Option<Self> {
         Some(Forked {
-            session: reply["sessionId"]
-                .as_str()
-                .filter(|id| !id.is_empty())?
-                .into(),
+            session: super::session::named_session(reply)?,
         })
     }
 }

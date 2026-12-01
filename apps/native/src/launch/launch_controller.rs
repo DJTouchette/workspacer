@@ -6,10 +6,12 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::controller::*;
-use crate::kernel::{Provider, SessionId, methods};
+use crate::kernel::{Provider, SessionId, SessionMode, Transport, methods};
 use crate::launch::state::SpawnReceipt;
 use crate::launch::{Catalog, CatalogKey, LaunchProvider, absolute_directory, parse_models};
 use crate::sessions::session::Session;
+use crate::wire::dto::launch::Spawned;
+use crate::wire::dto::session::SessionPatch;
 
 /// A successor launch's handoff: whose work it continues and its brief.
 pub(crate) struct HandoffSpawn {
@@ -385,33 +387,48 @@ impl ControllerLoop {
     ) -> bool {
         self.view.launch.creating = false;
         let result = result.and_then(|value| {
-            anyhow::ensure!(
-                value["sessionId"].as_str().is_some_and(|id| !id.is_empty()),
-                "Spawn returned no session ID; outcome unknown. Refresh sessions before retrying"
-            );
-            Ok(value)
+            let spawned = Spawned::parse(&value);
+            let id = spawned.session().cloned().ok_or_else(|| {
+                anyhow!(
+                    "Spawn returned no session ID; outcome unknown. Refresh sessions before retrying"
+                )
+            })?;
+            Ok((id, spawned))
         });
         match result {
-            Ok(value) => {
-                let id = SessionId::from(value["sessionId"].as_str().unwrap());
+            Ok((id, spawned)) => {
                 // A handoff's takeover message is staged for review,
                 // never sent on the user's behalf.
                 let unsent_message = match &handoff {
                     Some(handoff) => Some(crate::launch::handoff::successor_prompt(
                         &handoff.brief.path,
                     )),
-                    None => (!request.message.trim().is_empty() && value["messageQueued"] != true)
+                    None => (!request.message.trim().is_empty() && !spawned.message_queued)
                         .then(|| request.message.clone()),
                 };
-                let row = json!({"sessionId":id,"cwd":request.cwd.trim(),"label":request.label.trim(),"transport":"stream","mode":"unknown","provider":request.provider,"model":request.model});
+                let row = SessionPatch {
+                    session_id: Some(id.clone()),
+                    cwd: Some(request.cwd.trim().to_owned()),
+                    label: Some(request.label.trim().to_owned()),
+                    transport: Some(Transport::Stream),
+                    mode: Some(SessionMode::Unknown),
+                    provider: Some(request.provider.clone()),
+                    model: Some(request.model.clone()),
+                    ..Default::default()
+                };
                 // Preserve the acknowledged identity across an older fleet read.
                 if !self.sessions.contains_key(&id) {
-                    self.upsert(&row);
+                    self.upsert_patch(&row);
                 } else if self.sessions.get(&id).is_some_and(Session::stopped) {
                     // A resume of the same id: the held row still
                     // says it ended. The hub accepted the restart, so
                     // it reads Starting until the next snapshot.
-                    self.upsert(&json!({"sessionId":id,"mode":"unknown","starting":true}));
+                    self.upsert_patch(&SessionPatch {
+                        session_id: Some(id.clone()),
+                        mode: Some(SessionMode::Unknown),
+                        starting: Some(true),
+                        ..Default::default()
+                    });
                 }
                 self.created_row = Some(row);
                 self.select(Some(id.clone())).await;
@@ -463,16 +480,11 @@ impl ControllerLoop {
     pub(crate) fn installed_read(&mut self, result: Result<Value>) -> bool {
         self.installed_pending = false;
         // A failed check keeps the last answer; unknown never nags.
-        if let Ok(Value::Array(rows)) = result {
-            self.view.launch.installed = rows
-                .iter()
-                .filter_map(|row| {
-                    Some((
-                        row["provider"].as_str()?.to_owned(),
-                        row["found"].as_bool()?,
-                    ))
-                })
-                .collect();
+        if let Some(installed) = result
+            .ok()
+            .and_then(|rows| crate::wire::dto::launch::installed(&rows))
+        {
+            self.view.launch.installed = installed;
             self.dirty = true;
         }
         true

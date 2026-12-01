@@ -2,7 +2,7 @@
 //! the snapshots folded into it, and live controls (sends, decisions,
 //! settings) with the receipts and notices they settle into.
 use anyhow::Result;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -11,6 +11,7 @@ use crate::kernel::{Provider, SessionId};
 use crate::launch::Permission;
 use crate::sessions::session::Session;
 use crate::sessions::state::{ActionReceipt, PendingMessage};
+use crate::wire::dto::session::SessionPatch;
 
 impl ControllerLoop {
     pub(crate) fn reconcile_messages(&mut self) {
@@ -86,67 +87,40 @@ impl ControllerLoop {
         }
     }
 
+    /// Fold a launch receipt's projection in as a row.
+    pub(crate) fn upsert_patch(&mut self, patch: &SessionPatch) {
+        self.upsert(&patch.row());
+    }
+
     /// Folds a snapshot event into the fleet read in flight, so its reply
     /// cannot roll this newer state back.
     pub(crate) fn overlay_snapshot(&mut self, data: &Value) {
-        if self.fleet_pending
-            && let Some(id) = crate::wire::dto::session_id(data)
-            && self.fleet_overlay.len() < MAX_SESSIONS
-        {
-            // Store the projection rather than retaining rich transcripts.
-            let mut merged = self.fleet_overlay.remove(id).unwrap_or(json!({}));
-            for key in [
-                "sessionId",
-                "session_id",
-                "label",
-                "customName",
-                "cwd",
-                "mode",
-                "ambientState",
-                "starting",
-                "status",
-                "transport",
-                "provider",
-                "parentSessionId",
-                "parent_session_id",
-                "model",
-                "requestedSelection",
-                "settings",
-                "pending",
-                "pendingApproval",
-                "pendingQuestions",
-            ] {
-                if let Some(v) = data.get(key) {
-                    merged[key] = v.clone();
-                }
-            }
-            // Child membership and status too, or a fleet read
-            // served before this event rolls finished children
-            // back to running (or drops new ones) until the next
-            // event. Kept as the bounded projection.
-            if let Some(session) = self.sessions.get(id) {
-                // Clear uses completed tool calls as work evidence.
-                // Carry the parsed scalar, not an arbitrary payload,
-                // and cover aliases a stale read may have supplied.
-                if ["toolCalls", "totalToolCalls", "tool_calls"]
-                    .iter()
-                    .any(|key| data.get(*key).is_some())
-                {
-                    for key in ["toolCalls", "totalToolCalls", "tool_calls"] {
-                        merged[key] = json!(session.telemetry.tool_calls);
-                    }
-                }
-                for (key, value) in [
-                    ("subagents", &session.subagents),
-                    ("workflows", &session.workflows),
-                ] {
-                    if data.get(key).is_some() {
-                        merged[key] = Value::clone(value);
-                    }
-                }
-            }
-            self.fleet_overlay.insert(id.into(), merged);
+        if !self.fleet_pending || self.fleet_overlay.len() >= MAX_SESSIONS {
+            return;
         }
+        // Store the projection rather than retaining rich transcripts.
+        let mut newer = SessionPatch::project(data);
+        let Some(id) = newer.id().cloned() else {
+            return;
+        };
+        // Child membership and status too, or a fleet read
+        // served before this event rolls finished children
+        // back to running (or drops new ones) until the next
+        // event. Kept as the bounded projection.
+        if let Some(session) = self.sessions.get(&id) {
+            // Clear uses completed tool calls as work evidence.
+            // Carry the parsed scalar, not an arbitrary payload.
+            if SessionPatch::counts_tool_calls(data) {
+                newer.tool_calls = Some(session.telemetry.tool_calls);
+            }
+            if SessionPatch::carries(data, "subagents") {
+                newer.subagents = Some(Value::clone(&session.subagents));
+            }
+            if SessionPatch::carries(data, "workflows") {
+                newer.workflows = Some(Value::clone(&session.workflows));
+            }
+        }
+        self.fleet_overlay.entry(id).or_default().absorb(newer);
     }
 
     pub(crate) fn act(&mut self, session: SessionId, action: Action) {
@@ -323,8 +297,8 @@ impl ControllerLoop {
         self.fleet_pending = false;
         self.log_first_reply("fleet", self.last_fleet);
         self.view.sessions.loading = false;
-        match result {
-            Ok(Value::Array(rows)) => {
+        match result.map(|reply| crate::wire::dto::session::roster_rows(reply, MAX_SESSIONS)) {
+            Ok(Some(rows)) => {
                 if self.view.shell.notice.starts_with("Sessions unavailable:") {
                     self.view.shell.notice.clear();
                 }
@@ -343,24 +317,18 @@ impl ControllerLoop {
                 if let Some(s) = retained {
                     self.sessions.insert(s.id.clone(), s);
                 }
-                for row in rows.into_iter().take(MAX_SESSIONS) {
-                    if row
-                        .get("hub")
-                        .and_then(Value::as_str)
-                        .is_none_or(str::is_empty)
-                    {
-                        self.upsert(&row);
-                    }
-                }
-                for (_, row) in std::mem::take(&mut self.fleet_overlay) {
+                for row in rows {
                     self.upsert(&row);
                 }
-                if let Some(row) = self.created_row.take() {
-                    let id = row["sessionId"].as_str().unwrap();
-                    if !self.sessions.contains_key(id) {
-                        self.upsert(&row);
-                        self.created_row = Some(row);
-                    }
+                for (_, patch) in std::mem::take(&mut self.fleet_overlay) {
+                    self.upsert_patch(&patch);
+                }
+                if let Some(patch) = self.created_row.take()
+                    && let Some(id) = patch.id()
+                    && !self.sessions.contains_key(id)
+                {
+                    self.upsert_patch(&patch);
+                    self.created_row = Some(patch);
                 }
                 self.fleet_dirty = true;
                 // Pick a first session only when none is open, or

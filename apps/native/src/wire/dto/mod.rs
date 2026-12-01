@@ -3,6 +3,7 @@
 //! exposes plain entry points (`session_id`, `merge_session_row`, ...) so the
 //! read models never have to know a field alias.
 pub mod conversation;
+pub mod decode;
 pub mod fleet;
 pub mod launch;
 pub mod session;

@@ -85,10 +85,12 @@ pub async fn run(
     let spawn = bus.call(methods::LAUNCH_SPAWN,json!({"provider":provider,"transport":"stream","cwd":cwd,
         "label":"Native client live test","skipPermissions":false,
         "message":"This is a disposable native-client integration test. Do not use tools or modify files. Reply with exactly NATIVE_TEST_READY."})).await?;
-    let id = spawn["sessionId"]
-        .as_str()
-        .ok_or_else(|| anyhow!("Spawn returned no sessionId; inspect the backend before retrying"))?
-        .to_owned();
+    let id = crate::wire::dto::launch::Spawned::parse(&spawn)
+        .session()
+        .map(|id| id.as_str().to_owned())
+        .ok_or_else(|| {
+            anyhow!("Spawn returned no sessionId; inspect the backend before retrying")
+        })?;
     eprintln!("Disposable live session: {id}");
     let result = async {
         let controller = Controller::start(config.clone());

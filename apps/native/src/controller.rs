@@ -1,13 +1,13 @@
 //! A single background reducer owns network state. The UI receives coalesced,
 //! immutable views; it never parses JSON or waits for I/O during rendering.
-use crate::kernel::{Provider, SessionId, events, methods};
+use crate::kernel::{Provider, SessionId, SessionMode, Transport, events, methods};
 use anyhow::{Result, anyhow};
 use futures_util::{
     StreamExt,
     future::{AbortHandle, Abortable, BoxFuture},
     stream::FuturesUnordered,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
@@ -37,6 +37,7 @@ use crate::{
     sessions::session::Session,
     wire::backend::Backend,
     wire::bus::{Config, Event},
+    wire::dto::session::SessionPatch,
 };
 
 pub(crate) const MAX_SESSIONS: usize = 10_000;
@@ -180,7 +181,9 @@ pub(crate) struct ControllerLoop {
     pub(crate) epoch: u64,
     pub(crate) selection: u64,
     pub(crate) fleet_pending: bool,
-    pub(crate) fleet_overlay: BTreeMap<String, Value>,
+    /// Snapshot events that arrived while a fleet read was in flight, laid
+    /// over its reply so it cannot roll them back.
+    pub(crate) fleet_overlay: BTreeMap<SessionId, SessionPatch>,
     pub(crate) conversation_pending: bool,
     /// The (epoch, selection) an older-page read is in flight for.
     pub(crate) older_read: Option<(u64, u64)>,
@@ -214,7 +217,8 @@ pub(crate) struct ControllerLoop {
     /// last named at.
     pub(crate) alias_generation: u64,
     pub(crate) request_aborts: BTreeMap<&'static str, AbortHandle>,
-    pub(crate) created_row: Option<Value>,
+    /// The session a launch or fork just made, until a fleet read lists it.
+    pub(crate) created_row: Option<SessionPatch>,
     pub(crate) last_fleet: Instant,
     pub(crate) last_conversation: Instant,
     pub(crate) usage_pending: bool,
@@ -682,12 +686,19 @@ impl ControllerLoop {
                 label,
             } => {
                 let source = self.sessions.get(&source).cloned().unwrap_or_default();
-                let row = json!({"sessionId":id,"cwd":source.cwd,"provider":source.provider,
-                    "transport":"stream","mode":"unknown","model":source.model,
-                    "label":label.unwrap_or_default(),
-                    "parentSessionId":source.parent_session_id});
+                let row = SessionPatch {
+                    session_id: Some(id.clone()),
+                    cwd: Some(source.cwd.clone()),
+                    provider: Some(source.provider.clone()),
+                    transport: Some(Transport::Stream),
+                    mode: Some(SessionMode::Unknown),
+                    model: Some(source.model.clone()),
+                    label: Some(label.unwrap_or_default()),
+                    parent_session_id: Some(source.parent_session_id.clone()),
+                    ..Default::default()
+                };
                 if !self.sessions.contains_key(&id) {
-                    self.upsert(&row);
+                    self.upsert_patch(&row);
                     self.fleet_dirty = true;
                 }
                 // Like a spawn: a fleet read served before the hub lists
@@ -815,12 +826,7 @@ impl ControllerLoop {
                 }
                 // This first client operates on the connected hub only. Never
                 // interpret a federated session as locally owned.
-                if hub.is_some()
-                    || data
-                        .get("hub")
-                        .and_then(Value::as_str)
-                        .is_some_and(|h| !h.is_empty())
-                {
+                if hub.is_some() || crate::wire::dto::session::relayed(&data) {
                     return;
                 }
                 if let Some(shell) = topic.strip_prefix(events::PTY_BYTES_PREFIX) {
@@ -836,8 +842,9 @@ impl ControllerLoop {
                     return;
                 }
                 if topic == events::PTY_EXIT || topic == events::PTY_DESYNC {
-                    if let Some(shell) = data["sessionId"].as_str() {
-                        self.terminal_signal(shell, topic == events::PTY_EXIT).await;
+                    if let Some(shell) = crate::wire::dto::session::named_session(&data) {
+                        self.terminal_signal(shell.as_str(), topic == events::PTY_EXIT)
+                            .await;
                     }
                 } else if crate::shell::ui_requests::TOPICS.contains(&topic.as_str()) {
                     self.queue_ui_request(&topic, &data);

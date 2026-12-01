@@ -385,7 +385,8 @@ impl Fixture {
 
     async fn call(&mut self, socket: &mut Socket, frame: &Value) -> Result<Value, Closed> {
         let params = &frame["params"];
-        let id = params["sessionId"].as_str().unwrap_or_default();
+        let named = crate::wire::dto::session::named_session(params);
+        let id = named.as_ref().map_or("", |id| id.as_str());
         let method = frame["method"].as_str().unwrap_or_default();
         if self.catalog.is_some() {
             let live = match method {
@@ -605,7 +606,7 @@ impl Fixture {
             methods::SESSIONS_SNAPSHOTS => self.snapshots(),
             methods::SESSION_SEEN_GET => self.unseen(),
             methods::SESSION_SEEN_MARK => {
-                let id = params["sessionId"].as_str().unwrap_or_default().to_owned();
+                let id = named.as_ref().map_or("", |id| id.as_str()).to_owned();
                 if self.unseen()["unseen"].get(&id).is_some() {
                     self.opened.insert(id);
                     self.seen_version += 1;
