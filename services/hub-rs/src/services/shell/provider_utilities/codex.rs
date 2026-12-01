@@ -146,7 +146,7 @@ fn model(value: &Value) -> Outcome<(String, String)> {
                     ["gpt-", "codex-"]
                         .iter()
                         .any(|prefix| model.starts_with(prefix))
-                        || model.as_bytes().get(0) == Some(&b'o')
+                        || model.as_bytes().first() == Some(&b'o')
                             && model.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
                 })
                 && row["model"]
@@ -230,10 +230,10 @@ fn resolve(configured: &Path, home: &Path) -> Option<PathBuf> {
             "codex-{}/vendor/{}/bin/codex",
             platform.0, platform.1
         ));
-        if path.is_file() {
-            if let Ok(path) = path.canonicalize() {
-                matches.insert(path);
-            }
+        if path.is_file()
+            && let Ok(path) = path.canonicalize()
+        {
+            matches.insert(path);
         }
     }
     if matches.len() == 1 {
@@ -314,6 +314,10 @@ fn args(metadata: &Metadata, catalog: &Path) -> Vec<String> {
     args
 }
 fn answer(output: &str) -> Outcome<()> {
+    // Codex's startup notice for a retired `[features]` key in the user's config.
+    static DEPRECATED_FEATURE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^`\[features\]\.[a-z_]+` is deprecated\.").unwrap()
+    });
     let mut answer = String::new();
     let mut started = false;
     let mut completed = false;
@@ -330,9 +334,7 @@ fn answer(output: &str) -> Outcome<()> {
                 let message = row["item"]["message"].as_str().unwrap_or("");
                 if !started
                     && (message.starts_with("Under-development features enabled:")
-                        || regex::Regex::new(r"^`\[features\]\.[a-z_]+` is deprecated\.")
-                            .unwrap()
-                            .is_match(message))
+                        || DEPRECATED_FEATURE.is_match(message))
                 {
                     continue;
                 }

@@ -1001,10 +1001,11 @@ impl Service {
 }
 fn reschedule(state: &mut State, job: &Job, now: DateTime<Utc>) {
     state.next.remove(&job.id);
-    if job.enabled && !job.is_proposal() {
-        if let Some(at) = next_run(&job.trigger, now, &Local) {
-            state.next.insert(job.id.clone(), at);
-        }
+    if job.enabled
+        && !job.is_proposal()
+        && let Some(at) = next_run(&job.trigger, now, &Local)
+    {
+        state.next.insert(job.id.clone(), at);
     }
 }
 #[derive(Debug)]

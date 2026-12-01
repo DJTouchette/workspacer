@@ -1,5 +1,8 @@
 use super::*;
 impl TaskStore {
+    // The owned-mutation contract (id, owner, cwd, revision, authorizer) plus
+    // the two edits; every other `mutate_owned` caller spells it the same way.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_references(
         &self,
         id: &str,

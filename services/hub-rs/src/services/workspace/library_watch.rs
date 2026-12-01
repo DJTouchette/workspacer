@@ -122,7 +122,7 @@ mod tests {
     fn roots_use_process_liveness_and_projection_revision_does_not_follow_secret_changes() {
         let dir = tempfile::tempdir().unwrap();
         let library = Library::new(dir.path().join("config"));
-        let rows = vec![
+        let rows = [
             json!({"cwd":"/live","mode":"input"}),
             json!({"cwd":"/live","mode":"approval"}),
             json!({"cwd":"/stopped","mode":"stopped"}),

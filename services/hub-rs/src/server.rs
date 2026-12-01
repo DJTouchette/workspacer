@@ -84,7 +84,7 @@ fn presented<'a>(headers: &'a HeaderMap, query: &'a Credential) -> &'a str {
 fn authorized(state: &ServerState, headers: &HeaderMap, query: &Credential) -> bool {
     let token = presented(headers, query);
     // Never print the presented credential or request URI in diagnostics.
-    (!state.token.is_empty() && crate::auth::credential_eq(&state.token, &token))
+    (!state.token.is_empty() && crate::auth::credential_eq(&state.token, token))
         || state
             .scoped_tokens
             .as_ref()

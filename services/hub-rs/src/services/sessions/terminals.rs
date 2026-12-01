@@ -118,10 +118,10 @@ fn dimension(value: &Value, key: &str, default: Option<u16>) -> Result<u16> {
             let n = v
                 .as_u64()
                 .ok_or_else(|| anyhow!("{key} must be a positive integer"))?;
-            if n == 0 {
-                if let Some(default) = default {
-                    return Ok(default);
-                }
+            if n == 0
+                && let Some(default) = default
+            {
+                return Ok(default);
             }
             if !(1..=65535).contains(&n) {
                 bail!("{key} must be between 1 and 65535");
@@ -678,15 +678,15 @@ async fn forward(
         }
     }
     .await;
-    if let Err(error) = result {
-        if !*stop.borrow() {
-            eprintln!("terminal stream {session} stopped; reattach required: {error}");
-            let _ = hub.publish(Event::new(
-                "pty.desync",
-                "brain",
-                json!({"sessionId":session}),
-            ));
-        }
+    if let Err(error) = result
+        && !*stop.borrow()
+    {
+        eprintln!("terminal stream {session} stopped; reattach required: {error}");
+        let _ = hub.publish(Event::new(
+            "pty.desync",
+            "brain",
+            json!({"sessionId":session}),
+        ));
     }
 }
 /// Where a terminal opens by default: the hub's home, else the user's.

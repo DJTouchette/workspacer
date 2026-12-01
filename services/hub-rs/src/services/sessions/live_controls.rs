@@ -349,11 +349,11 @@ impl Controls {
             let owned = id.to_owned();
             tokio::task::spawn_blocking(move || open.forget_history(&owned)).await??;
         }
-        return Ok(json!({
+        Ok(json!({
             "ok": true,
             "sessionId": id,
             "transcriptCopyRemoved": receipt["transcript_copy_removed"] == true,
-        }));
+        }))
     }
     /// What a live switch acts from: the session's launch generation and
     /// the confirmation stamp of its current row. The id must be one safe

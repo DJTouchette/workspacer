@@ -268,8 +268,15 @@ fn serve_archive(bytes: Vec<u8>) -> String {
     let address = listener.local_addr().unwrap();
     std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        let mut request = [0; 4096];
-        socket.read(&mut request).unwrap();
+        // Read the whole request head before answering, however it arrives.
+        let (mut request, mut chunk) = (Vec::new(), [0; 4096]);
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let read = socket.read(&mut chunk).unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&chunk[..read]);
+        }
         write!(
             socket,
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

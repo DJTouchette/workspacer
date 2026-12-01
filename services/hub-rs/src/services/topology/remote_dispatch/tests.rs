@@ -784,16 +784,17 @@ async fn paired_workflow_books_local_proxy_before_remote_execution_and_unknown_i
     assert!(task.get("dispatchReservation").is_none());
     assert!(owner.call("launch.spawn", params).await.is_err());
     assert_eq!(execution.starts.load(Ordering::SeqCst), 1);
-    let launches = execution.launches.lock().unwrap();
-    assert!(launches[0].get("taskId").is_none());
-    assert!(launches[0].get("workflowStepId").is_none());
-    assert!(
-        launches[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("STRUCTURED RESULT CONTRACT")
-    );
-    drop(launches);
+    {
+        let launches = execution.launches.lock().unwrap();
+        assert!(launches[0].get("taskId").is_none());
+        assert!(launches[0].get("workflowStepId").is_none());
+        assert!(
+            launches[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("STRUCTURED RESULT CONTRACT")
+        );
+    }
     let proxy = projections
         .read()
         .unwrap()

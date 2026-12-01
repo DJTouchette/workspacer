@@ -132,7 +132,7 @@ impl Receiver {
                     bail!("invalid remote dispatch journal identity")
                 }
                 if row.lease.as_ref().is_some_and(|lease| {
-                    lease.worktree && PathBuf::from(&lease.cwd) != owned_worktree(&root, &row.id)
+                    lease.worktree && lease.cwd != owned_worktree(&root, &row.id)
                 }) {
                     bail!("invalid remote dispatch journal destination")
                 }
@@ -262,15 +262,14 @@ impl Receiver {
             prepared: !p.worktree,
         };
         self.journal.change(|rows| {
-            if rows.len() >= 1024 {
-                if let Some(oldest) = rows
+            if rows.len() >= 1024
+                && let Some(oldest) = rows
                     .values()
                     .filter(|row| row.acked_at > 0)
                     .min_by_key(|row| row.acked_at)
                     .map(|row| row.id.clone())
-                {
-                    rows.remove(&oldest);
-                }
+            {
+                rows.remove(&oldest);
             }
             if rows.len() >= 1024 {
                 bail!("remote dispatch journal is full; no worker started")
@@ -464,24 +463,23 @@ impl Receiver {
                     .ok_or_else(|| anyhow!("invalid acknowledged sequence"))
             })
             .transpose()?
+            && seq > 0
         {
-            if seq > 0 {
-                self.journal.change(|rows| {
-                    let row = rows
-                        .get_mut(id)
-                        .ok_or_else(|| anyhow!("dispatch unavailable"))?;
-                    if !row
-                        .last
-                        .as_ref()
-                        .is_some_and(|last| last.terminal && last.seq == seq)
-                    {
-                        bail!("terminal acknowledgement does not match")
-                    };
-                    row.acked_at = now();
-                    Ok(())
-                })?;
-                return Ok(json!({"state":"acknowledged"}));
-            }
+            self.journal.change(|rows| {
+                let row = rows
+                    .get_mut(id)
+                    .ok_or_else(|| anyhow!("dispatch unavailable"))?;
+                if !row
+                    .last
+                    .as_ref()
+                    .is_some_and(|last| last.terminal && last.seq == seq)
+                {
+                    bail!("terminal acknowledgement does not match")
+                };
+                row.acked_at = now();
+                Ok(())
+            })?;
+            return Ok(json!({"state":"acknowledged"}));
         }
         if let Some(last) = row.last {
             if last.kind == Kind::Blocked
@@ -511,7 +509,7 @@ impl Receiver {
                 continue;
             }
             if lease.worktree {
-                if PathBuf::from(&lease.cwd) != owned_worktree(&self.root, &row.id) {
+                if lease.cwd != owned_worktree(&self.root, &row.id) {
                     bail!("unsafe dispatch cleanup destination")
                 };
                 if self

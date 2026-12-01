@@ -414,10 +414,10 @@ impl TaskStore {
     }
     pub fn release_workflow_dispatch(&self, id: &str, token: &str) -> Result<()> {
         self.transaction(|state| {
-            if let Ok(task) = state.task_mut(id) {
-                if task["dispatchReservation"]["token"] == token {
-                    remove(task, "dispatchReservation");
-                }
+            if let Ok(task) = state.task_mut(id)
+                && task["dispatchReservation"]["token"] == token
+            {
+                remove(task, "dispatchReservation");
             }
             Ok(())
         })

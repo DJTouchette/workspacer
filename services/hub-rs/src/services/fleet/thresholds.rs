@@ -170,15 +170,15 @@ impl Watch {
                 ));
             }
             let h = health(row, now)?;
-            if let Some(epoch) = &self.context_epoch {
-                if *epoch != h.epoch {
-                    return Some(format!(
-                        "monitoring invalidated: contextUsedPct {}% watch crossed telemetry epoch {epoch} → {}; re-arm after the confirmed {} sample",
-                        pct(threshold),
-                        h.epoch,
-                        h.provider
-                    ));
-                }
+            if let Some(epoch) = &self.context_epoch
+                && *epoch != h.epoch
+            {
+                return Some(format!(
+                    "monitoring invalidated: contextUsedPct {}% watch crossed telemetry epoch {epoch} → {}; re-arm after the confirmed {} sample",
+                    pct(threshold),
+                    h.epoch,
+                    h.provider
+                ));
             }
             if self.context_provider.is_empty() {
                 self.context_provider = h.provider.clone();
@@ -472,13 +472,13 @@ mod tests {
             assert_eq!(grouped(value), expected);
         }
     }
-    fn fixture(
-        fail: bool,
-    ) -> (
+    /// The service, the session rows it reads, and the (target, text) sends.
+    type Fixture = (
         Arc<Thresholds>,
         Arc<Mutex<BTreeMap<String, Value>>>,
         Arc<Mutex<Vec<(String, String)>>>,
-    ) {
+    );
+    fn fixture(fail: bool) -> Fixture {
         let rows = Arc::new(Mutex::new(BTreeMap::from([
             (
                 "worker".into(),

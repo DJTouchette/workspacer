@@ -153,13 +153,12 @@ pub fn validate_definition(value: &Value) -> Result<Value> {
             bail!("Independent review must reference an earlier implementation/repair");
         }
         let repair = text(step, "repairOf");
-        if !repair.is_empty() {
-            if step["kind"] != "repair"
+        if !repair.is_empty()
+            && (step["kind"] != "repair"
                 || seen.get(repair) != Some(&"review")
-                || !repairs.insert(repair.to_owned())
-            {
-                bail!("Repair must reference one earlier review, at most once per review");
-            }
+                || !repairs.insert(repair.to_owned()))
+        {
+            bail!("Repair must reference one earlier review, at most once per review");
         }
         seen.insert(text(step, "id").to_owned(), text(step, "kind"));
     }

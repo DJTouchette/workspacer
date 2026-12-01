@@ -195,10 +195,11 @@ async fn floor_samples(payload_bytes: usize, count: usize) -> Vec<Duration> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "optimized latency guard; make test-hub-latency runs this explicitly in Linux CI"]
 async fn mature_snapshot_p99_share_stays_within_retained_five_millisecond_budget() {
-    assert!(
-        !cfg!(debug_assertions),
-        "run this budget with --release; Rust debug timings are not comparable to optimized Go"
-    );
+    if cfg!(debug_assertions) {
+        panic!(
+            "run this budget with --release; Rust debug timings are not comparable to optimized Go"
+        );
+    }
     if cfg!(windows) || std::env::var("WORKSPACER_BUS_LATENCY_INSTRUMENTED").as_deref() == Ok("1") {
         println!(
             "{}",

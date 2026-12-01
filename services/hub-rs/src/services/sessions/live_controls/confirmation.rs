@@ -107,17 +107,16 @@ impl ConfirmedControls {
         true
     }
     pub(crate) fn enrich(&self, mut row: Value) -> Value {
-        if let Some((id, identity)) = identity(&row) {
-            if let Some(record) = self
+        if let Some((id, identity)) = identity(&row)
+            && let Some(record) = self
                 .0
                 .lock()
                 .unwrap()
                 .rows
                 .get(&id)
                 .filter(|r| r.identity == identity)
-            {
-                apply(&mut row, &record.patch);
-            }
+        {
+            apply(&mut row, &record.patch);
         }
         row
     }

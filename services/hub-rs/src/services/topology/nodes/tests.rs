@@ -83,10 +83,10 @@ impl Cloud for FakeCloud {
         _: Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Outcome<()>> + Send + '_>> {
         Box::pin(async move {
-            if state == cloud::State::Stopped {
-                if let Some(error) = *self.stop_wait_error.lock().unwrap() {
-                    return Err(error);
-                }
+            if state == cloud::State::Stopped
+                && let Some(error) = *self.stop_wait_error.lock().unwrap()
+            {
+                return Err(error);
             }
             Ok(())
         })
@@ -480,15 +480,16 @@ async fn cloud_transport_uses_only_host_coordinates_and_does_not_render_error_bo
         .wait(cloud::State::Stopped, Duration::from_secs(120))
         .await
         .unwrap();
-    let calls = state.calls.lock().unwrap();
-    assert_eq!(calls.len(), 4);
-    assert!(calls.iter().all(|(path, token, _)| {
-        path.starts_with("/prefix/v1/apps/host%2Fapp/machines/machine%3Fid")
-            && token == "Bearer PRIVATE_CLOUD_CREDENTIAL"
-    }));
-    assert_eq!(calls[1].2, json!({"signal":"SIGTERM","timeout":"45s"}));
-    assert!(calls[3].0.contains("timeout=60"));
-    drop(calls);
+    {
+        let calls = state.calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert!(calls.iter().all(|(path, token, _)| {
+            path.starts_with("/prefix/v1/apps/host%2Fapp/machines/machine%3Fid")
+                && token == "Bearer PRIVATE_CLOUD_CREDENTIAL"
+        }));
+        assert_eq!(calls[1].2, json!({"signal":"SIGTERM","timeout":"45s"}));
+        assert!(calls[3].0.contains("timeout=60"));
+    }
     state.status.store(403, Ordering::SeqCst);
     let error = cloud.state().await.unwrap_err();
     assert_eq!(error, Failure::Status(403));

@@ -396,6 +396,301 @@ impl Config {
     }
 }
 
+fn refresh(path: &Path, state: &mut State) {
+    state.blocked = false;
+    // Stat BEFORE reading. Another client writes this file in place
+    // (truncate, then write), so a read can see an empty or partial file
+    // while a stat taken after it already describes the finished one; that
+    // stamp would pin the half-read contents (or the seeded defaults) and
+    // `get` would keep serving them while `save` re-reads the real file. A
+    // stamp from before the read can only be older than the bytes, which
+    // costs at most one extra read on the next `get`.
+    let observed = stamp(path);
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if state.loaded {
+                state.blocked = true;
+            } else {
+                if let (Some(directory), Some(name)) = (path.parent(), path.file_name())
+                    && crate::state_loss::suspected(directory, name)
+                {
+                    eprintln!(
+                        "STATE LOSS: {} is missing, but {} still holds the rest of this install. Reseeding factory defaults — projects, agents.binaries, transport, budgets and keybindings are all back to their shipped values, and this process will run on them. If the file is recoverable (a backup, or a volume that failed to mount), restore it and restart before anything writes over the seed.",
+                        path.display(),
+                        directory.display()
+                    );
+                }
+                state.current = defaults();
+                if let Err(e) = write_config(path, &state.current) {
+                    eprintln!("config default seed failed: {e}");
+                }
+            }
+            state.loaded = true;
+            state.stamp = observed;
+            return;
+        }
+        Err(e) => {
+            eprintln!("config read failed; persistence blocked: {e}");
+            state.blocked = true;
+            state.loaded = true;
+            state.current = defaults();
+            state.stamp = observed;
+            return;
+        }
+    };
+    let parsed = serde_yaml::from_slice::<Value>(&bytes);
+    let mut parsed = match parsed {
+        Ok(value) if value.is_object() => value,
+        result => {
+            // YAML scalars/arrays are also malformed configuration documents.
+            // Empty/comment-only YAML decodes as null and is protected without
+            // creating a meaningless backup, matching the existing writers.
+            let backup_needed = match &result {
+                Err(_) => true,
+                Ok(value) => !value.is_null(),
+            };
+            if backup_needed && state.broken != bytes {
+                let backup = PathBuf::from(format!(
+                    "{}.broken-{}",
+                    path.display(),
+                    SystemTime::now()
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis()
+                ));
+                if fs::write(backup, &bytes).is_ok() {
+                    state.broken = bytes;
+                }
+            }
+            state.blocked = true;
+            state.loaded = true;
+            state.current = defaults();
+            state.stamp = observed;
+            return;
+        }
+    };
+    state.broken.clear();
+    let had_orphan = parsed
+        .as_object_mut()
+        .unwrap()
+        .remove("supervisor")
+        .is_some();
+    if had_orphan && let Ok(text) = std::str::from_utf8(&bytes) {
+        let pruned = strip_top_level_block(text, "supervisor");
+        if pruned != text
+            && serde_yaml::from_str::<Value>(&pruned).ok().as_ref() == Some(&parsed)
+            && let Err(e) = atomic_bytes(path, pruned.as_bytes())
+        {
+            eprintln!("config retired-key cleanup failed: {e}");
+        }
+    }
+    let mut merged = deep_merge(&defaults(), &parsed);
+    if normalize_claude(&mut merged, &parsed).is_err()
+        && let Some(claude) = merged.get_mut("claude").and_then(Value::as_object_mut)
+    {
+        claude.insert(
+            "defaultModel".into(),
+            defaults()["claude"]["defaultModel"].clone(),
+        );
+        claude.insert(
+            "contextWindow".into(),
+            defaults()["claude"]["contextWindow"].clone(),
+        );
+    }
+    if let Err(e) = normalize_manager(&mut merged, &parsed, false) {
+        eprintln!("config manager normalization failed: {e}");
+    }
+    let before = merged.clone();
+    migrate_keys(&mut merged);
+    if before != merged
+        && let Err(e) = write_config(path, &merged)
+    {
+        eprintln!("config migration write failed: {e}");
+    }
+    state.current = merged;
+    state.loaded = true;
+    state.stamp = observed;
+}
+
+fn write_config(path: &Path, value: &Value) -> Result<()> {
+    if value == &defaults()
+        && let Ok(bytes) = fs::read(path)
+        && let Ok(existing) = serde_yaml::from_slice::<Value>(&bytes)
+        && existing.is_object()
+        && existing != *value
+    {
+        bail!("refusing to replace a populated config.yaml with bare defaults");
+    }
+    atomic_bytes(path, serde_yaml::to_string(value)?.as_bytes())
+}
+pub(crate) fn atomic_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o644))?;
+    }
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+pub(crate) struct ConfigLock {
+    path: PathBuf,
+}
+const CONFIG_LOCK_SUFFIX: &str = ".lock";
+const CONFIG_LOCK_STALE: Duration = Duration::from_secs(10);
+const CONFIG_LOCK_WAIT: Duration = Duration::from_secs(2);
+const CONFIG_LOCK_RETRY: Duration = Duration::from_millis(10);
+fn config_lock_contention(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::AlreadyExists
+        || (cfg!(windows)
+            && (error.kind() == std::io::ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(32)))
+}
+impl ConfigLock {
+    pub(crate) fn take(path: &Path) -> Result<Self> {
+        Self::take_recording(path, |file| {
+            writeln!(file, "{} {}", std::process::id(), crate::protocol::now())
+        })
+    }
+    fn take_recording(
+        path: &Path,
+        record: impl FnMut(&mut fs::File) -> std::io::Result<()>,
+    ) -> Result<Self> {
+        Self::take_with_policy(path, CONFIG_LOCK_WAIT, CONFIG_LOCK_STALE, record)
+    }
+    fn take_with_policy(
+        path: &Path,
+        max_wait: Duration,
+        stale_after: Duration,
+        mut record: impl FnMut(&mut fs::File) -> std::io::Result<()>,
+    ) -> Result<Self> {
+        let mut lock = path.as_os_str().to_os_string();
+        lock.push(CONFIG_LOCK_SUFFIX);
+        let lock = PathBuf::from(lock);
+        fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
+        let deadline = Instant::now() + max_wait;
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock)
+            {
+                Ok(mut file) => {
+                    // The exclusive file, not its diagnostic text, owns the
+                    // lock. Go/TS also ignore a failed PID/timestamp write.
+                    let _ = record(&mut file);
+                    return Ok(Self { path: lock });
+                }
+                Err(e) if config_lock_contention(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
+            if fs::metadata(&lock)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > stale_after)
+                && fs::remove_file(&lock).is_ok()
+            {
+                continue;
+            }
+            if Instant::now() >= deadline {
+                bail!("config.yaml is locked by another process");
+            }
+            std::thread::sleep(CONFIG_LOCK_RETRY);
+        }
+    }
+}
+impl Drop for ConfigLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+pub fn strip_top_level_block(text: &str, key: &str) -> String {
+    let head = regex::Regex::new(&format!(r"^{}:(\s|$)", regex::escape(key))).unwrap();
+    let lines: Vec<_> = text.split('\n').collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if !head.is_match(lines[i].trim_end_matches('\r')) {
+            out.push(lines[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let mut pending = Vec::new();
+        while i < lines.len() {
+            let line = lines[i].trim_end_matches('\r');
+            if line.trim().is_empty() {
+                pending.push(lines[i]);
+                i += 1;
+                continue;
+            }
+            if line.starts_with([' ', '\t']) {
+                pending.clear();
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        if i >= lines.len() {
+            out.extend(pending);
+        }
+    }
+    out.join("\n")
+}
+fn migrate_keys(config: &mut Value) {
+    let defaults = defaults();
+    let Some(kb) = config.get_mut("keybindings").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if kb.contains_key("mode")
+        || kb.contains_key("leader")
+        || kb
+            .get("prefix")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .is_empty()
+    {
+        *kb = defaults["keybindings"].as_object().unwrap().clone();
+        return;
+    }
+    let Some(shortcuts) = kb.get_mut("shortcuts").and_then(Value::as_object_mut) else {
+        return;
+    };
+    shortcuts.remove("cycle-view");
+    for (key, old) in [
+        ("new-terminal", "prefix n t"),
+        ("new-claude", "prefix n c"),
+        ("new-browser", "prefix n b"),
+        ("prev-tab", "prefix t ["),
+        ("next-tab", "prefix t ]"),
+        ("move-tab-left", "prefix t ,"),
+        ("move-tab-right", "prefix t ."),
+        ("rename-tab", "prefix t r"),
+        ("close-pane", "prefix t w"),
+        ("split", "prefix p s"),
+        ("quick-split", "prefix p c"),
+        ("nav-left", "prefix p h"),
+        ("nav-down", "prefix p j"),
+        ("nav-up", "prefix p k"),
+        ("nav-right", "prefix p l"),
+    ] {
+        if shortcuts.get(key).and_then(Value::as_str) == Some(old)
+            && let Some(value) = defaults["keybindings"]["shortcuts"].get(key)
+        {
+            shortcuts.insert(key.into(), value.clone());
+        }
+    }
+}
+
 #[cfg(test)]
 mod failure_tests {
     use super::*;
@@ -715,300 +1010,5 @@ mod failure_tests {
         assert_eq!(restored["claude"]["skipPermissionsDefault"], true);
         assert_eq!(restored["projects"]["custom"]["name"], "Keep");
         assert_eq!(restored["onboardingDismissed"], true);
-    }
-}
-
-fn refresh(path: &Path, state: &mut State) {
-    state.blocked = false;
-    // Stat BEFORE reading. Another client writes this file in place
-    // (truncate, then write), so a read can see an empty or partial file
-    // while a stat taken after it already describes the finished one; that
-    // stamp would pin the half-read contents (or the seeded defaults) and
-    // `get` would keep serving them while `save` re-reads the real file. A
-    // stamp from before the read can only be older than the bytes, which
-    // costs at most one extra read on the next `get`.
-    let observed = stamp(path);
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if state.loaded {
-                state.blocked = true;
-            } else {
-                if let (Some(directory), Some(name)) = (path.parent(), path.file_name())
-                    && crate::state_loss::suspected(directory, name)
-                {
-                    eprintln!(
-                        "STATE LOSS: {} is missing, but {} still holds the rest of this install. Reseeding factory defaults — projects, agents.binaries, transport, budgets and keybindings are all back to their shipped values, and this process will run on them. If the file is recoverable (a backup, or a volume that failed to mount), restore it and restart before anything writes over the seed.",
-                        path.display(),
-                        directory.display()
-                    );
-                }
-                state.current = defaults();
-                if let Err(e) = write_config(path, &state.current) {
-                    eprintln!("config default seed failed: {e}");
-                }
-            }
-            state.loaded = true;
-            state.stamp = observed;
-            return;
-        }
-        Err(e) => {
-            eprintln!("config read failed; persistence blocked: {e}");
-            state.blocked = true;
-            state.loaded = true;
-            state.current = defaults();
-            state.stamp = observed;
-            return;
-        }
-    };
-    let parsed = serde_yaml::from_slice::<Value>(&bytes);
-    let mut parsed = match parsed {
-        Ok(value) if value.is_object() => value,
-        result => {
-            // YAML scalars/arrays are also malformed configuration documents.
-            // Empty/comment-only YAML decodes as null and is protected without
-            // creating a meaningless backup, matching the existing writers.
-            let backup_needed = match &result {
-                Err(_) => true,
-                Ok(value) => !value.is_null(),
-            };
-            if backup_needed && state.broken != bytes {
-                let backup = PathBuf::from(format!(
-                    "{}.broken-{}",
-                    path.display(),
-                    SystemTime::now()
-                        .duration_since(SystemTime::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis()
-                ));
-                if fs::write(backup, &bytes).is_ok() {
-                    state.broken = bytes;
-                }
-            }
-            state.blocked = true;
-            state.loaded = true;
-            state.current = defaults();
-            state.stamp = observed;
-            return;
-        }
-    };
-    state.broken.clear();
-    let had_orphan = parsed
-        .as_object_mut()
-        .unwrap()
-        .remove("supervisor")
-        .is_some();
-    if had_orphan && let Ok(text) = std::str::from_utf8(&bytes) {
-        let pruned = strip_top_level_block(text, "supervisor");
-        if pruned != text
-            && serde_yaml::from_str::<Value>(&pruned).ok().as_ref() == Some(&parsed)
-            && let Err(e) = atomic_bytes(path, pruned.as_bytes())
-        {
-            eprintln!("config retired-key cleanup failed: {e}");
-        }
-    }
-    let mut merged = deep_merge(&defaults(), &parsed);
-    if normalize_claude(&mut merged, &parsed).is_err()
-        && let Some(claude) = merged.get_mut("claude").and_then(Value::as_object_mut)
-    {
-        claude.insert(
-            "defaultModel".into(),
-            defaults()["claude"]["defaultModel"].clone(),
-        );
-        claude.insert(
-            "contextWindow".into(),
-            defaults()["claude"]["contextWindow"].clone(),
-        );
-    }
-    if let Err(e) = normalize_manager(&mut merged, &parsed, false) {
-        eprintln!("config manager normalization failed: {e}");
-    }
-    let before = merged.clone();
-    migrate_keys(&mut merged);
-    if before != merged
-        && let Err(e) = write_config(path, &merged)
-    {
-        eprintln!("config migration write failed: {e}");
-    }
-    state.current = merged;
-    state.loaded = true;
-    state.stamp = observed;
-}
-
-fn write_config(path: &Path, value: &Value) -> Result<()> {
-    if value == &defaults()
-        && let Ok(bytes) = fs::read(path)
-        && let Ok(existing) = serde_yaml::from_slice::<Value>(&bytes)
-        && existing.is_object()
-        && existing != *value
-    {
-        bail!("refusing to replace a populated config.yaml with bare defaults");
-    }
-    atomic_bytes(path, serde_yaml::to_string(value)?.as_bytes())
-}
-pub(crate) fn atomic_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o644))?;
-    }
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|e| e.error)?;
-    Ok(())
-}
-
-pub(crate) struct ConfigLock {
-    path: PathBuf,
-}
-const CONFIG_LOCK_SUFFIX: &str = ".lock";
-const CONFIG_LOCK_STALE: Duration = Duration::from_secs(10);
-const CONFIG_LOCK_WAIT: Duration = Duration::from_secs(2);
-const CONFIG_LOCK_RETRY: Duration = Duration::from_millis(10);
-fn config_lock_contention(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::AlreadyExists
-        || (cfg!(windows)
-            && (error.kind() == std::io::ErrorKind::PermissionDenied
-                || error.raw_os_error() == Some(32)))
-}
-impl ConfigLock {
-    pub(crate) fn take(path: &Path) -> Result<Self> {
-        Self::take_recording(path, |file| {
-            writeln!(file, "{} {}", std::process::id(), crate::protocol::now())
-        })
-    }
-    fn take_recording(
-        path: &Path,
-        record: impl FnMut(&mut fs::File) -> std::io::Result<()>,
-    ) -> Result<Self> {
-        Self::take_with_policy(path, CONFIG_LOCK_WAIT, CONFIG_LOCK_STALE, record)
-    }
-    fn take_with_policy(
-        path: &Path,
-        max_wait: Duration,
-        stale_after: Duration,
-        mut record: impl FnMut(&mut fs::File) -> std::io::Result<()>,
-    ) -> Result<Self> {
-        let mut lock = path.as_os_str().to_os_string();
-        lock.push(CONFIG_LOCK_SUFFIX);
-        let lock = PathBuf::from(lock);
-        fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
-        let deadline = Instant::now() + max_wait;
-        loop {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&lock)
-            {
-                Ok(mut file) => {
-                    // The exclusive file, not its diagnostic text, owns the
-                    // lock. Go/TS also ignore a failed PID/timestamp write.
-                    let _ = record(&mut file);
-                    return Ok(Self { path: lock });
-                }
-                Err(e) if config_lock_contention(&e) => {}
-                Err(e) => return Err(e.into()),
-            }
-            if fs::metadata(&lock)
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age > stale_after)
-                && fs::remove_file(&lock).is_ok()
-            {
-                continue;
-            }
-            if Instant::now() >= deadline {
-                bail!("config.yaml is locked by another process");
-            }
-            std::thread::sleep(CONFIG_LOCK_RETRY);
-        }
-    }
-}
-impl Drop for ConfigLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-pub fn strip_top_level_block(text: &str, key: &str) -> String {
-    let head = regex::Regex::new(&format!(r"^{}:(\s|$)", regex::escape(key))).unwrap();
-    let lines: Vec<_> = text.split('\n').collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        if !head.is_match(lines[i].trim_end_matches('\r')) {
-            out.push(lines[i]);
-            i += 1;
-            continue;
-        }
-        i += 1;
-        let mut pending = Vec::new();
-        while i < lines.len() {
-            let line = lines[i].trim_end_matches('\r');
-            if line.trim().is_empty() {
-                pending.push(lines[i]);
-                i += 1;
-                continue;
-            }
-            if line.starts_with([' ', '\t']) {
-                pending.clear();
-                i += 1;
-                continue;
-            }
-            break;
-        }
-        if i >= lines.len() {
-            out.extend(pending);
-        }
-    }
-    out.join("\n")
-}
-fn migrate_keys(config: &mut Value) {
-    let defaults = defaults();
-    let Some(kb) = config.get_mut("keybindings").and_then(Value::as_object_mut) else {
-        return;
-    };
-    if kb.contains_key("mode")
-        || kb.contains_key("leader")
-        || kb
-            .get("prefix")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .is_empty()
-    {
-        *kb = defaults["keybindings"].as_object().unwrap().clone();
-        return;
-    }
-    let Some(shortcuts) = kb.get_mut("shortcuts").and_then(Value::as_object_mut) else {
-        return;
-    };
-    shortcuts.remove("cycle-view");
-    for (key, old) in [
-        ("new-terminal", "prefix n t"),
-        ("new-claude", "prefix n c"),
-        ("new-browser", "prefix n b"),
-        ("prev-tab", "prefix t ["),
-        ("next-tab", "prefix t ]"),
-        ("move-tab-left", "prefix t ,"),
-        ("move-tab-right", "prefix t ."),
-        ("rename-tab", "prefix t r"),
-        ("close-pane", "prefix t w"),
-        ("split", "prefix p s"),
-        ("quick-split", "prefix p c"),
-        ("nav-left", "prefix p h"),
-        ("nav-down", "prefix p j"),
-        ("nav-up", "prefix p k"),
-        ("nav-right", "prefix p l"),
-    ] {
-        if shortcuts.get(key).and_then(Value::as_str) == Some(old)
-            && let Some(value) = defaults["keybindings"]["shortcuts"].get(key)
-        {
-            shortcuts.insert(key.into(), value.clone());
-        }
     }
 }

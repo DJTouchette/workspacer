@@ -155,14 +155,11 @@ async fn actual_shell_pty_replay_raw_input_resize_viewer_leases_and_owned_shutdo
     let output = bytes_until(&mut first_events, &id, b"pid-proof:").await;
     // The echoed command itself contains the marker; wait for the numeric result.
     let mut all = output;
+    let proof = regex::Regex::new(r"pid-proof:([0-9]+)").unwrap();
     let pid = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let text = String::from_utf8_lossy(&all);
-            if let Some(pid) = regex::Regex::new(r"pid-proof:([0-9]+)")
-                .unwrap()
-                .captures(&text)
-                .and_then(|m| m[1].parse::<i32>().ok())
-            {
+            if let Some(pid) = proof.captures(&text).and_then(|m| m[1].parse::<i32>().ok()) {
                 break pid;
             }
             let ev = first_events.recv().await.unwrap();

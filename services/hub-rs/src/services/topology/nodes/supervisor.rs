@@ -489,11 +489,10 @@ impl Supervisor {
             if let Ok(Reading::Answered {
                 node, last_exit, ..
             }) = reading
+                && self.attributed(&node).as_deref() == Some(id)
             {
-                if self.attributed(&node).as_deref() == Some(id) {
-                    self.available(id, Some(epoch), last_exit);
-                    return;
-                }
+                self.available(id, Some(epoch), last_exit);
+                return;
             }
             if Instant::now() >= deadline {
                 break;

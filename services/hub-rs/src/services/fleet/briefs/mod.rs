@@ -69,10 +69,7 @@ impl Lock {
                     if e.kind() == std::io::ErrorKind::AlreadyExists
                         || (cfg!(windows)
                             && (e.kind() == std::io::ErrorKind::PermissionDenied
-                                || e.raw_os_error() == Some(32))) =>
-                {
-                    ()
-                }
+                                || e.raw_os_error() == Some(32))) => {}
                 Err(e) => return Err(e.into()),
             }
             if std::fs::symlink_metadata(&path)
@@ -80,10 +77,9 @@ impl Lock {
                 .and_then(|m| m.modified().ok())
                 .and_then(|m| m.elapsed().ok())
                 .is_some_and(|age| age > std::time::Duration::from_secs(15))
+                && std::fs::remove_file(&path).is_ok()
             {
-                if std::fs::remove_file(&path).is_ok() {
-                    continue;
-                }
+                continue;
             }
             if std::time::Instant::now() >= deadline {
                 bail!("brief.md is locked by another writer (waited 3000ms)");

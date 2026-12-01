@@ -54,13 +54,13 @@ pub(super) fn endpoint(endpoint: &str) -> Result<url::Url> {
             && url.fragment().is_none(),
         "push endpoint must be HTTPS without URL credentials or fragment"
     );
-    if let Some(host) = url.host_str() {
-        if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
-            anyhow::ensure!(
-                public_ip(ip),
-                "push endpoint must not be a private, loopback, link-local or non-public IP"
-            );
-        }
+    if let Some(host) = url.host_str()
+        && let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>()
+    {
+        anyhow::ensure!(
+            public_ip(ip),
+            "push endpoint must not be a private, loopback, link-local or non-public IP"
+        );
     }
     Ok(url)
 }

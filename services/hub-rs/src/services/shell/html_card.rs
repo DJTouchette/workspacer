@@ -235,10 +235,10 @@ pub(crate) fn selected_secret(target: &Path, config_dir: &Path, home: &Path) -> 
     let mut forbidden = vec![PathBuf::from(format!("{}-hub", config_dir.display()))];
     #[cfg(target_os = "macos")]
     forbidden.push(home.join("Library/Application Support/workspacer-hub"));
-    if let Ok(global) = paths::canonicalize(&home.join(".gitconfig")) {
-        if global == target {
-            return true;
-        }
+    if let Ok(global) = paths::canonicalize(&home.join(".gitconfig"))
+        && global == target
+    {
+        return true;
     }
     if forbidden
         .drain(..)

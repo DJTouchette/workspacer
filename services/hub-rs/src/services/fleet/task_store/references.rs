@@ -188,10 +188,10 @@ pub fn apply(
             next["url"] = v.clone();
         } else if k == "reference" {
             bail!("Named reference needs a URL");
-        } else if let Some(at) = at {
-            if let Some(v) = entries[at].get("url") {
-                next["url"] = v.clone();
-            }
+        } else if let Some(at) = at
+            && let Some(v) = entries[at].get("url")
+        {
+            next["url"] = v.clone();
         }
         if let Some(at) = at {
             entries[at] = next;
@@ -211,10 +211,10 @@ fn request_urls(content: &str) -> Vec<String> {
         let candidate = m
             .as_str()
             .trim_end_matches(&['.', ',', ';', ':', '!', '?', ']', ')', '}'][..]);
-        if let Ok(u) = url(&json!(candidate)) {
-            if !result.contains(&u) {
-                result.push(u);
-            }
+        if let Ok(u) = url(&json!(candidate))
+            && !result.contains(&u)
+        {
+            result.push(u);
         }
     }
     result
@@ -266,11 +266,12 @@ pub fn map_request(content: &str, intents: &[Value]) -> Result<BTreeMap<String, 
     }
     let explicit = work.iter().any(|i| i.get("references").is_some());
     if !urls.is_empty() && !explicit {
-        if work.len() == 1 && urls.len() == 1 {
-            if let Some(reference) = inferred(&urls[0]) {
-                result.insert(text(&work[0]["key"]).into(), vec![reference]);
-                return Ok(result);
-            }
+        if work.len() == 1
+            && urls.len() == 1
+            && let Some(reference) = inferred(&urls[0])
+        {
+            result.insert(text(&work[0]["key"]).into(), vec![reference]);
+            return Ok(result);
         }
         bail!(
             "Reference mapping required on every work intent; empty array leaves URLs unassigned"
@@ -298,12 +299,11 @@ pub fn map_request(content: &str, intents: &[Value]) -> Result<BTreeMap<String, 
                     if r.get("url").is_some() && parsed.is_none() {
                         bail!("PR URL must identify supported original pull/merge request");
                     }
-                    if let Some(n) = r.get("number") {
-                        if !numbers.contains(text(n))
-                            || parsed.as_ref().is_some_and(|p| p["number"] != *n)
-                        {
-                            bail!("PR number must match original PR identifier and URL");
-                        }
+                    if let Some(n) = r.get("number")
+                        && (!numbers.contains(text(n))
+                            || parsed.as_ref().is_some_and(|p| p["number"] != *n))
+                    {
+                        bail!("PR number must match original PR identifier and URL");
                     }
                     let identity = validated["pullRequest"].clone();
                     if let Some(pr) = &pr {

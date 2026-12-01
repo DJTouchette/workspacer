@@ -589,30 +589,29 @@ impl Lifecycle {
                 if let Some(message) = plan.request["first_message"]
                     .as_str()
                     .filter(|m| !m.is_empty())
+                    && receipt["messageQueued"] != true
                 {
-                    if receipt["messageQueued"] != true {
-                        match self
-                            .phase("initial message", self.engine.message(&session, message))
-                            .await
-                        {
-                            Ok(()) => {
-                                receipt["messageQueued"] = json!(true);
-                            }
-                            Err(error) => {
-                                receipt["messageQueued"] = json!(false);
-                                receipt["messageError"] = json!(format!(
-                                    "Initial message acknowledgement unavailable; do not retry automatically: {error}"
-                                ));
-                            }
+                    match self
+                        .phase("initial message", self.engine.message(&session, message))
+                        .await
+                    {
+                        Ok(()) => {
+                            receipt["messageQueued"] = json!(true);
                         }
-                        if let Err(error) = self.update(|rows| {
-                            rows.get_mut(&session).unwrap().receipt = Some(receipt.clone());
-                            Ok(())
-                        }) {
+                        Err(error) => {
+                            receipt["messageQueued"] = json!(false);
                             receipt["messageError"] = json!(format!(
-                                "Initial message receipt could not be retained; do not retry automatically: {error}"
+                                "Initial message acknowledgement unavailable; do not retry automatically: {error}"
                             ));
                         }
+                    }
+                    if let Err(error) = self.update(|rows| {
+                        rows.get_mut(&session).unwrap().receipt = Some(receipt.clone());
+                        Ok(())
+                    }) {
+                        receipt["messageError"] = json!(format!(
+                            "Initial message receipt could not be retained; do not retry automatically: {error}"
+                        ));
                     }
                 }
                 Ok(receipt)

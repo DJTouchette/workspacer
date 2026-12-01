@@ -73,13 +73,12 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
         "sessions.answer" => Some("option"),
         _ => None,
     };
-    if let Some(key) = integer {
-        if params
+    if let Some(key) = integer
+        && params
             .get(key)
             .is_some_and(|value| !value.is_null() && value.as_i64().is_none())
-        {
-            bail!("{key} must be an integer");
-        }
+    {
+        bail!("{key} must be an integer");
     }
     if method == "sessions.taskOutput" {
         for key in ["offset", "maxBytes"] {

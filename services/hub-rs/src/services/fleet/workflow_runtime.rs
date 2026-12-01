@@ -331,14 +331,14 @@ impl WorkflowRuntime {
         };
         let request = &request;
         let op = text(request, "op");
-        if let Some(state) = self.replacements.lock().unwrap().as_ref() {
-            if !caller.is_empty() {
-                if let Err(error) = state.assert_available(caller) {
-                    return json!({"ok":false,"code":"unavailable","error":error.to_string()});
-                }
-                if op == "resolveRequest" && state.active_count(caller) > 0 {
-                    return json!({"ok":false,"code":"unavailable","error":"A dispatch is being admitted; resolve the inbox request after it settles"});
-                }
+        if let Some(state) = self.replacements.lock().unwrap().as_ref()
+            && !caller.is_empty()
+        {
+            if let Err(error) = state.assert_available(caller) {
+                return json!({"ok":false,"code":"unavailable","error":error.to_string()});
+            }
+            if op == "resolveRequest" && state.active_count(caller) > 0 {
+                return json!({"ok":false,"code":"unavailable","error":"A dispatch is being admitted; resolve the inbox request after it settles"});
             }
         }
         if matches!(
@@ -498,13 +498,12 @@ impl WorkflowRuntime {
             Err(error) => {
                 let conflict = error.to_string().starts_with("conflict:");
                 let mut response = json!({"ok":false,"code":if conflict{"conflict"}else{"unavailable"},"error":error.to_string()});
-                if conflict {
-                    if let Ok(task) =
+                if conflict
+                    && let Ok(task) =
                         self.task(text(request, "taskId"), caller, text(request, "cwd"), false)
-                    {
-                        response["currentRevision"] = json!(task_store::revision(&task));
-                        response["references"] = task.get("links").cloned().unwrap_or(json!({}));
-                    }
+                {
+                    response["currentRevision"] = json!(task_store::revision(&task));
+                    response["references"] = task.get("links").cloned().unwrap_or(json!({}));
                 }
                 response
             }

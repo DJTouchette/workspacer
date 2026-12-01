@@ -44,13 +44,12 @@ fn validate(input: &Value) -> Result<()> {
             bail!("{key} must be a string");
         }
     }
-    if let Some(tags) = input.get("tags").filter(|v| !v.is_null()) {
-        if !tags
+    if let Some(tags) = input.get("tags").filter(|v| !v.is_null())
+        && !tags
             .as_array()
             .is_some_and(|a| a.iter().all(Value::is_string))
-        {
-            bail!("tags must be an array of strings");
-        }
+    {
+        bail!("tags must be an array of strings");
     }
     if input
         .get("resultSchema")
@@ -122,15 +121,13 @@ pub fn parse(raw: &str) -> (Value, String) {
     if let Some(capture) = FRONT
         .get_or_init(|| regex::Regex::new(r"(?s)^---\r?\n(.*?)\r?\n---\r?\n?(.*)$").unwrap())
         .captures(raw)
+        && let Ok(value) = serde_yaml::from_str::<Value>(&capture[1])
+        && (value.is_object() || value.is_null())
     {
-        if let Ok(value) = serde_yaml::from_str::<Value>(&capture[1]) {
-            if value.is_object() || value.is_null() {
-                return (
-                    if value.is_null() { json!({}) } else { value },
-                    capture[2].into(),
-                );
-            }
-        }
+        return (
+            if value.is_null() { json!({}) } else { value },
+            capture[2].into(),
+        );
     }
     (json!({}), raw.into())
 }
@@ -319,10 +316,10 @@ impl Library {
             if matches!(string(&data, "action"), "insert" | "spawn" | "copy") {
                 item["action"] = data["action"].clone();
             }
-            if kind == "mcp" {
-                if let Some(mcp) = clean_mcp(&data["mcp"]) {
-                    item["mcp"] = mcp;
-                }
+            if kind == "mcp"
+                && let Some(mcp) = clean_mcp(&data["mcp"])
+            {
+                item["mcp"] = mcp;
             }
             if kind == "dispatch" {
                 item["params"] = json!(dispatch_templates::parameters(&body));
@@ -594,10 +591,10 @@ impl Library {
             if kind == "dispatch" && input["resultSchema"].is_object() {
                 meta["resultSchema"] = input["resultSchema"].clone();
             }
-            if kind == "mcp" {
-                if let Some(mcp) = clean_mcp(&input["mcp"]) {
-                    meta["mcp"] = restore(mcp, &old["mcp"]);
-                }
+            if kind == "mcp"
+                && let Some(mcp) = clean_mcp(&input["mcp"])
+            {
+                meta["mcp"] = restore(mcp, &old["mcp"]);
             }
         }
         atomic_bytes(&path, serialize(&meta, body)?.as_bytes())?;

@@ -312,7 +312,7 @@ fn user_identity() -> (bool, String, String) {
                     .into();
             }
         }
-        return (uid == 0, user, uid.to_string());
+        (uid == 0, user, uid.to_string())
     }
     #[cfg(not(unix))]
     {

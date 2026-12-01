@@ -2,13 +2,13 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use workspacer_hub::services::fleet::progress::{Deliver, Progress, flatten_note};
 
-fn fixture(
-    fail: bool,
-) -> (
+/// The service, the (target, text) deliveries, and the session rows it reads.
+type Fixture = (
     Progress,
     Arc<Mutex<Vec<(String, String)>>>,
     Arc<Mutex<Vec<Value>>>,
-) {
+);
+fn fixture(fail: bool) -> Fixture {
     let rows = Arc::new(Mutex::new(vec![
         json!({"sessionId":"worker","parentSessionId":"parent","cwd":"/project/leaf"}),
         json!({"sessionId":"parent","status":"idle"}),

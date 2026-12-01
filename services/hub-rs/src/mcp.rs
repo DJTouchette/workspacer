@@ -420,12 +420,12 @@ impl ServerHandler for Adapter {
         if !plugin {
             wire::project(&request.name, &mut params);
         }
-        if request.name == "save_config" {
-            if let Some(path) = config_save::invalid_wholesale(&params) {
-                return Ok(CallToolResult::error(vec![Content::text(format!(
+        if request.name == "save_config"
+            && let Some(path) = config_save::invalid_wholesale(&params)
+        {
+            return Ok(CallToolResult::error(vec![Content::text(format!(
                     "save_config refused: {path} is REPLACED wholesale and must be a JSON object. Nothing was written. Send the full map to retain, or {{}} to empty it."
                 ))]).into());
-            }
         }
         if request.name == "help" {
             let tools = self.list_tools(None, context).await?.tools;
@@ -479,17 +479,14 @@ impl ServerHandler for Adapter {
         let manager_context = request.name == "manager_context";
         let dispatching = request.name == "dispatch_workflow_step";
         let respawning = request.name == "respawn_with";
-        if spawning {
-            if let Err(error) = spawn::prepare(&mut params, &identity.session_id) {
-                return Ok(CallToolResult::error(vec![Content::text(error.to_string())]).into());
-            }
+        if spawning && let Err(error) = spawn::prepare(&mut params, &identity.session_id) {
+            return Ok(CallToolResult::error(vec![Content::text(error.to_string())]).into());
         }
         let compact = workflow && params["compact"] == true;
-        if workflow {
-            if let Err(error) = workflows::prepare(&request.name, &mut params, &identity.session_id)
-            {
-                return Ok(CallToolResult::error(vec![Content::text(error)]).into());
-            }
+        if workflow
+            && let Err(error) = workflows::prepare(&request.name, &mut params, &identity.session_id)
+        {
+            return Ok(CallToolResult::error(vec![Content::text(error)]).into());
         }
         let conversation = request.name == "get_conversation";
         let last_message = conversation && params["lastMessage"] == true;
@@ -707,6 +704,9 @@ async fn authenticate(State(gate): State<Gate>, mut request: Request, next: Next
     next.run(request).await
 }
 
+// Its one caller (the runtime) hands over eight independent handles; a
+// struct would only rename them.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve(
     listener: tokio::net::TcpListener,
     hub: Handle,
