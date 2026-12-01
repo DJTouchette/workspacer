@@ -13,9 +13,10 @@
 //!
 //! 1. the hub owner's `agents.binaries.<provider>` override, trimmed;
 //! 2. `WKS_<PROVIDER>_BIN` in this process's environment ([`env_var`]:
-//!    `WKS_CLAUDE_BIN`, `WKS_CODEX_BIN`, ...). It is the legacy Claude escape
-//!    hatch, and how the deprecated Electron app hands `agents.binaries` to a
-//!    standalone claudemon, which has no host override tier;
+//!    `WKS_CLAUDE_BIN`, `WKS_CODEX_BIN`, ...), a general override for whoever
+//!    starts the process. It began as the Claude escape hatch, and it is the
+//!    only override a standalone claudemon has, since nothing hosts it to
+//!    supply tier 1;
 //! 3. the first `PATH` entry holding the provider's executable
 //!    (`.cmd`, `.exe`, then bare on Windows);
 //! 4. the bare executable name, so a just-installed CLI still works and a
@@ -39,8 +40,8 @@ pub fn binary_name(provider: &str) -> &str {
     }
 }
 
-/// The environment variable naming a provider's launcher (`WKS_CODEX_BIN`),
-/// spelled as the Electron app's `providerBinaryEnv` exports it.
+/// The environment variable naming a provider's launcher (`WKS_CODEX_BIN`):
+/// `WKS_`, the provider id upper-cased, then `_BIN`.
 pub fn env_var(provider: &str) -> String {
     format!("WKS_{}_BIN", provider.to_ascii_uppercase())
 }
@@ -264,9 +265,9 @@ mod tests {
         }
     }
 
-    /// `WKS_<PROVIDER>_BIN` is a tier for every provider (a standalone
-    /// claudemon started by the Electron app gets `agents.binaries` only this
-    /// way), below the override and above `PATH`; blank means unset.
+    /// `WKS_<PROVIDER>_BIN` is a tier for every provider (the only override a
+    /// standalone claudemon has), below the override and above `PATH`; blank
+    /// means unset.
     #[test]
     fn the_environment_tier_sits_between_the_override_and_path() {
         let (root, path) = fixture_path();
