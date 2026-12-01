@@ -308,8 +308,55 @@ pub(super) fn build_argv(cfg: &SpawnConfig) -> Vec<String> {
         let config = json!({ "mcpServers": { "workspacer": { "type": "http", "url": mcp_url } } });
         argv.extend(["--mcp-config".into(), config.to_string()]);
     }
-    argv.extend(cfg.extra_args.iter().cloned());
+    argv.extend(with_system_prompt(
+        &cfg.extra_args,
+        cfg.facade.instructions.as_deref(),
+    ));
     argv
+}
+
+/// The caller's extra args with the launch's role instructions folded into
+/// Claude's system prompt (`--append-system-prompt`).
+///
+/// Claude has a system-prompt channel, so its instructions never ride the
+/// first user message the way the providers without one need (see
+/// [`crate::providers::adapter::ProviderAdapter::prepends_instructions`]).
+/// Prepending them put Workspacer's private preamble into the CLI's own
+/// transcript as the user's first message, which is what a restored
+/// conversation then showed, and the hub already delivers the same text
+/// through this flag, so the agent read it twice.
+///
+/// The CLI keeps one `--append-system-prompt`, so every fragment the args
+/// already carry is kept, in order, and the instructions join them last
+/// (unless a fragment already holds them, as it does when an older hub sent
+/// the same text both ways). Without instructions the args pass verbatim.
+pub(super) fn with_system_prompt(extra_args: &[String], instructions: Option<&str>) -> Vec<String> {
+    let Some(instructions) = instructions.filter(|text| !text.trim().is_empty()) else {
+        return extra_args.to_vec();
+    };
+    let mut args = Vec::with_capacity(extra_args.len() + 2);
+    let mut prompts: Vec<&str> = Vec::new();
+    let mut rest = extra_args.iter().peekable();
+    while let Some(arg) = rest.next() {
+        if arg == "--append-system-prompt" {
+            // A valueless flag must not swallow the next one (the hub's
+            // `compose_instructions` drops it the same way).
+            if let Some(value) = rest.next_if(|next| !next.starts_with("--")) {
+                prompts.push(value);
+            }
+        } else if let Some(value) = arg.strip_prefix("--append-system-prompt=") {
+            if !value.is_empty() {
+                prompts.push(value);
+            }
+        } else {
+            args.push(arg.clone());
+        }
+    }
+    if !prompts.iter().any(|prompt| prompt.contains(instructions)) {
+        prompts.push(instructions);
+    }
+    args.extend(["--append-system-prompt".into(), prompts.join("\n\n")]);
+    args
 }
 
 /// Splice version-gated flags in right after `build_argv`'s fixed head (it
@@ -489,8 +536,6 @@ pub(super) async fn run_session(
     store.update_background_task_list(&session_id, |tasks| {
         background_tasks::end_all(tasks, unix_ms())
     });
-    // Role instructions to prepend to the first prompt only (supervisors).
-    let mut pending_instructions: Option<String> = cfg.facade.instructions.clone();
 
     loop {
         tokio::select! {
@@ -517,9 +562,9 @@ pub(super) async fn run_session(
             },
             msg = rx.recv() => match msg {
                 Some(ManagedPrompt { text, delivery, sender, uuid, images }) => {
-                    // Echo the user's message, but prepend the role
-                    // instructions (once) to what's actually sent to the agent.
-                    // A message invoking a known slash command echoes as the
+                    // Echo the user's message; it is also exactly what is
+                    // sent (the role instructions ride the system prompt, see
+                    // `with_system_prompt`). A message invoking a known slash command echoes as the
                     // same SlashCommand item the transcript tailer emits for
                     // the CLI's echo row (clients dedup the pair), so the GUI
                     // shows a command card immediately instead of a raw
@@ -543,10 +588,6 @@ pub(super) async fn run_session(
                     let echo = slash_command_send_item(&text, &acc)
                         .unwrap_or(ConversationItem::UserMessage { text: text.clone(), uuid: (!steering).then(|| uuid.clone()), timestamp: None });
                     conv.push(&session_id, vec![echo]);
-                    let sent = match pending_instructions.take() {
-                        Some(instr) => format!("{instr}\n\n{text}"),
-                        None => text,
-                    };
                     // Busy only decides the older-CLI fallback (interrupt, then
                     // send). Every send of ours flips the mode to Responding
                     // (`note_user_send`) until a `result` idles it, and the
@@ -562,7 +603,7 @@ pub(super) async fn run_session(
                         SessionMode::Responding | SessionMode::Approval | SessionMode::Question
                     );
                     let (interrupt_first, mut frame) =
-                        user_frame(&sent, &uuid, delivery, sender, &totals.protocol, busy);
+                        user_frame(&text, &uuid, delivery, sender, &totals.protocol, busy);
                     // Attached uploads ride ahead of the text as image blocks.
                     crate::session::images::prepend_claude_blocks(&mut frame, &images);
                     if interrupt_first {
@@ -1639,5 +1680,80 @@ mod tests {
         .join(" ");
         assert!(joined.contains("--resume source --fork-session --session-id new-row"));
         assert!(!joined.contains("--resume-session-at"));
+    }
+
+    /// The role instructions ride Claude's system prompt exactly once,
+    /// joined after any fragment the caller's args already carry.
+    #[test]
+    fn instructions_join_the_system_prompt_exactly_once() {
+        let preamble = "You are running inside Workspacer session s1.\nDOCTRINE\n\nRULES";
+        let count = |argv: &[String]| {
+            argv.iter()
+                .filter(|a| *a == "--append-system-prompt")
+                .count()
+        };
+        let cfg = SpawnConfig {
+            session_id: "s1".into(),
+            cwd: "/w".into(),
+            bin: "claude".into(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec!["--plugin-dir".into(), "/skills".into()],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade {
+                mcp_url: None,
+                instructions: Some(preamble.into()),
+            },
+        };
+        let argv = build_argv(&cfg);
+        assert_eq!(count(&argv), 1);
+        assert!(argv.ends_with(&[
+            "--plugin-dir".into(),
+            "/skills".into(),
+            "--append-system-prompt".into(),
+            preamble.into()
+        ]));
+
+        // A profile's prompt (both spellings) is kept, in order, ahead of it.
+        let args =
+            |extra: &[&str]| -> Vec<String> { extra.iter().map(|a| a.to_string()).collect() };
+        let argv = with_system_prompt(
+            &args(&[
+                "--append-system-prompt",
+                "PROFILE",
+                "--append-system-prompt=MORE",
+                "--x",
+            ]),
+            Some(preamble),
+        );
+        assert_eq!(
+            argv,
+            args(&[
+                "--x",
+                "--append-system-prompt",
+                &format!("PROFILE\n\nMORE\n\n{preamble}")
+            ])
+        );
+        // The hub already put the same text in the args: not a second copy.
+        let argv = with_system_prompt(
+            &args(&["--append-system-prompt", &format!("PROFILE\n\n{preamble}")]),
+            Some(preamble),
+        );
+        assert_eq!(argv[1].matches(preamble).count(), 1);
+        assert_eq!(count(&argv), 1);
+        // A valueless flag does not swallow the next one.
+        assert_eq!(
+            with_system_prompt(&args(&["--append-system-prompt", "--y"]), Some("P")),
+            args(&["--y", "--append-system-prompt", "P"])
+        );
+        // No instructions: the args pass through untouched.
+        let verbatim = args(&["--append-system-prompt", "A", "--append-system-prompt", "B"]);
+        assert_eq!(with_system_prompt(&verbatim, None), verbatim);
+        assert_eq!(with_system_prompt(&verbatim, Some("  ")), verbatim);
     }
 }

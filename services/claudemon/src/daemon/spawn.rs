@@ -557,7 +557,10 @@ pub struct SpawnManagedPayload {
     /// Workspacer MCP facade URL to register with the provider (supervisors).
     #[serde(default)]
     pub mcp: Option<String>,
-    /// Role instructions to prepend to the agent's first turn (supervisors).
+    /// The launch's role instructions. Claude takes them as its system prompt
+    /// (`--append-system-prompt`) and Antigravity as `systemPrompt.append`;
+    /// the providers without such a channel prepend them to the first turn
+    /// (see `ProviderAdapter::prepends_instructions`).
     #[serde(default)]
     pub instructions: Option<String>,
     /// Caller-pinned session id, so every client converges on one card.
@@ -620,15 +623,15 @@ pub struct SpawnManagedPayload {
     /// The agent's FIRST PROMPT, delivered as part of the spawn rather than by
     /// a second call after the id comes back.
     ///
-    /// DISTINCT FROM `instructions`, deliberately. `instructions` is a passive
-    /// PREFIX: every adapter holds it in a `pending_instructions` slot and
-    /// `with_instructions` prepends it to the first prompt the session
+    /// DISTINCT FROM `instructions`, deliberately. `instructions` is passive:
+    /// a system prompt, or for the adapters that prepend it a PREFIX held in
+    /// a `pending_instructions` slot until the first prompt the session
     /// receives — it never starts a turn on its own. So the two cannot be one
     /// field: a dispatch put in `instructions` would sit in that slot forever,
     /// waiting for a prompt that is the very thing it was meant to be. Riding
-    /// the normal prompt channel also gets the ordering right for free — the
-    /// facade role note and the `wks-result` contract are prepended to this
-    /// text, once, in one turn.
+    /// the normal prompt channel also gets the ordering right for free — where
+    /// the adapter prepends, the facade role note and the `wks-result`
+    /// contract are prepended to this text, once, in one turn.
     #[serde(default)]
     pub first_message: Option<String>,
 }

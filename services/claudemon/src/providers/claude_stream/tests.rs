@@ -1180,6 +1180,115 @@ done
     store.terminate_managed(sid);
 }
 
+/// The role instructions reach Claude ONCE, as its system prompt, and the
+/// first user message it is sent is exactly what the user typed: the CLI's
+/// transcript (what a restored conversation replays) never holds the
+/// preamble. Real child, real pipes, real driver loop.
+#[cfg(unix)]
+#[tokio::test]
+async fn instructions_reach_claude_once_as_its_system_prompt() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir =
+        ScratchDir(std::env::temp_dir().join(format!("claudemon-e2e-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let argv_log = dir.0.join("argv.log");
+    let stdin_log = dir.0.join("stdin.log");
+    let bin = dir.0.join("stub-claude-preamble");
+    let script = r#"#!/bin/sh
+[ "$1" = "--print" ] || exit 0
+for arg in "$@"; do printf '%s\0' "$arg" >> '__ARGV__'; done
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '%s\n' "$line" >> '__STDIN__'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"hi","duration_ms":1,"usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0.01}'
+      ;;
+  esac
+done
+"#
+    .replace("__ARGV__", &argv_log.to_string_lossy())
+    .replace("__STDIN__", &stdin_log.to_string_lossy());
+    std::fs::write(&bin, script).expect("writing the stub CLI");
+    let mut perms = std::fs::metadata(&bin)
+        .expect("stub metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&bin, perms).expect("chmod the stub CLI");
+
+    let preamble = "You are running inside Workspacer session e2e-preamble with access to the local workspacer MCP facade.\nDOCTRINE\n\nMORE DOCTRINE";
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let sid = "e2e-preamble";
+    store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(sid, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: sid.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            // What the hub sends for a Claude launch: the same text already
+            // in the args, and again as `instructions`.
+            extra_args: vec!["--append-system-prompt".into(), preamble.into()],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade {
+                mcp_url: None,
+                instructions: Some(preamble.into()),
+            },
+        },
+    );
+    assert!(settles(|| store.is_managed(sid)).await);
+    for text in ["say hi", "and again"] {
+        assert!(matches!(
+            store.submit_message(sid, text.into()),
+            crate::session::MessageOutcome::Sent
+        ));
+        assert!(settles(|| store.get(sid).is_some_and(|s| s.mode == SessionMode::Input)).await);
+    }
+    assert!(
+        settles(|| std::fs::read_to_string(&stdin_log).is_ok_and(|l| l.lines().count() >= 2)).await,
+        "the stub never received both messages"
+    );
+    let sent: Vec<String> = std::fs::read_to_string(&stdin_log)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let frame: Value = serde_json::from_str(line).unwrap();
+            let content = &frame["message"]["content"];
+            content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|block| block["text"].as_str())
+                    .collect()
+            })
+        })
+        .collect();
+    assert_eq!(sent, ["say hi", "and again"]);
+    let argv = std::fs::read_to_string(&argv_log).unwrap();
+    let argv: Vec<&str> = argv.split('\0').filter(|a| !a.is_empty()).collect();
+    let prompts: Vec<&str> = argv
+        .windows(2)
+        .filter(|pair| pair[0] == "--append-system-prompt")
+        .map(|pair| pair[1])
+        .collect();
+    assert_eq!(
+        prompts,
+        [preamble],
+        "one system prompt, holding the preamble once"
+    );
+    store.terminate_managed(sid);
+}
+
 /// A stand-in `claude` that launches a REAL background shell the way the
 /// CLI does (a direct child whose stdout is `<cwd>/<sid>/tasks/t1.output`),
 /// reports it with the frame shapes captured from CLI 2.1.286, and answers

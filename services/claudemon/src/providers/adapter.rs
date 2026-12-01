@@ -115,6 +115,23 @@ pub trait ProviderAdapter: Send + Sync {
         false
     }
 
+    /// The driver delivers the launch's role instructions (the spawn's
+    /// `instructions`, Workspacer's private launch preamble) by prepending
+    /// them, plus a `\n\n` separator, to the first prompt each driver life
+    /// sends. The provider's own transcript then records them inside that
+    /// user message, so the engine records the exact prefix per session
+    /// ([`crate::session::launch_preamble`]) and strips it on replay.
+    ///
+    /// True only where the driver has no system-prompt channel wired:
+    /// Codex (app-server turn input and the fallback TUI paste), Copilot,
+    /// OpenCode and Pi all prepend. Claude takes them as
+    /// `--append-system-prompt` (both transports; the hub puts them in the
+    /// PTY argv itself) and Antigravity as its session's
+    /// `systemPrompt.append`, so neither ever puts them in a user message.
+    fn prepends_instructions(&self) -> bool {
+        false
+    }
+
     /// `GET /providers/:provider/models` is served for this provider.
     fn lists_models(&self) -> bool {
         false
@@ -347,6 +364,11 @@ mod tests {
             ["claude", "codex", "antigravity"]
         );
         assert_eq!(which(&|a| a.claims_generation_at_spawn()), ["codex"]);
+        assert_eq!(
+            which(&|a| a.prepends_instructions()),
+            ["codex", "copilot", "opencode", "pi"]
+        );
+        assert!(!adapter_for(&Provider::Claude, &Transport::Pty).prepends_instructions());
         assert_eq!(which(&|a| a.bills_claude_account()), ["claude"]);
         assert_eq!(which(&|a| a.writes_claude_transcript()), ["claude"]);
         assert_eq!(
