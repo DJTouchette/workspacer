@@ -20,6 +20,7 @@
 //! that is the whole of the "every session starts at 200k and upgrades later"
 //! complaint.
 
+use super::state::Provider;
 use serde::{Deserialize, Serialize};
 
 /// Fresh-Codex spawn request from the cross-language contract fixture's
@@ -236,8 +237,9 @@ pub fn normalize_model_input(
     model_identity: Option<&str>,
     context_window: Option<u64>,
 ) -> Result<Option<PersistedModelSelection>, ModelSelectionError> {
-    let normalized_provider = provider.trim().to_ascii_lowercase();
-    if context_window.is_some() && !matches!(normalized_provider.as_str(), "claude" | "codex") {
+    // Callers pass a wire spelling; match it as the trimmed, lowercased id.
+    let provider = Provider::from(provider.trim().to_ascii_lowercase());
+    if context_window.is_some() && !matches!(provider, Provider::Claude | Provider::Codex) {
         return Err(ModelSelectionError::UnsupportedContextWindow);
     }
     if legacy_model
@@ -256,12 +258,11 @@ pub fn normalize_model_input(
         .filter(|value| !value.is_empty());
     let has_canonical = model_identity.is_some() || context_window.is_some();
 
-    if normalized_provider != "claude" {
+    if !provider.is_claude() {
         if context_window == Some(0) {
             return Err(ModelSelectionError::InvalidContextWindow);
         }
-        if has_canonical && identity.is_none() && legacy.is_none() && normalized_provider != "codex"
-        {
+        if has_canonical && identity.is_none() && legacy.is_none() && provider != Provider::Codex {
             return Err(ModelSelectionError::EmptyModel);
         }
         if let (Some(identity), Some(legacy)) = (identity, legacy) {
