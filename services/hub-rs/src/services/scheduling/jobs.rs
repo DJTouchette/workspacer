@@ -666,7 +666,8 @@ impl Service {
     pub fn call(&self, caller: &Caller, method: &str, params: Value) -> Result<Value> {
         match method {
             methods::JOBS_LIST => self.list(caller),
-            methods::JOBS_UPSERT | methods::JOBS_PROPOSE => self.upsert(caller, method, params),
+            methods::JOBS_UPSERT => self.upsert(caller, params),
+            methods::JOBS_PROPOSE => self.propose(caller, params),
             methods::JOBS_REMOVE => self.remove(caller, parse(params)?),
             methods::JOBS_RUN => self.run_now(caller, parse(params)?),
             methods::JOBS_HISTORY => self.history(caller, parse(params)?),
@@ -715,10 +716,17 @@ impl Service {
             .collect();
         Ok(json!({"jobs":jobs}))
     }
-    /// `jobs.upsert` (the owner's edit or approval) and `jobs.propose` (an
-    /// agent's suggestion, stored disabled until approved). The parameters
-    /// are the `Job` itself.
-    pub fn upsert(&self, caller: &Caller, method: &str, params: Value) -> Result<Value> {
+    /// `jobs.upsert`: the owner's edit, or approval of a proposal. The
+    /// parameters are the `Job` itself.
+    pub fn upsert(&self, caller: &Caller, params: Value) -> Result<Value> {
+        self.store(caller, methods::JOBS_UPSERT, params)
+    }
+    /// `jobs.propose`: an agent's suggestion, stored disabled until the owner
+    /// approves it. The parameters are the `Job` itself.
+    pub fn propose(&self, caller: &Caller, params: Value) -> Result<Value> {
+        self.store(caller, methods::JOBS_PROPOSE, params)
+    }
+    fn store(&self, caller: &Caller, method: &str, params: Value) -> Result<Value> {
         self.owner(caller, method)?;
         let now = Utc::now();
         let mut state = self.state(method, now);
@@ -1295,29 +1303,28 @@ pub(crate) fn install(
     service: Arc<Service>,
     receiver: mpsc::UnboundedReceiver<Job>,
 ) -> tokio::task::JoinHandle<Result<()>> {
-    let blocking =
-        |registrar: &mut crate::Registrar,
-         method: &'static str,
-         run: fn(&Service, &Caller, &'static str, Value) -> Result<Value>| {
-            let service = service.clone();
-            registrar.handler(method, move |caller, params| {
+    let blocking = |registrar: &mut crate::Registrar,
+                    method: &'static str,
+                    run: fn(&Service, &Caller, Value) -> Result<Value>| {
+        let service = service.clone();
+        registrar.handler(method, move |caller, params| {
                 let service = service.clone();
                 async move {
-                    tokio::task::spawn_blocking(move || run(&service, &caller, method, params))
+                    tokio::task::spawn_blocking(move || run(&service, &caller, params))
                         .await?
                 }
             });
-        };
-    blocking(registrar, methods::JOBS_LIST, |s, c, _, _| s.list(c));
-    blocking(registrar, methods::JOBS_UPSERT, Service::upsert);
-    blocking(registrar, methods::JOBS_PROPOSE, Service::upsert);
-    blocking(registrar, methods::JOBS_REMOVE, |s, c, _, p| {
+    };
+    blocking(registrar, methods::JOBS_LIST, |s, c, _| s.list(c));
+    blocking(registrar, methods::JOBS_UPSERT, |s, c, p| s.upsert(c, p));
+    blocking(registrar, methods::JOBS_PROPOSE, |s, c, p| s.propose(c, p));
+    blocking(registrar, methods::JOBS_REMOVE, |s, c, p| {
         s.remove(c, parse(p)?)
     });
-    blocking(registrar, methods::JOBS_RUN, |s, c, _, p| {
+    blocking(registrar, methods::JOBS_RUN, |s, c, p| {
         s.run_now(c, parse(p)?)
     });
-    blocking(registrar, methods::JOBS_HISTORY, |s, c, _, p| {
+    blocking(registrar, methods::JOBS_HISTORY, |s, c, p| {
         s.history(c, parse(p)?)
     });
     tokio::spawn(service.run(receiver))
