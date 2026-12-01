@@ -393,8 +393,26 @@ impl Trace<'_> {
                             .is_some_and(|o| self.index.resolve(&f.module, o) == *hint)
                 })
                 .collect();
-            return if found.len() == 1 {
-                Some(found[0].clone())
+            if found.len() == 1 {
+                return Some(found[0].clone());
+            }
+            if !found.is_empty() {
+                return None;
+            }
+            // A call on a port (`Arc<dyn Port>`) reaches the port's one
+            // implementation: the method that `impl Port for Type` defines.
+            let implementations: Vec<_> = self
+                .index
+                .implementors(hint)
+                .into_iter()
+                .filter_map(|(module, owner)| {
+                    self.index
+                        .functions
+                        .get(&crate::index::join(module, &format!("{owner}::{name}")))
+                })
+                .collect();
+            return if implementations.len() == 1 {
+                Some(implementations[0].clone())
             } else {
                 None
             };

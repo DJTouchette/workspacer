@@ -195,7 +195,7 @@
       "rust": {
         "observed": true,
         "disposition": "ignored",
-        "reason": "Shared workflow normalizer validates nested cwd, but launch.spawn does not execute batch intents.",
+        "reason": "Shared workflow normalizer validates nested cwd, but launch.spawn does not execute batch intents. launch.spawn reaches it through Launch's DispatchAdmission port, implemented for the workflow runtime in services::fleet::hooks.",
         "evidenceKind": "compatibility-policy",
         "evidence": [
           "services::fleet::workflow_runtime::WorkflowRuntime::normalize_request|for intent in intents"

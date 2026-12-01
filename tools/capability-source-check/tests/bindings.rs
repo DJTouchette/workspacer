@@ -460,3 +460,31 @@ fn a_constant_that_resolves_back_to_itself_reads_as_unknown_instead_of_recursing
         ["cwd"]
     );
 }
+#[test]
+fn a_call_on_a_port_follows_its_one_implementation() {
+    // Launch holds Fleet behind `Arc<dyn Admission>`; the fields Fleet's
+    // implementation reads are still the method's.
+    let report = scan(BTreeMap::from([
+        ("services/hub-rs/src/lib.rs".into(), "mod launch; mod fleet;".into()),
+        (
+            "services/hub-rs/src/launch.rs".into(),
+            r#"pub trait Admission: Send + Sync { fn claim(&self, p: &Value) -> Result<()>; }
+ pub struct Coordinator { workflow: Arc<dyn Admission> }
+ impl Coordinator { fn spawn(&self, p: &Value) { let _ = p["cwd"].as_str(); self.workflow.claim(p); } }
+ fn install(o: Options, c: Arc<Coordinator>) { o.handler("launch.spawn", move |_, p| async move { c.spawn(&p) }); }"#
+                .into(),
+        ),
+        (
+            "services/hub-rs/src/fleet.rs".into(),
+            r#"use crate::launch::Admission;
+ pub struct Runtime {}
+ impl Admission for Runtime { fn claim(&self, p: &Value) -> Result<()> { let _ = p["intents"].as_array(); Ok(()) } }"#
+                .into(),
+        ),
+    ]))
+    .unwrap();
+    let b = &report.methods["launch.spawn"];
+    assert!(b.fields.contains("cwd"), "{b:?}");
+    assert!(b.fields.contains("intents"), "{b:?}");
+    assert!(!b.unresolved.iter().any(|s| s.contains("claim")), "{b:?}");
+}
