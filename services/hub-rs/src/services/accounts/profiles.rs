@@ -1,7 +1,8 @@
 use crate::Registrar;
+use crate::runtime::params::{lenient, parse, present};
 use crate::services::shell::config::{ConfigLock, atomic_bytes};
 use anyhow::{Result, anyhow, bail};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -173,115 +174,124 @@ impl Profiles {
             }
         }
     }
+    /// In-process dispatch by bus method name (tests). The bus registers
+    /// each typed handler directly (see [`install`]).
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
-        let method = match method {
-            "desktop.claudeProfilesAdd" => "claude.profiles.add",
-            "desktop.claudeProfilesUpdate" => "claude.profiles.update",
-            other => other,
-        };
-        if method == "claude.profiles.list" {
-            return Ok(json!(self.list_checked()?));
+        match method {
+            "claude.profiles.list" => Ok(json!(self.list_checked()?)),
+            "claude.profiles.add" | "desktop.claudeProfilesAdd" => {
+                Ok(json!(self.add(parse(params)?)?))
+            }
+            "claude.profiles.update" | "desktop.claudeProfilesUpdate" => {
+                Ok(json!(self.update(parse(params)?)?))
+            }
+            "claude.profiles.remove" => self.remove(parse(params)?),
+            _ => bail!("unknown profile method"),
         }
+    }
+    /// Change the stored profiles under the process and file locks.
+    fn edit<R>(&self, change: impl FnOnce(&mut Vec<Profile>) -> Result<R>) -> Result<R> {
         let _guard = self.lock.lock().unwrap();
         let _file_lock = ConfigLock::take(&self.path)?;
         let mut profiles = self.normalized()?;
-        match method {
-            "claude.profiles.add" => {
-                let name = params["name"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| anyhow!("claude.profiles.add requires {{ name }}"))?;
-                let mut profile = Profile {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    name: name.into(),
-                    config_dir: params["configDir"].as_str().unwrap_or("").trim().into(),
-                    extra_args: parse_strings(&params["extraArgs"])?,
-                    mcp_item_ids: parse_strings(&params["mcpItemIds"])?,
-                    is_default: profiles.is_empty(),
-                    provider: params["init"]["provider"].as_str().unwrap_or("").into(),
-                    preset: params["init"]["preset"].as_str().unwrap_or("").into(),
-                    weight: params["init"]["weight"]
-                        .as_f64()
-                        .filter(|v| v.is_finite() && *v > 0.0)
-                        .unwrap_or(0.0),
-                    token_env_var: params["init"]["tokenEnvVar"].as_str().unwrap_or("").into(),
-                };
-                profile.normalize();
-                profiles.push(profile.clone());
-                self.save(&mut profiles)?;
-                Ok(json!(profile))
+        change(&mut profiles)
+    }
+    /// `claude.profiles.add` (and `desktop.claudeProfilesAdd`).
+    fn add(&self, params: AddProfile) -> Result<Profile> {
+        self.edit(|profiles| {
+            let name = params
+                .name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("claude.profiles.add requires {{ name }}"))?;
+            let init = params.init.unwrap_or_default();
+            let mut profile = Profile {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: name.into(),
+                config_dir: params.config_dir.as_deref().unwrap_or("").trim().into(),
+                extra_args: parse_strings(&params.extra_args)?,
+                mcp_item_ids: parse_strings(&params.mcp_item_ids)?,
+                is_default: profiles.is_empty(),
+                provider: init.provider.unwrap_or_default(),
+                preset: init.preset.unwrap_or_default(),
+                weight: init
+                    .weight
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(0.0),
+                token_env_var: init.token_env_var.unwrap_or_default(),
+            };
+            profile.normalize();
+            profiles.push(profile.clone());
+            self.save(profiles)?;
+            Ok(profile)
+        })
+    }
+    /// `claude.profiles.update` (and `desktop.claudeProfilesUpdate`).
+    fn update(&self, params: UpdateProfile) -> Result<Profile> {
+        self.edit(|profiles| {
+            let id = params.id.as_deref().unwrap_or("");
+            let update = params.updates.unwrap_or_default();
+            let index = profiles
+                .iter()
+                .position(|p| p.id == id)
+                .ok_or_else(|| anyhow!("profile {id:?} not found"))?;
+            if let Some(name) = text(&update.name, "name")? {
+                profiles[index].name = name.into();
             }
-            "claude.profiles.update" => {
-                let id = params["id"].as_str().unwrap_or("");
-                let update = &params["updates"];
-                let index = profiles
-                    .iter()
-                    .position(|p| p.id == id)
-                    .ok_or_else(|| anyhow!("profile {id:?} not found"))?;
-                for (key, field) in [("name", &mut profiles[index].name)] {
-                    if let Some(value) = update.get(key).filter(|v| !v.is_null()) {
-                        *field = value
-                            .as_str()
-                            .ok_or_else(|| anyhow!("{key} must be text"))?
-                            .into();
-                    }
-                }
-                if let Some(value) = update.get("configDir").filter(|v| !v.is_null()) {
-                    profiles[index].config_dir = value
-                        .as_str()
-                        .ok_or_else(|| anyhow!("configDir must be text"))?
-                        .trim()
-                        .into();
-                }
-                if let Some(value) = update.get("extraArgs").filter(|v| !v.is_null()) {
-                    profiles[index].extra_args = parse_strings(value)?;
-                }
-                if let Some(value) = update.get("mcpItemIds").filter(|v| !v.is_null()) {
-                    profiles[index].mcp_item_ids = parse_strings(value)?;
-                }
-                let profile = &mut profiles[index];
-                for (key, field) in [
-                    ("provider", &mut profile.provider),
-                    ("preset", &mut profile.preset),
-                    ("tokenEnvVar", &mut profile.token_env_var),
-                ] {
-                    if let Some(value) = update.get(key).filter(|v| !v.is_null()) {
-                        *field = value
-                            .as_str()
-                            .ok_or_else(|| anyhow!("{key} must be text"))?
-                            .into();
-                    }
-                }
-                if let Some(value) = update.get("weight") {
-                    profiles[index].weight = value
-                        .as_f64()
-                        .filter(|v| v.is_finite() && *v > 0.0)
-                        .unwrap_or(0.0);
-                }
-                if update["isDefault"] == true {
-                    for profile in &mut profiles {
-                        profile.is_default = profile.id == id;
-                    }
-                }
-                self.save(&mut profiles)?;
-                Ok(json!(profiles[index]))
+            if let Some(directory) = text(&update.config_dir, "configDir")? {
+                profiles[index].config_dir = directory.trim().into();
             }
-            "claude.profiles.remove" => {
-                let id = params["id"].as_str().unwrap_or("");
-                if id == "default" {
-                    return Ok(json!({"ok":true}));
-                }
-                profiles.retain(|p| p.id != id);
-                if !profiles.iter().any(|p| p.is_default)
-                    && let Some(first) = profiles.first_mut()
-                {
-                    first.is_default = true;
-                }
-                self.save(&mut profiles)?;
-                Ok(json!({"ok":true}))
+            if !update.extra_args.is_null() {
+                profiles[index].extra_args = parse_strings(&update.extra_args)?;
             }
-            _ => bail!("unknown profile method"),
-        }
+            if !update.mcp_item_ids.is_null() {
+                profiles[index].mcp_item_ids = parse_strings(&update.mcp_item_ids)?;
+            }
+            let profile = &mut profiles[index];
+            for (value, key, field) in [
+                (&update.provider, "provider", &mut profile.provider),
+                (&update.preset, "preset", &mut profile.preset),
+                (
+                    &update.token_env_var,
+                    "tokenEnvVar",
+                    &mut profile.token_env_var,
+                ),
+            ] {
+                if let Some(value) = text(value, key)? {
+                    *field = value.into();
+                }
+            }
+            if let Some(value) = &update.weight {
+                profiles[index].weight = value
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(0.0);
+            }
+            if update.is_default == true {
+                for profile in profiles.iter_mut() {
+                    profile.is_default = profile.id == id;
+                }
+            }
+            self.save(profiles)?;
+            Ok(profiles[index].clone())
+        })
+    }
+    /// `claude.profiles.remove`. The default profile always stays.
+    fn remove(&self, params: RemoveProfile) -> Result<Value> {
+        self.edit(|profiles| {
+            let id = params.id.as_deref().unwrap_or("");
+            if id == "default" {
+                return Ok(json!({"ok":true}));
+            }
+            profiles.retain(|p| p.id != id);
+            if !profiles.iter().any(|p| p.is_default)
+                && let Some(first) = profiles.first_mut()
+            {
+                first.is_default = true;
+            }
+            self.save(profiles)?;
+            Ok(json!({"ok":true}))
+        })
     }
     pub fn get(&self, id: &str) -> Option<Profile> {
         if id.is_empty() {
@@ -289,6 +299,77 @@ impl Profiles {
         } else {
             self.list().into_iter().find(|p| p.id == id)
         }
+    }
+}
+/// `claude.profiles.add { name, configDir?, extraArgs?, mcpItemIds?, init? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AddProfile {
+    #[serde(deserialize_with = "lenient")]
+    name: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    config_dir: Option<String>,
+    /// A list of text, checked by [`parse_strings`].
+    extra_args: Value,
+    /// A list of text, checked by [`parse_strings`].
+    mcp_item_ids: Value,
+    #[serde(deserialize_with = "lenient")]
+    init: Option<ProfileInit>,
+}
+/// `init { provider?, preset?, weight?, tokenEnvVar? }` of a new profile.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct ProfileInit {
+    #[serde(deserialize_with = "lenient")]
+    provider: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    preset: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    weight: Option<f64>,
+    #[serde(deserialize_with = "lenient")]
+    token_env_var: Option<String>,
+}
+/// `claude.profiles.update { id, updates }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct UpdateProfile {
+    #[serde(deserialize_with = "lenient")]
+    id: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    updates: Option<ProfileUpdates>,
+}
+/// The fields `claude.profiles.update` changes: a `null` (or absent) field
+/// is left alone, except `weight`, which any value present resets.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct ProfileUpdates {
+    name: Value,
+    config_dir: Value,
+    extra_args: Value,
+    mcp_item_ids: Value,
+    provider: Value,
+    preset: Value,
+    token_env_var: Value,
+    #[serde(deserialize_with = "present")]
+    weight: Option<Value>,
+    is_default: Value,
+}
+/// `claude.profiles.remove { id }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RemoveProfile {
+    #[serde(deserialize_with = "lenient")]
+    id: Option<String>,
+}
+/// An optional text field: `null` is `None`, anything else but text is
+/// refused.
+fn text<'a>(value: &'a Value, key: &str) -> Result<Option<&'a str>> {
+    match value {
+        Value::Null => Ok(None),
+        value => value
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| anyhow!("{key} must be text")),
     }
 }
 fn parse_strings(value: &Value) -> Result<Vec<String>> {
@@ -325,22 +406,60 @@ pub fn environment(profile: &Profile, home: &Path) -> BTreeEnv {
     env
 }
 type BTreeEnv = std::collections::BTreeMap<String, String>;
+/// No parameters (anything sent is ignored).
+#[derive(Deserialize)]
+struct NoParams {}
+/// Register one profile method as a typed handler that runs off the async
+/// runtime (the store reads and writes files under a lock).
+#[track_caller]
+fn route<P, R>(
+    registrar: &mut Registrar,
+    method: &'static str,
+    profiles: &Arc<Profiles>,
+    handler: fn(&Profiles, P) -> Result<R>,
+) where
+    P: DeserializeOwned + Send + 'static,
+    R: Serialize + Send + 'static,
+{
+    let profiles = profiles.clone();
+    registrar.typed(method, move |_, params: P| {
+        let profiles = profiles.clone();
+        async move { tokio::task::spawn_blocking(move || handler(&profiles, params)).await? }
+    });
+}
 pub(crate) fn install(registrar: &mut Registrar, directory: PathBuf) {
     let profiles = Arc::new(Profiles::new(directory));
-    for method in [
+    route(
+        registrar,
         "claude.profiles.list",
-        "claude.profiles.add",
+        &profiles,
+        |p, _: NoParams| p.list_checked(),
+    );
+    route(registrar, "claude.profiles.add", &profiles, Profiles::add);
+    route(
+        registrar,
         "claude.profiles.update",
+        &profiles,
+        Profiles::update,
+    );
+    route(
+        registrar,
         "claude.profiles.remove",
+        &profiles,
+        Profiles::remove,
+    );
+    route(
+        registrar,
         "desktop.claudeProfilesAdd",
+        &profiles,
+        Profiles::add,
+    );
+    route(
+        registrar,
         "desktop.claudeProfilesUpdate",
-    ] {
-        let profiles = profiles.clone();
-        registrar.handler(method, move |_, params| {
-            let profiles = profiles.clone();
-            async move { tokio::task::spawn_blocking(move || profiles.call(method, params)).await? }
-        });
-    }
+        &profiles,
+        Profiles::update,
+    );
 }
 
 #[cfg(test)]
