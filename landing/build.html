@@ -226,7 +226,7 @@ make clean                # remove build artifacts across all components</code><
 <pre><code>client → hub:   {"op":"subscribe","topics":["agent.*"]}
                 {"op":"publish","event":{"type":"myplugin.tick","source":"myplugin","data":{...}}}
 hub → client:   {"op":"event","event":{...}}</code></pre>
-<p>Topic patterns are exact (<code>agent.snapshot</code>), namespace wildcard (<code>agent.*</code>), or all (<code>*</code>). The event envelope is <code>{ id, type, source, time, data }</code>, plus <code>hub</code> when the event came from a federated peer; the hub stamps <code>id</code> and <code>time</code> if you leave them blank. Fan-out never blocks: a subscriber that falls behind misses events instead of stalling everyone else.</p>
+<p>Topic patterns are exact (<code>sessions.snapshot</code>), namespace wildcard (<code>agent.*</code>), or all (<code>*</code>). The event envelope is <code>{ id, type, source, time, data }</code>, plus <code>hub</code> when the event came from a federated peer; the hub stamps <code>id</code> and <code>time</code> if you leave them blank. Fan-out never blocks: a subscriber that falls behind misses events instead of stalling everyone else.</p>
 <p><strong>Capabilities (RPC).</strong> The same socket carries request/reply. A provider registers method names; a caller calls them; the hub routes the call to whoever owns the method and the reply back, correlating by a global id:</p>
 <pre><code>provider → hub: {"op":"register","methods":["myplugin.lookup"]}
 caller   → hub: {"op":"call","id":"req-1","method":"myplugin.lookup","params":{...}}

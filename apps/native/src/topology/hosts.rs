@@ -1524,7 +1524,7 @@ mod tests {
             &json!({"hub": "gpu-box", "item": item("p8", "queued", 0, 40)})
         ));
         assert!(!live.apply("queue.changed", None, &json!({"item": {}})));
-        assert!(!live.apply("agent.snapshot", None, &json!({})));
+        assert!(!live.apply("sessions.snapshot", None, &json!({})));
 
         let cards = cards(&snapshot, &live);
         assert_eq!(

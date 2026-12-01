@@ -462,7 +462,7 @@ async fn a_hub_stamped_snapshot_becomes_a_remote_row_beside_the_local_fleet() {
     let mut app = test_app();
     app.set_agents(vec![agent("s1")]);
     app.apply_bus_event(crate::bus::BusEvent {
-        topic: "agent.snapshot".into(),
+        topic: "sessions.snapshot".into(),
         data: serde_json::json!({ "sessionId": "r1", "cwd": "/peer/x", "ambientState": "streaming" }),
         hub: Some("work".into()),
     });
@@ -492,7 +492,7 @@ async fn stamped_sparse_rows_join_the_fleet_and_unstamped_events_stay_local() {
     // the fleet (skipping these made a `workspacer serve` peer invisible while
     // /m showed its agents fine)…
     app.apply_bus_event(crate::bus::BusEvent {
-        topic: "agent.snapshot".into(),
+        topic: "sessions.snapshot".into(),
         data: serde_json::json!({
             "sessionId": "b1", "cwd": "/peer/api", "provider": "claude",
             "status": "active", "ambientState": "streaming", "sparse": true
@@ -502,7 +502,7 @@ async fn stamped_sparse_rows_join_the_fleet_and_unstamped_events_stay_local() {
     // …but a peer's stopped layout-ghost, never seen alive here, is history,
     // not fleet — the same seen-live orphan rule local stopped rows go through.
     app.apply_bus_event(crate::bus::BusEvent {
-        topic: "agent.snapshot".into(),
+        topic: "sessions.snapshot".into(),
         data: serde_json::json!({
             "sessionId": "ghost", "status": "ended", "ambientState": "idle", "sparse": true
         }),
@@ -511,7 +511,7 @@ async fn stamped_sparse_rows_join_the_fleet_and_unstamped_events_stay_local() {
     // …and an UNSTAMPED snapshot is a local nudge, never a fleet row (locals
     // are claudemon-sourced only; the dead test port answers nothing).
     app.apply_bus_event(crate::bus::BusEvent {
-        topic: "agent.snapshot".into(),
+        topic: "sessions.snapshot".into(),
         data: serde_json::json!({ "sessionId": "x1", "ambientState": "streaming" }),
         hub: None,
     });
@@ -668,7 +668,7 @@ async fn the_remote_drivers_calls_are_hub_qualified() {
 fn bus_statusline_event_applies_status_line() {
     let mut app = test_app();
     app.apply_bus_event(crate::bus::BusEvent {
-        topic: "agent.statusline".into(),
+        topic: "sessions.statusline".into(),
         data: serde_json::json!({
             "sessionId": "s1",
             "statusLine": { "text": "building…" },

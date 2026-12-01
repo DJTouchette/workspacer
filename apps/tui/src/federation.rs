@@ -7,7 +7,7 @@
 //! the federation link. This module holds the client half of that:
 //!
 //! - [`RemoteFleet`]: the per-hub session store the app merges into its agent
-//!   list. Fed by hub-stamped `agent.snapshot` events, seeded (and re-seeded on
+//!   list. Fed by hub-stamped `sessions.snapshot` events, seeded (and re-seeded on
 //!   `hub.peer.connected`) via `federation.peers` + `hub:<peer>/sessions.snapshots`.
 //! - [`agent_from_snapshot`]: the camelCase hub-snapshot row → [`Agent`]
 //!   translation. The TUI's `Agent` is claudemon's snake_case REST shape; the
@@ -183,7 +183,7 @@ fn fold_row(prev: &Agent, mut next: Agent) -> Agent {
 
 // ── snapshot row → Agent ────────────────────────────────────────────────────
 
-/// Build a TUI [`Agent`] from one hub snapshot row (an `agent.snapshot` event
+/// Build a TUI [`Agent`] from one hub snapshot row (an `sessions.snapshot` event
 /// payload or a `sessions.snapshots` element), stamped with its hub.
 ///
 /// Two producers publish rows, and both map here:

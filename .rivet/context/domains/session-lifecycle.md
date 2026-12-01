@@ -245,13 +245,13 @@ its twin `sessionRoster.ts` in desktop main both run the shared vectors in
 *starting* (mode `unknown` on the stream transport or a non-Claude provider,
 and not a known shell), or stopped and in the shared `sessionOpen` set or the
 desktop layout. There is no time window. Every former `visible()` gate (list,
-`agent.snapshot` publish, queue/PR republish, live streams) uses `listed`. A
+`sessions.snapshot` publish, queue/PR republish, live streams) uses `listed`. A
 stop is therefore always published for a sidebar session, and the hub also
 publishes the stop for any session it held live this run. Do not reintroduce a
 per-client retention rule: clients render the hub's list.
 
 **`sessionOpen` is the shared sidebar**: `{version, open, ended, cleanup}` in
-`<data>/session-open.json`. The hub maintains it from the `agent.snapshot` stream:
+`<data>/session-open.json`. The hub maintains it from the `sessions.snapshot` stream:
 
 - live/starting adds a session and clears its `ended` mark;
 - a stop it saw happen records `ended` before publishing the stop;

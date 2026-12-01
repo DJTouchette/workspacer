@@ -246,7 +246,7 @@ fn map_event(name: &str, data: &[u8]) -> Option<Event> {
     if !cwd.is_empty() {
         data["cwd"] = Value::String(cwd);
     }
-    Some(Event::new("agent.state_changed", "claudemon", data))
+    Some(Event::new("sessions.stateChanged", "claudemon", data))
 }
 
 #[cfg(test)]
@@ -280,7 +280,7 @@ mod tests {
         let client = crate::client::Client::connect(&hub.handle()).await.unwrap();
         let mut events = client.events();
         client
-            .topics(["agent.state_changed".into()].into())
+            .topics(["sessions.stateChanged".into()].into())
             .await
             .unwrap();
         let daemon = ExternalDaemon::new(&url).unwrap();
@@ -355,7 +355,7 @@ mod tests {
         let client = crate::client::Client::connect(&hub.handle()).await.unwrap();
         let mut events = client.events();
         client
-            .topics(["agent.state_changed".into()].into())
+            .topics(["sessions.stateChanged".into()].into())
             .await
             .unwrap();
         let daemon = ExternalDaemon::new(&url).unwrap();
@@ -427,7 +427,7 @@ mod tests {
         let client = crate::client::Client::connect(&hub.handle()).await.unwrap();
         let mut events = client.events();
         client
-            .topics(["agent.state_changed".into()].into())
+            .topics(["sessions.stateChanged".into()].into())
             .await
             .unwrap();
         client.call("usage.report", json!({})).await.unwrap();
@@ -513,7 +513,7 @@ mod tests {
         }
         events.extend(parser.finish().unwrap());
         assert_eq!(events.len(), 2);
-        assert_eq!(events[0].topic, "agent.state_changed");
+        assert_eq!(events[0].topic, "sessions.stateChanged");
         assert_eq!(events[0].source, "claudemon");
         assert_eq!(
             events[0].data,

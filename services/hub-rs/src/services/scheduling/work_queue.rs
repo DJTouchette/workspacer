@@ -683,7 +683,7 @@ impl WorkQueue {
         let mut events = client.events();
         client
             .topics(BTreeSet::from([
-                "agent.snapshot".to_owned(),
+                "sessions.snapshot".to_owned(),
                 "host.resources".to_owned(),
             ]))
             .await?;
@@ -724,7 +724,7 @@ impl WorkQueue {
                                 if let Some(value) = event.data {
                                     self.note_peer_resources(&event.hub, value);
                                 }
-                            } else if event.topic == "agent.snapshot" && let Some(row) = event.data {
+                            } else if event.topic == "sessions.snapshot" && let Some(row) = event.data {
                                 let queue = self.clone();
                                 tokio::task::spawn_blocking(move || queue.observe(&row)).await?;
                             }

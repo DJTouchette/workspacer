@@ -82,7 +82,7 @@ The host **auto-injects the Plugin SDK** into your served HTML, so `window.works
 await window.workspacer.ready;                     // resolves when connected
 
 // receive events (declare expected types in "consumes" for discovery)
-window.workspacer.on('agent.state_changed', (data) => {
+window.workspacer.on('sessions.stateChanged', (data) => {
   console.log('state', data.sessionId, data.mode);
 });
 
@@ -121,7 +121,7 @@ const ws = new WebSocket(`${url}?token=${encodeURIComponent(token)}`);
 
 ws.on('open', () => {
   // declared in "consumes"
-  ws.send(JSON.stringify({ op: 'subscribe', topics: ['agent.snapshot'] }));
+  ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.snapshot'] }));
 });
 ws.on('message', (buf) => {
   const f = JSON.parse(buf.toString());
@@ -143,7 +143,7 @@ And the matching sidecar manifest:
   "name": "Needs-You Watcher",
   "apiVersion": "1",
   "server": { "command": "node", "args": ["server.js"], "port": 8140, "health": "/health" },
-  "consumes": ["agent.snapshot"],
+  "consumes": ["sessions.snapshot"],
   "capabilities": ["notifications.post"],
   "install": ["npm", "install"]
 }
@@ -317,7 +317,7 @@ const wks = connect();
 
 (async () => {
   await wks.ready;
-  wks.on('agent.snapshot', async (a) => {
+  wks.on('sessions.snapshot', async (a) => {
     if (a.pendingApproval) {
       await wks.call('notifications.post', { title: 'Agent needs you', body: a.sessionId });
     }
@@ -484,9 +484,9 @@ Events are fire-and-forget pub/sub (state changes, lifecycle, UI activity). Decl
 
 ### consume: events the fleet publishes to you
 
-- `agent.state_changed`, an agent's live state changed. This is the workhorse wake-up signal, bridged from claudemon: the sessionId, the triggering hook event, mode, and cwd. For context %, token/cost, and pending approvals, call `sessions.snapshots` or consume `agent.snapshot`. (There are no `agent.spawned` / `agent.done` / `agent.terminated` events today.)
-- `agent.snapshot`, a per-agent snapshot (state + usage), published by the hub. **The conversation on it is a bounded window, not the whole transcript**, because this fires on every flush of every session and shipping full history would push megabytes a second at every subscriber. You get the newest turns plus `conversationOffset`, the absolute index of the array's first turn (absolute index = `conversationOffset` + array index); tool-call and file-change lists are tailed and their payloads truncated the same way. Need only to know *that* something changed? Treat it as a wake-up and re-query `sessions.snapshots`, which is what the catalog's `fleet-radar` does, and it is immune to payload changes. Need the actual transcript? Call `sessions.conversation` with `{ sessionId, sinceSeq, limit }`, which returns the items after a sequence instead of the whole log; `limit` keeps only the newest N, and the reply's `window_first_seq` is greater than its `first_seq` while older items remain.
-- `agent.statusline`, the context % / cost / rate-limit status line for an agent.
+- `sessions.stateChanged`, an agent's live state changed. This is the workhorse wake-up signal, bridged from claudemon: the sessionId, the triggering hook event, mode, and cwd. For context %, token/cost, and pending approvals, call `sessions.snapshots` or consume `sessions.snapshot`. (There are no `agent.spawned` / `agent.done` / `agent.terminated` events today.)
+- `sessions.snapshot`, a per-agent snapshot (state + usage), published by the hub. **The conversation on it is a bounded window, not the whole transcript**, because this fires on every flush of every session and shipping full history would push megabytes a second at every subscriber. You get the newest turns plus `conversationOffset`, the absolute index of the array's first turn (absolute index = `conversationOffset` + array index); tool-call and file-change lists are tailed and their payloads truncated the same way. Need only to know *that* something changed? Treat it as a wake-up and re-query `sessions.snapshots`, which is what the catalog's `fleet-radar` does, and it is immune to payload changes. Need the actual transcript? Call `sessions.conversation` with `{ sessionId, sinceSeq, limit }`, which returns the items after a sequence instead of the whole log; `limit` keeps only the newest N, and the reply's `window_first_seq` is greater than its `first_seq` while older items remain.
+- `sessions.statusline`, the context % / cost / rate-limit status line for an agent.
 - `workflow.started` / `workflow.completed` / `workflow.failed`, a workflow run started, finished, or failed; `workflow.agent.finished`, one agent in a run reached done/failed.
 - `ui.pane.opened` / `ui.pane.focused` / `ui.tab.focused`, renderer activity naming which pane or tab the user is looking at (subscribe to `ui.*` to follow focus). Published by the Electron app and the web app only; the native app has no panes and sends none of these.
 - `fs.changed`, a file you're watching changed (paired with the `fs.watch` capability).

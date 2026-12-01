@@ -23,15 +23,15 @@ mod republish_tests {
     async fn repeated_snapshots_and_terminal_output_do_not_republish() {
         let mut ctl = controller_loop();
         let snapshot = json!({"sessionId":"a","label":"One","mode":"working"});
-        ctl.event(data("agent.snapshot", snapshot.clone())).await;
+        ctl.event(data("sessions.snapshot", snapshot.clone())).await;
         assert!(ctl.fleet_dirty);
         (ctl.dirty, ctl.fleet_dirty) = (false, false);
 
-        ctl.event(data("agent.snapshot", snapshot)).await;
+        ctl.event(data("sessions.snapshot", snapshot)).await;
         assert!(!ctl.dirty && !ctl.fleet_dirty, "same snapshot");
 
         ctl.event(data(
-            "agent.snapshot",
+            "sessions.snapshot",
             json!({"sessionId":"a","label":"Two"}),
         ))
         .await;

@@ -416,7 +416,7 @@ impl Sessions {
                         open.observe(&row, &self.roster.shells());
                     }
                     self.hub
-                        .publish_wait(Event::new("agent.snapshot", "brain", self.enrich(row)))
+                        .publish_wait(Event::new("sessions.snapshot", "brain", self.enrich(row)))
                         .await?;
                 }
             }
@@ -550,7 +550,7 @@ impl Sessions {
         };
         if self.listed(&row) || announce_end {
             self.hub
-                .publish_wait(Event::new("agent.snapshot", "brain", row))
+                .publish_wait(Event::new("sessions.snapshot", "brain", row))
                 .await?;
         }
         Ok(())
@@ -999,7 +999,7 @@ mod projection_tests {
         hub.ready().await?;
         let viewer = crate::client::Client::connect(&hub.handle()).await?;
         let mut events = viewer.events();
-        viewer.topics(["agent.snapshot".into()].into()).await?;
+        viewer.topics(["sessions.snapshot".into()].into()).await?;
         let rows = Arc::new(std::sync::RwLock::new(BTreeMap::new()));
         let journal = dir.path().join("launches.json");
         std::fs::write(
@@ -1143,7 +1143,7 @@ mod projection_tests {
         hub.ready().await?;
         let viewer = crate::client::Client::connect(&hub.handle()).await?;
         let mut events = viewer.events();
-        viewer.topics(["agent.snapshot".into()].into()).await?;
+        viewer.topics(["sessions.snapshot".into()].into()).await?;
         let service = Arc::new(Sessions {
             pull_requests: None,
             dismissals: Default::default(),
@@ -1227,7 +1227,7 @@ mod projection_tests {
         hub.ready().await?;
         let viewer = crate::client::Client::connect(&hub.handle()).await?;
         let mut events = viewer.events();
-        viewer.topics(["agent.snapshot".into()].into()).await?;
+        viewer.topics(["sessions.snapshot".into()].into()).await?;
         let layout = Arc::new(std::sync::RwLock::new(
             json!({"version":1,"data":{"agents":[{"sessionId":"curated-other"}]}}),
         ));

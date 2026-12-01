@@ -997,7 +997,7 @@
       backoff = 500;
       lastActivity = Date.now();
       setConnected(true);
-      ws.send(JSON.stringify({ op: 'subscribe', topics: ['agent.state_changed', 'workflow.*', 'sessionArchive.changed', 'sessionOpen.changed'] }));
+      ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.stateChanged', 'workflow.*', 'sessionArchive.changed', 'sessionOpen.changed'] }));
       refresh();
       // Changes made while away have no replay: re-read the shared state.
       loadShared();
@@ -1039,7 +1039,7 @@
           if (view.name === 'list') render();
           return;
         }
-        if (evt.type === 'agent.state_changed') {
+        if (evt.type === 'sessions.stateChanged') {
           refresh();
           if (view.name === 'chat' && !termMode) loadTranscript();
         }

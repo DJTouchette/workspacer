@@ -114,7 +114,7 @@ async fn hub_samples(payload: &Value, count: usize) -> Vec<Duration> {
     let mut subscriber = connect(address).await;
     write(
         &mut subscriber,
-        Message::Text(json!({"op":"subscribe","topics":["agent.*"]}).to_string()),
+        Message::Text(json!({"op":"subscribe","topics":["sessions.*"]}).to_string()),
     )
     .await;
     let Message::Text(ack) = receive(&mut subscriber).await else {
@@ -126,7 +126,11 @@ async fn hub_samples(payload: &Value, count: usize) -> Vec<Duration> {
     );
     let mut publisher = connect(address).await;
     let frame = serde_json::to_string(&Frame {
-        event: Some(Event::new("agent.snapshot", "workspacer", payload.clone())),
+        event: Some(Event::new(
+            "sessions.snapshot",
+            "workspacer",
+            payload.clone(),
+        )),
         ..Frame::op("publish")
     })
     .unwrap();
@@ -144,7 +148,7 @@ async fn hub_samples(payload: &Value, count: usize) -> Vec<Duration> {
         let received: Frame = serde_json::from_str(&received).unwrap();
         assert_eq!(received.op, "event");
         let event = received.event.unwrap();
-        assert_eq!(event.topic, "agent.snapshot");
+        assert_eq!(event.topic, "sessions.snapshot");
         assert_eq!(event.data.as_ref(), Some(payload));
     }
     publisher.close(None).await.unwrap();

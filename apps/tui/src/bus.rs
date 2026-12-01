@@ -9,8 +9,8 @@
 //!
 //! This is the seam that lets the TUI stop talking to claudemon directly and
 //! mirror the desktop app: capability calls (spawn/message/approve/…) become
-//! `call`s, and live updates (`agent.snapshot`, `pty.bytes.<id>`,
-//! `agent.statusline`) arrive as events. Subscriptions are remembered and
+//! `call`s, and live updates (`sessions.snapshot`, `pty.bytes.<id>`,
+//! `sessions.statusline`) arrive as events. Subscriptions are remembered and
 //! re-sent on reconnect.
 
 use std::collections::HashMap;
@@ -32,7 +32,7 @@ pub struct BusEvent {
     /// Which peer hub the event came from, stamped on the ENVELOPE by the local
     /// hub's federation link (`hub: "<peerName>"`). `None` means local — the
     /// payload itself is never rewritten, so discriminating on this field is
-    /// the only way to tell a remote `agent.snapshot` from a local one.
+    /// the only way to tell a remote `sessions.snapshot` from a local one.
     pub hub: Option<String>,
 }
 
@@ -657,7 +657,7 @@ mod tests {
                         let _ = write.send(Message::Text(reply.to_string())).await;
                     }
                     Some("subscribe") => {
-                        let ev = json!({ "op": "event", "event": { "type": "agent.snapshot", "data": { "session_id": "s1" } } });
+                        let ev = json!({ "op": "event", "event": { "type": "sessions.snapshot", "data": { "session_id": "s1" } } });
                         let _ = write.send(Message::Text(ev.to_string())).await;
                     }
                     _ => {}
@@ -682,7 +682,7 @@ mod tests {
         assert_eq!(res["echo"]["x"], json!(1));
 
         client
-            .subscribe(vec!["agent.snapshot".to_string()])
+            .subscribe(vec!["sessions.snapshot".to_string()])
             .unwrap();
         // The synthetic connect notification always precedes real events.
         let ev = tokio::time::timeout(Duration::from_secs(3), events.recv())
@@ -701,7 +701,7 @@ mod tests {
             .await
             .expect("event within 3s")
             .expect("event channel open");
-        assert_eq!(ev.topic, "agent.snapshot");
+        assert_eq!(ev.topic, "sessions.snapshot");
         assert_eq!(ev.data["session_id"], json!("s1"));
         assert_eq!(ev.hub, None, "no envelope stamp means local");
     }
@@ -1095,7 +1095,7 @@ mod tests {
                 if v.get("op").and_then(|o| o.as_str()) == Some("subscribe") {
                     for hub in [json!("work"), json!(""), Value::Null] {
                         let ev = json!({ "op": "event", "event": {
-                            "id": "e1", "type": "agent.snapshot", "source": "hub",
+                            "id": "e1", "type": "sessions.snapshot", "source": "hub",
                             "hub": hub, "data": { "sessionId": "r1" }
                         }});
                         let _ = write.send(Message::Text(ev.to_string())).await;
@@ -1105,7 +1105,7 @@ mod tests {
         });
 
         let (client, mut events) = BusClient::connect(format!("ws://{addr}/bus"), None);
-        client.subscribe(vec!["agent.*".to_string()]).unwrap();
+        client.subscribe(vec!["sessions.*".to_string()]).unwrap();
 
         assert_eq!(next_event(&mut events).await.topic, TOPIC_BUS_CONNECTED);
         let stamped = next_event(&mut events).await;
@@ -1219,19 +1219,19 @@ mod tests {
 
         let (client, _events) = BusClient::connect(format!("ws://{addr}/bus"), None);
         client
-            .subscribe(vec!["agent.snapshot".into(), "pty.bytes.s1".into()])
+            .subscribe(vec!["sessions.snapshot".into(), "pty.bytes.s1".into()])
             .expect("subscribe ok");
 
         let first = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("first subscribe within 3s")
             .expect("recorder open");
-        assert_eq!(first, vec!["agent.snapshot", "pty.bytes.s1"]);
+        assert_eq!(first, vec!["sessions.snapshot", "pty.bytes.s1"]);
 
         let second = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("re-subscribe within 3s")
             .expect("recorder open");
-        assert_eq!(second, vec!["agent.snapshot", "pty.bytes.s1"]);
+        assert_eq!(second, vec!["sessions.snapshot", "pty.bytes.s1"]);
     }
 }

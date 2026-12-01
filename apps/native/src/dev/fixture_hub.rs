@@ -282,7 +282,7 @@ impl Fixture {
             self.finished_parent = Some(row);
         }
         if let Some(row) = &self.finished_parent {
-            send(socket, event(events::AGENT_SNAPSHOT, row.clone())).await?;
+            send(socket, event(events::SESSIONS_SNAPSHOT, row.clone())).await?;
         }
         Ok(())
     }
@@ -318,7 +318,7 @@ impl Fixture {
                 row["autoTitle"] = record;
             }
             let row = row.clone();
-            send(socket, event(events::AGENT_SNAPSHOT, row)).await?;
+            send(socket, event(events::SESSIONS_SNAPSHOT, row)).await?;
         }
         Ok(())
     }
@@ -330,7 +330,7 @@ impl Fixture {
             let text = format!("{}{fragment}", last["text"].as_str().unwrap_or_default());
             last["text"] = json!(text);
         }
-        let topic = format!("{}{}", events::AGENT_CONVERSATION_PREFIX, self.active_id);
+        let topic = format!("{}{}", events::SESSIONS_CONVERSATION_PREFIX, self.active_id);
         let delta = json!({
             "session_id": self.active_id,
             "seq": self.seq,
@@ -344,7 +344,7 @@ impl Fixture {
         if self.remaining == 0 {
             self.streaming = false;
             let done = json!({"sessionId": self.active_id, "mode": "input"});
-            let _ = socket.send(event(events::AGENT_SNAPSHOT, done)).await;
+            let _ = socket.send(event(events::SESSIONS_SNAPSHOT, done)).await;
         }
         Ok(())
     }
@@ -364,7 +364,7 @@ impl Fixture {
                         let missing = json!({"sessionId": "missing-feedback-session"});
                         send(socket, event(topic, missing)).await?;
                     }
-                    if topic.starts_with(events::AGENT_CONVERSATION_PREFIX) {
+                    if topic.starts_with(events::SESSIONS_CONVERSATION_PREFIX) {
                         send(socket, event(topic, json!({"ready": true}))).await?;
                     }
                 }
@@ -650,8 +650,8 @@ impl Fixture {
                 eprintln!("fixture sessions.answer {params}");
                 self.answered.insert(id.to_owned());
                 let resolved = json!({"sessionId": id, "mode": "input", "pendingQuestions": null});
-                if self.topics.contains(events::AGENT_SNAPSHOT) {
-                    send(socket, event(events::AGENT_SNAPSHOT, resolved)).await?;
+                if self.topics.contains(events::SESSIONS_SNAPSHOT) {
+                    send(socket, event(events::SESSIONS_SNAPSHOT, resolved)).await?;
                 }
                 json!({"ok": true})
             }
@@ -745,7 +745,7 @@ impl Fixture {
         self.history.insert(id.clone(), (opening, 2));
         self.openings.insert(id.clone(), message.clone());
         self.spawned.push(row.clone());
-        send(socket, event(events::AGENT_SNAPSHOT, row)).await?;
+        send(socket, event(events::SESSIONS_SNAPSHOT, row)).await?;
         let finish = Instant::now() + Duration::from_millis(1200);
         self.due
             .push((finish, id.clone(), json!({"mode": "input"})));
@@ -1011,7 +1011,7 @@ impl Fixture {
         self.streaming = true;
         self.remaining = 30;
         self.restart_stream = true;
-        let topic = format!("{}{}", events::AGENT_CONVERSATION_PREFIX, self.active_id);
+        let topic = format!("{}{}", events::SESSIONS_CONVERSATION_PREFIX, self.active_id);
         if self.topics.contains(&topic) {
             let delta = json!({"seq": self.seq, "items": &self.items[self.items.len() - 2..]});
             let _ = socket.send(event(&topic, delta)).await;
@@ -1570,7 +1570,7 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
                     for topic in frame["topics"].as_array().into_iter().flatten() {
                         if let Some(topic) = topic
                             .as_str()
-                            .filter(|t| t.starts_with(events::AGENT_CONVERSATION_PREFIX))
+                            .filter(|t| t.starts_with(events::SESSIONS_CONVERSATION_PREFIX))
                         {
                             socket.send(event(topic, json!({"ready":true}))).await?;
                         }

@@ -33,7 +33,7 @@ use std::{
 /// Entries one session may hold.
 pub const MAX_ENTRIES: usize = 50;
 /// Bytes of text one entry may hold. Queued entries ride on every
-/// `agent.snapshot` and `sessions.snapshots` row, so they are bounded well
+/// `sessions.snapshot` and `sessions.snapshots` row, so they are bounded well
 /// below the native client's 16 MiB frame.
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 /// Bytes of queued text one session may hold in total.

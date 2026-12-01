@@ -205,7 +205,7 @@
 <pre><code>await window.workspacer.ready;                     // resolves when connected
 
 // receive events (declare expected types in "consumes" for discovery)
-window.workspacer.on('agent.state_changed', (data) =&gt; {
+window.workspacer.on('sessions.stateChanged', (data) =&gt; {
   console.log('state', data.sessionId, data.mode);
 });
 
@@ -234,7 +234,7 @@ const ws = new WebSocket(`${url}?token=${encodeURIComponent(token)}`);
 
 ws.on('open', () =&gt; {
   // declared in "consumes"
-  ws.send(JSON.stringify({ op: 'subscribe', topics: ['agent.snapshot'] }));
+  ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.snapshot'] }));
 });
 ws.on('message', (buf) =&gt; {
   const f = JSON.parse(buf.toString());
@@ -252,7 +252,7 @@ ws.on('message', (buf) =&gt; {
   "name": "Needs-You Watcher",
   "apiVersion": "1",
   "server": { "command": "node", "args": ["server.js"], "port": 8140, "health": "/health" },
-  "consumes": ["agent.snapshot"],
+  "consumes": ["sessions.snapshot"],
   "capabilities": ["notifications.post"],
   "install": ["npm", "install"]
 }</code></pre>
@@ -414,7 +414,7 @@ const wks = connect();
 
 (async () =&gt; {
   await wks.ready;
-  wks.on('agent.snapshot', async (a) =&gt; {
+  wks.on('sessions.snapshot', async (a) =&gt; {
     if (a.pendingApproval) {
       await wks.call('notifications.post', { title: 'Agent needs you', body: a.sessionId });
     }
@@ -552,9 +552,9 @@ wks.provide('myorg.jira.search', async (params) =&gt; {
 <p>Events are fire-and-forget pub/sub (state changes, lifecycle, UI activity). Declare the ones you subscribe to in <code>consumes</code> and the ones you publish in <code>emits</code>. Use capabilities (previous section) when you need an answer or want to <em>make</em> something happen; use events to react.</p>
 <h3>consume: events the fleet publishes to you</h3>
 <ul>
-<li><code>agent.state_changed</code>, an agent's live state changed. This is the workhorse wake-up signal, bridged from claudemon: the sessionId, the triggering hook event, mode, and cwd. For context %, token/cost, and pending approvals, call <code>sessions.snapshots</code> or consume <code>agent.snapshot</code>. (There are no <code>agent.spawned</code> / <code>agent.done</code> / <code>agent.terminated</code> events today.)</li>
-<li><code>agent.snapshot</code>, a per-agent snapshot (state + usage), published by the hub. <strong>The conversation on it is a bounded window, not the whole transcript</strong>, because this fires on every flush of every session and shipping full history would push megabytes a second at every subscriber. You get the newest turns plus <code>conversationOffset</code>, the absolute index of the array's first turn (absolute index = <code>conversationOffset</code> + array index); tool-call and file-change lists are tailed and their payloads truncated the same way. Need only to know <em>that</em> something changed? Treat it as a wake-up and re-query <code>sessions.snapshots</code>, which is what the catalog's <code>fleet-radar</code> does, and it is immune to payload changes. Need the actual transcript? Call <code>sessions.conversation</code> with <code>{ sessionId, sinceSeq, limit }</code>, which returns the items after a sequence instead of the whole log; <code>limit</code> keeps only the newest N, and the reply's <code>window_first_seq</code> is greater than its <code>first_seq</code> while older items remain.</li>
-<li><code>agent.statusline</code>, the context % / cost / rate-limit status line for an agent.</li>
+<li><code>sessions.stateChanged</code>, an agent's live state changed. This is the workhorse wake-up signal, bridged from claudemon: the sessionId, the triggering hook event, mode, and cwd. For context %, token/cost, and pending approvals, call <code>sessions.snapshots</code> or consume <code>sessions.snapshot</code>. (There are no <code>agent.spawned</code> / <code>agent.done</code> / <code>agent.terminated</code> events today.)</li>
+<li><code>sessions.snapshot</code>, a per-agent snapshot (state + usage), published by the hub. <strong>The conversation on it is a bounded window, not the whole transcript</strong>, because this fires on every flush of every session and shipping full history would push megabytes a second at every subscriber. You get the newest turns plus <code>conversationOffset</code>, the absolute index of the array's first turn (absolute index = <code>conversationOffset</code> + array index); tool-call and file-change lists are tailed and their payloads truncated the same way. Need only to know <em>that</em> something changed? Treat it as a wake-up and re-query <code>sessions.snapshots</code>, which is what the catalog's <code>fleet-radar</code> does, and it is immune to payload changes. Need the actual transcript? Call <code>sessions.conversation</code> with <code>{ sessionId, sinceSeq, limit }</code>, which returns the items after a sequence instead of the whole log; <code>limit</code> keeps only the newest N, and the reply's <code>window_first_seq</code> is greater than its <code>first_seq</code> while older items remain.</li>
+<li><code>sessions.statusline</code>, the context % / cost / rate-limit status line for an agent.</li>
 <li><code>workflow.started</code> / <code>workflow.completed</code> / <code>workflow.failed</code>, a workflow run started, finished, or failed; <code>workflow.agent.finished</code>, one agent in a run reached done/failed.</li>
 <li><code>ui.pane.opened</code> / <code>ui.pane.focused</code> / <code>ui.tab.focused</code>, renderer activity naming which pane or tab the user is looking at (subscribe to <code>ui.*</code> to follow focus). Published by the Electron app and the web app only; the native app has no panes and sends none of these.</li>
 <li><code>fs.changed</code>, a file you're watching changed (paired with the <code>fs.watch</code> capability).</li>

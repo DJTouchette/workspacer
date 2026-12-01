@@ -49,7 +49,7 @@ invoking it against someone's configured hub during a documentation check.
 
 ## Notification triggers
 
-`Watch` consumes `agent.snapshot`, and `onSnapshot` tracks state by session ID.
+`Watch` consumes `sessions.snapshot`, and `onSnapshot` tracks state by session ID.
 Malformed payloads or missing IDs are ignored. Current triggers are:
 
 - Entering `waiting_approval` or `waiting_input` from a non-blocked state.

@@ -147,14 +147,14 @@ async fn main() -> Result<()> {
     // In bus mode the TUI is a thin bus client: driving routes through the brain
     // and terminals stream over pty.bytes. The agent *list* stays claudemon-owned
     // (the bus serves the desktop's enriched, camelCase shape the TUI can't read),
-    // so agent.snapshot is just a nudge to re-pull. `--direct` (or an unreachable
+    // so sessions.snapshot is just a nudge to re-pull. `--direct` (or an unreachable
     // bus) keeps the pure claudemon path.
     let (bus, bus_events) = match bus_url.as_ref() {
         Some(url) => {
             let (client, events) = bus::BusClient::connect(url.clone(), bus_token.clone());
             let _ = client.subscribe(vec![
-                events::AGENT_SNAPSHOT.into(),
-                events::AGENT_STATUSLINE.into(),
+                events::SESSIONS_SNAPSHOT.into(),
+                events::SESSIONS_STATUSLINE.into(),
                 format!("{}*", events::PTY_BYTES_PREFIX),
                 // Federation: peer hubs' lifecycle. Their agent.* events arrive
                 // on the subscriptions above, hub-stamped on the envelope.

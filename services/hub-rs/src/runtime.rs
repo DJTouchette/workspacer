@@ -745,7 +745,7 @@ impl Connection {
             frame = self.events.recv() => {
                 let frame = frame.map(Outgoing::Event);
                 let desynced = std::mem::take(&mut *self.desynced.lock().unwrap());
-                if frame.is_none() {None} else if desynced.is_empty() {frame} else if !desynced.iter().any(|t|t.starts_with("agent.conversation.")) {
+                if frame.is_none() {None} else if desynced.is_empty() {frame} else if !desynced.iter().any(|t|t.starts_with("sessions.conversation.")) {
                     // Preserve the established PTY byte-then-desync contract.
                     for topic in desynced {
                         if let Some(id)=topic.strip_prefix("pty.bytes.") {
@@ -763,11 +763,11 @@ impl Connection {
                     let backlog=self.events.len();
                     for _ in 0..backlog {if let Ok(shared)=self.events.try_recv(){pending.push(Outgoing::Event(shared));}else{break;}}
                     for frame in pending {
-                        if !frame.event_ref().is_some_and(|event|event.topic.starts_with("agent.conversation.")&&desynced.contains(&event.topic)){retained.push_back(frame);}
+                        if !frame.event_ref().is_some_and(|event|event.topic.starts_with("sessions.conversation.")&&desynced.contains(&event.topic)){retained.push_back(frame);}
                     }
                     self.desync_frames.extend(retained);
                     for topic in desynced {
-                        let mut ev=if let Some(id)=topic.strip_prefix("agent.conversation."){
+                        let mut ev=if let Some(id)=topic.strip_prefix("sessions.conversation."){
                             Event::new(topic.clone(),"hub",json!({"session_id":id,"ready":true}))
                         }else if let Some(id)=topic.strip_prefix("pty.bytes."){
                             Event::new("pty.desync","hub",json!({"sessionId":id}))
@@ -1489,7 +1489,7 @@ impl Core {
             }
             if peer.events.try_send(shared.clone()).is_err()
                 && (event.topic.starts_with("pty.bytes.")
-                    || (event.hub.is_empty() && event.topic.starts_with("agent.conversation.")))
+                    || (event.hub.is_empty() && event.topic.starts_with("sessions.conversation.")))
             {
                 let mut topics = peer.desynced.lock().unwrap();
                 if topics.len() < 64 {
@@ -3158,7 +3158,7 @@ mod conversation_overflow_tests {
         assert_eq!(peer.recv().await.unwrap().op, "hello");
         peer.send(Frame {
             op: "subscribe".into(),
-            topics: vec!["agent.conversation.one".into(), "fixture.other".into()],
+            topics: vec!["sessions.conversation.one".into(), "fixture.other".into()],
             ..Default::default()
         })
         .unwrap();
@@ -3169,14 +3169,14 @@ mod conversation_overflow_tests {
             .await
             .unwrap();
         for seq in 1..=3 {
-            handle.publish_wait(Event::new("agent.conversation.one","fixture",json!({"session_id":"one","seq":seq,"reset":false,"items":[{"kind":"assistant_text","text":format!("old-{seq}")}]}))).await.unwrap();
+            handle.publish_wait(Event::new("sessions.conversation.one","fixture",json!({"session_id":"one","seq":seq,"reset":false,"items":[{"kind":"assistant_text","text":format!("old-{seq}")}]}))).await.unwrap();
         }
         handle.health().await.unwrap();
         let other = peer.recv().await.unwrap().event.unwrap();
         assert_eq!(other.topic, "fixture.other");
         assert_eq!(other.data.unwrap()["keep"], true);
         let ready = peer.recv().await.unwrap().event.unwrap();
-        assert_eq!(ready.topic, "agent.conversation.one");
+        assert_eq!(ready.topic, "sessions.conversation.one");
         assert_eq!(
             ready.data.unwrap(),
             json!({"session_id":"one","ready":true})
@@ -3190,7 +3190,7 @@ mod conversation_overflow_tests {
         let next = json!({"session_id":"one","seq":4,"reset":false,"items":[{"kind":"assistant_text","text":"new"}]});
         handle
             .publish_wait(Event::new(
-                "agent.conversation.one",
+                "sessions.conversation.one",
                 "fixture",
                 next.clone(),
             ))

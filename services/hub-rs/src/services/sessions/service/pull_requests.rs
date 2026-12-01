@@ -131,7 +131,7 @@ impl Sessions {
         if self.listed(&row)
             && let Err(error) = self
                 .hub
-                .publish_wait(Event::new("agent.snapshot", "brain", row))
+                .publish_wait(Event::new("sessions.snapshot", "brain", row))
                 .await
         {
             eprintln!("pull request snapshot was not published: {error}");

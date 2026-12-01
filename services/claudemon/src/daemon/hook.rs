@@ -353,7 +353,7 @@ mod tests {
         (status, bytes.to_vec())
     }
 
-    /// The hook port forges `agent.state_changed` / `agent.snapshot` for free —
+    /// The hook port forges `sessions.stateChanged` / `sessions.snapshot` for free —
     /// on the bus, `mayPublish` refuses a non-trusted connection those exact
     /// topics (they are host-owned). A cross-site page must not be the exception
     /// that walks in through the ingress port, so the same origin door is on

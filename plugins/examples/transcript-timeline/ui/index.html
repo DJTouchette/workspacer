@@ -635,7 +635,7 @@
 
     // refresh the Live group when agents come and go
     eventHandlers.add((ev) => {
-      if (ev.type === 'agent.state_changed') {
+      if (ev.type === 'sessions.stateChanged') {
         const d = ev.data || {};
         if (d.mode === 'stopped' || !sessions.some((s) => s.sessionId === d.sessionId)) loadSessions();
       }
@@ -643,7 +643,7 @@
 
     ws.onopen = () => {
       connEl.textContent = 'connected';
-      subscribe('agent.state_changed');
+      subscribe('sessions.stateChanged');
       loadSessions();
     };
     ws.onclose = () => { connEl.textContent = 'disconnected'; stopPoll(); };

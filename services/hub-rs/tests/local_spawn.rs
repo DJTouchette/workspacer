@@ -176,7 +176,7 @@ async fn run(root: PathBuf) {
         .unwrap();
     let mut events = client.events();
     client
-        .topics(["agent.snapshot".into()].into())
+        .topics(["sessions.snapshot".into()].into())
         .await
         .unwrap();
     let parent=client.call("launch.spawn",json!({"cwd":project,"provider":"claude","transport":"stream","profileId":"isolated","message":"parent-ready-fixture","label":"Fixture parent"})).await.unwrap();

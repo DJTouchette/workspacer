@@ -1,4 +1,4 @@
-//! Session rows: the hub's `agent.snapshot` / `sessions.list` row (and the
+//! Session rows: the hub's `sessions.snapshot` / `sessions.list` row (and the
 //! engine fields it relays) parsed into the [`Session`] read model.
 //!
 //! The row is loose JSON with camelCase and snake_case aliases, partial

@@ -74,7 +74,7 @@ change it first. This note is the map for changing the code.
 
 Shell: process start to exit (timeout kills). Spawn: from `launch.spawn`
 until the agent is idle after working, waits on a person, ends or stops
-(`spawn_watch::classify` over `agent.snapshot`, 60 s `sessions.snapshot`
+(`spawn_watch::classify` over `sessions.snapshot`, 60 s `sessions.snapshot`
 re-check as backstop). Every stored change bumps `updatedAt`.
 
 ## Placement and federation

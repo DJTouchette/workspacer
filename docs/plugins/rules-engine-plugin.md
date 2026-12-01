@@ -77,7 +77,7 @@ installed. The webview is only the config screen.
    └──────────────────────────────────────────────────────────────────────────────┘
                  │ ws://127.0.0.1:7895/bus                  │ http://127.0.0.1:<port>/rules
                  ▼                                          ▼
-              HUB BUS  ◀── agent.state_changed (claudemon), ui.* (workspacer), ...
+              HUB BUS  ◀── sessions.stateChanged (claudemon), ui.* (workspacer), ...
                        ──▶ command.* / capability calls
 ```
 
@@ -104,13 +104,13 @@ Open one WebSocket to `ws://127.0.0.1:7895/bus`. Exchange JSON frames.
 ```jsonc
 { "op": "hello" }
 { "op": "subscribed", "topics": ["agent.*","ui.*"] }
-{ "op": "event",  "event": { "id":"ev-12", "type":"agent.state_changed", "source":"claudemon", "time":"…", "data":{…} } }
+{ "op": "event",  "event": { "id":"ev-12", "type":"sessions.stateChanged", "source":"claudemon", "time":"…", "data":{…} } }
 { "op": "result", "id": "c1", "result": { … } }      // reply to your call
 { "op": "error",  "id": "c1", "error": "no provider for notifications.post" }
 ```
 
 - **Event envelope:** `{ id, type, source, time, data }`. The hub stamps `id`/`time`.
-- **Topic patterns:** exact (`agent.state_changed`), namespace wildcard (`agent.*`),
+- **Topic patterns:** exact (`sessions.stateChanged`), namespace wildcard (`agent.*`),
   or `*` (everything).
 - **Calls** are request/reply correlated by your chosen `id`. For fire-and-forget
   actions you can ignore the `result`. Capabilities are provided by the Electron
@@ -125,14 +125,14 @@ Open one WebSocket to `ws://127.0.0.1:7895/bus`. Exchange JSON frames.
 
 | Event `type` | `source` | `data` fields | Meaning |
 |---|---|---|---|
-| `agent.state_changed` | `claudemon` | `sessionId`, `hookEvent`, `mode`, `cwd` | An agent transitioned. Edge-triggered. |
+| `sessions.stateChanged` | `claudemon` | `sessionId`, `hookEvent`, `mode`, `cwd` | An agent transitioned. Edge-triggered. |
 | `ui.pane.opened` / `ui.pane.closed` / `ui.pane.focused` | `workspacer.ui` | `paneId`, `type`, `workspaceId`, `tabId` | UI pane lifecycle/focus |
 | `ui.tab.focused` / `ui.workspace.focused` | `workspacer.ui` | `tabId` / `workspaceId` | Focus changes |
 | `plugin.loaded` / `plugin.unloaded` | `hub` | manifest / `{id}` | Plugins (un)installed |
 | `sidecar.running` / `sidecar.healthy` / `sidecar.crashed` / … | `supervisor` | `name`, `state`, `pid` | Plugin sidecar lifecycle |
 | `command.*` | various | — | Commands others publish (you can match these too) |
 
-**`agent.state_changed` decoding** (the workhorse):
+**`sessions.stateChanged` decoding** (the workhorse):
 - `mode` ∈ `unknown` | `input` | `responding` | `approval` | `question` | `stopped`
   - `approval` → waiting on a tool-permission yes/no → **"needs approval"**
   - `question` → asking the user a multiple-choice question → **"needs input"**
@@ -162,7 +162,7 @@ Publish an event with `type: "command.<x>"`; workspacer obeys it:
 Per-agent **cost/context** live in `sessions.snapshots`, not on the bus as events. So a
 "cost over $5" rule can't be purely event-driven today — the sidecar must **poll
 `sessions.snapshots` on a timer** (e.g. every 15–30s) and evaluate threshold rules against
-the result. (A future `agent.snapshot` event carrying lightweight usage would make
+the result. (A future `sessions.snapshot` event carrying lightweight usage would make
 this event-driven; noted in §12.)
 
 ---
@@ -179,7 +179,7 @@ this event-driven; noted in §12.)
 
   // TRIGGER
   "when": {
-    "event": "agent.state_changed",        // event type, or a wildcard like "agent.*"
+    "event": "sessions.stateChanged",        // event type, or a wildcard like "agent.*"
     "match": { "mode": "approval" },        // shallow equality on event.data (AND of all keys)
     "where": [                              // optional richer conditions (AND)
       { "path": "data.cwd", "op": "contains", "value": "worky" }
@@ -246,7 +246,7 @@ every POLL_INTERVAL (e.g. 20s):
     feed a synthetic event { type:"agents.poll", data: a } through the same loop
 ```
 
-- **Edge-triggered for free:** `agent.state_changed` fires on transitions, so
+- **Edge-triggered for free:** `sessions.stateChanged` fires on transitions, so
   "entered approval" is natural — no state diffing needed.
 - **Cooldown + once** prevent spam (critical for `agents.poll` cost rules, which
   would otherwise refire every cycle — use `once` keyed by sessionId, or a high
@@ -278,7 +278,7 @@ rules-engine/
   "install": ["go", "build", "-o", "rules-engine", "."],
   "panes":   [{ "type": "workspacer.rules-engine", "title": "Rules", "icon": "⚙", "path": "/", "scope": "global" }],
   "hotkeys": [{ "id": "open-rules", "default": "ctrl+shift+r", "command": "open-pane:workspacer.rules-engine" }],
-  "consumes": ["agent.state_changed", "ui.*"],
+  "consumes": ["sessions.stateChanged", "ui.*"],
   "capabilities": ["sessions.snapshots", "sessions.sendMessage", "notifications.post"]
 }
 ```
@@ -327,18 +327,18 @@ the engine `emit`s a `rules.fired` event per action.)
 ```jsonc
 [
   { "id": "needs-approval", "name": "Jump to agents needing approval", "enabled": true,
-    "when": { "event": "agent.state_changed", "match": { "mode": "approval" } },
+    "when": { "event": "sessions.stateChanged", "match": { "mode": "approval" } },
     "do": [ { "type": "notify", "title": "Agent needs approval", "body": "{{data.cwd}}" },
             { "type": "command", "command": "focus_agent", "params": { "sessionId": "{{data.sessionId}}" } } ],
     "cooldownMs": 4000 },
 
   { "id": "needs-input", "name": "Notify on questions", "enabled": true,
-    "when": { "event": "agent.state_changed", "match": { "mode": "question" } },
+    "when": { "event": "sessions.stateChanged", "match": { "mode": "question" } },
     "do": [ { "type": "notify", "title": "Agent has a question", "body": "{{data.cwd}}" } ],
     "cooldownMs": 4000 },
 
   { "id": "finished", "name": "Notify when an agent finishes a turn", "enabled": false,
-    "when": { "event": "agent.state_changed", "match": { "hookEvent": "Stop" } },
+    "when": { "event": "sessions.stateChanged", "match": { "hookEvent": "Stop" } },
     "do": [ { "type": "notify", "title": "Agent finished", "body": "{{data.cwd}}" } ],
     "cooldownMs": 8000 },
 
@@ -348,7 +348,7 @@ the engine `emit`s a `rules.fired` event per action.)
     "once": true },
 
   { "id": "phone-on-approval", "name": "Push to phone on approval (edit URL)", "enabled": false,
-    "when": { "event": "agent.state_changed", "match": { "mode": "approval" } },
+    "when": { "event": "sessions.stateChanged", "match": { "mode": "approval" } },
     "do": [ { "type": "webhook", "method": "POST", "url": "https://ntfy.sh/YOUR-TOPIC",
               "body": "Agent in {{data.cwd}} needs approval" } ],
     "cooldownMs": 10000 }
@@ -372,7 +372,7 @@ The bus + a fake provider are enough to test the whole engine without the app:
    methods `sessions.snapshots` / `notifications.post` / `sessions.sendMessage` and answer
    `call` frames (mimic the Electron `main` provider) — see
    `services/hub-rs/tests/bus_remaining.rs` and the `*_smoke.mjs` patterns in git history.
-4. **`publish`** `agent.state_changed` events with various `mode`s and assert the
+4. **`publish`** `sessions.stateChanged` events with various `mode`s and assert the
    sidecar fires the right actions (your fake provider records the `notifications.post`
    calls; assert `command.focus_agent` was published by subscribing to `command.*`).
 5. For cost rules, have the fake `sessions.snapshots` return an agent with `costUSD > 5`
@@ -385,7 +385,7 @@ workspacer-plugins repos.
 
 ## 12. Open questions / future
 
-- **`agent.snapshot` event:** if workspacer later publishes a lightweight per-agent
+- **`sessions.snapshot` event:** if workspacer later publishes a lightweight per-agent
   status/usage event (it was scoped but deferred — see the
   `hub-spine-migration-plan` decision: keep the hub *additive + lightweight*), cost
   rules become event-driven and the poll loop can go away.
@@ -405,7 +405,7 @@ workspacer-plugins repos.
 - `plugins/examples/editor/` — bus-native, origin-isolated webview plugin to copy.
 - `plugins/examples/clock-plugin/` — minimal self-contained plugin (manifest + static webview).
 - `services/hub-rs/src/protocol.rs`, `runtime.rs` and `server.rs` — frames, capability routing and HTTP/WebSocket adapters; `services/hub-rs/tests/bus_remaining.rs` for test patterns.
-- `services/hub-rs/src/services/sessions/external_claudemon.rs` — source of `agent.state_changed` (shows exact payload mapping).
+- `services/hub-rs/src/services/sessions/external_claudemon.rs` — source of `sessions.stateChanged` (shows exact payload mapping).
 - `services/hub-rs/src/plugins/` — manifest schema (`manifest.rs`) and installer (`install.rs`).
 - Capability providers (what `sessions.snapshots` etc. return): `src/main/services/hubCapabilities.ts`.
 - UI event emitter (`ui.*`) and command listener (`command.*`): `src/renderer/src/hooks/useUiEventBus.ts`, `useUiCommands.ts`.

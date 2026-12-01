@@ -189,7 +189,7 @@ async fn disconnect_fails_mutation_and_never_replays_it() {
     let (client, events) = Client::start(hub.config.clone());
     connected(&events).await;
     client
-        .topics(BTreeSet::from(["agent.snapshot".into()]))
+        .topics(BTreeSet::from(["sessions.snapshot".into()]))
         .await
         .unwrap();
     let c = client.clone();
@@ -206,7 +206,7 @@ async fn disconnect_fails_mutation_and_never_replays_it() {
     );
     connected(&events).await;
     let subscription = hub.frame("subscribe", None).await;
-    assert_eq!(subscription.value["topics"], json!(["agent.snapshot"]));
+    assert_eq!(subscription.value["topics"], json!(["sessions.snapshot"]));
     let c = client.clone();
     let read = tokio::spawn(async move { c.call("sessions.snapshots", json!({})).await });
     let next = hub.frame("call", None).await;
@@ -487,7 +487,7 @@ async fn subagent_view_reads_the_child_ignores_parent_deltas_and_returns() {
     // Parent deltas while the child is shown never land in its transcript.
     child
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"session_id":"a","seq":6,"items":[{"kind":"assistant_text","text":"Parent moved on"}]}),
         )
         .await;
@@ -662,7 +662,7 @@ async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet
         .event(
-            "agent.snapshot",
+            "sessions.snapshot",
             json!({"sessionId":"a","label":"Fresh label"}),
         )
         .await;
@@ -671,7 +671,7 @@ async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
     assert_eq!(initial.value["params"]["sessionId"], "a");
     initial
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"seq":11,"items":[{"kind":"assistant_text","text":" world"}]}),
         )
         .await;
@@ -682,7 +682,7 @@ async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
 
     initial
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"seq":13,"items":[{"kind":"assistant_text","text":" gap"}]}),
         )
         .await;
@@ -698,7 +698,7 @@ async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
     resync.result(snapshot(13, "Stale session A")).await;
     changed
         .event(
-            "agent.conversation.b",
+            "sessions.conversation.b",
             json!({"seq":3,"items":[{"kind":"assistant_text","text":" stays selected"}]}),
         )
         .await;
@@ -723,7 +723,7 @@ async fn fleet_reads_keep_child_status_from_events_seen_while_pending() {
         {"id":"t1","status":"complete","startedAt":1000,"completedAt":2000},
         {"id":"t2","status":"running","startedAt":3000}
     ]);
-    fleet.event("agent.snapshot", newer).await;
+    fleet.event("sessions.snapshot", newer).await;
     let mut older = session("a");
     older["totalToolCalls"] = json!(2);
     older["workflows"] = json!([{ "runId":"w", "status":"running" }]);
@@ -956,7 +956,7 @@ async fn reset_during_snapshot_requires_a_read_after_the_reset() {
     let first = hub.frame("call", Some("sessions.conversation")).await;
     first
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"reset":true,"seq":1,"items":[{"kind":"assistant_text","text":"reset start"}]}),
         )
         .await;
@@ -981,7 +981,7 @@ async fn readiness_closes_the_gap_after_the_initial_snapshot() {
     // No delta for seq2 reaches this client: it occurred before demand became
     // active, and the session is now idle. Ready must trigger recovery itself.
     first
-        .event("agent.conversation.a", json!({"ready":true}))
+        .event("sessions.conversation.a", json!({"ready":true}))
         .await;
     let after_ready = hub.frame("call", Some("sessions.conversation")).await;
     after_ready
@@ -1002,7 +1002,7 @@ async fn readiness_during_an_inflight_read_queues_a_new_read() {
     fleet.result(json!([session("a")])).await;
     let first = hub.frame("call", Some("sessions.conversation")).await;
     first
-        .event("agent.conversation.a", json!({"ready":true}))
+        .event("sessions.conversation.a", json!({"ready":true}))
         .await;
     first
         .result(snapshot(1, "snapshot taken before demand"))
@@ -1023,7 +1023,7 @@ async fn a_reset_processed_after_a_completed_snapshot_cannot_overwrite_it() {
     view(&controller, |v| v.conversation.transcript.seq == Some(3)).await;
     first
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"reset":true,"seq":1,"items":[{"kind":"assistant_text","text":"older reset"}]}),
         )
         .await;
@@ -1260,7 +1260,7 @@ async fn unnamed_launch_requests_a_hub_title_and_shows_it_when_published() {
         .await;
     spawn
         .event(
-            "agent.snapshot",
+            "sessions.snapshot",
             json!({"sessionId":"new","provider":"codex","cwd":"/work/project","mode":"responding","autoTitle":{"state":"pending"}}),
         )
         .await;
@@ -1280,7 +1280,7 @@ async fn unnamed_launch_requests_a_hub_title_and_shows_it_when_published() {
     );
     spawn
         .event(
-            "agent.snapshot",
+            "sessions.snapshot",
             json!({"sessionId":"new","mode":"input","label":"Inspect the project","autoTitle":{"state":"titled","source":"model"}}),
         )
         .await;
@@ -1979,7 +1979,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
     .await;
     reread
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"seq":3,"items":[{"kind":"user_message","text":"again"}]}),
         )
         .await;
@@ -1989,7 +1989,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
     .await;
     reread
         .event(
-            "agent.snapshot",
+            "sessions.snapshot",
             json!({"sessionId":"a","label":"after first echo"}),
         )
         .await;
@@ -2007,7 +2007,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
     );
     reread
         .event(
-            "agent.conversation.a",
+            "sessions.conversation.a",
             json!({"seq":4,"items":[{"kind":"user_message","text":"again"}]}),
         )
         .await;
@@ -2138,7 +2138,10 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
     .await;
     // A stopped session's queue can still be tidied, never added to.
     effort
-        .event("agent.snapshot", json!({"sessionId":"a","mode":"stopped"}))
+        .event(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"stopped"}),
+        )
         .await;
     view(&controller, |v| v.sessions.roster[0].stopped()).await;
     controller.command(op(Op::Add("refused".into()))).unwrap();
@@ -2337,7 +2340,7 @@ async fn power_close_before_and_after_hello_requires_explicit_resume_and_never_r
         }
         assert!(client.call("fixture.read", json!({})).await.is_err());
         client
-            .topics(BTreeSet::from(["agent.snapshot".into()]))
+            .topics(BTreeSet::from(["sessions.snapshot".into()]))
             .await
             .unwrap();
         assert!(
@@ -2368,7 +2371,7 @@ async fn power_close_before_and_after_hello_requires_explicit_resume_and_never_r
         .await
         .unwrap();
         assert_eq!(frame["op"], "subscribe");
-        assert_eq!(frame["topics"], json!(["agent.snapshot"]));
+        assert_eq!(frame["topics"], json!(["sessions.snapshot"]));
         assert!(
             timeout(Duration::from_millis(80), socket.next())
                 .await
@@ -3156,7 +3159,7 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
         .await
         .unwrap();
     sender
-        .send(event("agent.snapshot", session("c")))
+        .send(event("sessions.snapshot", session("c")))
         .await
         .unwrap();
     let after = view(&controller, |v| {
@@ -3840,7 +3843,7 @@ async fn a_fleet_read_omitting_the_selected_session_never_moves_selection() {
     ] {
         let starting = row["mode"] == "unknown";
         controller.command(Command::Select("b".into())).unwrap();
-        sender.send(event("agent.snapshot", row)).await.unwrap();
+        sender.send(event("sessions.snapshot", row)).await.unwrap();
         view(&controller, |v| {
             v.selected_id() == Some("b")
                 && v.sessions

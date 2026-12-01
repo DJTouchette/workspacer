@@ -196,7 +196,7 @@ async fn real_rust_backend_calls_events_reconnect_and_owned_shutdown() {
         event(&mut events, TOPIC_BUS_HELLO).await.data["scope"],
         "operator"
     );
-    bus.subscribe(vec!["agent.snapshot".into(), "layout.changed".into()])
+    bus.subscribe(vec!["sessions.snapshot".into(), "layout.changed".into()])
         .unwrap();
     assert_eq!(call(&bus, "sessions.snapshots", json!({})).await, json!([]));
     // A second bootstrap owner sees the already-listening Rust bus and must
@@ -213,7 +213,7 @@ async fn real_rust_backend_calls_events_reconnect_and_owned_shutdown() {
     // Hook-only fixture creates daemon observations, never launches a model.
     hook(ports[3], &root.0, "SessionStart").await;
     hook(ports[3], &root.0, "Stop").await;
-    let snapshot = event(&mut events, "agent.snapshot").await;
+    let snapshot = event(&mut events, "sessions.snapshot").await;
     assert_eq!(snapshot.data["sessionId"], "tui-fixture-session");
     assert!(snapshot.hub.is_none());
     let rows = call(&bus, "sessions.snapshots", json!({})).await;

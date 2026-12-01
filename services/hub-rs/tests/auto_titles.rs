@@ -168,7 +168,7 @@ async fn run(root: PathBuf) {
     let client = connect(&backend).await;
     let mut events = client.events();
     client
-        .topics(["agent.snapshot".into()].into())
+        .topics(["sessions.snapshot".into()].into())
         .await
         .unwrap();
     let spawn = async |extra: Value| {
@@ -234,7 +234,7 @@ async fn run(root: PathBuf) {
         }
     })
     .await
-    .expect("label update was published as agent.snapshot");
+    .expect("label update was published as sessions.snapshot");
     // Later turns never re-title.
     client
         .call(

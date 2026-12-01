@@ -207,14 +207,10 @@ pub const ALL_METHODS: &[&str] = &[
 /// Every event topic pattern, verbatim and in vocabulary order. A
 /// trailing `*` matches any suffix.
 pub const ALL_TOPICS: &[&str] = &[
-    "agent.conversation.*",
     "agent.dispatch.failed",
     "agent.dispatch.opened",
     "agent.dispatch.registered",
     "agent.dispatch.update",
-    "agent.snapshot",
-    "agent.state_changed",
-    "agent.statusline",
     "command.focus_agent",
     "command.open_guide",
     "command.open_pane",
@@ -245,6 +241,10 @@ pub const ALL_TOPICS: &[&str] = &[
     "sessionArchive.changed",
     "sessionOpen.changed",
     "sessionSeen.changed",
+    "sessions.conversation.*",
+    "sessions.snapshot",
+    "sessions.stateChanged",
+    "sessions.statusline",
     "sidecar.*",
     "workflow.agent.finished",
     "workflow.completed",
@@ -645,8 +645,6 @@ pub mod methods {
 /// Event topic names. A wildcard topic `a.b.*` becomes `A_B_PREFIX`
 /// holding `a.b.`, to build or match a concrete topic.
 pub mod events {
-    /// `agent.conversation.*`
-    pub const AGENT_CONVERSATION_PREFIX: &str = "agent.conversation.";
     /// `agent.dispatch.failed`
     pub const AGENT_DISPATCH_FAILED: &str = "agent.dispatch.failed";
     /// `agent.dispatch.opened`
@@ -655,12 +653,6 @@ pub mod events {
     pub const AGENT_DISPATCH_REGISTERED: &str = "agent.dispatch.registered";
     /// `agent.dispatch.update`
     pub const AGENT_DISPATCH_UPDATE: &str = "agent.dispatch.update";
-    /// `agent.snapshot`
-    pub const AGENT_SNAPSHOT: &str = "agent.snapshot";
-    /// `agent.state_changed`
-    pub const AGENT_STATE_CHANGED: &str = "agent.state_changed";
-    /// `agent.statusline`
-    pub const AGENT_STATUSLINE: &str = "agent.statusline";
     /// `command.focus_agent`
     pub const COMMAND_FOCUS_AGENT: &str = "command.focus_agent";
     /// `command.open_guide`
@@ -721,6 +713,14 @@ pub mod events {
     pub const SESSION_OPEN_CHANGED: &str = "sessionOpen.changed";
     /// `sessionSeen.changed`
     pub const SESSION_SEEN_CHANGED: &str = "sessionSeen.changed";
+    /// `sessions.conversation.*`
+    pub const SESSIONS_CONVERSATION_PREFIX: &str = "sessions.conversation.";
+    /// `sessions.snapshot`
+    pub const SESSIONS_SNAPSHOT: &str = "sessions.snapshot";
+    /// `sessions.stateChanged`
+    pub const SESSIONS_STATE_CHANGED: &str = "sessions.stateChanged";
+    /// `sessions.statusline`
+    pub const SESSIONS_STATUSLINE: &str = "sessions.statusline";
     /// `sidecar.*`
     pub const SIDECAR_PREFIX: &str = "sidecar.";
     /// `workflow.agent.finished`

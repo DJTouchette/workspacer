@@ -199,7 +199,7 @@ async fn run(root: PathBuf) {
     let client = connect(&backend).await;
     let mut events = client.events();
     client
-        .topics(["agent.snapshot".into()].into())
+        .topics(["sessions.snapshot".into()].into())
         .await
         .unwrap();
     let published: Arc<Mutex<Vec<Value>>> = Default::default();
@@ -252,7 +252,7 @@ async fn run(root: PathBuf) {
     );
 
     // 1. Added while busy: nothing is sent; the snapshot and the published
-    //    agent.snapshot carry the queue in send order.
+    //    sessions.snapshot carry the queue in send order.
     let first = client
         .call(
             "sessions.queueAdd",

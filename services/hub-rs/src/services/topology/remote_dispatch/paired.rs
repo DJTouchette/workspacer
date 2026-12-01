@@ -514,7 +514,7 @@ impl Booking for Source {
                 .write()
                 .unwrap()
                 .insert(self.session.clone().into(), proxy.clone());
-            let mut event = crate::protocol::Event::new("agent.snapshot", "brain", proxy);
+            let mut event = crate::protocol::Event::new("sessions.snapshot", "brain", proxy);
             event.hub = "@paired".into();
             self.hub.publish_wait(event).await?;
             let mut receipt = ids.unwrap_or(json!({}));
@@ -652,7 +652,7 @@ pub(crate) async fn project_snapshot(
         .write()
         .unwrap()
         .insert(session.clone().into(), proxy.clone());
-    let mut event = crate::protocol::Event::new("agent.snapshot", "brain", proxy);
+    let mut event = crate::protocol::Event::new("sessions.snapshot", "brain", proxy);
     event.hub = "@paired".into();
     hub.publish_wait(event).await
 }
@@ -703,7 +703,7 @@ pub(crate) async fn mark_offline(
         row["connectionState"] = "offline".into();
         row.clone()
     };
-    let mut event = crate::protocol::Event::new("agent.snapshot", "brain", snapshot);
+    let mut event = crate::protocol::Event::new("sessions.snapshot", "brain", snapshot);
     event.hub = "@paired".into();
     hub.publish_wait(event).await
 }

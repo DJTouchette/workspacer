@@ -22,7 +22,7 @@ several places, by different rules:
 Concrete failures:
 
 1. A stopped session that is not in desktop's layout is hidden from the list,
-   **and its final stopped `agent.snapshot` is never published**
+   **and its final stopped `sessions.snapshot` is never published**
    (`visible()` also gates `publish`, `live_streams`, `queue`,
    `pull_requests`). Native shows it live until the next 30s fleet read, then
    it disappears.
@@ -109,7 +109,7 @@ The hub maintains it itself, so every client agrees:
 - Capped at `MAX_OPEN = 10_000`. Past the cap, the oldest *ended* entries are
   evicted first, then the oldest overall. Ids are validated like the archive's.
 
-Observation comes from the hub bus `agent.snapshot` stream, so it works both
+Observation comes from the hub bus `sessions.snapshot` stream, so it works both
 with an embedded engine and when desktop main is the session provider.
 
 Migration: when `session-open.json` does not exist, seed it once with:

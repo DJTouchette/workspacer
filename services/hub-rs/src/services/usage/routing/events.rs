@@ -177,7 +177,7 @@ mod delivery_tests {
         assert_eq!(next(&mut watcher).await.op, "hello");
         watcher
             .send(Frame {
-                topics: vec!["routing.decision".into(), "agent.snapshot".into()],
+                topics: vec!["routing.decision".into(), "sessions.snapshot".into()],
                 ..Frame::op("subscribe")
             })
             .unwrap();
@@ -190,7 +190,7 @@ mod delivery_tests {
             .unwrap();
         hub.handle()
             .publish_wait(Event::new(
-                "agent.snapshot",
+                "sessions.snapshot",
                 "fixture",
                 json!({"sentinel":true}),
             ))
@@ -198,7 +198,7 @@ mod delivery_tests {
             .unwrap();
         assert_eq!(
             next(&mut watcher).await.event.unwrap().topic,
-            "agent.snapshot"
+            "sessions.snapshot"
         );
         let answer = caller.call("routing.select", params).await.unwrap();
         let event = next(&mut watcher).await.event.unwrap();

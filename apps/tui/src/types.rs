@@ -377,7 +377,7 @@ pub struct Agent {
     pub resolved_context_window: Option<u64>,
     /// Peer hub this session lives on (federation). `None` — the overwhelmingly
     /// common case, and everything claudemon returns — means local. Remote rows
-    /// are built from hub-stamped `agent.snapshot` events / `sessions.snapshots`
+    /// are built from hub-stamped `sessions.snapshot` events / `sessions.snapshots`
     /// seeds (see `crate::federation`), never from claudemon, so this field
     /// deserializes to `None` on every claudemon payload.
     #[serde(default)]

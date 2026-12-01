@@ -356,9 +356,9 @@ async fn provider_publish_uses_declared_grant_even_when_registration_is_shadowed
         send(&mut node,json!({"op":"publish","event":{"type":topic,"source":"fixture","data":{"forged":true}}})).await;
         assert_eq!(receive(&mut node).await["op"], "error");
     }
-    send(&mut node,json!({"op":"publish","event":{"type":"agent.snapshot","source":"fixture","data":{"sentinel":true}}})).await;
+    send(&mut node,json!({"op":"publish","event":{"type":"sessions.snapshot","source":"fixture","data":{"sentinel":true}}})).await;
     let event = receive(&mut watcher).await;
-    assert_eq!(event["event"]["type"], "agent.snapshot");
+    assert_eq!(event["event"]["type"], "sessions.snapshot");
     assert_eq!(event["event"]["data"], json!({"sentinel":true}));
     // The positive sentinel traverses the same publisher and subscriber queues;
     // any incorrectly admitted prior forgery would have appeared before it.
@@ -377,7 +377,7 @@ async fn topic_limit_accepts_exact_boundary_and_rejects_both_oversized_operation
     send(&mut viewer, json!({"op":"subscribe","topics":huge})).await;
     assert_eq!(receive(&mut viewer).await["op"], "error");
     let mut boundary = huge[..255].to_vec();
-    boundary.push("agent.*".into());
+    boundary.push("sessions.*".into());
     send(&mut viewer, json!({"op":"subscribe","topics":boundary})).await;
     assert_eq!(receive(&mut viewer).await["topics"], json!(boundary));
     send(&mut viewer, json!({"op":"unsubscribe","topics":huge})).await;
@@ -392,7 +392,7 @@ async fn topic_limit_accepts_exact_boundary_and_rejects_both_oversized_operation
     assert_eq!(receive(&mut viewer).await["topics"], json!(boundary));
     hub.handle()
         .publish(Event::new(
-            "agent.snapshot",
+            "sessions.snapshot",
             "fixture",
             json!({"boundary":256}),
         ))
@@ -489,7 +489,7 @@ async fn plugin_ambient_calls_keep_paths_but_host_events_and_foreign_provider_na
     let allowed = receive(&mut plugin).await;
     assert_eq!(allowed["event"]["type"], "pty.bytes.session");
     assert_eq!(allowed["event"]["data"], json!({"ambient":true}));
-    for topic in ["plugin.loaded", "layout.changed", "agent.snapshot"] {
+    for topic in ["plugin.loaded", "layout.changed", "sessions.snapshot"] {
         send(
             &mut plugin,
             json!({"op":"publish","event":{"type":topic,"source":"plugin"}}),

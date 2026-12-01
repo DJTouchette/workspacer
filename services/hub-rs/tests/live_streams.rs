@@ -44,8 +44,8 @@ async fn embedded_typed_streams_deliver_real_tail_deltas_and_status_without_poll
     client
         .topics(
             [
-                "agent.conversation.stream-fixture".into(),
-                "agent.statusline".into(),
+                "sessions.conversation.stream-fixture".into(),
+                "sessions.statusline".into(),
             ]
             .into(),
         )
@@ -55,7 +55,7 @@ async fn embedded_typed_streams_deliver_real_tail_deltas_and_status_without_poll
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(handshake.topic, "agent.conversation.stream-fixture");
+    assert_eq!(handshake.topic, "sessions.conversation.stream-fixture");
     assert_eq!(
         handshake.data.unwrap(),
         json!({"session_id":"stream-fixture","ready":true})
@@ -76,7 +76,7 @@ async fn embedded_typed_streams_deliver_real_tail_deltas_and_status_without_poll
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(forwarded.topic, "agent.conversation.stream-fixture");
+    assert_eq!(forwarded.topic, "sessions.conversation.stream-fixture");
     assert_eq!(
         forwarded.data.unwrap(),
         serde_json::to_value(delta).unwrap()
@@ -90,7 +90,7 @@ async fn embedded_typed_streams_deliver_real_tail_deltas_and_status_without_poll
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(forwarded.topic, "agent.statusline");
+    assert_eq!(forwarded.topic, "sessions.statusline");
     assert_eq!(
         forwarded.data.unwrap(),
         json!({"sessionId":"stream-fixture","statusLine":serde_json::to_value(status.status_line).unwrap()})

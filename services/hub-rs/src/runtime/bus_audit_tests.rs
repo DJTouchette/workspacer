@@ -115,37 +115,37 @@ async fn demand_replay_clear_entitlement_and_distinct_subscription_counts() {
         "subscribe",
         &[
             "*",
-            "agent.*",
-            "agent.conversation.*",
-            "agent.conversation.a",
+            "sessions.*",
+            "sessions.conversation.*",
+            "sessions.conversation.a",
         ],
     );
     assert_eq!(take(&mut a).op, "subscribed");
     assert_eq!(core.demand_counts.len(), 1);
-    assert_eq!(core.count_demand("agent.conversation.a"), 1);
-    topics(&mut core, 1, "demand", &["agent.conversation."]);
+    assert_eq!(core.count_demand("sessions.conversation.a"), 1);
+    topics(&mut core, 1, "demand", &["sessions.conversation."]);
     let replay = take(&mut producer);
     assert!(replay.demand);
-    assert_eq!(replay.topic, "agent.conversation.a");
-    topics(&mut core, 4, "demand", &["agent.conversation."]);
+    assert_eq!(replay.topic, "sessions.conversation.a");
+    topics(&mut core, 4, "demand", &["sessions.conversation."]);
     empty(&mut snoop);
-    topics(&mut core, 2, "subscribe", &["agent.conversation.a"]);
+    topics(&mut core, 2, "subscribe", &["sessions.conversation.a"]);
     take(&mut a);
     empty(&mut producer);
-    topics(&mut core, 3, "subscribe", &["agent.conversation.a"]);
+    topics(&mut core, 3, "subscribe", &["sessions.conversation.a"]);
     take(&mut b);
     empty(&mut producer);
-    assert_eq!(core.count_demand("agent.conversation.a"), 2);
-    topics(&mut core, 2, "unsubscribe", &["agent.conversation.a"]);
+    assert_eq!(core.count_demand("sessions.conversation.a"), 2);
+    topics(&mut core, 2, "unsubscribe", &["sessions.conversation.a"]);
     take(&mut a);
     empty(&mut producer);
     core.disconnect(3);
     let released = take(&mut producer);
     assert!(!released.demand);
-    assert_eq!(released.topic, "agent.conversation.a");
+    assert_eq!(released.topic, "sessions.conversation.a");
     assert!(*b.closed.borrow());
     topics(&mut core, 1, "demand", &[]);
-    topics(&mut core, 2, "subscribe", &["agent.conversation.b"]);
+    topics(&mut core, 2, "subscribe", &["sessions.conversation.b"]);
     take(&mut a);
     empty(&mut producer);
     topics(&mut core, 2, "subscribe", &["pty.bytes.secret"]);
@@ -153,8 +153,8 @@ async fn demand_replay_clear_entitlement_and_distinct_subscription_counts() {
     assert_eq!(core.count_demand("pty.bytes.secret"), 0);
     topics(&mut core, 1, "demand", &[""]);
     empty(&mut producer);
-    topics(&mut core, 1, "demand", &["agent.conversation."]);
-    assert_eq!(take(&mut producer).topic, "agent.conversation.b");
+    topics(&mut core, 1, "demand", &["sessions.conversation."]);
+    assert_eq!(take(&mut producer).topic, "sessions.conversation.b");
     core.disconnect(2);
     assert!(!take(&mut producer).demand);
     empty(&mut snoop);
@@ -379,7 +379,7 @@ async fn passive_request_shapes_preserve_foreground_activity() {
         let _ = mailbox.reliable.try_recv();
     }
     core.peers.get_mut(&1).unwrap().last_active_ms = 1;
-    topics(&mut core, 1, "subscribe", &["agent.snapshot"]);
+    topics(&mut core, 1, "subscribe", &["sessions.snapshot"]);
     take(&mut mailbox);
     assert_eq!(
         core.peers[&1].last_active_ms, 1,
@@ -507,7 +507,7 @@ async fn closed_identity_is_inert_before_physical_peer_eviction() {
     let sequence = core.peers[&1].activity_seq;
     core.peers[&1].closed.send_replace(true);
     core.publish(Event::new(
-        "agent.snapshot",
+        "sessions.snapshot",
         "fixture",
         json!({"private":true}),
     ));
@@ -820,10 +820,10 @@ async fn disk_revalidation_closes_revoked_downgraded_and_facade_or_provider_narr
             register(&mut core, 1, "fixture.provider");
             take(&mut mailbox);
         } else {
-            topics(&mut core, 1, "subscribe", &["agent.snapshot"]);
+            topics(&mut core, 1, "subscribe", &["sessions.snapshot"]);
             take(&mut mailbox);
             core.publish(Event::new(
-                "agent.snapshot",
+                "sessions.snapshot",
                 "fixture",
                 json!({"before":true}),
             ));
@@ -855,7 +855,7 @@ async fn disk_revalidation_closes_revoked_downgraded_and_facade_or_provider_narr
         assert!(!core.peers.contains_key(&1), "{change}");
         assert!(!core.providers.values().any(|id| *id == 1), "{change}");
         core.publish(Event::new(
-            "agent.snapshot",
+            "sessions.snapshot",
             "fixture",
             json!({"after":true}),
         ));

@@ -236,7 +236,7 @@ inbound envelope and republishing to the local broker. Mark the connection as a
 federation link so its events are never re-forwarded.
 
 *Done when:* two hubs on one machine, one configured as the other's peer, and a
-`agent.snapshot` published on the peer arrives on the local bus with
+`sessions.snapshot` published on the peer arrives on the local bus with
 `hub: "work"`.
 
 ### Phase 3 — Qualified capability routing

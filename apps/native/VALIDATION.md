@@ -259,7 +259,7 @@ where the item landed. Jobs show a job's host (inline when blank) and priority.
 
 Finished provider-native children used to leave the sidebar when the parent's
 turn ended. They came back only while open from the chat. A fleet read served
-before a newer `agent.snapshot` also rolled a finished child back to running
+before a newer `sessions.snapshot` also rolled a finished child back to running
 (or dropped a new one) until the next event, because the pending-read overlay
 did not carry `subagents`. Both are fixed, and Native keeps the newest 32
 children rather than the first 32. Finished children offer device-local
@@ -1737,7 +1737,7 @@ verified on readback; a refused write keeps the last confirmed state.
 Tests (no paid model; fake CLIs and fake generator):
 - hub-rs `tests/auto_titles.rs`: real bus + embedded engine, fake Claude
   stream agent, fake `codex exec` titler. Covers pinned Codex with an exact
-  `--model`, prompt from the user's request + first reply, `agent.snapshot`
+  `--model`, prompt from the user's request + first reply, `sessions.snapshot`
   carrying the label, no re-title on later turns, a labelled launch never
   called, a rejected model kept as `fallback/unsupported`, off-then-on titled
   from the original request, history names, and the journal across a restart.

@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Notify, broadcast, watch};
-const PREFIX: &str = "agent.conversation.";
+const PREFIX: &str = "sessions.conversation.";
 const MAX_WANTED: usize = 4096;
 #[derive(Clone, Debug)]
 enum Kind {
@@ -208,7 +208,7 @@ impl LiveStreams {
                 return None;
             }
             return Some(Event::new(
-                "agent.statusline",
+                "sessions.statusline",
                 "brain",
                 json!({"sessionId":delivery.session,"statusLine":delivery.data}),
             ));
@@ -537,7 +537,7 @@ mod tests {
                 data: json!({"cost_usd":41.72}),
             })
             .unwrap();
-        assert_eq!(event.topic, "agent.statusline");
+        assert_eq!(event.topic, "sessions.statusline");
         assert_eq!(
             event.data.unwrap(),
             json!({"sessionId":"s1","statusLine":{"cost_usd":41.72}})
@@ -561,12 +561,12 @@ mod tests {
         let source = FixtureSource::new(8, vec![]);
         let service =
             LiveStreams::from_source(source, Arc::new(RwLock::new(shown())), Default::default());
-        service.set_demand("agent.conversation.s1", true);
+        service.set_demand("sessions.conversation.s1", true);
         service.state.lock().unwrap().subscribed = true;
         let old = service.state.lock().unwrap().wanted["s1"].generation;
         let old_ready = service.pending_ready("s1", old).unwrap();
-        service.set_demand("agent.conversation.s1", false);
-        service.set_demand("agent.conversation.s1", true);
+        service.set_demand("sessions.conversation.s1", false);
+        service.set_demand("sessions.conversation.s1", true);
         service.state.lock().unwrap().subscribed = true;
         let replacement = service.state.lock().unwrap().wanted["s1"].generation;
         assert_ne!(old, replacement);
@@ -580,7 +580,7 @@ mod tests {
         assert!(service.state.lock().unwrap().wanted["s1"].active);
         service.close();
         assert!(service.state.lock().unwrap().wanted.is_empty());
-        service.set_demand("agent.conversation.s1", true);
+        service.set_demand("sessions.conversation.s1", true);
         assert!(service.state.lock().unwrap().wanted.is_empty());
     }
     #[tokio::test]
@@ -588,7 +588,7 @@ mod tests {
         let source = FixtureSource::new(8, vec![]);
         let (hub, _, client, mut events) = rig(source.clone(), shown(), None).await;
         client
-            .topics(["agent.conversation.s1".into()].into())
+            .topics(["sessions.conversation.s1".into()].into())
             .await
             .unwrap();
         assert_eq!(next(&mut events).await.data.unwrap()["ready"], true);
@@ -597,7 +597,7 @@ mod tests {
         let replacement = crate::client::Client::connect(&hub.handle()).await.unwrap();
         let mut events = replacement.events();
         replacement
-            .topics(["agent.conversation.s1".into()].into())
+            .topics(["sessions.conversation.s1".into()].into())
             .await
             .unwrap();
         assert_eq!(
@@ -619,7 +619,7 @@ mod tests {
         let (hub, _, client, mut events) = rig(source.clone(), shown(), None).await;
         assert_eq!(source.delta.receiver_count(), 0);
         client
-            .topics(["agent.conversation.s1".into()].into())
+            .topics(["sessions.conversation.s1".into()].into())
             .await
             .unwrap();
         assert_eq!(
@@ -633,8 +633,8 @@ mod tests {
         client
             .topics(
                 [
-                    "agent.conversation.s1".into(),
-                    "agent.conversation.s2".into(),
+                    "sessions.conversation.s1".into(),
+                    "sessions.conversation.s2".into(),
                 ]
                 .into(),
             )
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(source.starts.load(Ordering::SeqCst), 1);
         assert_eq!(source.delta.receiver_count(), 1);
         client
-            .topics(["agent.conversation.s2".into()].into())
+            .topics(["sessions.conversation.s2".into()].into())
             .await
             .unwrap();
         until(|| source.delta.receiver_count() == 1).await;
@@ -664,14 +664,14 @@ mod tests {
         let source = FixtureSource::new(8, vec![]);
         let (hub, service, client, mut events) = rig(source.clone(), shown(), None).await;
         client
-            .topics(["agent.conversation.s1".into()].into())
+            .topics(["sessions.conversation.s1".into()].into())
             .await
             .unwrap();
         next(&mut events).await;
         let old = service.state.lock().unwrap().wanted["s1"].generation;
         client.topics(Default::default()).await.unwrap();
         client
-            .topics(["agent.conversation.s1".into()].into())
+            .topics(["sessions.conversation.s1".into()].into())
             .await
             .unwrap();
         assert_eq!(next(&mut events).await.data.unwrap()["ready"], true);
@@ -710,7 +710,7 @@ mod tests {
         );
         let (hub, service, client, mut events) = rig(source.clone(), rows, None).await;
         client
-            .topics(["agent.statusline".into()].into())
+            .topics(["sessions.statusline".into()].into())
             .await
             .unwrap();
         let status = StatusLine {
@@ -730,7 +730,7 @@ mod tests {
                 .unwrap();
         }
         let event = next(&mut events).await;
-        assert_eq!(event.topic, "agent.statusline");
+        assert_eq!(event.topic, "sessions.statusline");
         assert_eq!(
             event.data.unwrap(),
             json!({"sessionId":"s1","statusLine":expected})
@@ -760,7 +760,7 @@ mod tests {
         );
         let (hub, _, client, mut events) = rig(source.clone(), shown(), None).await;
         client
-            .topics(["agent.conversation.s1".into()].into())
+            .topics(["sessions.conversation.s1".into()].into())
             .await
             .unwrap();
         until(|| source.starts.load(Ordering::SeqCst) >= 2).await;
@@ -795,8 +795,8 @@ mod tests {
         client
             .topics(
                 [
-                    "agent.conversation.s1".into(),
-                    "agent.conversation.unknown".into(),
+                    "sessions.conversation.s1".into(),
+                    "sessions.conversation.unknown".into(),
                 ]
                 .into(),
             )

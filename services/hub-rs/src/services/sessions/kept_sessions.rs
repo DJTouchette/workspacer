@@ -10,7 +10,7 @@
 //! Every scope's set is merged: native keys them by hub identity (a bus URL or
 //! a local data dir), and session ids are provider UUIDs, so an id kept for a
 //! different hub simply never resolves here. The answer discloses only session
-//! ids (and when native first saw each open) — the same ids agent.snapshot
+//! ids (and when native first saw each open) — the same ids sessions.snapshot
 //! already carries — so it sits in the view tier like `sessionArchive.get`.
 //! A missing or unreadable file is an empty set, never an error.
 use serde_json::{Value, json};

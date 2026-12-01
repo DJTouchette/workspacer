@@ -128,8 +128,8 @@ const FULL: &[&str] = &[
     "ui.asset",
 ];
 pub(super) const TOPICS: &[&str] = &[
-    "agent.snapshot",
-    "agent.statusline",
+    "sessions.snapshot",
+    "sessions.statusline",
     "pty.bytes.*",
     "fs.changed",
     "library.changed",
@@ -181,7 +181,7 @@ pub(super) fn event_allowed(
     accepted: &BTreeSet<String>,
     demand: &BTreeSet<String>,
 ) -> bool {
-    if topic.starts_with("agent.conversation.") {
+    if topic.starts_with("sessions.conversation.") {
         return demand.contains(topic) && accepted.contains("sessions.conversation");
     }
     if !TOPICS

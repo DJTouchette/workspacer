@@ -4751,7 +4751,7 @@
       clearTimeout(watchdog);
       backoff = 500; attempt = 0; lastActivity = Date.now(); connected = true;
       reportInteraction(true);
-      sock.send(JSON.stringify({ op: 'subscribe', topics: ['agent.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed'] }));
+      sock.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed'] }));
       // Everything else waits for `hello` — see onDiscover. Firing the optional
       // lookups here would run their can() guards before we know our scope,
       // when can() answers true for everything, so a view/triage token would
@@ -4805,7 +4805,7 @@
         // snapshot (and remember it) so this session renders with its hub chip
         // and every later call for it goes hub-qualified. Unstamped = local.
         const peer = f.event.hub || '';
-        if (t === 'agent.snapshot' && f.event.data && f.event.data.sessionId) {
+        if (t === 'sessions.snapshot' && f.event.data && f.event.data.sessionId) {
           const snap = f.event.data;
           if (peer) {
             snap.hub = peer;

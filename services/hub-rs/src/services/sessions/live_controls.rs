@@ -164,7 +164,7 @@ impl Controls {
             row.clone()
         };
         self.hub
-            .publish(Event::new("agent.snapshot", "brain", snapshot))?;
+            .publish(Event::new("sessions.snapshot", "brain", snapshot))?;
         Ok(())
     }
     async fn provider(&self, id: &str) -> String {
@@ -1157,7 +1157,7 @@ mod tests {
         hub.ready().await?;
         let client = crate::client::Client::connect(&hub.handle()).await?;
         let mut events = client.events();
-        client.topics(["agent.snapshot".into()].into()).await?;
+        client.topics(["sessions.snapshot".into()].into()).await?;
         let controls = Controls {
             engine: engine.client(),
             confirmed,
