@@ -441,6 +441,10 @@ pub(crate) fn install(registrar: &mut crate::Registrar, config_dir: PathBuf, hub
     );
 }
 
+/// A project-groups method: its result and, after a committed change, the
+/// new revision.
+type Handler = fn(&ProjectGroups, Value) -> Result<(Value, Option<u64>)>;
+
 /// Register one project-groups method. It runs off the async runtime and
 /// answers with its result and, when it committed a change, the new revision,
 /// which `projectGroups.changed` announces.
@@ -449,7 +453,7 @@ fn route(
     method: &'static str,
     service: &Arc<ProjectGroups>,
     hub: &crate::Handle,
-    handler: fn(&ProjectGroups, Value) -> Result<(Value, Option<u64>)>,
+    handler: Handler,
 ) {
     let service = service.clone();
     let hub = hub.clone();

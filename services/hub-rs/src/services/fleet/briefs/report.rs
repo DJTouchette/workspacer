@@ -223,32 +223,30 @@ pub fn compose(line: &str, session_id: &Value, result: &Value, today: &str) -> R
         String::new()
     };
     let mut facts = Vec::new();
-    {
-        if let Some(map) = result.as_object() {
-            let ordered = [
-                "commit",
-                "filesChanged",
-                "checksRun",
-                "caveats",
-                "followUps",
-            ];
-            for key in ordered {
-                if let Some(v) = map.get(key) {
-                    if let Some(f) = fact(key, v) {
-                        facts.push(f);
-                    }
+    if let Some(map) = result.as_object() {
+        let ordered = [
+            "commit",
+            "filesChanged",
+            "checksRun",
+            "caveats",
+            "followUps",
+        ];
+        for key in ordered {
+            if let Some(v) = map.get(key) {
+                if let Some(f) = fact(key, v) {
+                    facts.push(f);
                 }
             }
-            for (key, value) in map {
-                if !ordered.contains(&key.as_str()) {
-                    if let Some(f) = fact(key, value) {
-                        facts.push(f);
-                    }
-                }
-            }
-        } else if !result.is_null() {
-            bail!("brief.append result must be an object");
         }
+        for (key, value) in map {
+            if !ordered.contains(&key.as_str()) {
+                if let Some(f) = fact(key, value) {
+                    facts.push(f);
+                }
+            }
+        }
+    } else if !result.is_null() {
+        bail!("brief.append result must be an object");
     }
     let mut output = if re(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\b").is_match(&line) {
         line
