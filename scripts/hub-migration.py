@@ -17,6 +17,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "services/hub-rs/migration.json"
 LEGACY = ROOT / "services/hub"
+# Recorded evidence deleted with the Electron app: its TypeScript guards and
+# fixtures, and the generator and contract fixture that existed only for them.
+# The ledger keeps naming them as history; their absence is not a problem.
+ELECTRON_EVIDENCE = ("apps/desktop/",)
+ELECTRON_EVIDENCE_FILES = {
+    "scripts/generate-rust-fleet-assets.mjs",
+    "services/hub-rs/examples/hub_contract_fixture.rs",
+    "services/hub-rs/examples/support/paired.rs",
+}
+
+
+def retired_with_electron(path):
+    return path.startswith(ELECTRON_EVIDENCE) or path in ELECTRON_EVIDENCE_FILES
 
 
 def sources():
@@ -177,26 +190,35 @@ def main():
             problems.append(f"Unreviewed legacy source change: {name}")
     complete = 0
     retired = 0
+    electron_only = 0
     for name, row in records.items():
         if row["status"] in ("ported", "retired"):
             if row["status"] == "retired":
                 retired += 1
                 if not row.get("reason", "").strip():
                     problems.append(f"Missing architectural retirement reason: {name}")
+            only_electron = False
             for key in ("replacement", "tests"):
                 if not row.get(key):
                     problems.append(f"Missing {key} evidence: {name}")
+                present = 0
                 for path in row.get(key, []):
-                    if not (ROOT / path).is_file():
+                    if (ROOT / path).is_file():
+                        present += 1
+                    elif not retired_with_electron(path):
                         problems.append(f"Missing evidence file: {path}")
                     if path.startswith("services/hub/"):
                         problems.append(f"Evidence still depends on retiring implementation: {path}")
+                only_electron |= bool(row.get(key)) and not present
+            electron_only += only_electron
             complete += 1
         elif row["status"] != "pending":
             problems.append(f"Unknown migration status: {name}")
         if name not in live and row["status"] not in ("ported", "retired"):
             problems.append(f"Deleted before migration was recorded: {name}")
     print(f"Legacy source/test files: {len(records)}; ported: {complete - retired}; architecturally retired: {retired}; pending: {len(records) - complete}")
+    if electron_only:
+        print(f"Records whose replacement or test evidence was deleted with the Electron app: {electron_only}")
     pending_cutover = [name for name, row in manifest["cutover"].items() if row["status"] != "verified"]
     print("Pending cutover gates: " + ", ".join(pending_cutover))
     if args.command == "ready":
