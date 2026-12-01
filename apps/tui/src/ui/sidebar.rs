@@ -75,7 +75,7 @@ pub(super) fn render_sidebar(f: &mut Frame, area: Rect, app: &App) {
             ));
         }
         let name = Line::from(name_spans);
-        let stats = derive_stats(a, app.status_lines.get(&a.session_id));
+        let stats = derive_stats(a, app.status_lines.get(a.session_id.as_str()));
         let meta = Line::from(Span::styled(
             meta_line(a, &stats),
             Style::default().fg(t.dim),
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(sc("unknown"), ok());
     }
 
-    /// "other" — emitted by Agent::state() for any unrecognised AgentMode;
+    /// "other" — emitted by Agent::state() for any unrecognised SessionMode;
     /// falls to ok (catch-all).
     #[test]
     fn state_color_other_is_ok() {

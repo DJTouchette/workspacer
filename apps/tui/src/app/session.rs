@@ -90,7 +90,7 @@ impl App {
 
     /// Adopt a full snapshot into a session's fold (open, or a delta gap).
     pub(in crate::app) fn adopt_snapshot(&mut self, sid: &str, snapshot: &serde_json::Value) {
-        let stream = self.transport_for(sid) == "stream";
+        let stream = self.transport_for(sid).is_stream();
         self.folds
             .entry(sid.to_string())
             .or_insert_with(|| crate::types::ConvFold::new(stream))
@@ -107,12 +107,12 @@ impl App {
 
     /// A session's wire transport (`"pty"`/`"stream"`), defaulting to PTY for
     /// sessions not (yet) in the live list.
-    pub(in crate::app) fn transport_for(&self, sid: &str) -> String {
+    pub(in crate::app) fn transport_for(&self, sid: &str) -> crate::types::Transport {
         self.all_agents
             .iter()
             .find(|a| a.session_id == sid)
             .map(|a| a.transport.clone())
-            .unwrap_or_else(|| "pty".to_string())
+            .unwrap_or_default()
     }
 
     /// Which transport to respawn an EXISTING session on.

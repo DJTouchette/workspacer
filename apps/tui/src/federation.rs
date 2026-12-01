@@ -25,10 +25,14 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
+use workspacer_kernel::methods;
 
 use crate::app::AppMsg;
 use crate::bus::BusClient;
-use crate::types::{Agent, AgentMode, CacheSplit, Pending, Question, RequestedSelection, Usage};
+use crate::types::{
+    Agent, CacheSplit, Pending, Provider, Question, RequestedSelection, SessionId, SessionMode,
+    Transport, Usage,
+};
 
 // ── the per-hub session store ───────────────────────────────────────────────
 
@@ -36,7 +40,7 @@ use crate::types::{Agent, AgentMode, CacheSplit, Pending, Question, RequestedSel
 struct HubState {
     /// Last-known sessions on this hub, keyed by session id. Kept (as
     /// tombstones) while the hub is offline; replaced wholesale on reseed.
-    sessions: BTreeMap<String, Agent>,
+    sessions: BTreeMap<SessionId, Agent>,
     /// True between `hub.peer.disconnected` and the next sign of life.
     offline: bool,
 }
@@ -274,12 +278,12 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
     Some(Agent {
         execution_engine: field("executionEngine", "execution_engine")
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
-        session_id,
+        session_id: SessionId::from(session_id),
         cwd: str_of("cwd"),
-        provider: str_of("provider").unwrap_or_else(|| "claude".to_string()),
+        provider: str_of("provider").map(Provider::from).unwrap_or_default(),
         // No local PTY can exist for a remote session whatever its transport
         // is at home, and "stream" is exactly the TUI's transcript-only path.
-        transport: "stream".to_string(),
+        transport: Transport::Stream,
         mode,
         pending,
         // Rich rows spell it `totalToolCalls`; a sparse brain row keeps
@@ -309,31 +313,31 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
 }
 
 /// Resolve a hub snapshot's `status` + `ambientState` (+ pending work) into
-/// the TUI's [`AgentMode`] vocabulary. Pending work wins over the ambient
+/// the TUI's [`SessionMode`] vocabulary. Pending work wins over the ambient
 /// state — an approval card must render whatever the ambient string says.
-fn remote_mode(row: &Value, pending: Option<&Pending>) -> AgentMode {
+fn remote_mode(row: &Value, pending: Option<&Pending>) -> SessionMode {
     if row.get("status").and_then(Value::as_str) == Some("ended") {
-        return AgentMode::Stopped;
+        return SessionMode::Stopped;
     }
     match pending {
-        Some(Pending::Question { .. }) => return AgentMode::Question,
-        Some(Pending::Approval { .. }) => return AgentMode::Approval,
+        Some(Pending::Question { .. }) => return SessionMode::Question,
+        Some(Pending::Approval { .. }) => return SessionMode::Approval,
         None => {}
     }
-    match row
+    let ambient = row
         .get("ambientState")
         .and_then(Value::as_str)
-        .unwrap_or("")
-    {
+        .unwrap_or("");
+    match ambient {
         // "working" is the harness's spelling; "background" is a busy subagent.
-        "thinking" | "streaming" | "working" | "background" => AgentMode::Responding,
-        "waiting_approval" => AgentMode::Approval,
+        "thinking" | "streaming" | "working" | "background" => SessionMode::Responding,
+        "waiting_approval" => SessionMode::Approval,
         // The desktop folds "at the prompt" into idle/waiting_input; both are
         // the TUI's `input` (a session awaiting its next message counts as
         // needing you, exactly like a local one).
-        "waiting_input" | "idle" => AgentMode::Input,
-        "" => AgentMode::Unknown,
-        _ => AgentMode::Other,
+        "waiting_input" | "idle" => SessionMode::Input,
+        "" => SessionMode::Unknown,
+        other => SessionMode::Other(other.to_owned()),
     }
 }
 
@@ -344,7 +348,7 @@ fn remote_mode(row: &Value, pending: Option<&Pending>) -> AgentMode {
 /// federation (or none at all) answers with an error and the TUI behaves
 /// exactly as before.
 pub async fn seed_remote_fleet(bus: BusClient, tx: UnboundedSender<AppMsg>) {
-    let Ok(peers) = bus.call("federation.peers", json!({})).await else {
+    let Ok(peers) = bus.call(methods::FEDERATION_PEERS, json!({})).await else {
         return;
     };
     let Some(peers) = peers.as_array() else {
@@ -369,7 +373,10 @@ pub async fn seed_remote_fleet(bus: BusClient, tx: UnboundedSender<AppMsg>) {
 /// serves nothing else). An empty roster is still sent: stale rows must drop.
 pub async fn seed_peer(bus: &BusClient, hub: &str, tx: &UnboundedSender<AppMsg>) {
     let Ok(rows) = bus
-        .call(&format!("hub:{hub}/sessions.snapshots"), json!({}))
+        .call(
+            &format!("hub:{hub}/{}", methods::SESSIONS_SNAPSHOTS),
+            json!({}),
+        )
         .await
     else {
         return;
@@ -399,7 +406,7 @@ pub async fn fetch_remote_conversation(
 ) {
     let Ok(v) = bus
         .call(
-            &format!("hub:{hub}/sessions.conversation"),
+            &format!("hub:{hub}/{}", methods::SESSIONS_CONVERSATION),
             json!({ "sessionId": session_id }),
         )
         .await
@@ -438,7 +445,7 @@ mod tests {
         assert_eq!(a.session_id, "r1");
         assert_eq!(a.hub.as_deref(), Some("work"));
         assert_eq!(a.cwd_str(), "/peer/proj");
-        assert_eq!(a.mode, AgentMode::Responding);
+        assert_eq!(a.mode, SessionMode::Responding);
         assert!(a.is_busy());
         assert_eq!(a.tool_calls, 7);
         assert_eq!(a.label.as_deref(), Some("api refactor"));
@@ -475,7 +482,7 @@ mod tests {
         assert_eq!(a.hub.as_deref(), Some("work"));
         assert_eq!(a.cwd_str(), "/srv/api");
         assert_eq!(a.provider, "codex");
-        assert_eq!(a.mode, AgentMode::Responding);
+        assert_eq!(a.mode, SessionMode::Responding);
         assert_eq!(a.tool_calls, 4, "claudemon's snake `tool_calls` counts");
         assert_eq!(a.label, None, "no enrichment — the UI derives from cwd");
         let u = a.usage.as_ref().expect("usage");
@@ -493,7 +500,7 @@ mod tests {
         row["pendingApproval"] =
             json!({ "toolName": "Bash", "toolInput": { "command": "make test" } });
         let a = agent_from_snapshot("work", &row).expect("mapped");
-        assert_eq!(a.mode, AgentMode::Approval);
+        assert_eq!(a.mode, SessionMode::Approval);
         assert!(a.needs_you());
         let (tool, raw) = a.approval().expect("approval pending");
         assert_eq!(tool, "Bash");
@@ -557,7 +564,7 @@ mod tests {
             "pendingApproval": { "toolName": "Bash", "toolInput": { "command": "npm test" }, "timestamp": 1 }
         });
         let a = agent_from_snapshot("work", &row).expect("mapped");
-        assert_eq!(a.mode, AgentMode::Approval);
+        assert_eq!(a.mode, SessionMode::Approval);
         assert_eq!(a.label.as_deref(), Some("web tests"));
         let (tool, raw) = a.approval().expect("approval pending");
         assert_eq!(tool, "Bash");
@@ -574,7 +581,7 @@ mod tests {
             ]
         });
         let a = agent_from_snapshot("work", &row).expect("mapped");
-        assert_eq!(a.mode, AgentMode::Question);
+        assert_eq!(a.mode, SessionMode::Question);
         let qs = a.questions().expect("questions");
         assert_eq!(qs.len(), 1);
         assert!(qs[0].multi_select);
@@ -595,14 +602,17 @@ mod tests {
             let row = json!({ "sessionId": "s", "ambientState": ambient });
             agent_from_snapshot("h", &row).unwrap().mode
         };
-        assert_eq!(mode("thinking"), AgentMode::Responding);
-        assert_eq!(mode("streaming"), AgentMode::Responding);
-        assert_eq!(mode("working"), AgentMode::Responding);
-        assert_eq!(mode("background"), AgentMode::Responding);
-        assert_eq!(mode("waiting_approval"), AgentMode::Approval);
-        assert_eq!(mode("waiting_input"), AgentMode::Input);
-        assert_eq!(mode("idle"), AgentMode::Input);
-        assert_eq!(mode("someday-new-state"), AgentMode::Other);
+        assert_eq!(mode("thinking"), SessionMode::Responding);
+        assert_eq!(mode("streaming"), SessionMode::Responding);
+        assert_eq!(mode("working"), SessionMode::Responding);
+        assert_eq!(mode("background"), SessionMode::Responding);
+        assert_eq!(mode("waiting_approval"), SessionMode::Approval);
+        assert_eq!(mode("waiting_input"), SessionMode::Input);
+        assert_eq!(mode("idle"), SessionMode::Input);
+        assert_eq!(
+            mode("someday-new-state"),
+            SessionMode::Other("someday-new-state".into())
+        );
     }
 
     // ── fleet merge + tombstones ────────────────────────────────────────────
@@ -653,7 +663,7 @@ mod tests {
         let live: Vec<String> = fleet
             .agents()
             .iter()
-            .map(|a| a.session_id.clone())
+            .map(|a| a.session_id.to_string())
             .collect();
         assert_eq!(live, vec!["s1"]);
     }
@@ -668,7 +678,7 @@ mod tests {
         let ids: Vec<(Option<String>, String)> = fleet
             .agents()
             .iter()
-            .map(|a| (a.hub.clone(), a.session_id.clone()))
+            .map(|a| (a.hub.clone(), a.session_id.to_string()))
             .collect();
         assert_eq!(
             ids,
@@ -711,7 +721,7 @@ mod tests {
         let a = &fleet.agents()[0];
         assert_eq!(
             a.mode,
-            AgentMode::Input,
+            SessionMode::Input,
             "live state comes from the sparse row"
         );
         assert!(a.pending.is_none());
@@ -744,7 +754,7 @@ mod tests {
         rich["pendingApproval"] =
             json!({ "toolName": "Bash", "toolInput": { "command": "rm -rf x" } });
         fleet.upsert("work", agent_from_snapshot("work", &rich).unwrap());
-        assert_eq!(fleet.agents()[0].mode, AgentMode::Approval);
+        assert_eq!(fleet.agents()[0].mode, SessionMode::Approval);
 
         let sparse = json!({
             "sessionId": "r1", "sparse": true, "status": "active",
@@ -754,7 +764,7 @@ mod tests {
         fleet.upsert("work", agent_from_snapshot("work", &sparse).unwrap());
         let a = &fleet.agents()[0];
         assert!(a.pending.is_none(), "the approval was decided at home");
-        assert_eq!(a.mode, AgentMode::Responding);
+        assert_eq!(a.mode, SessionMode::Responding);
     }
 
     #[test]
@@ -931,7 +941,7 @@ mod tests {
         let agents = fleet.agents();
         assert_eq!(agents.len(), 1);
         assert_eq!(agents[0].session_id, "s1");
-        assert_eq!(agents[0].mode, AgentMode::Input);
+        assert_eq!(agents[0].mode, SessionMode::Input);
         assert!(!agents[0].hub_offline);
     }
 

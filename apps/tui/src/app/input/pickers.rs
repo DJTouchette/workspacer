@@ -22,7 +22,7 @@ impl App {
         self.picker = Some(Picker {
             title: format!("model · {provider}"),
             kind: PickerKind::Model {
-                provider: provider.clone(),
+                provider: provider.to_string(),
                 effort: None,
             },
             session_id: sid.clone(),
@@ -38,7 +38,7 @@ impl App {
             let tx = self.tx.clone();
             tokio::spawn(async move {
                 let models = cm
-                    .provider_models(&provider, &cwd)
+                    .provider_models(provider.as_str(), &cwd)
                     .await
                     .unwrap_or_default();
                 let _ = tx.send(AppMsg::PickerModels {
@@ -77,7 +77,7 @@ impl App {
         self.probe_providers();
         let source = self.target_agent().map(|a| a.provider.clone());
         let items: Vec<PickerItem> = self
-            .offered_providers(source.as_deref())
+            .offered_providers(source.as_ref().map(|p| p.as_str()))
             .iter()
             .map(|p| PickerItem {
                 id: (*p).to_string(),

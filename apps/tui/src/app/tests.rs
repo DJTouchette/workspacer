@@ -1259,7 +1259,7 @@ fn managed_spawned_records_provider_and_prunes() {
         provider: "codex".into(),
     });
     assert_eq!(
-        app.managed_providers.get("m1").map(String::as_str),
+        app.managed_providers.get("m1").map(Provider::as_str),
         Some("codex")
     );
     // The record is pruned once the session leaves the live set.
@@ -1448,7 +1448,7 @@ async fn an_answer_landing_late_clamps_the_open_modal() {
 async fn handoff_picker_keeps_the_source_harness_when_it_is_not_detected() {
     let mut app = test_app();
     let mut a = agent_cwd("s1", "/repo", "responding");
-    a.provider = "opencode".to_string();
+    a.provider = Provider::OpenCode;
     app.set_agents(vec![a]);
     app.selected = 1;
     // Detection knows only claude, but this session is demonstrably running on
@@ -1758,8 +1758,12 @@ fn the_filter_narrows_by_name_cwd_or_state() {
         agent_cwd("s2", "/repo/beta", "input"),
     ]);
 
-    let visible =
-        |app: &App| -> Vec<String> { app.agents.iter().map(|a| a.session_id.clone()).collect() };
+    let visible = |app: &App| -> Vec<String> {
+        app.agents
+            .iter()
+            .map(|a| a.session_id.to_string())
+            .collect()
+    };
     assert_eq!(visible(&app), vec!["s1", "s2"], "no filter shows all");
 
     app.filter = Some("alpha".into());

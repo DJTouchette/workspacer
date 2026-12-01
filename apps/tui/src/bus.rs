@@ -22,6 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
+use workspacer_kernel::methods;
 
 /// A delivered bus event.
 #[derive(Clone, Debug)]
@@ -293,7 +294,7 @@ impl Driver {
         match (&self.bus, &self.hub) {
             (Some(b), _) => b
                 .call(
-                    &self.method("agents.sendMessage"),
+                    &self.method(methods::AGENTS_SEND_MESSAGE),
                     json!({ "sessionId": sid, "text": text }),
                 )
                 .await
@@ -312,7 +313,10 @@ impl Driver {
         }
         match &self.bus {
             Some(b) => b
-                .call("claude.answer", json!({ "sessionId": sid, "text": text }))
+                .call(
+                    methods::CLAUDE_ANSWER,
+                    json!({ "sessionId": sid, "text": text }),
+                )
                 .await
                 .map(|_| ()),
             None => self.claudemon.answer_text(sid, text).await,
@@ -329,7 +333,7 @@ impl Driver {
         match &self.bus {
             Some(b) => b
                 .call(
-                    "claude.answer",
+                    methods::CLAUDE_ANSWER,
                     json!({ "sessionId": sid, "answers": answers }),
                 )
                 .await
@@ -350,7 +354,7 @@ impl Driver {
         match &self.bus {
             Some(b) => b
                 .call(
-                    "claude.answer",
+                    methods::CLAUDE_ANSWER,
                     json!({ "sessionId": sid, "option": option }),
                 )
                 .await
@@ -366,7 +370,7 @@ impl Driver {
                 if let Some(r) = reason {
                     params["reason"] = json!(r);
                 }
-                b.call(&self.method("claude.approve"), params)
+                b.call(&self.method(methods::CLAUDE_APPROVE), params)
                     .await
                     .map(|_| ())
             }
@@ -379,7 +383,7 @@ impl Driver {
         match (&self.bus, &self.hub) {
             (Some(b), _) => b
                 .call(
-                    &self.method("claude.signal"),
+                    &self.method(methods::CLAUDE_SIGNAL),
                     json!({ "sessionId": sid, "signal": signal }),
                 )
                 .await
@@ -425,7 +429,7 @@ impl Driver {
                         }
                     }
                 }
-                let res = b.call("agents.spawn", params).await?;
+                let res = b.call(methods::AGENTS_SPAWN, params).await?;
                 res.get("sessionId")
                     .and_then(|s| s.as_str())
                     .map(String::from)
@@ -467,7 +471,7 @@ impl Driver {
             Some(b) => {
                 let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
                 b.call(
-                    "sessions.terminalInput",
+                    methods::SESSIONS_TERMINAL_INPUT,
                     json!({ "sessionId": sid, "bytesB64": b64 }),
                 )
                 .await
@@ -482,7 +486,7 @@ impl Driver {
         match &self.bus {
             Some(b) => b
                 .call(
-                    "sessions.terminalResize",
+                    methods::SESSIONS_TERMINAL_RESIZE,
                     json!({ "sessionId": sid, "cols": cols, "rows": rows }),
                 )
                 .await
@@ -516,7 +520,10 @@ impl Driver {
                 if let Some(e) = effort {
                     params["effort"] = json!(e);
                 }
-                let value = check_ok(b.call(&self.method("claude.setModel"), params).await?)?;
+                let value = check_ok(
+                    b.call(&self.method(methods::CLAUDE_SET_MODEL), params)
+                        .await?,
+                )?;
                 Ok(crate::claudemon::ModelSwitchOutcome::from_wire(&value))
             }
             None if self.hub.is_some() => Err(anyhow!("remote session but no hub bus connection")),
@@ -531,7 +538,7 @@ impl Driver {
             Some(b) => {
                 let v = check_ok(
                     b.call(
-                        "claude.setPermissionMode",
+                        methods::CLAUDE_SET_PERMISSION_MODE,
                         json!({ "sessionId": sid, "mode": mode }),
                     )
                     .await?,
@@ -551,7 +558,7 @@ impl Driver {
         match &self.bus {
             Some(b) => {
                 let v = check_ok(
-                    b.call("claude.handoffBrief", json!({ "sessionId": sid }))
+                    b.call(methods::CLAUDE_HANDOFF_BRIEF, json!({ "sessionId": sid }))
                         .await?,
                 )?;
                 Ok(crate::claudemon::HandoffBrief {
@@ -596,7 +603,7 @@ impl Driver {
                 if let Some(e) = effort {
                     params["effort"] = json!(e);
                 }
-                let res = check_ok(b.call("agents.spawn", params).await?)?;
+                let res = check_ok(b.call(methods::AGENTS_SPAWN, params).await?)?;
                 res.get("sessionId")
                     .and_then(|s| s.as_str())
                     .map(String::from)

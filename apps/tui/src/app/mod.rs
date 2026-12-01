@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
+use workspacer_kernel::{events, methods};
 
 use crate::claudemon::{Claudemon, PtyChunk};
 use crate::config::Config;
@@ -21,7 +22,7 @@ use crate::library::LibraryItem;
 use crate::profiles::Profile;
 use crate::terminal::Term;
 use crate::theme::Theme;
-use crate::types::{Agent, StatusLine, Turn};
+use crate::types::{Agent, Provider, StatusLine, Turn};
 use base64::Engine as _;
 
 use tasks::{fetch_agents, fetch_projects, fetch_transcript};
@@ -68,7 +69,7 @@ pub struct App {
     /// an authoritative `provider` field ([`Agent::provider`]) that
     /// [`App::provider_for`] prefers; this map only bridges the gap before the
     /// first post-spawn refresh lands (and daemons too old to emit the field).
-    pub managed_providers: HashMap<String, String>,
+    pub managed_providers: HashMap<String, Provider>,
     /// Last known permission mode per session, updated from each successful
     /// switch — the cycle advances from here.
     pub perm_modes: HashMap<String, String>,
@@ -526,7 +527,8 @@ impl App {
                 session_id,
                 provider,
             } => {
-                self.managed_providers.insert(session_id, provider);
+                self.managed_providers
+                    .insert(session_id, Provider::from(provider));
             }
             AppMsg::Projects(projects) => self.projects = projects,
             AppMsg::PinnedCwds(shared) => self.adopt_shared_pins(shared),
@@ -645,7 +647,7 @@ impl App {
     pub fn apply_bus_event(&mut self, ev: crate::bus::BusEvent) {
         // Live terminal bytes: pty.bytes.<sessionId>, base64 in the event data.
         // Never federated (pty.* isn't a forwarded topic), so always local.
-        if let Some(sid) = ev.topic.strip_prefix("pty.bytes.") {
+        if let Some(sid) = ev.topic.strip_prefix(events::PTY_BYTES_PREFIX) {
             if let Some(b64) = ev.data.as_str() {
                 if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
                     self.feed_pty(crate::claudemon::PtyChunk {
@@ -690,28 +692,28 @@ impl App {
             // Seeded from `nodes.list`, patched from here — never polled. The
             // hub publishes only on a real change of state or detail, so every
             // event that arrives is worth acting on.
-            "node.state_changed" => {
+            events::NODE_STATE_CHANGED => {
                 if let Some(node) = ev.data.get("node").and_then(crate::nodes::node_from_row) {
                     self.apply_node_change(node);
                 }
             }
             // The list itself is refreshed from claudemon (see `refresh`); a bus
             // snapshot is just a nudge that something changed, so re-pull.
-            "agent.snapshot" => self.refresh(),
-            "agent.statusline" => self.apply_bus_status_line(ev),
+            events::AGENT_SNAPSHOT => self.refresh(),
+            events::AGENT_STATUSLINE => self.apply_bus_status_line(ev),
             crate::open_sessions::TOPIC_CHANGED => {
                 if let Some(set) = crate::open_sessions::OpenSessions::from_document(&ev.data) {
                     self.adopt_open_sessions(set, true);
                 }
             }
-            "hub.peer.connected" => {
+            events::HUB_PEER_CONNECTED => {
                 if let Some(peer) = ev.data.get("peer").and_then(|v| v.as_str()) {
                     self.remote.set_online(peer);
                     self.seed_peer(peer.to_string());
                     self.fold_fleet();
                 }
             }
-            "hub.peer.disconnected" => {
+            events::HUB_PEER_DISCONNECTED => {
                 if let Some(peer) = ev.data.get("peer").and_then(|v| v.as_str()) {
                     self.remote.set_offline(peer);
                     self.fold_fleet();
@@ -724,7 +726,7 @@ impl App {
     /// A hub-stamped (federated) event: fold it into the remote store.
     fn apply_remote_event(&mut self, hub: &str, ev: crate::bus::BusEvent) {
         match ev.topic.as_str() {
-            "agent.snapshot" => {
+            events::AGENT_SNAPSHOT => {
                 let Some(agent) = crate::federation::agent_from_snapshot(hub, &ev.data) else {
                     return; // rows without a sessionId can't be keyed
                 };
@@ -740,15 +742,15 @@ impl App {
                 // one refetch in flight per session (see `begin_resync`).
                 if self.chat_session_id().as_deref() == Some(sid.as_str())
                     && self.chat_mode == ChatMode::Transcript
-                    && self.begin_resync(&sid)
+                    && self.begin_resync(sid.as_str())
                 {
-                    self.load_transcript(sid);
+                    self.load_transcript(sid.into_string());
                 }
             }
             // Remote statuslines enrich remote rows exactly like local ones do
             // (session ids are UUIDs; cross-hub collision is accepted as
             // negligible, matching the desktop's keying decision).
-            "agent.statusline" => self.apply_bus_status_line(ev),
+            events::AGENT_STATUSLINE => self.apply_bus_status_line(ev),
             _ => {}
         }
     }
@@ -775,13 +777,19 @@ impl App {
         let tx = self.tx.clone();
         tokio::spawn(async move {
             use crate::open_sessions::OpenSessions;
-            let set = match bus.call("sessionOpen.get", serde_json::json!({})).await {
+            let set = match bus
+                .call(methods::SESSION_OPEN_GET, serde_json::json!({}))
+                .await
+            {
                 Ok(doc) => OpenSessions::from_document(&doc),
                 Err(_) => None,
             };
             let set = match set {
                 Some(set) => set,
-                None => match bus.call("sessions.kept", serde_json::json!({})).await {
+                None => match bus
+                    .call(methods::SESSIONS_KEPT, serde_json::json!({}))
+                    .await
+                {
                     Ok(doc) => OpenSessions::from_kept(&doc),
                     Err(_) => return,
                 },

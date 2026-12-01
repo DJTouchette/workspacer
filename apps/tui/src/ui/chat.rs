@@ -147,7 +147,7 @@ pub(super) fn render_composer(f: &mut Frame, area: Rect, app: &App, agent: &Opti
     // question you ask while waiting for a reply.
     let block = match agent
         .as_ref()
-        .and_then(|a| app.plan_for(&a.session_id))
+        .and_then(|a| app.plan_for(a.session_id.as_str()))
         .and_then(|p| {
             plan_lines(t, p, area.width, true)
                 .into_iter()
@@ -258,7 +258,8 @@ pub(super) fn transcript_committed_lines(app: &App, width: usize) -> Vec<Line<'s
 pub(super) fn agent_label(app: &App) -> String {
     app.chat_session_id()
         .map(|sid| app.provider_for(&sid))
-        .unwrap_or_else(|| "claude".to_string())
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// The uncommitted tail of the transcript, rebuilt on every draw.
