@@ -21,15 +21,15 @@ pub fn provider_cli_update_key(provider: &str) -> &'static str {
 #[derive(Clone, Debug)]
 pub enum Request {
     /// Whether a provider CLI is installed and ready on the hub's host
-    /// (`launch.providers` and `desktop.providerReadiness`).
+    /// (`launch.providers` and `launch.providerReadiness`).
     Setup { provider: Provider, check: bool },
     /// Each provider CLI's binary for Settings → Providers: the hub's shared
     /// `agents.binaries.<provider>` override, what it resolves to on the hub's
     /// host and, when that host is this machine, the version and how it
     /// updates (see [`crate::launch::provider_cli`]). `set` saves one override
-    /// first (`""` returns to auto-detection) through the owner-only
-    /// `desktop.saveConfig` (`config.save` drops the key), validated before
-    /// it is sent and verified on readback.
+    /// first (`""` returns to auto-detection) through `config.save` on the
+    /// owner's own connection (anyone else's save drops the key), validated
+    /// before it is sent and verified on readback.
     ProviderClis { set: Option<(String, String)> },
     /// Settings' Update for one provider CLI: runs that install's own updater on
     /// this machine and reads the version again. Only ever sent by a click.
@@ -73,7 +73,7 @@ impl Request {
                 let installed = backend.call(methods::LAUNCH_PROVIDERS, json!({})).await?;
                 let readiness = backend
                     .call(
-                        methods::DESKTOP_PROVIDER_READINESS,
+                        methods::LAUNCH_PROVIDER_READINESS,
                         json!({"provider":provider,"check":check}),
                     )
                     .await;
@@ -100,8 +100,8 @@ impl Request {
                     };
                     let saved = backend
                         .call(
-                            methods::DESKTOP_SAVE_CONFIG,
-                            json!({"partial":{"agents":{"binaries":{provider.as_str(): &value}}}}),
+                            methods::CONFIG_SAVE,
+                            json!({"agents":{"binaries":{provider.as_str(): &value}}}),
                         )
                         .await?;
                     ensure!(

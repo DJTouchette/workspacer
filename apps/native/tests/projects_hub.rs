@@ -433,7 +433,7 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
 }
 
 /// A project's name and icon through the real hub: the icon URL is fetched
-/// by the hub's own `desktop.downloadProjectIcon` (here from a loopback
+/// by the hub's own `ui.downloadProjectIcon` (here from a loopback
 /// fixture, never the internet), stored content-addressed, recorded as the
 /// desktop's `favicon` + `iconFile` on every alias, and read back through
 /// `ui.asset` as a small PNG. Reset removes the fields and keeps the pin.

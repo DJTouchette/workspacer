@@ -179,9 +179,7 @@ mod tests {
         assert!(!texts["spawn"].contains("headless declines arbitrary"));
         assert!(texts["spawn"].contains("antigravity"));
         assert!(texts["jobs"].contains("antigravity"));
-        assert!(
-            texts["observe"].contains("headless/old peers"),
-            "on-demand status summaries still require their desktop provider"
-        );
+        // summarize_agent_status left the catalog with agents.summarizeStatus.
+        assert!(!texts["observe"].contains("summarize_agent_status"));
     }
 }

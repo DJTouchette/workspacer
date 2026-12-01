@@ -34,6 +34,18 @@ trace actually observes key inspection and no payload transformation there.
 It cannot authorize serialization, value inspection, storage, or forwarding;
 those still require a full opaque review or fail as unsupported flows.
 
+Registrations are followed the way the hub writes them today: method names
+may be the kernel's generated consts (`methods::GIT_STATUS`), resolved through
+`crates/workspacer-kernel/src/vocabulary.rs` (only the kernel's `lib.rs` and
+that file are indexed, and kernel wire types such as `SessionId` read as
+strings); `Registrar::typed` deserializes the call into the handler's declared
+parameter type; and a registration helper (a function taking the `Registrar`,
+or calling `handler`/`typed` with its own parameter) is traced once per call
+site with that site's method name and handler, so its generic `P` takes the
+named handler's parameter type. `runtime::params::{lenient, present}` fields
+bind as their declared type, and a typed struct's `Value` field is followed
+like the raw read it replaces.
+
 `go-reference.json` captures all original Go dispatch bindings, including its
 84 dangerous method/field pairs and byte hashes for the original scanner,
 production inputs and vocabulary. `go-reference-provenance.json` explicitly selects

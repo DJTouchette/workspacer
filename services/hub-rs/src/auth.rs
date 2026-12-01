@@ -369,23 +369,31 @@ pub(crate) fn spawn_keys() -> &'static [String] {
         })
         .keys
 }
-fn desktop_service(method: &str) -> bool {
+/// Owner-only methods (`ownerMethods` in contracts/desktop-service-methods.json,
+/// the methods the Electron app once served as `desktop.*`): only the
+/// authenticated, non-federated server owner may call them, whatever scope
+/// another token holds.
+pub fn owner_service(method: &str) -> bool {
+    owner_methods().any(|name| name == method)
+}
+/// Every owner-only method (see [`owner_service`]).
+pub fn owner_methods() -> impl Iterator<Item = &'static str> {
     static METHODS: OnceLock<Vec<String>> = OnceLock::new();
     METHODS
         .get_or_init(|| {
             let manifest: Value = serde_json::from_str(include_str!(
                 "../../../contracts/desktop-service-methods.json"
             ))
-            .expect("validated desktop service manifest");
+            .expect("validated owner method manifest");
             manifest["ownerMethods"]
                 .as_array()
                 .expect("owner methods")
                 .iter()
-                .map(|method| method.as_str().expect("desktop method name").to_owned())
+                .map(|method| method.as_str().expect("owner method name").to_owned())
                 .collect()
         })
         .iter()
-        .any(|name| name == method)
+        .map(String::as_str)
 }
 fn topic_spec(topic: &str) -> Option<&'static Topic> {
     let rows = &vocabulary().topics;
@@ -535,8 +543,13 @@ impl Identity {
         }
     }
     pub fn may_call(&self, method: &str) -> bool {
+        // No `desktop.*` method remains; one a provider registers anyway is
+        // nobody's to call.
         if method.starts_with("desktop.") {
-            return self.authenticated_host() && desktop_service(method);
+            return false;
+        }
+        if owner_service(method) {
+            return self.authenticated_host();
         }
         if method == "files.receiveUpload" {
             return self.authenticated_host();

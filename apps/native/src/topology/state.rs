@@ -6,7 +6,7 @@ use crate::topology::remote::Remote;
 
 #[derive(Clone, Debug, Default)]
 pub struct TopologyState {
-    /// `host.resources` and `queue.changed` events since the last Hosts
+    /// `hosts.resources` and `queue.changed` events since the last Hosts
     /// snapshot, local and forwarded from peers; see [`Live`].
     pub hosts_live: Live,
     /// The Hosts snapshot (`Request::Hosts`).

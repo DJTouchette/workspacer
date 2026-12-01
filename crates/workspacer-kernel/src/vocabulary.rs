@@ -11,41 +11,35 @@ pub const VOCABULARY_VERSION: u64 = 1;
 pub const ALL_METHODS: &[&str] = &[
     methods::AGENTS_DISPATCH_PREPARE,
     methods::AGENTS_DISPATCH_REPLAY,
-    methods::AGENTS_SUMMARIZE_STATUS,
     methods::ANALYTICS_RECENT,
     methods::ANALYTICS_SUMMARY,
-    methods::APP_GET_CWD,
+    methods::FS_CWD,
     methods::BRAIN_INFO,
-    methods::BRIEF_APPEND,
-    methods::BRIEF_ARCHIVE,
-    methods::BRIEF_CHECK,
-    methods::CLAUDE_PROFILES_ADD,
-    methods::CLAUDE_PROFILES_LIST,
-    methods::CLAUDE_PROFILES_REMOVE,
-    methods::CLAUDE_PROFILES_UPDATE,
+    methods::BRIEFS_APPEND,
+    methods::BRIEFS_ARCHIVE,
+    methods::BRIEFS_CHECK,
+    methods::PROFILES_ADD,
+    methods::PROFILES_LIST,
+    methods::PROFILES_REMOVE,
+    methods::PROFILES_UPDATE,
     methods::CONFIG_GET,
     methods::CONFIG_GET_PATH,
     methods::CONFIG_RELOAD,
     methods::CONFIG_SAVE,
-    methods::DESKTOP_CLAUDE_PROFILES_ADD,
-    methods::DESKTOP_CLAUDE_PROFILES_UPDATE,
-    methods::DESKTOP_DIAGNOSE,
-    methods::DESKTOP_DOWNLOAD_PROJECT_ICON,
-    methods::DESKTOP_FLEET_WORKFLOW_REQUEST,
-    methods::DESKTOP_HTML_CARD_READ_DIFF,
-    methods::DESKTOP_PROVIDER_READINESS,
-    methods::DESKTOP_SAVE_CONFIG,
+    methods::APP_DIAGNOSE,
+    methods::UI_DOWNLOAD_PROJECT_ICON,
+    methods::UI_HTML_CARD_DIFF,
+    methods::LAUNCH_PROVIDER_READINESS,
     methods::FEDERATION_PEERS,
     methods::FILES_RECEIVE_UPLOAD,
     methods::FILES_UPLOAD,
     methods::FLEET_DISPATCH_CAPABILITIES,
     methods::FLEET_DISPATCH_TARGETS,
-    methods::FLEET_DISPATCHES,
     methods::FLEET_NOTIFY_WHEN,
     methods::FLEET_QUIESCENCE,
     methods::FLEET_REPORT_PROGRESS,
     methods::FLEET_SELECT_DISPATCH_MODEL,
-    methods::FLEET_WORKFLOWS_REQUEST,
+    methods::WORKFLOWS_REQUEST,
     methods::FS_LIST_DIR,
     methods::FS_LIST_ENTRIES,
     methods::FS_READ,
@@ -64,7 +58,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::GIT_STAGE,
     methods::GIT_STATUS,
     methods::GIT_UNSTAGE,
-    methods::HOST_RESOURCES,
+    methods::HOSTS_RESOURCES,
     methods::JOBS_HISTORY,
     methods::JOBS_LIST,
     methods::JOBS_PROPOSE,
@@ -80,9 +74,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::LAUNCH_SPAWN,
     methods::LAYOUT_GET,
     methods::LAYOUT_SET,
-    methods::LAYOUTS_DELETE,
-    methods::LAYOUTS_LIST,
-    methods::LAYOUTS_SAVE,
     methods::LIBRARY_LIST,
     methods::LIBRARY_REMOVE,
     methods::LIBRARY_SAVE,
@@ -96,10 +87,10 @@ pub const ALL_METHODS: &[&str] = &[
     methods::PROJECT_GROUPS_LIST,
     methods::PROJECT_GROUPS_REMOVE,
     methods::PROJECT_GROUPS_SAVE,
-    methods::PROJECTS_LINK_MATRIX,
-    methods::PROJECTS_LINKS,
-    methods::PROJECTS_REMOVE_LINK,
-    methods::PROJECTS_SET_LINK,
+    methods::PROJECT_LINKS_MATRIX,
+    methods::PROJECT_LINKS_LIST,
+    methods::PROJECT_LINKS_REMOVE,
+    methods::PROJECT_LINKS_SET,
     methods::PUSH_KEY,
     methods::PUSH_LIST,
     methods::PUSH_REVOKE,
@@ -140,12 +131,12 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_CLOSE,
     methods::SESSIONS_COMPACT,
     methods::SESSIONS_CONVERSATION,
-    methods::SESSIONS_DELETE,
+    methods::LAYOUT_PRESETS_DELETE,
     methods::SESSIONS_DETACH_TERMINAL,
     methods::SESSIONS_GATE,
     methods::SESSIONS_KEPT,
-    methods::SESSIONS_LIST,
-    methods::SESSIONS_LOAD,
+    methods::LAYOUT_PRESETS_LIST,
+    methods::LAYOUT_PRESETS_LOAD,
     methods::SESSIONS_MCP_RECONNECT,
     methods::SESSIONS_MCP_STATUS,
     methods::SESSIONS_ORPHANS,
@@ -164,9 +155,9 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_REVERT,
     methods::SESSIONS_REVIEW,
     methods::SESSIONS_REWIND_FILES,
-    methods::SESSIONS_SAVE,
+    methods::LAYOUT_PRESETS_SAVE,
     methods::SESSIONS_SEND_MESSAGE,
-    methods::SESSIONS_SESSIONS_FOR_DIR,
+    methods::SESSIONS_FOR_DIRECTORY,
     methods::SESSIONS_SET_EFFORT,
     methods::SESSIONS_SET_FAST_MODE,
     methods::SESSIONS_SET_GOAL,
@@ -191,16 +182,16 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FEDERATION_RESUME_PEER,
     methods::FS_COMPARE_WRITE,
     methods::PR_COMMENT,
-    methods::PR_LINK,
+    methods::SESSIONS_LINK_PULL_REQUEST,
     methods::PR_REPLY,
     methods::PR_RESOLVE,
-    methods::PR_UNLINK,
+    methods::SESSIONS_UNLINK_PULL_REQUEST,
     methods::USAGE_REFRESH,
     methods::PR_DETECT,
     methods::PR_FOR_BRANCH,
     methods::PR_GET,
     methods::PR_PROVIDERS,
-    methods::PR_SESSION,
+    methods::SESSIONS_PULL_REQUEST,
     methods::PR_THREADS,
 ];
 
@@ -219,20 +210,20 @@ pub const ALL_TOPICS: &[&str] = &[
     "command.run_action",
     "facade.openTerminal",
     "fs.changed",
-    "host.resources",
+    "hosts.resources",
     "hub.peer.connected",
     "hub.peer.disconnected",
     "layout.changed",
     "library.changed",
     "node.state_changed",
-    "notify.post",
+    "notifications.posted",
     "plugin.install.progress",
     "plugin.loaded",
     "plugin.log",
     "plugin.settings.changed",
     "plugin.unloaded",
     "projectGroups.changed",
-    "projects.linksChanged",
+    "projectLinks.changed",
     "pty.bytes.*",
     "pty.desync",
     "pty.exit",
@@ -258,30 +249,28 @@ pub mod methods {
     pub const AGENTS_DISPATCH_PREPARE: &str = "agents.dispatchPrepare";
     /// `agents.dispatchReplay`
     pub const AGENTS_DISPATCH_REPLAY: &str = "agents.dispatchReplay";
-    /// `agents.summarizeStatus`
-    pub const AGENTS_SUMMARIZE_STATUS: &str = "agents.summarizeStatus";
     /// `analytics.recent`
     pub const ANALYTICS_RECENT: &str = "analytics.recent";
     /// `analytics.summary`
     pub const ANALYTICS_SUMMARY: &str = "analytics.summary";
-    /// `app.getCwd`
-    pub const APP_GET_CWD: &str = "app.getCwd";
+    /// `fs.cwd`
+    pub const FS_CWD: &str = "fs.cwd";
     /// `brain.info`
     pub const BRAIN_INFO: &str = "brain.info";
-    /// `brief.append`
-    pub const BRIEF_APPEND: &str = "brief.append";
-    /// `brief.archive`
-    pub const BRIEF_ARCHIVE: &str = "brief.archive";
-    /// `brief.check`
-    pub const BRIEF_CHECK: &str = "brief.check";
-    /// `claude.profiles.add`
-    pub const CLAUDE_PROFILES_ADD: &str = "claude.profiles.add";
-    /// `claude.profiles.list`
-    pub const CLAUDE_PROFILES_LIST: &str = "claude.profiles.list";
-    /// `claude.profiles.remove`
-    pub const CLAUDE_PROFILES_REMOVE: &str = "claude.profiles.remove";
-    /// `claude.profiles.update`
-    pub const CLAUDE_PROFILES_UPDATE: &str = "claude.profiles.update";
+    /// `briefs.append`
+    pub const BRIEFS_APPEND: &str = "briefs.append";
+    /// `briefs.archive`
+    pub const BRIEFS_ARCHIVE: &str = "briefs.archive";
+    /// `briefs.check`
+    pub const BRIEFS_CHECK: &str = "briefs.check";
+    /// `profiles.add`
+    pub const PROFILES_ADD: &str = "profiles.add";
+    /// `profiles.list`
+    pub const PROFILES_LIST: &str = "profiles.list";
+    /// `profiles.remove`
+    pub const PROFILES_REMOVE: &str = "profiles.remove";
+    /// `profiles.update`
+    pub const PROFILES_UPDATE: &str = "profiles.update";
     /// `config.get`
     pub const CONFIG_GET: &str = "config.get";
     /// `config.getPath`
@@ -290,22 +279,14 @@ pub mod methods {
     pub const CONFIG_RELOAD: &str = "config.reload";
     /// `config.save`
     pub const CONFIG_SAVE: &str = "config.save";
-    /// `desktop.claudeProfilesAdd`
-    pub const DESKTOP_CLAUDE_PROFILES_ADD: &str = "desktop.claudeProfilesAdd";
-    /// `desktop.claudeProfilesUpdate`
-    pub const DESKTOP_CLAUDE_PROFILES_UPDATE: &str = "desktop.claudeProfilesUpdate";
-    /// `desktop.diagnose`
-    pub const DESKTOP_DIAGNOSE: &str = "desktop.diagnose";
-    /// `desktop.downloadProjectIcon`
-    pub const DESKTOP_DOWNLOAD_PROJECT_ICON: &str = "desktop.downloadProjectIcon";
-    /// `desktop.fleetWorkflowRequest`
-    pub const DESKTOP_FLEET_WORKFLOW_REQUEST: &str = "desktop.fleetWorkflowRequest";
-    /// `desktop.htmlCardReadDiff`
-    pub const DESKTOP_HTML_CARD_READ_DIFF: &str = "desktop.htmlCardReadDiff";
-    /// `desktop.providerReadiness`
-    pub const DESKTOP_PROVIDER_READINESS: &str = "desktop.providerReadiness";
-    /// `desktop.saveConfig`
-    pub const DESKTOP_SAVE_CONFIG: &str = "desktop.saveConfig";
+    /// `app.diagnose`
+    pub const APP_DIAGNOSE: &str = "app.diagnose";
+    /// `ui.downloadProjectIcon`
+    pub const UI_DOWNLOAD_PROJECT_ICON: &str = "ui.downloadProjectIcon";
+    /// `ui.htmlCardDiff`
+    pub const UI_HTML_CARD_DIFF: &str = "ui.htmlCardDiff";
+    /// `launch.providerReadiness`
+    pub const LAUNCH_PROVIDER_READINESS: &str = "launch.providerReadiness";
     /// `federation.peers`
     pub const FEDERATION_PEERS: &str = "federation.peers";
     /// `files.receiveUpload`
@@ -316,8 +297,6 @@ pub mod methods {
     pub const FLEET_DISPATCH_CAPABILITIES: &str = "fleet.dispatchCapabilities";
     /// `fleet.dispatchTargets`
     pub const FLEET_DISPATCH_TARGETS: &str = "fleet.dispatchTargets";
-    /// `fleet.dispatches`
-    pub const FLEET_DISPATCHES: &str = "fleet.dispatches";
     /// `fleet.notifyWhen`
     pub const FLEET_NOTIFY_WHEN: &str = "fleet.notifyWhen";
     /// `fleet.quiescence`
@@ -326,8 +305,8 @@ pub mod methods {
     pub const FLEET_REPORT_PROGRESS: &str = "fleet.reportProgress";
     /// `fleet.selectDispatchModel`
     pub const FLEET_SELECT_DISPATCH_MODEL: &str = "fleet.selectDispatchModel";
-    /// `fleetWorkflows.request`
-    pub const FLEET_WORKFLOWS_REQUEST: &str = "fleetWorkflows.request";
+    /// `workflows.request`
+    pub const WORKFLOWS_REQUEST: &str = "workflows.request";
     /// `fs.listDir`
     pub const FS_LIST_DIR: &str = "fs.listDir";
     /// `fs.listEntries`
@@ -364,8 +343,8 @@ pub mod methods {
     pub const GIT_STATUS: &str = "git.status";
     /// `git.unstage`
     pub const GIT_UNSTAGE: &str = "git.unstage";
-    /// `host.resources`
-    pub const HOST_RESOURCES: &str = "host.resources";
+    /// `hosts.resources`
+    pub const HOSTS_RESOURCES: &str = "hosts.resources";
     /// `jobs.history`
     pub const JOBS_HISTORY: &str = "jobs.history";
     /// `jobs.list`
@@ -396,12 +375,6 @@ pub mod methods {
     pub const LAYOUT_GET: &str = "layout.get";
     /// `layout.set`
     pub const LAYOUT_SET: &str = "layout.set";
-    /// `layouts.delete`
-    pub const LAYOUTS_DELETE: &str = "layouts.delete";
-    /// `layouts.list`
-    pub const LAYOUTS_LIST: &str = "layouts.list";
-    /// `layouts.save`
-    pub const LAYOUTS_SAVE: &str = "layouts.save";
     /// `library.list`
     pub const LIBRARY_LIST: &str = "library.list";
     /// `library.remove`
@@ -428,14 +401,14 @@ pub mod methods {
     pub const PROJECT_GROUPS_REMOVE: &str = "projectGroups.remove";
     /// `projectGroups.save`
     pub const PROJECT_GROUPS_SAVE: &str = "projectGroups.save";
-    /// `projects.linkMatrix`
-    pub const PROJECTS_LINK_MATRIX: &str = "projects.linkMatrix";
-    /// `projects.links`
-    pub const PROJECTS_LINKS: &str = "projects.links";
-    /// `projects.removeLink`
-    pub const PROJECTS_REMOVE_LINK: &str = "projects.removeLink";
-    /// `projects.setLink`
-    pub const PROJECTS_SET_LINK: &str = "projects.setLink";
+    /// `projectLinks.matrix`
+    pub const PROJECT_LINKS_MATRIX: &str = "projectLinks.matrix";
+    /// `projectLinks.list`
+    pub const PROJECT_LINKS_LIST: &str = "projectLinks.list";
+    /// `projectLinks.remove`
+    pub const PROJECT_LINKS_REMOVE: &str = "projectLinks.remove";
+    /// `projectLinks.set`
+    pub const PROJECT_LINKS_SET: &str = "projectLinks.set";
     /// `push.key`
     pub const PUSH_KEY: &str = "push.key";
     /// `push.list`
@@ -516,18 +489,18 @@ pub mod methods {
     pub const SESSIONS_COMPACT: &str = "sessions.compact";
     /// `sessions.conversation`
     pub const SESSIONS_CONVERSATION: &str = "sessions.conversation";
-    /// `sessions.delete`
-    pub const SESSIONS_DELETE: &str = "sessions.delete";
+    /// `layoutPresets.delete`
+    pub const LAYOUT_PRESETS_DELETE: &str = "layoutPresets.delete";
     /// `sessions.detachTerminal`
     pub const SESSIONS_DETACH_TERMINAL: &str = "sessions.detachTerminal";
     /// `sessions.gate`
     pub const SESSIONS_GATE: &str = "sessions.gate";
     /// `sessions.kept`
     pub const SESSIONS_KEPT: &str = "sessions.kept";
-    /// `sessions.list`
-    pub const SESSIONS_LIST: &str = "sessions.list";
-    /// `sessions.load`
-    pub const SESSIONS_LOAD: &str = "sessions.load";
+    /// `layoutPresets.list`
+    pub const LAYOUT_PRESETS_LIST: &str = "layoutPresets.list";
+    /// `layoutPresets.load`
+    pub const LAYOUT_PRESETS_LOAD: &str = "layoutPresets.load";
     /// `sessions.mcpReconnect`
     pub const SESSIONS_MCP_RECONNECT: &str = "sessions.mcpReconnect";
     /// `sessions.mcpStatus`
@@ -564,12 +537,12 @@ pub mod methods {
     pub const SESSIONS_REVIEW: &str = "sessions.review";
     /// `sessions.rewindFiles`
     pub const SESSIONS_REWIND_FILES: &str = "sessions.rewindFiles";
-    /// `sessions.save`
-    pub const SESSIONS_SAVE: &str = "sessions.save";
+    /// `layoutPresets.save`
+    pub const LAYOUT_PRESETS_SAVE: &str = "layoutPresets.save";
     /// `sessions.sendMessage`
     pub const SESSIONS_SEND_MESSAGE: &str = "sessions.sendMessage";
-    /// `sessions.sessionsForDir`
-    pub const SESSIONS_SESSIONS_FOR_DIR: &str = "sessions.sessionsForDir";
+    /// `sessions.forDirectory`
+    pub const SESSIONS_FOR_DIRECTORY: &str = "sessions.forDirectory";
     /// `sessions.setEffort`
     pub const SESSIONS_SET_EFFORT: &str = "sessions.setEffort";
     /// `sessions.setFastMode`
@@ -618,14 +591,14 @@ pub mod methods {
     pub const FS_COMPARE_WRITE: &str = "fs.compareWrite";
     /// `pr.comment`
     pub const PR_COMMENT: &str = "pr.comment";
-    /// `pr.link`
-    pub const PR_LINK: &str = "pr.link";
+    /// `sessions.linkPullRequest`
+    pub const SESSIONS_LINK_PULL_REQUEST: &str = "sessions.linkPullRequest";
     /// `pr.reply`
     pub const PR_REPLY: &str = "pr.reply";
     /// `pr.resolve`
     pub const PR_RESOLVE: &str = "pr.resolve";
-    /// `pr.unlink`
-    pub const PR_UNLINK: &str = "pr.unlink";
+    /// `sessions.unlinkPullRequest`
+    pub const SESSIONS_UNLINK_PULL_REQUEST: &str = "sessions.unlinkPullRequest";
     /// `usage.refresh`
     pub const USAGE_REFRESH: &str = "usage.refresh";
     /// `pr.detect`
@@ -636,8 +609,8 @@ pub mod methods {
     pub const PR_GET: &str = "pr.get";
     /// `pr.providers`
     pub const PR_PROVIDERS: &str = "pr.providers";
-    /// `pr.session`
-    pub const PR_SESSION: &str = "pr.session";
+    /// `sessions.pullRequest`
+    pub const SESSIONS_PULL_REQUEST: &str = "sessions.pullRequest";
     /// `pr.threads`
     pub const PR_THREADS: &str = "pr.threads";
 }
@@ -669,8 +642,8 @@ pub mod events {
     pub const FACADE_OPEN_TERMINAL: &str = "facade.openTerminal";
     /// `fs.changed`
     pub const FS_CHANGED: &str = "fs.changed";
-    /// `host.resources`
-    pub const HOST_RESOURCES: &str = "host.resources";
+    /// `hosts.resources`
+    pub const HOSTS_RESOURCES: &str = "hosts.resources";
     /// `hub.peer.connected`
     pub const HUB_PEER_CONNECTED: &str = "hub.peer.connected";
     /// `hub.peer.disconnected`
@@ -681,8 +654,8 @@ pub mod events {
     pub const LIBRARY_CHANGED: &str = "library.changed";
     /// `node.state_changed`
     pub const NODE_STATE_CHANGED: &str = "node.state_changed";
-    /// `notify.post`
-    pub const NOTIFY_POST: &str = "notify.post";
+    /// `notifications.posted`
+    pub const NOTIFICATIONS_POSTED: &str = "notifications.posted";
     /// `plugin.install.progress`
     pub const PLUGIN_INSTALL_PROGRESS: &str = "plugin.install.progress";
     /// `plugin.loaded`
@@ -695,8 +668,8 @@ pub mod events {
     pub const PLUGIN_UNLOADED: &str = "plugin.unloaded";
     /// `projectGroups.changed`
     pub const PROJECT_GROUPS_CHANGED: &str = "projectGroups.changed";
-    /// `projects.linksChanged`
-    pub const PROJECTS_LINKS_CHANGED: &str = "projects.linksChanged";
+    /// `projectLinks.changed`
+    pub const PROJECT_LINKS_CHANGED: &str = "projectLinks.changed";
     /// `pty.bytes.*`
     pub const PTY_BYTES_PREFIX: &str = "pty.bytes.";
     /// `pty.desync`

@@ -11,8 +11,7 @@
 //! notifications a manager asks for about its workers' context use.
 //!
 //! Bus namespaces: `fleet.*` (including `fleet.notifyWhen` and
-//! `fleet.reportProgress`), `fleetWorkflows.*`, `workflows.*`, `brief.*`,
-//! `briefs.*`. Today also `desktop.fleetWorkflowRequest` (see `namespaces`).
+//! `fleet.reportProgress`), `workflows.*` and `briefs.*`.
 pub mod briefs;
 pub mod desktop_workflows;
 pub mod fleet_messages;
@@ -69,8 +68,8 @@ pub(crate) fn open_workflow_runtime(
     Ok(workflow)
 }
 
-/// Registers Fleet: briefs, the workflow runtime (`fleetWorkflows.request`),
-/// the owner's workflow adapter, progress and context thresholds. Wakes,
+/// Registers Fleet: briefs, the workflow runtime (`workflows.request`),
+/// progress and context thresholds. Wakes,
 /// workflow artifacts and the runtime itself are built with the shared
 /// services; the thresholds are returned for the runtime to run.
 pub(crate) fn install(
@@ -93,7 +92,7 @@ pub(crate) fn install(
             );
         }
         if let Some(workflow) = services.workflow_runtime.clone() {
-            registrar.handler(methods::FLEET_WORKFLOWS_REQUEST, move |_, params| {
+            registrar.handler(methods::WORKFLOWS_REQUEST, move |_, params| {
                 let workflow = workflow.clone();
                 async move {
                     tokio::task::spawn_blocking(move || {
@@ -105,7 +104,6 @@ pub(crate) fn install(
             });
         }
     }
-    desktop_workflows::install(registrar, services.workflow_runtime.clone());
     progress::install(registrar, services);
     let running = thresholds::install(registrar, services);
     registrar.leave();

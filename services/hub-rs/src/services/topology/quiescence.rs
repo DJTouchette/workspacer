@@ -517,21 +517,16 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
     let parameter_read = || -> Result<bool, ()> {
         let params = params.ok_or(())?;
         match method {
-            "desktop.providerReadiness" => match activity_field(params, "check")? {
+            "launch.providerReadiness" => match activity_field(params, "check")? {
                 None | Some(Value::Null) => Ok(true),
                 Some(Value::Bool(check)) => Ok(!check),
                 _ => Err(()),
             },
             _ => {
                 let op = activity_string(activity_field(params, "op")?)?;
+                // A `request` field must still read unambiguously.
                 let request = activity_field(params, "request")?;
-                let nested =
-                    activity_string(activity_field(request.unwrap_or(&Value::Null), "op")?)?;
-                let op = if method == "desktop.fleetWorkflowRequest" {
-                    nested
-                } else {
-                    op
-                };
+                activity_string(activity_field(request.unwrap_or(&Value::Null), "op")?)?;
                 Ok(matches!(
                     op,
                     "list"
@@ -545,16 +540,13 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             }
         }
     };
-    if matches!(
-        method,
-        "desktop.providerReadiness" | "desktop.fleetWorkflowRequest" | "fleetWorkflows.request"
-    ) {
+    if matches!(method, "launch.providerReadiness" | "workflows.request") {
         return parameter_read().unwrap_or(false);
     }
     matches!(
         method,
         "ui.asset"
-            | "desktop.htmlCardReadDiff"
+            | "ui.htmlCardDiff"
             | "remote.tailscaleInfo"
             | "remote.pairingInfo"
             | "remote.tokensList"
@@ -562,7 +554,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "fleet.quiescence"
             | "sessions.snapshots"
             | "sessions.snapshot"
-            | "sessions.list"
+            | "layoutPresets.list"
             | "sessions.recent"
             | "sessions.conversation"
             | "sessions.taskOutput"
@@ -574,20 +566,19 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "config.get"
             | "config.getPath"
             | "layout.get"
-            | "layouts.list"
             | "federation.peers"
             | "nodes.list"
             | "brain.info"
-            | "app.getCwd"
+            | "fs.cwd"
             | "usage.report"
             | "analytics.summary"
             | "analytics.recent"
             | "launch.providers"
             | "launch.models"
-            | "sessions.load"
+            | "layoutPresets.load"
             | "git.commitDiff"
-            | "claude.profiles.list"
-            | "sessions.sessionsForDir"
+            | "profiles.list"
+            | "sessions.forDirectory"
             | "plugins.list"
             | "plugins.tools"
             | "plugins.settings"
@@ -596,12 +587,12 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "jobs.history"
             | "library.list"
             | "projectGroups.list"
-            | "host.resources"
+            | "hosts.resources"
             | "queue.list"
             | "queue.config"
             | "queue.targets"
-            | "projects.links"
-            | "projects.linkMatrix"
+            | "projectLinks.list"
+            | "projectLinks.matrix"
             | "push.key"
             | "git.status"
             | "git.diff"
@@ -623,11 +614,10 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "pr.forBranch"
             | "pr.get"
             | "pr.threads"
-            | "pr.session"
+            | "sessions.pullRequest"
             | "fleet.tasks"
             | "fleet.workers"
             | "fleet.managers"
-            | "fleet.dispatches"
             | "routing.preferences.get"
             | "routing.preview"
     )

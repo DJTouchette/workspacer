@@ -120,7 +120,7 @@ Agents and hub services can ask the window to do things. All of it goes through
   request cannot carry an escape sequence behind the text that was shown. A
   multi-line command for another folder, or one for a non-POSIX path, is typed
   but not run.
-- **Notifications** (`notify.post`, from an agent's `notify` tool or from hub
+- **Notifications** (`notifications.posted`, from an agent's `notify` tool or from hub
   services such as a proposed or failed job): the hub forwards only the
   documented string and boolean fields
   (`notification_event` in `services/hub-rs/src/services/shell/mod.rs`). The window

@@ -83,7 +83,7 @@ connectivity rather than confirmed process termination.
 
 ## Notification history is separate
 
-`NotificationsContext.tsx` ingests native notifications, bus `notify.post`, local
+`NotificationsContext.tsx` ingests native notifications, bus `notifications.posted`, local
 renderer posts and system notices through `notificationStore.ts`. It is a
 bounded history, not the active attention queue: 200 in memory, 100 persisted
 to localStorage. Same-ID delivery is ignored; same-key entries replace and move

@@ -86,13 +86,13 @@ dedicated rename PRs listed in §7 of the plan.
 |---|---|---|
 | **Project** | A folder known to the Hub's project registry. One canonical type: `KnownProject` becomes `Project`. | the 4 other native `Project` types; `repo` when you mean project |
 | **Project group** | A named set of Projects. | `group` alone |
-| **Project link** | The same Project on different Hosts. | `projects.*` for links (rename to `projectLinks.*`) |
+| **Project link** | The same Project on different Hosts (`projectLinks.*`). | `projects.*` for links (renamed) |
 | **Worktree** | A git worktree created for a Session. | |
 | **Host** | Any machine that can run Sessions for this Hub. The umbrella term in UI and prose. A Host is `local`, a Peer or a Node. | `machine` (except for power: `machine.power`) |
 | **Peer** | A Host with **its own Hub**, linked by federation (`federation.*`, `hub:<peer>/…`). Symmetric: it has its own clients, sessions and owner. | |
 | **Node** | A Host **without its own Hub**. It runs an engine that attaches to *this* Hub as a capability provider (`provider_relay`), and this Hub supervises it and controls its power (`nodes.wake/sleep`, Fly machines). | `worker`, `worker node`, `brain` |
 | **Pairing** | Granting a remote client (phone, web) a token. | |
-| **Layout** / **Layout preset** | The live window arrangement / a saved one. | `sessions.list/save/load/delete` for presets |
+| **Layout** / **Layout preset** | The live window arrangement (`layout.*`) / a saved one (`layoutPresets.*`). | `sessions.list/save/load/delete` and `layouts.*` for presets (renamed) |
 | **Workspace** | The native window only. | |
 
 ## In code today
@@ -113,6 +113,11 @@ dedicated rename PRs listed in §7 of the plan.
   `sessions.approve`, ...), launching is `launch.*` (`launch.spawn`,
   `launch.models`, `launch.providers`), worker reports are `fleet.*`, and
   the session feed is `sessions.snapshot`, `sessions.stateChanged`,
-  `sessions.statusline` and `sessions.conversation.<id>`. Only the
-  hub-to-hub `agents.dispatchPrepare`/`agents.dispatchReplay` and
-  `agent.dispatch.*` keep the old namespace.
+  `sessions.statusline` and `sessions.conversation.<id>`. Saved presets are
+  `layoutPresets.*`, profiles `profiles.*`, the workflow runtime
+  `workflows.request`, briefs `briefs.*`, project links `projectLinks.*`,
+  a host's resources `hosts.resources`, and in-app notices
+  `notifications.posted`. No `desktop.*` name remains (a kernel test checks).
+  Only the hub-to-hub `agents.dispatchPrepare`/`agents.dispatchReplay`,
+  `fleet.dispatch*` and `agent.dispatch.*` keep the old names; renaming them
+  needs a bump of the hub protocol (`protocol::HUB_PROTOCOL`).

@@ -950,6 +950,7 @@ mod provider_eviction_tests {
         old.recv().await.unwrap();
         old.send(Frame {
             methods: vec!["brain.info".into()],
+            hub_protocol: crate::protocol::HUB_PROTOCOL,
             ..Frame::op("register")
         })
         .unwrap();
@@ -970,6 +971,7 @@ mod provider_eviction_tests {
         new.recv().await.unwrap();
         new.send(Frame {
             methods: vec!["brain.info".into()],
+            hub_protocol: crate::protocol::HUB_PROTOCOL,
             ..Frame::op("register")
         })
         .unwrap();
@@ -1743,6 +1745,17 @@ impl Core {
             "subscribe" | "unsubscribe" | "demand" => self.topics(id, frame),
             "activity" => (),
             "register" => {
+                // A Node's relay registers its `brain.info` health probe; one
+                // that speaks another hub protocol would answer and call the
+                // other build's method names, so it is refused, saying why.
+                if frame.methods.iter().any(|method| method == "brain.info")
+                    && let Some(mismatch) =
+                        crate::protocol::hub_protocol_mismatch("a Node relay", frame.hub_protocol)
+                {
+                    eprintln!("hub: refused a Node relay's registration: {mismatch}");
+                    self.send(id, Frame::error(frame.id, mismatch.to_string()));
+                    return;
+                }
                 let mut accepted = Vec::new();
                 for method in frame.methods {
                     if method.is_empty()
@@ -1964,8 +1977,12 @@ impl Core {
                     .as_ref()
                     .is_some_and(|lease| lease.allows_plugin(bare)))
         {
+            // The captured bus corpus (contracts/hub-bus-cases.json) pins the
+            // `desktop.*` refusal text.
             let error = if frame.method.starts_with("desktop.") {
                 "desktop services require the authenticated server owner's connection".into()
+            } else if crate::auth::owner_service(bare) {
+                "owner-only methods require the authenticated server owner's connection".into()
             } else {
                 format!(
                     "not authorized: method {:?} is outside this token's {:?} scope (mint a broader token with `workspacer token create`)",
@@ -2095,7 +2112,7 @@ impl Core {
                 } else {
                     self.remote.receiver.is_none() && !external_provider
                 })
-            || (bare == "fleetWorkflows.request"
+            || (bare == "workflows.request"
                 && (qualified.is_some()
                     || (self.services.workflow_runtime.is_none() && !external_provider)))
             || (bare == "launch.spawn"
@@ -2114,8 +2131,8 @@ impl Core {
                 caller,
                 Frame::error(
                     frame.id,
-                    if bare == "fleetWorkflows.request" {
-                        "fleet workflows require the local desktop service"
+                    if bare == "workflows.request" {
+                        "fleet workflows require this hub's own workflow runtime"
                     } else {
                         "operation requires a configured execution service"
                     },
@@ -2661,7 +2678,7 @@ async fn run(
                     let (closed, closing) = watch::channel(false);
                     let close_code=Arc::new(AtomicU16::new(0));let network=Arc::new(AtomicBool::new(false));let (close_done,done)=watch::channel(false);
                     let desynced = Arc::new(Mutex::new(BTreeSet::new()));
-                    let hello = Frame { provider_caller:hello_identity.then(||identity.provider_caller(id)),caller_context_version:if hello_identity{1}else{0},scope:identity.scope().into(), methods:identity.methods(), spawn_full_access:identity.may_call("launch.spawn"), ..Frame::op("hello") };
+                    let hello = Frame { provider_caller:hello_identity.then(||identity.provider_caller(id)),caller_context_version:if hello_identity{1}else{0},hub_protocol:crate::protocol::HUB_PROTOCOL,scope:identity.scope().into(), methods:identity.methods(), spawn_full_access:identity.may_call("launch.spawn"), ..Frame::op("hello") };
                     core.peers.insert(id, Peer { facade_access,identity, credential, local_facade,delegated,wants_caller_context:false, close_code:close_code.clone(),network:network.clone(),close_done:done,internal, activity_seq:1, last_active_ms:now, last_interaction_ms:now, reports_interaction:false, reliable, events, closed, topics: vec![], demand: vec![], held_demand:BTreeSet::new(), desynced: desynced.clone() });
                     core.send(id, hello);
                     let _ = reply.send(Ok(Connection { close_code,network,close_done,id, handle: handle.clone(), reliable: rx, events: erx, desynced,

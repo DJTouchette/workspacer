@@ -1,18 +1,17 @@
 //! Which context owns which bus namespace.
 //!
 //! A method's namespace is the text before its first `.` (`sessions` in
-//! `sessions.list`). [`OWNERS`] gives each namespace its one owning context
+//! `sessions.snapshots`). [`OWNERS`] gives each namespace its one owning context
 //! (domain model, section 3). The runtime records which context's `install`
 //! registered each handler (`Registrar::enter`), and
 //! [`registration_violations`] holds every registration to this table.
 //!
-//! Today's method names do not all follow their context: Claude profiles
-//! answer as `claude.profiles.*`, layout presets as `sessions.*`, project
-//! links as `projects.*` inside the work queue, and the hub-to-hub dispatch
-//! methods keep `agents.*` (domain model, section 5). [`EXCEPTIONS`] lists
-//! each such method by name, with the context that registers it. The
-//! bus-rename steps (domain model, section 5a) move those methods into their
-//! owner's namespace; the list must only shrink.
+//! Every method is named in its owner's namespace (domain model, section
+//! 5a), except the few kept on purpose: the hub-to-hub dispatch methods,
+//! which an older peer still calls or answers by their old names, and
+//! `fleet.quiescence`, which jobs and the CLI address by name.
+//! [`EXCEPTIONS`] lists each by name, with the context that registers it;
+//! the list must only shrink.
 use std::collections::BTreeMap;
 
 /// A hub context whose `install` registers bus handlers.
@@ -58,26 +57,21 @@ impl std::fmt::Display for Context {
 use Context::*;
 
 /// Each namespace's owning context: today's names first, then the target
-/// names of section 3 that no method uses yet (`launch`, `workQueue`,
-/// `layoutPresets`, ...), so a renamed method lands in an owned namespace.
-/// `desktop` has no owner on purpose: every `desktop.*` method is an
-/// exception until it is renamed or deleted.
+/// names of section 3 that no method uses yet (`workQueue`, `worktrees`,
+/// `pricing`), so a renamed method lands in an owned namespace. `agents`
+/// and `desktop` have no owner on purpose: no context names a method
+/// `agents.*` (only the hub-to-hub exceptions keep it) and no `desktop.*`
+/// method remains.
 pub const OWNERS: &[(&str, Context)] = &[
-    // Sessions absorbed the agent controls and provider-agnostic `claude.*`;
-    // what is left of `agents` and `claude` is listed in the exceptions.
     ("sessions", Sessions),
     ("sessionArchive", Sessions),
     ("sessionOpen", Sessions),
     ("sessionSeen", Sessions),
     ("terminals", Sessions),
     ("files", Sessions),
-    ("agents", Sessions),
-    ("claude", Sessions),
     ("launch", Launch),
     ("fleet", Fleet),
-    ("fleetWorkflows", Fleet),
     ("workflows", Fleet),
-    ("brief", Fleet),
     ("briefs", Fleet),
     ("jobs", Scheduling),
     ("queue", Scheduling),
@@ -97,7 +91,6 @@ pub const OWNERS: &[(&str, Context)] = &[
     ("library", Workspace),
     ("search", Workspace),
     ("hosts", Topology),
-    ("host", Topology),
     ("nodes", Topology),
     ("federation", Topology),
     ("remote", Topology),
@@ -107,7 +100,6 @@ pub const OWNERS: &[(&str, Context)] = &[
     ("providerRelay", Topology),
     ("config", Shell),
     ("layout", Shell),
-    ("layouts", Shell),
     ("layoutPresets", Shell),
     ("ui", Shell),
     ("app", Shell),
@@ -115,57 +107,24 @@ pub const OWNERS: &[(&str, Context)] = &[
     ("plugins", Runtime),
 ];
 
-/// Methods registered today by a context that does not own their namespace,
-/// as (method, registering context). Only shrinks; see the module doc.
+/// Methods registered by a context that does not own their namespace, as
+/// (method, registering context). Only shrinks; see the module doc.
 ///
 /// Only the standalone composition is checked: `fleet.selectDispatchModel`,
 /// which Topology registers with a workers-only pairing, is not listed.
 pub const EXCEPTIONS: &[(&str, Context)] = &[
-    // Handoff briefs are Launch, but the session live controls compose
-    // them from the live session (target: move the composition into Launch).
-    ("launch.handoffAgentBrief", Sessions),
-    ("launch.handoffBrief", Sessions),
-    ("launch.handoffSummaryBrief", Sessions),
-    // Remote dispatch to paired workers is Topology.
+    // Hub-to-hub remote dispatch (domain model, section 5: an older peer
+    // calls or answers these names; renaming them needs a hub protocol
+    // version that both sides speak). Topology's remote dispatch answers
+    // them.
     ("agents.dispatchPrepare", Topology),
     ("agents.dispatchReplay", Topology),
-    // Dispatch targets and quiescence are answered by Topology's remote
-    // dispatch and machine power.
     ("fleet.dispatchCapabilities", Topology),
     ("fleet.dispatchTargets", Topology),
+    // Whether this machine may sleep: Topology's machine power answers it.
+    // Kept because user-authored jobs and `workspacer fleet quiescence`
+    // address it by name.
     ("fleet.quiescence", Topology),
-    // Profiles are Accounts (target `profiles.*`).
-    ("claude.profiles.add", Accounts),
-    ("claude.profiles.list", Accounts),
-    ("claude.profiles.remove", Accounts),
-    ("claude.profiles.update", Accounts),
-    // Saved layout presets are Shell (target `layoutPresets.*`).
-    ("sessions.delete", Shell),
-    ("sessions.list", Shell),
-    ("sessions.load", Shell),
-    ("sessions.save", Shell),
-    // A session's pull request link is held by the session service.
-    ("pr.link", Sessions),
-    ("pr.session", Sessions),
-    ("pr.unlink", Sessions),
-    // Project links live in the work queue (target `projectLinks.*`).
-    ("projects.linkMatrix", Scheduling),
-    ("projects.links", Scheduling),
-    ("projects.removeLink", Scheduling),
-    ("projects.setLink", Scheduling),
-    // The work queue's admission gate reads host resources.
-    ("host.resources", Scheduling),
-    // The hub's working directory is answered by the files service.
-    ("app.getCwd", Workspace),
-    // `desktop.*` (no owner; section 8: no `desktop.*` namespace).
-    ("desktop.claudeProfilesAdd", Accounts),
-    ("desktop.claudeProfilesUpdate", Accounts),
-    ("desktop.diagnose", Shell),
-    ("desktop.downloadProjectIcon", Shell),
-    ("desktop.htmlCardReadDiff", Shell),
-    ("desktop.providerReadiness", Shell),
-    ("desktop.saveConfig", Shell),
-    ("desktop.fleetWorkflowRequest", Fleet),
 ];
 
 /// The namespace of `method`: the text before its first `.`.

@@ -41,7 +41,7 @@ This crosswalk does not certify platform or release gates.
 `services/hub/internal/federation/federation.go` creates outbound bus links to
 named peers. Its forwarding list was `agent.*` and `workflow.*`; the Rust
 `FORWARD_TOPICS` forwards `sessions.*` (the session feed, renamed from
-`agent.*`), `agent.dispatch.*`, `workflow.*`, and `host.*` and `queue.*` for
+`agent.*`), `agent.dispatch.*`, `workflow.*`, and `hosts.*` and `queue.*` for
 the work queue (see
 [hub-work-queue](hub-work-queue.md)). Forwarded events
 receive the peer name on the envelope and a fresh local broker identity; already

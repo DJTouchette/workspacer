@@ -89,7 +89,7 @@
       "review": {
         "behaviors": [
           "Entry/Archive/Check contract cases all run with executed floors4/5/6. Complete report goldens include advisory wording, details and notes; real capability checks compare brief bytes and prove no archive/lock/missing brief creation.",
-          "Missing/malformed session provider and live snake_case/ended rows run through actual hub brief.check handlers. UnavailableChecks names stale only, stale findings are omitted, malformed/unreferenced findings remain, and the note explicitly says ONE CHECK DID NOT RUN.",
+          "Missing/malformed session provider and live snake_case/ended rows run through actual hub briefs.check handlers. UnavailableChecks names stale only, stale findings are omitted, malformed/unreferenced findings remain, and the note explicitly says ONE CHECK DID NOT RUN.",
           "Archive both/neither/fractional/negative/string bounds, null/integral variants, absent/unknown section errors, idempotent keep, every removed line surviving archive, and actual outside-write CAS retry are covered. A real embedded engine test demonstrates known unknown-mode and remote-proxy rows remain live evidence even when public snapshots hide unknown rows."
         ],
         "intentionalChanges": [],

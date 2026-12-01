@@ -1,5 +1,11 @@
 # Agent status summaries
 
+> **Removed from the hub.** Only the Electron main process ever answered
+> `agents.summarizeStatus`; no Rust handler serves it, so the method and its
+> MCP tool `summarize_agent_status` were removed with the bus renames
+> (`docs/architecture/domain-model.md`, section 5). This page describes the
+> Electron feature as it was.
+
 Settings → Sessions → **Summarize agent status on demand** controls the view-tier
 MCP tool `summarize_agent_status({sessionId, hub?})`. It is enabled by default:
 

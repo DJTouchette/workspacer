@@ -1,12 +1,12 @@
 //! Hosts → Projects: each local project against each federation peer
-//! (`projects.linkMatrix`), so a launch on a peer finds the same project
+//! (`projectLinks.matrix`), so a launch on a peer finds the same project
 //! under that machine's own path (`docs/host-work-queue.md`, "Project
 //! links"). A cell shows the saved link, an automatic match (same path, or
 //! the one folder with the same git remote), suggestions to accept, or the
 //! peer's folders to link by hand. The owner's refusal shows in the cell.
 //!
 //! The model lives in `wks_native::workspace::project_links`. The section re-reads on
-//! `projects.linksChanged` (watched with the Hosts view) and after a write.
+//! `projectLinks.changed` (watched with the Hosts view) and after a write.
 use super::*;
 use crate::ui::topology::hosts;
 use wks_native::requests::ContextRequest;

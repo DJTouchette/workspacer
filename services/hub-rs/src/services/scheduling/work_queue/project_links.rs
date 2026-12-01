@@ -322,13 +322,13 @@ impl Links {
         *rows = next.clone();
         Ok((true, next))
     }
-    /// `projects.setLink {localPath, peer, peerPath}`. Replaces the link for
+    /// `projectLinks.set {localPath, peer, peerPath}`. Replaces the link for
     /// (`localPath`, `peer`). `peerPath` need not be among the peer's current
     /// choices (it may be offline). Returns whether anything changed.
     pub fn set(&self, params: &Value, now: i64) -> Result<(bool, Vec<Link>)> {
         known(
             params,
-            "projects.setLink",
+            "projectLinks.set",
             &["localPath", "peer", "peerPath"],
         )?;
         let local_path = local_path(params)?;
@@ -361,10 +361,10 @@ impl Links {
             Ok(true)
         })
     }
-    /// `projects.removeLink {localPath, peer}`. Removing a link that is not
+    /// `projectLinks.remove {localPath, peer}`. Removing a link that is not
     /// there changes nothing and is not an error.
     pub fn remove(&self, params: &Value) -> Result<(bool, Vec<Link>)> {
-        known(params, "projects.removeLink", &["localPath", "peer"])?;
+        known(params, "projectLinks.remove", &["localPath", "peer"])?;
         let local_path = local_path(params)?;
         let peer = peer(params)?;
         self.change(|rows| {

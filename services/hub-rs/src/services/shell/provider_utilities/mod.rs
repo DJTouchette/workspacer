@@ -483,7 +483,7 @@ impl Service {
     /// Explain an error the user is looking at (see [`diagnose`]). Shares
     /// the briefs' two slots and tool-less limits; the reply always names the
     /// harness and model that were asked, so the client can say who answered.
-    /// `desktop.diagnose`: a cheap model's reading of a problem report.
+    /// `app.diagnose`: a cheap model's reading of a problem report.
     pub(crate) async fn diagnose(&self, params: &Diagnose) -> Result<Value> {
         let subject = params.subject.as_deref().unwrap_or("").trim();
         let details = params.details.as_deref().unwrap_or("").trim();
@@ -526,19 +526,22 @@ impl Service {
     }
 }
 pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
-    let utilities = service.clone();
     registrar.typed(
-        methods::DESKTOP_DIAGNOSE,
+        methods::APP_DIAGNOSE,
         move |caller: crate::Caller, params: Diagnose| {
-            let service = utilities.clone();
+            let service = service.clone();
             async move {
                 owner(&caller)?;
                 service.diagnose(&params).await
             }
         },
     );
+}
+/// Registers `launch.providerReadiness`, which is Launch's (`launch::install`
+/// calls this inside its context) over the provider utilities.
+pub(crate) fn install_readiness(registrar: &mut Registrar, service: Arc<Service>) {
     registrar.typed(
-        methods::DESKTOP_PROVIDER_READINESS,
+        methods::LAUNCH_PROVIDER_READINESS,
         move |caller: crate::Caller, params: Readiness| {
             let service = service.clone();
             async move {
@@ -557,15 +560,15 @@ pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
         },
     );
 }
-/// Desktop services answer only the authenticated server owner.
+/// Owner-only methods answer only the authenticated server owner.
 fn owner(caller: &crate::Caller) -> Result<()> {
     anyhow::ensure!(
         caller.authenticated_host,
-        "desktop services require the authenticated server owner's connection"
+        "owner-only methods require the authenticated server owner's connection"
     );
     Ok(())
 }
-/// `desktop.diagnose { subject?, details?, provider? }`.
+/// `app.diagnose { subject?, details?, provider? }`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(crate) struct Diagnose {
@@ -576,7 +579,7 @@ pub(crate) struct Diagnose {
     #[serde(deserialize_with = "lenient")]
     provider: Option<String>,
 }
-/// `desktop.providerReadiness { provider, check? }`.
+/// `launch.providerReadiness { provider, check? }`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Readiness {

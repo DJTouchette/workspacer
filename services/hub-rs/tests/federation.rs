@@ -327,3 +327,105 @@ async fn two_hubs_forward_once_and_reconnect_without_replaying_calls() {
     replacement.shutdown().unwrap();
     local.shutdown().unwrap();
 }
+
+/// Hub protocol (`protocol::HUB_PROTOCOL`): a federation link to a peer
+/// whose hello states another protocol (here none: a build before the bus
+/// renames) is refused with the reason on `federation.peers` and on a
+/// qualified call, and this hub refuses an inbound link that asks for another
+/// protocol or none.
+#[tokio::test]
+async fn peers_of_another_hub_protocol_are_refused_with_a_reason() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    use workspacer_hub::protocol::HUB_PROTOCOL;
+    // An older peer: it accepts the link and greets without hubProtocol.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let old = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                let hello = json!({"op":"hello","scope":"operator","methods":["*"]});
+                let _ = socket.send(Message::Text(hello.to_string())).await;
+                while socket.next().await.is_some_and(|m| m.is_ok()) {}
+            });
+        }
+    });
+    let mut options = Options::default();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.token = "protocol-owner".into();
+    options.federation_peers = vec![Peer {
+        name: "old".into(),
+        url: format!("ws://{old}/bus"),
+        token: "old-token".into(),
+        dispatch: true,
+    }];
+    let hub = Hub::start(options).unwrap();
+    let address = hub.ready().await.unwrap().unwrap();
+    let owner = Client::connect(&hub.handle()).await.unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let peers = owner.call("federation.peers", json!({})).await.unwrap();
+            if let Some(error) = peers[0]["error"].as_str() {
+                assert_eq!(peers[0]["connected"], false);
+                return error.to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        error,
+        format!(
+            "peer old runs an older Workspacer (hub protocol 1, this hub speaks {HUB_PROTOCOL}); update both hubs to the same release"
+        )
+    );
+    let refused = owner
+        .call("hub:old/sessions.snapshots", json!({}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("older Workspacer"), "{refused}");
+
+    // Inbound: a link that states no protocol, or another one, is refused
+    // with the reason; this build's protocol is accepted.
+    for (query, accepted) in [
+        ("peer=1".to_owned(), false),
+        ("peer=1&hubProtocol=1".to_owned(), false),
+        (format!("peer=1&hubProtocol={}", HUB_PROTOCOL + 1), false),
+        (format!("peer=1&hubProtocol={HUB_PROTOCOL}"), true),
+    ] {
+        let mut request = format!("ws://{address}/bus?{query}")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("authorization", "Bearer protocol-owner".parse().unwrap());
+        match tokio_tungstenite::connect_async(request).await {
+            Ok((mut socket, _)) => {
+                assert!(accepted, "{query} was accepted");
+                let Some(Ok(Message::Text(hello))) = socket.next().await else {
+                    panic!("no hello");
+                };
+                let hello: serde_json::Value = serde_json::from_str(&hello).unwrap();
+                assert_eq!(hello["hubProtocol"], HUB_PROTOCOL);
+            }
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                assert!(!accepted, "{query} was refused");
+                assert_eq!(response.status(), 409);
+                let body = String::from_utf8(response.into_body().unwrap_or_default()).unwrap();
+                assert!(
+                    body.starts_with("a federation peer runs a")
+                        && body.contains(&format!("this hub speaks {HUB_PROTOCOL}")),
+                    "{body}"
+                );
+            }
+            Err(error) => panic!("{query}: {error}"),
+        }
+    }
+    owner.close();
+    hub.shutdown().unwrap();
+}

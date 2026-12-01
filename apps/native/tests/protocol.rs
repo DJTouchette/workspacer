@@ -2178,7 +2178,7 @@ async fn native_card_diffs_use_the_owner_validated_desktop_service() {
             },
         )))
         .unwrap();
-    let request = hub.frame("call", Some("desktop.htmlCardReadDiff")).await;
+    let request = hub.frame("call", Some("ui.htmlCardDiff")).await;
     assert_eq!(
         request.value["params"],
         json!({"ownerId":"a","target":"src/lib.rs"})
@@ -3230,7 +3230,7 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
         "sessions.signal",
         "sessions.gate",
         "sessions.close",
-        "sessions.delete",
+        "layoutPresets.delete",
     ] {
         assert!(!called(&seen, method), "archive sent {method}");
     }

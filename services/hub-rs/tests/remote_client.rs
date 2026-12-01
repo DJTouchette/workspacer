@@ -131,7 +131,10 @@ async fn peer_tag_withholds_host_identity_even_with_a_host_token() {
         .await
         .unwrap();
     let peer = Client::connect_remote(
-        &format!("ws://{address}/bus?peer=1"),
+        &format!(
+            "ws://{address}/bus?peer=1&hubProtocol={}",
+            workspacer_hub::protocol::HUB_PROTOCOL
+        ),
         "remote-fixture-secret",
     )
     .await

@@ -32,7 +32,7 @@ pub struct Sample {
     pub disk_total_mb: Option<u64>,
 }
 impl Sample {
-    /// The `cpu`/`memory`/`io`/`disk` members of the `host.resources` wire
+    /// The `cpu`/`memory`/`io`/`disk` members of the `hosts.resources` wire
     /// object. The caller adds `host`, `sampledAt` and `queue`.
     pub fn wire(&self) -> Value {
         json!({

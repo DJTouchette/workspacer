@@ -9,8 +9,8 @@ use crate::wire::backend::Backend;
 use crate::wire::images::{document_picture, full_image, project_icon};
 use crate::workspace::state::{ProjectTouchReceipt, WorkspaceState};
 
-/// The owner's project-link writes (`projects.setLink` /
-/// `projects.removeLink`), each answered with the hub's `{links}`.
+/// The owner's project-link writes (`projectLinks.set` /
+/// `projectLinks.remove`), each answered with the hub's `{links}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkAction {
     /// Use `peer_path` on `peer` for the local folder `local_path`.
@@ -155,8 +155,8 @@ pub enum Request {
         id: String,
         revision: u64,
     },
-    /// Every local project against every peer (`projects.linkMatrix`) and
-    /// the saved links (`projects.links`), read together; see
+    /// Every local project against every peer (`projectLinks.matrix`) and
+    /// the saved links (`projectLinks.list`), read together; see
     /// `project_links::Snapshot`.
     ProjectLinks,
     /// Save or remove a project link, answered with `{links}`. Never
@@ -171,8 +171,8 @@ pub enum Request {
     PrForBranch {
         cwd: String,
     },
-    /// Link a session to a pull request (`pr.link`), or unlink it
-    /// (`pr.unlink`, `url: None`). The session's snapshot carries the result.
+    /// Link a session to a pull request (`sessions.linkPullRequest`), or unlink it
+    /// (`sessions.unlinkPullRequest`, `url: None`). The session's snapshot carries the result.
     PrLink {
         session: String,
         url: Option<String>,
@@ -298,8 +298,8 @@ impl Policy for Request {
         match self {
             Self::PrThreads { .. } => Some(methods::PR_THREADS),
             Self::PrForBranch { .. } => Some(methods::PR_FOR_BRANCH),
-            Self::PrLink { url: Some(_), .. } => Some(methods::PR_LINK),
-            Self::PrLink { url: None, .. } => Some(methods::PR_UNLINK),
+            Self::PrLink { url: Some(_), .. } => Some(methods::SESSIONS_LINK_PULL_REQUEST),
+            Self::PrLink { url: None, .. } => Some(methods::SESSIONS_UNLINK_PULL_REQUEST),
             Self::PrAction(PrAction::Reply { .. }) => Some(methods::PR_REPLY),
             Self::PrAction(PrAction::Comment { .. }) => Some(methods::PR_COMMENT),
             Self::PrAction(PrAction::Resolve { .. }) => Some(methods::PR_RESOLVE),
@@ -440,7 +440,7 @@ impl Request {
                 Some(url) => {
                     let value = backend
                         .call(
-                            methods::PR_LINK,
+                            methods::SESSIONS_LINK_PULL_REQUEST,
                             json!({"sessionId":session,"url":url.trim()}),
                         )
                         .await?;
@@ -455,7 +455,10 @@ impl Request {
                 }
                 None => {
                     backend
-                        .call(methods::PR_UNLINK, json!({"sessionId":session}))
+                        .call(
+                            methods::SESSIONS_UNLINK_PULL_REQUEST,
+                            json!({"sessionId":session}),
+                        )
                         .await
                 }
             },
@@ -552,7 +555,7 @@ impl Request {
             Self::CardDiff { session, path } => {
                 backend
                     .call(
-                        methods::DESKTOP_HTML_CARD_READ_DIFF,
+                        methods::UI_HTML_CARD_DIFF,
                         json!({"ownerId":session,"target":path}),
                     )
                     .await
@@ -685,7 +688,7 @@ async fn save_project(
     path: &str,
     change: &crate::workspace::projects::Patch,
 ) -> Result<Value> {
-    // A new icon URL is fetched by the hub (desktop.downloadProjectIcon:
+    // A new icon URL is fetched by the hub (ui.downloadProjectIcon:
     // http(s) only, image types only, 2 MiB, content-addressed) BEFORE the
     // registry transaction, so a slow host never holds the write lock and a
     // failed download saves nothing rather than a half-applied identity.
@@ -696,7 +699,7 @@ async fn save_project(
             if !identity.favicon.is_empty() && identity.icon_file.is_empty() {
                 let stored = backend
                     .call(
-                        methods::DESKTOP_DOWNLOAD_PROJECT_ICON,
+                        methods::UI_DOWNLOAD_PROJECT_ICON,
                         json!({"url":identity.favicon}),
                     )
                     .await

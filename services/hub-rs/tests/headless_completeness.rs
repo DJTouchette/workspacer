@@ -129,14 +129,10 @@ static ENGINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Vocabulary methods no Rust owner registers in the standalone composition.
 /// `fleet.selectDispatchModel` exists only with a workers-only pairing
-/// (`Paired::install`). The other two were answered by the Electron main
-/// process; their MCP tools (`summarize_agent_status`, `list_dispatches`) now
-/// report the method unavailable. Shrink this list, never grow it.
-const UNOWNED: &[&str] = &[
-    "agents.summarizeStatus",
-    "fleet.dispatches",
-    "fleet.selectDispatchModel",
-];
+/// (`Paired::install`). (agents.summarizeStatus and fleet.dispatches, which
+/// only the Electron main process answered, left the vocabulary with their
+/// MCP tools.) Shrink this list, never grow it.
+const UNOWNED: &[&str] = &["fleet.selectDispatchModel"];
 
 /// The production registration is the Published Language: building it
 /// proves no method has two owners (`Options::handler` panics on a duplicate,
@@ -230,7 +226,7 @@ fn dropped_methods() -> BTreeSet<String> {
 
 fn declared_brief_methods() -> BTreeSet<String> {
     let binding =
-        regex::Regex::new(r#""(brief_[a-zA-Z_]+)"\s*=>\s*"(brief\.[a-zA-Z.]+)""#).unwrap();
+        regex::Regex::new(r#""(brief_[a-zA-Z_]+)"\s*=>\s*"(briefs\.[a-zA-Z.]+)""#).unwrap();
     let bindings: std::collections::BTreeMap<_, _> = binding
         .captures_iter(include_str!("../src/mcp.rs"))
         .map(|capture| (capture[1].to_owned(), capture[2].to_owned()))
@@ -281,9 +277,9 @@ fn headless_port_keeps_explicit_scope_standing_and_shared_client_wire_markers() 
         ("sessions.close", false),
         ("sessions.orphans", false),
         ("fleet.notifyWhen", false),
-        ("brief.append", false),
-        ("brief.archive", false),
-        ("brief.check", false),
+        ("briefs.append", false),
+        ("briefs.archive", false),
+        ("briefs.check", false),
         ("terminals.open", false),
         ("fs.readImage", false),
         ("sessions.setPermissionMode", false),

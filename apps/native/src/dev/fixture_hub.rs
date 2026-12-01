@@ -401,13 +401,13 @@ impl Fixture {
         }
         Ok(match method {
             methods::CONFIG_GET => self.config.clone(),
-            methods::CONFIG_SAVE => self.save_config(params),
-            methods::DESKTOP_SAVE_CONFIG => {
-                let partial = &params["partial"];
-                if let Some(shell) = partial.pointer("/terminal/shell") {
+            // The fixture is the owner's own connection: host-trusted keys
+            // such as the terminal shell are kept.
+            methods::CONFIG_SAVE => {
+                if let Some(shell) = params.pointer("/terminal/shell") {
                     self.config["terminal"]["shell"] = shell.clone();
                 }
-                self.save_config(partial)
+                self.save_config(params)
             }
             methods::TERMINALS_SHELLS => json!({
                 "platform": "unix",
@@ -453,7 +453,7 @@ impl Fixture {
                 },
             ]),
             methods::SESSIONS_SET_EFFORT => json!({"ok": true, "disposition": "queued"}),
-            methods::DESKTOP_DOWNLOAD_PROJECT_ICON => {
+            methods::UI_DOWNLOAD_PROJECT_ICON => {
                 json!({"ok": true, "file": "fixture-project-icon.png"})
             }
             methods::FILES_UPLOAD => {
@@ -533,7 +533,7 @@ impl Fixture {
             methods::SESSIONS_DETACH_TERMINAL | methods::SESSIONS_TERMINAL_RESIZE => {
                 json!({"ok": true})
             }
-            methods::DESKTOP_HTML_CARD_READ_DIFF => json!({
+            methods::UI_HTML_CARD_DIFF => json!({
                 "ok": true,
                 "path": params["target"],
                 "before": "start();",
@@ -600,7 +600,7 @@ impl Fixture {
                     {"provider": "codex", "found": false, "customBin": bin("codex")},
                 ])
             }
-            methods::DESKTOP_PROVIDER_READINESS => json!({"state": "unchecked"}),
+            methods::LAUNCH_PROVIDER_READINESS => json!({"state": "unchecked"}),
             methods::SESSIONS_SET_MODEL => json!({"ok": true, "disposition": "queued"}),
             methods::SESSIONS_SNAPSHOTS => self.snapshots(),
             methods::SESSION_SEEN_GET => self.unseen(),

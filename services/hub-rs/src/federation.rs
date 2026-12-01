@@ -22,7 +22,7 @@ pub const FORWARD_TOPICS: [&str; 5] = [
     "sessions.*",
     "agent.dispatch.*",
     "workflow.*",
-    "host.*",
+    "hosts.*",
     "queue.*",
 ];
 
@@ -77,13 +77,14 @@ impl Peer {
         // Replace existing peer flags: Go's query decoder uses the first value.
         let pairs: Vec<_> = url
             .query_pairs()
-            .filter(|(key, _)| key != "peer")
+            .filter(|(key, _)| key != "peer" && key != "hubProtocol")
             .map(|(key, value)| (key.into_owned(), value.into_owned()))
             .collect();
         url.set_query(None);
         url.query_pairs_mut()
             .extend_pairs(pairs)
-            .append_pair("peer", "1");
+            .append_pair("peer", "1")
+            .append_pair("hubProtocol", &crate::protocol::HUB_PROTOCOL.to_string());
         Ok(url.into())
     }
 }
@@ -98,6 +99,10 @@ pub struct PeerInfo {
     #[serde(skip_serializing_if = "is_zero")]
     pub last_seen: i64,
     pub dispatch: bool,
+    /// Why the link is refused, when it is: the peer speaks another hub
+    /// protocol (see [`crate::protocol::HUB_PROTOCOL`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 fn is_zero(value: &i64) -> bool {
     *value == 0
@@ -192,6 +197,11 @@ impl Routes {
                     "federation peer is paused after machine stop; explicit owner resume is required; call was not submitted"
                 );
             }
+            if state.client.is_none()
+                && let Some(error) = &state.info.error
+            {
+                bail!("federation peer refused: {error}; call was not submitted");
+            }
             state
                 .client
                 .clone()
@@ -263,6 +273,7 @@ impl Manager {
                         power_paused: paused_endpoints.contains(&peer.url),
                         last_seen: 0,
                         dispatch: peer.dispatch,
+                        error: None,
                     },
                     client: None,
                     stopped: false,
@@ -394,9 +405,30 @@ async fn run_link(hub: Handle, link: Arc<Link>) {
         if !wait_unpaused(&link).await {
             return;
         }
-        let client = match Client::connect_remote(&address, &link.peer.token).await {
-            Ok(client) => client,
+        let who = format!("peer {}", link.peer.name);
+        let client = match Client::connect_hub(&address, &link.peer.token, &who, false).await {
+            Ok((client, _)) => {
+                link.state.lock().unwrap().info.error = None;
+                client
+            }
             Err(error) => {
+                if let Some(mismatch) = error.downcast_ref::<crate::protocol::HubProtocolMismatch>()
+                {
+                    // Said once per change, then retried slowly: the peer
+                    // keeps refusing until one side is updated.
+                    let reason = mismatch.to_string();
+                    let changed = {
+                        let mut state = link.state.lock().unwrap();
+                        let changed = state.info.error.as_deref() != Some(reason.as_str());
+                        state.info.error = Some(reason.clone());
+                        changed
+                    };
+                    if changed {
+                        eprintln!("federation: refused link to {who}: {reason}");
+                    }
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    continue;
+                }
                 if error
                     .downcast_ref::<DisconnectReason>()
                     .is_some_and(DisconnectReason::is_power_paused)
@@ -541,11 +573,11 @@ mod tests {
                 "sessions.*",
                 "agent.dispatch.*",
                 "workflow.*",
-                "host.*",
+                "hosts.*",
                 "queue.*"
             ]
         );
-        for topic in ["host.resources", "queue.changed"] {
+        for topic in ["hosts.resources", "queue.changed"] {
             let forwarded = forward_event("worker", Event::new(topic, "queue", json!({}))).unwrap();
             assert_eq!(
                 forwarded.hub, "worker",
@@ -555,7 +587,7 @@ mod tests {
         for topic in [
             "hub.peer.connected",
             "jobs.changed",
-            "notify.post",
+            "notifications.posted",
             "config.changed",
         ] {
             assert!(forward_event("worker", Event::new(topic, "hub", json!({}))).is_none());

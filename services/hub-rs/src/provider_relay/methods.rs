@@ -8,21 +8,18 @@ const CATALOG: &[&str] = &[
     "config.getPath",
     "config.save",
     "launch.models",
-    "claude.profiles.list",
-    "claude.profiles.add",
-    "claude.profiles.update",
-    "claude.profiles.remove",
+    "profiles.list",
+    "profiles.add",
+    "profiles.update",
+    "profiles.remove",
     "library.list",
     "library.save",
     "library.remove",
-    "layouts.list",
-    "layouts.save",
-    "layouts.delete",
-    "sessions.list",
-    "sessions.load",
-    "sessions.save",
-    "sessions.delete",
-    "sessions.sessionsForDir",
+    "layoutPresets.list",
+    "layoutPresets.load",
+    "layoutPresets.save",
+    "layoutPresets.delete",
+    "sessions.forDirectory",
     "fs.listDir",
     "fs.read",
     "fs.write",
@@ -31,7 +28,7 @@ const CATALOG: &[&str] = &[
 ];
 const FULL: &[&str] = &[
     "files.receiveUpload",
-    "fleetWorkflows.request",
+    "workflows.request",
     "launch.spawn",
     "launch.fork",
     "sessions.sendMessage",
@@ -89,12 +86,12 @@ const FULL: &[&str] = &[
     "fleet.dispatchCapabilities",
     "fleet.dispatchTargets",
     "fleet.selectDispatchModel",
-    "brief.append",
-    "brief.check",
-    "brief.archive",
+    "briefs.append",
+    "briefs.check",
+    "briefs.archive",
     "terminals.open",
     "launch.providers",
-    "app.getCwd",
+    "fs.cwd",
     "fs.readImage",
     "fs.watch",
     "fs.unwatch",
@@ -118,9 +115,9 @@ const FULL: &[&str] = &[
     "pr.reply",
     "pr.comment",
     "pr.resolve",
-    "pr.link",
-    "pr.unlink",
-    "pr.session",
+    "sessions.linkPullRequest",
+    "sessions.unlinkPullRequest",
+    "sessions.pullRequest",
     "usage.refresh",
     "notifications.post",
     "analytics.summary",
@@ -144,20 +141,9 @@ pub(super) fn offered(scope: Scope, available: &BTreeSet<String>) -> BTreeMap<St
     let mut allowed: BTreeSet<String> = CATALOG.iter().map(|method| (*method).into()).collect();
     if scope == Scope::Full {
         allowed.extend(FULL.iter().map(|method| (*method).into()));
-        let vocabulary: serde_json::Value =
-            serde_json::from_str(include_str!("../../assets/hub-vocabulary.json")).unwrap();
-        allowed.extend(
-            vocabulary["methods"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|method| {
-                    method
-                        .as_str()
-                        .filter(|method| method.starts_with("desktop."))
-                        .map(str::to_string)
-                }),
-        );
+        // The owner-only methods (once `desktop.*`): the full relay offers
+        // them, and the central hub still answers them only to its owner.
+        allowed.extend(crate::auth::owner_methods().map(str::to_string));
     }
     let mut methods = allowed
         .into_iter()
@@ -209,7 +195,6 @@ pub(super) fn event_allowed(
     if !publisher.is_empty() {
         accepted.contains(publisher)
     } else {
-        accepted.contains("fleetWorkflows.request")
-            || accepted.contains("desktop.fleetWorkflowRequest")
+        accepted.contains("workflows.request")
     }
 }

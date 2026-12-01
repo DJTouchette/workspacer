@@ -50,7 +50,7 @@ pub struct Candidate {
     pub local: bool,
     pub connected: bool,
     pub dispatch: bool,
-    /// The host's `host.resources` object, when it could be read.
+    /// The host's `hosts.resources` object, when it could be read.
     pub resources: Option<Value>,
     /// Provider readiness; `None` when it could not be read (or, locally,
     /// when this hub has no readiness probe).

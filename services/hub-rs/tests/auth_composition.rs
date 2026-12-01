@@ -35,8 +35,7 @@ fn closed_pair(proof: &str) -> Option<(&'static str, &'static str)> {
         "jobs-owner" => ("jobs.upsert", "jobs.run"),
         "layout-scrub" => ("layout.set", "launch.spawn"),
         "terminal-topics" => ("sessions.attachTerminal", "pty.bytes.*"),
-        "saved-session-scrub" => ("sessions.save", "launch.spawn"),
-        "saved-layout-scrub" => ("layouts.save", "launch.spawn"),
+        "saved-session-scrub" => ("layoutPresets.save", "launch.spawn"),
         "push-endpoint" => ("push.subscribe", "sessions.sendMessage"),
         _ => return None,
     })
@@ -55,7 +54,9 @@ fn check(policy: &Value, tiers: &BTreeMap<String, BTreeSet<String>>) -> Vec<Stri
         errors.push("actor classification is incomplete or contradictory".into());
     }
     let pairs = policy["pairs"].as_array().unwrap();
-    if pairs.len() < 8 {
+    // 8 until layouts.save merged into layoutPresets.save: its scrub pair is
+    // the saved-session-scrub pair now.
+    if pairs.len() < 7 {
         errors.push("composition population collapsed".into());
     }
     let mut open_held = 0;
@@ -155,8 +156,8 @@ fn composition_mutations_cannot_hide_in_a_closed_or_stale_exception() {
         .insert("sessions.approve".into());
     assert!(check(&p, &tiers).iter().any(|e| e.contains("unaccepted")));
     let mut p = policy();
-    p["pairs"][7]["closedProof"] = json!("push-endpoint");
-    p["pairs"][7]["acceptedIn"] = json!([]);
+    p["pairs"][6]["closedProof"] = json!("push-endpoint");
+    p["pairs"][6]["acceptedIn"] = json!([]);
     assert!(
         check(&p, &scopes())
             .iter()
@@ -173,7 +174,7 @@ fn composition_mutations_cannot_hide_in_a_closed_or_stale_exception() {
     tiers
         .get_mut("view")
         .unwrap()
-        .insert("sessions.save".into());
+        .insert("layoutPresets.save".into());
     assert!(
         check(&policy(), &tiers)
             .iter()
@@ -183,7 +184,7 @@ fn composition_mutations_cannot_hide_in_a_closed_or_stale_exception() {
     p["actors"]
         .as_array_mut()
         .unwrap()
-        .retain(|x| x != "sessions.save");
+        .retain(|x| x != "layoutPresets.save");
     assert!(
         check(&p, &scopes())
             .iter()
@@ -227,7 +228,7 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
     for method in [
         "sessions.sendMessage",
         "sessions.approve",
-        "sessions.save",
+        "layoutPresets.save",
         "sessions.setPermissionMode",
         "fs.write",
         "launch.spawn",
@@ -259,7 +260,7 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
             }
         }
         for method in [
-            "sessions.save",
+            "layoutPresets.save",
             "sessions.setPermissionMode",
             "fs.write",
             "launch.spawn",

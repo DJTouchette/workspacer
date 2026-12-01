@@ -28,7 +28,7 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
         }
         return Ok(params);
     }
-    if method == "fleetWorkflows.request" && !identity.may_assert_session() {
+    if method == "workflows.request" && !identity.may_assert_session() {
         bail!("Fleet workflow management is local host only");
     }
     if method == "agents.dispatchReplay" {

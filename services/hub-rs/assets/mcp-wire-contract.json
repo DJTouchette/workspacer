@@ -1026,12 +1026,6 @@
         "kind": "object"
       }
     },
-    "list_dispatches": {
-      "type": "listAgentsIn",
-      "rule": {
-        "kind": "object"
-      }
-    },
     "list_entries": {
       "type": "listDirIn",
       "rule": {
@@ -2460,21 +2454,6 @@
             "kind": "string",
             "omit": "nil",
             "pointer": true
-          }
-        }
-      }
-    },
-    "summarize_agent_status": {
-      "type": "statusSummaryIn",
-      "rule": {
-        "kind": "object",
-        "fields": {
-          "hub": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "sessionId": {
-            "kind": "string"
           }
         }
       }

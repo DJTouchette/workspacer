@@ -103,7 +103,7 @@ impl Assets {
         }
         Ok(out)
     }
-    /// `desktop.downloadProjectIcon { url }`: fetch an image into the
+    /// `ui.downloadProjectIcon { url }`: fetch an image into the
     /// content-addressed icon store.
     pub async fn download_icon(&self, url: Option<&str>) -> Result<Value> {
         let raw = url.ok_or_else(|| anyhow!("Invalid icon URL"))?;
@@ -183,7 +183,7 @@ struct Asset {
     /// One filename, checked by `basename`.
     file: Value,
 }
-/// `desktop.downloadProjectIcon { url }`.
+/// `ui.downloadProjectIcon { url }`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct DownloadIcon {
@@ -203,7 +203,7 @@ pub(crate) fn install(registrar: &mut Registrar, home: PathBuf, config: PathBuf)
         }
     });
     registrar.typed(
-        "desktop.downloadProjectIcon",
+        methods::UI_DOWNLOAD_PROJECT_ICON,
         move |_, params: DownloadIcon| {
             let service = service.clone();
             async move { service.download_icon(params.url.as_deref()).await }

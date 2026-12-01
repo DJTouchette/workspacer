@@ -289,7 +289,7 @@
       const history = [];
       for (const cwd of cwds) {
         try {
-          const list = (await call('sessions.sessionsForDir', { cwd })) || [];
+          const list = (await call('sessions.forDirectory', { cwd })) || [];
           for (const s of list) {
             if (!liveIds.has(s.sessionId)) history.push({ ...s, cwd });
           }

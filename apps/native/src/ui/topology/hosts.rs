@@ -3,7 +3,7 @@
 //! owner cancels queued work here and tunes this hub's limits. The model,
 //! parsing and live overlay live in `wks_native::topology::hosts`.
 //!
-//! While the page is open the controller watches `host.*` and `queue.*`
+//! While the page is open the controller watches `hosts.*` and `queue.*`
 //! (see `Command::WatchHosts`) and the page re-reads every 10s as a
 //! fallback for events a peer did not forward.
 use super::*;
@@ -38,7 +38,7 @@ impl Workspace {
         self.command(Command::WatchHosts(true), cx);
         self.request(TopologyRequest::Hosts, cx);
         // Project links are not polled: the matrix asks every peer, and
-        // `projects.linksChanged` re-reads it.
+        // `projectLinks.changed` re-reads it.
         self.command(
             Command::Request(ContextRequest::Workspace(WorkspaceRequest::ProjectLinks)),
             cx,

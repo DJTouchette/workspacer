@@ -17,6 +17,14 @@ struct Value {
     known_items: bool,
     closure: Option<Box<syn::ExprClosure>>,
     captured: Option<Box<Env>>,
+    /// A named function passed as a value (a handler given by name).
+    function: Option<Box<Function>>,
+    /// Raw caller JSON that the receiver deserializes into its declared
+    /// type: a typed handler's parameters before that type is known.
+    deserialize: bool,
+    /// A parameter of the function scanned on its own: a registration
+    /// helper's method name, which its call sites supply.
+    param: bool,
 }
 type Env = BTreeMap<String, Value>;
 fn join_values(mut left: Value, right: Value) -> Value {
@@ -52,6 +60,8 @@ struct Trace<'a> {
     scope_key: String,
     lexical_blocks: Vec<(String, syn::Block)>,
     next_block_id: usize,
+    /// Reading a typed handler's parameter struct (see [`Trace::settle`]).
+    typed_payload: bool,
 }
 pub(super) fn scan(index: &Index) -> Report {
     let mut report = Report {
@@ -72,12 +82,45 @@ pub(super) fn scan(index: &Index) -> Report {
             scope_key: function.key.clone(),
             lexical_blocks: Vec::new(),
             next_block_id: 0,
+            typed_payload: false,
         };
         let mut env = Env::new();
-        trace.arguments(function, &[], &mut env);
+        let params = vec![
+            Value {
+                param: true,
+                ..Default::default()
+            };
+            function.sig.inputs.len()
+        ];
+        trace.arguments(function, &params, &mut env);
         trace.block(&function.block, &mut env);
     }
     report
+}
+/// Whether `function` registers a bus handler itself: a registration
+/// helper whose method name and handler come from its caller.
+fn registers(function: &Function) -> bool {
+    struct Finder(bool);
+    impl<'ast> syn::visit::Visit<'ast> for Finder {
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            if call.args.len() == 2
+                && matches!(
+                    call.method.to_string().as_str(),
+                    "handler" | "typed" | "fallback_handler" | "replace_handler"
+                )
+            {
+                self.0 = true;
+            }
+            syn::visit::visit_expr_method_call(self, call);
+        }
+    }
+    let takes_registrar = function.sig.inputs.iter().any(|input| match input {
+        syn::FnArg::Typed(p) => type_name(&p.ty).is_some_and(|n| n.ends_with("Registrar")),
+        _ => false,
+    });
+    let mut finder = Finder(false);
+    syn::visit::Visit::visit_block(&mut finder, &function.block);
+    takes_registrar || finder.0
 }
 fn path_name(path: &syn::Path) -> String {
     path.segments
@@ -142,7 +185,69 @@ impl Trace<'_> {
             },
         }
     }
-    fn arguments(&self, function: &Function, values: &[Value], env: &mut Env) {
+    /// Whether `ty` names a serde target this index can read: not a generic
+    /// parameter of a registration helper (`P`), which its caller fixes.
+    fn concrete(&self, ty: &Type) -> bool {
+        let Type::Path(path) = ty else {
+            return true;
+        };
+        if path.path.segments.len() != 1 {
+            return true;
+        }
+        let last = &path.path.segments[0];
+        if !matches!(last.arguments, syn::PathArguments::None) {
+            return true;
+        }
+        let name = last.ident.to_string();
+        self.index
+            .locals
+            .get(&self.scope_key)
+            .is_some_and(|types| types.contains_key(&name))
+            || self
+                .index
+                .data
+                .contains_key(&self.index.resolve(&self.module, &name))
+            || matches!(
+                name.as_str(),
+                "Value"
+                    | "String"
+                    | "bool"
+                    | "u8"
+                    | "u16"
+                    | "u32"
+                    | "u64"
+                    | "usize"
+                    | "i8"
+                    | "i16"
+                    | "i32"
+                    | "i64"
+                    | "isize"
+                    | "f32"
+                    | "f64"
+            )
+    }
+    /// Deserialize a pending typed-handler payload into `ty` once the
+    /// receiver declares a concrete type; `Value` keeps it raw.
+    fn settle(&mut self, mut value: Value, ty: Option<&Type>) -> Value {
+        let Some(ty) = ty else { return value };
+        if !self.concrete(ty) {
+            return value;
+        }
+        value.deserialize = false;
+        if type_name(ty).is_some_and(|n| n == "Value" || n.ends_with("::Value")) {
+            return value;
+        }
+        let previous = std::mem::replace(&mut self.typed_payload, true);
+        self.serde_type(ty, &value.prefix, &mut BTreeSet::new());
+        self.typed_payload = previous;
+        Value {
+            raw: true,
+            prefix: value.prefix,
+            hint: self.hint(ty),
+            ..Default::default()
+        }
+    }
+    fn arguments(&mut self, function: &Function, values: &[Value], env: &mut Env) {
         let mut position = 0;
         for arg in &function.sig.inputs {
             match arg {
@@ -161,6 +266,9 @@ impl Trace<'_> {
                 syn::FnArg::Typed(p) => {
                     let mut value = values.get(position).cloned().unwrap_or_default();
                     position += 1;
+                    if value.deserialize {
+                        value = self.settle(value, Some(&p.ty));
+                    }
                     if value.hint.is_none() {
                         let typed = self.type_value(&p.ty);
                         value.hint = typed.hint;
@@ -364,7 +472,12 @@ impl Trace<'_> {
             syn::ReturnType::Type(_, ty) => self.type_value(ty),
             _ => Value::default(),
         };
-        if !args.iter().any(|v| v.raw) {
+        let registers = self.collect
+            && args
+                .iter()
+                .any(|v| v.text.is_some() || v.function.is_some() || v.closure.is_some())
+            && registers(function);
+        if !registers && !args.iter().any(|v| v.raw) {
             self.module = old_module;
             self.owner = old_owner;
             self.scope_key = old_scope;
@@ -420,7 +533,12 @@ impl Trace<'_> {
         self.lexical_blocks = old_lexical;
         result
     }
-    fn register(&mut self, name: Value, handler: &Expr, env: &Env) {
+    fn register(&mut self, name: Value, handler: &Expr, env: &Env, typed: bool) {
+        if name.text.is_none() && name.param {
+            // A registration helper scanned on its own: the method name is
+            // its parameter, and each call site registers the real name.
+            return;
+        }
         let Some(name) = name.text else {
             self.report
                 .unresolved_registrations
@@ -435,6 +553,20 @@ impl Trace<'_> {
                 .cloned(),
             _ => None,
         };
+        let named = match handler {
+            Expr::Path(p) if callback.is_none() => {
+                let name = path_name(&p.path);
+                env.get(&name)
+                    .and_then(|v| v.function.as_deref().cloned())
+                    .or_else(|| self.function(&name, None))
+            }
+            _ => None,
+        };
+        let payload = Value {
+            raw: true,
+            deserialize: typed,
+            ..Default::default()
+        };
         let mut child = Trace {
             index: self.index,
             report: self.report,
@@ -448,20 +580,25 @@ impl Trace<'_> {
             scope_key: self.scope_key.clone(),
             lexical_blocks: self.lexical_blocks.clone(),
             next_block_id: self.next_block_id,
+            typed_payload: false,
         };
         if let Some(callback) = callback {
             let mut env = env.clone();
             for (i, param) in callback.inputs.iter().enumerate() {
-                Self::bind(
-                    param,
-                    Value {
-                        raw: i == 1,
-                        ..Default::default()
-                    },
-                    &mut env,
-                );
+                let value = if i == 1 {
+                    let declared = match param {
+                        Pat::Type(t) => Some(&*t.ty),
+                        _ => None,
+                    };
+                    child.settle(payload.clone(), declared)
+                } else {
+                    Value::default()
+                };
+                Self::bind(param, value, &mut env);
             }
             child.expr(&callback.body, &mut env, None);
+        } else if let Some(function) = named {
+            child.invoke(&function, &[Value::default(), payload]);
         } else {
             child
                 .bound
@@ -494,6 +631,12 @@ impl Trace<'_> {
                 ) {
                     Value {
                         known_none: true,
+                        ..Default::default()
+                    }
+                } else if self.collect {
+                    // A handler passed by name to a registration helper.
+                    Value {
+                        function: self.function(&name, None).map(Box::new),
                         ..Default::default()
                     }
                 } else {
@@ -790,25 +933,28 @@ impl Trace<'_> {
                     self.module = previous;
                     let options = SerdeOptions::read(&field.attrs);
                     let parent = SerdeOptions::read(&attrs);
+                    let kernel = format!("{}::", crate::index::KERNEL);
                     let scalar = typed.hint.as_ref().is_some_and(|h| {
-                        matches!(
-                            h.rsplit("::").next().unwrap_or(h),
-                            "String"
-                                | "str"
-                                | "bool"
-                                | "u8"
-                                | "u16"
-                                | "u32"
-                                | "u64"
-                                | "usize"
-                                | "i8"
-                                | "i16"
-                                | "i32"
-                                | "i64"
-                                | "isize"
-                                | "f32"
-                                | "f64"
-                        )
+                        // Kernel wire types are strings (see `serde_type`).
+                        (h.starts_with(&kernel) && !self.index.data.contains_key(h))
+                            || matches!(
+                                h.rsplit("::").next().unwrap_or(h),
+                                "String"
+                                    | "str"
+                                    | "bool"
+                                    | "u8"
+                                    | "u16"
+                                    | "u32"
+                                    | "u64"
+                                    | "usize"
+                                    | "i8"
+                                    | "i16"
+                                    | "i32"
+                                    | "i64"
+                                    | "isize"
+                                    | "f32"
+                                    | "f64"
+                            )
                     });
                     typed.raw = source.raw && !scalar && !options.skip;
                     typed.prefix = source.prefix;
@@ -874,10 +1020,22 @@ impl Trace<'_> {
                     return Value::default();
                 }
                 if let Some(value) = env.get(&name).cloned() {
+                    if let Some(function) = value.function.as_deref() {
+                        // `Library::save` passed by name takes its receiver
+                        // as the first argument.
+                        let skip = usize::from(function.sig.receiver().is_some());
+                        return self.invoke(function, args.get(skip..).unwrap_or_default());
+                    }
                     if let Some(callback) = value.closure {
                         let mut nested = value.captured.map(|e| *e).unwrap_or_else(|| env.clone());
                         for (p, arg) in callback.inputs.iter().zip(&args) {
-                            Self::bind(p, arg.clone(), &mut nested)
+                            let arg = match p {
+                                Pat::Type(t) if arg.deserialize => {
+                                    self.settle(arg.clone(), Some(&t.ty))
+                                }
+                                _ => arg.clone(),
+                            };
+                            Self::bind(p, arg, &mut nested)
                         }
                         let previous = self.returning;
                         self.returning = false;
@@ -886,9 +1044,15 @@ impl Trace<'_> {
                         return result;
                     }
                 }
+                // `runtime::params::parse::<P>` is the hub's typed `from_value`.
+                let params_parse = !name.contains("from_") && {
+                    let key = self.index.resolve(&self.module, &name);
+                    key == "runtime::params::parse" || key.ends_with("::runtime::params::parse")
+                };
                 if name.ends_with("::from_value")
                     || name.ends_with("::from_str")
                     || name.ends_with("::from_slice")
+                    || params_parse
                 {
                     if args.first().is_some_and(|v| v.raw) {
                         let generic = match &*c.func {
@@ -908,7 +1072,36 @@ impl Trace<'_> {
                             }
                             _ => None,
                         };
-                        if let Some(ty) = generic.or(expected) {
+                        let ty = generic.or(expected);
+                        let inner = ty.map(|ty| match ty {
+                            Type::Path(p)
+                                if p.path.segments.last().is_some_and(|s| {
+                                    s.ident == "Result" || s.ident == "Option"
+                                }) =>
+                            {
+                                match &p.path.segments.last().unwrap().arguments {
+                                    syn::PathArguments::AngleBracketed(a) => a
+                                        .args
+                                        .iter()
+                                        .find_map(|a| match a {
+                                            syn::GenericArgument::Type(t) => Some(t),
+                                            _ => None,
+                                        })
+                                        .unwrap_or(ty),
+                                    _ => ty,
+                                }
+                            }
+                            _ => ty,
+                        });
+                        if inner.is_some_and(|inner| !self.concrete(inner)) {
+                            return Value {
+                                raw: true,
+                                deserialize: true,
+                                prefix: args[0].prefix.clone(),
+                                ..Default::default()
+                            };
+                        }
+                        if let Some(ty) = ty {
                             self.serde_type(ty, &args[0].prefix, &mut BTreeSet::new());
                             return Value {
                                 raw: true,
@@ -969,9 +1162,14 @@ impl Trace<'_> {
                 );
                 let receiver =
                     self.expr(&c.receiver, env, if transparent { expected } else { None });
-                if name == "handler" && c.args.len() == 2 && self.collect {
+                if matches!(
+                    name.as_str(),
+                    "handler" | "typed" | "fallback_handler" | "replace_handler"
+                ) && c.args.len() == 2
+                    && self.collect
+                {
                     let method = self.expr(&c.args[0], env, None);
-                    self.register(method, &c.args[1], env);
+                    self.register(method, &c.args[1], env, name == "typed");
                     return receiver;
                 }
                 let args: Vec<_> = c.args.iter().map(|a| self.expr(a, env, None)).collect();
@@ -1158,13 +1356,22 @@ impl Trace<'_> {
                                 .cloned()
                                 .unwrap_or_else(|| env.clone());
                             for p in &callback.inputs {
-                                Self::bind(p, receiver.clone(), &mut nested)
+                                let value = match p {
+                                    Pat::Type(t) if receiver.deserialize => {
+                                        self.settle(receiver.clone(), Some(&t.ty))
+                                    }
+                                    _ => receiver.clone(),
+                                };
+                                Self::bind(p, value, &mut nested)
                             }
                             let previous = self.returning;
                             self.returning = false;
                             let result = self.expr(&callback.body, &mut nested, expected);
                             self.returning = previous;
                             return result;
+                        }
+                        if let Some(function) = value.function.as_deref() {
+                            return self.invoke(function, &[receiver.clone()]);
                         }
                     }
                 }
@@ -1385,6 +1592,11 @@ impl Trace<'_> {
             return;
         }
         if name == "Value" {
+            if self.typed_payload && !prefix.is_empty() {
+                // A typed handler's `Value` field is the caller's raw value
+                // at that path; the trace follows its reads from there.
+                return;
+            }
             self.opaque(
                 prefix,
                 format!("{} serde Value {}", self.module, prefix.join(".")),
@@ -1418,6 +1630,15 @@ impl Trace<'_> {
         }
         let was_local = local.is_some();
         let Some(data) = local.or_else(|| self.index.data.get(&key).cloned()) else {
+            if key.starts_with(&format!("{}::", crate::index::KERNEL)) {
+                // Kernel wire types (ids, `Provider`, `SessionMode`) are
+                // macro-generated strings on the wire.
+                seen.remove(&key);
+                if prefix.is_empty() {
+                    self.opaque(prefix, format!("{} whole scalar serde {name}", self.module));
+                }
+                return;
+            }
             self.bound
                 .unresolved
                 .insert(format!("{} unknown serde type {key}", self.module));
@@ -1537,6 +1758,9 @@ fn pattern_matches(pattern: &Pat, value: Option<&str>) -> Option<bool> {
         _ => None,
     }
 }
+/// The hub's own field deserializers (`runtime::params`), which read the
+/// field's declared type and only differ in how a malformed value reads.
+const LENIENT: &[&str] = &["lenient", "present"];
 #[derive(Default)]
 struct SerdeOptions {
     rename: Option<String>,
@@ -1594,6 +1818,12 @@ impl SerdeOptions {
                             out.tag = Some(value)
                         } else if p.path.is_ident("content") {
                             out.content = Some(value)
+                        } else if p.path.is_ident("deserialize_with")
+                            && LENIENT.contains(&value.rsplit("::").next().unwrap_or(""))
+                        {
+                            // `runtime::params::lenient` and `present` read
+                            // the declared type (a malformed value reads as
+                            // absent), so the field binds as declared.
                         } else if p.path.is_ident("with")
                             || p.path.is_ident("deserialize_with")
                             || p.path.is_ident("from")

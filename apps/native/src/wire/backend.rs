@@ -174,11 +174,11 @@ impl Backend {
             ),
         }
     }
-    /// `desktop.diagnose`: the raw reply, `{ok:false}` included, so the
+    /// `app.diagnose`: the raw reply, `{ok:false}` included, so the
     /// caller can say which harness and model failed. The hub allows 120 s.
     pub async fn diagnose(&self, params: Value) -> Result<Value> {
         self.hub
-            .call_with_timeout(methods::DESKTOP_DIAGNOSE, params, Duration::from_secs(125))
+            .call_with_timeout(methods::APP_DIAGNOSE, params, Duration::from_secs(125))
             .await
     }
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -195,9 +195,9 @@ impl Backend {
     }
     // ---- host work queue (docs/host-work-queue.md) ----------------------
 
-    /// This hub's resource sample, slots and gate (`host.resources`).
+    /// This hub's resource sample, slots and gate (`hosts.resources`).
     pub async fn host_resources(&self) -> Result<Value> {
-        self.call(methods::HOST_RESOURCES, json!({})).await
+        self.call(methods::HOSTS_RESOURCES, json!({})).await
     }
     /// This hub's queue, and each peer's when `include_peers` (`queue.list`).
     pub async fn queue_list(&self, include_peers: bool) -> Result<Value> {
@@ -218,13 +218,13 @@ impl Backend {
     }
     // ---- project links (docs/host-work-queue.md, "Project links") -------
 
-    /// The saved links (`projects.links`).
+    /// The saved links (`projectLinks.list`).
     pub async fn project_links(&self) -> Result<Value> {
-        self.call(methods::PROJECTS_LINKS, json!({})).await
+        self.call(methods::PROJECT_LINKS_LIST, json!({})).await
     }
-    /// Every local project against every peer (`projects.linkMatrix`).
+    /// Every local project against every peer (`projectLinks.matrix`).
     pub async fn project_link_matrix(&self) -> Result<Value> {
-        self.call(methods::PROJECTS_LINK_MATRIX, json!({})).await
+        self.call(methods::PROJECT_LINKS_MATRIX, json!({})).await
     }
     /// Use `peer_path` on `peer` for `local_path` (owner only).
     pub async fn project_set_link(
@@ -234,7 +234,7 @@ impl Backend {
         peer_path: &str,
     ) -> Result<Value> {
         self.call(
-            methods::PROJECTS_SET_LINK,
+            methods::PROJECT_LINKS_SET,
             json!({"localPath": local_path, "peer": peer, "peerPath": peer_path}),
         )
         .await
@@ -242,7 +242,7 @@ impl Backend {
     /// Forget the link for (`local_path`, `peer`) (owner only).
     pub async fn project_remove_link(&self, local_path: &str, peer: &str) -> Result<Value> {
         self.call(
-            methods::PROJECTS_REMOVE_LINK,
+            methods::PROJECT_LINKS_REMOVE,
             json!({"localPath": local_path, "peer": peer}),
         )
         .await

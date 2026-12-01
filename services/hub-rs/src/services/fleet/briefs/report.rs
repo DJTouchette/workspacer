@@ -18,7 +18,7 @@ pub fn session_ref(raw: &str) -> Result<String> {
         return Ok(bare.chars().take(8).collect());
     }
     bail!(
-        "brief.append: {raw:?} is not a session id; use a full UUID or at least six hexadecimal characters"
+        "briefs.append: {raw:?} is not a session id; use a full UUID or at least six hexadecimal characters"
     )
 }
 pub fn check(content: &str, rows: &[Value], path: &str) -> Value {
@@ -207,7 +207,7 @@ pub fn compose(line: &str, session_id: &Value, result: &Value, today: &str) -> R
     let line = document::flatten(line);
     if line.is_empty() {
         bail!(
-            "brief.append: line must contain your own one-sentence significance; a result alone cannot become a brief entry"
+            "briefs.append: line must contain your own one-sentence significance; a result alone cannot become a brief entry"
         );
     }
     let reference = if let Some(raw) = Some(session_id).filter(|v| !v.is_null()) {
@@ -246,7 +246,7 @@ pub fn compose(line: &str, session_id: &Value, result: &Value, today: &str) -> R
             }
         }
     } else if !result.is_null() {
-        bail!("brief.append result must be an object");
+        bail!("briefs.append result must be an object");
     }
     let mut output = if re(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\b").is_match(&line) {
         line

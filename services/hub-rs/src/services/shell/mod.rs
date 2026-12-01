@@ -5,10 +5,9 @@
 //! layout presets, view stores, UI assets and HTML cards, provider utilities
 //! (titles, prompt helpers) and the installed-capability inventory.
 //!
-//! Bus namespaces: `config.*`, `layout.*`, `layouts.*` (target
-//! `layoutPresets.*`), `ui.*`, `app.*`, `notifications.*`. Today saved
-//! layout presets answer as `sessions.list/load/save/delete`, and five
-//! `desktop.*` methods are registered here (see `services::namespaces`).
+//! Bus namespaces: `config.*`, `layout.*`, `layoutPresets.*`, `ui.*`,
+//! `app.*`, `notifications.*`. `app.diagnose`, `ui.htmlCardDiff` and
+//! `ui.downloadProjectIcon` are owner-only (`auth::owner_service`).
 pub mod capability_inventory;
 pub mod config;
 pub mod html_card;
@@ -49,7 +48,7 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     }
     if let (Some(directory), Some(config)) = (services.configured_dir(), services.config.clone()) {
         // Unless a host claimed it first, a notification goes to every attached
-        // client as `notify.post` (the topic jobs already use). A client
+        // client as `notifications.posted` (the topic jobs already use). A client
         // decides how to show it; with none attached it is only logged.
         let notifier = services.handle.clone();
         registrar.fallback_handler(
@@ -83,7 +82,7 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     registrar.leave();
 }
 
-/// `config.*` and the owner-only `desktop.saveConfig` over the shared file.
+/// `config.*` over the shared file.
 fn install_config(registrar: &mut Registrar, config: Arc<config::Config>) {
     blocking(
         registrar,
@@ -104,8 +103,11 @@ fn install_config(registrar: &mut Registrar, config: Arc<config::Config>) {
         |c, _, _: NoParams| Ok(serde_json::json!(c.path())),
     );
     // The patch is the whole parameter object; `null` saves nothing new.
+    // Host-trusted keys (`config::drop_host_trusted`: Provider CLI paths,
+    // terminal shells, queue limits, ...) are kept only from the server
+    // owner's own connection; every other caller's save drops them.
     let service = config.clone();
-    registrar.handler(methods::CONFIG_SAVE, move |_, params| {
+    registrar.handler(methods::CONFIG_SAVE, move |caller, params| {
         let service = service.clone();
         async move {
             tokio::task::spawn_blocking(move || {
@@ -115,40 +117,17 @@ fn install_config(registrar: &mut Registrar, config: Arc<config::Config>) {
                     } else {
                         params
                     },
-                    false,
+                    caller.authenticated_host,
                 )
             })
             .await?
         }
     });
-    blocking(
-        registrar,
-        methods::DESKTOP_SAVE_CONFIG,
-        &config,
-        |c, caller, params: SaveConfig| {
-            if !caller.authenticated_host {
-                anyhow::bail!(
-                    "desktop services require the authenticated server owner's connection"
-                );
-            }
-            let partial = Some(params.partial)
-                .filter(serde_json::Value::is_object)
-                .ok_or_else(|| anyhow::anyhow!("Configuration patch must be an object"))?;
-            c.save(partial, true)
-        },
-    );
 }
 
 /// No parameters (anything sent is ignored).
 #[derive(serde::Deserialize)]
 struct NoParams {}
-
-/// `desktop.saveConfig { partial }`: the owner's patch.
-#[derive(serde::Deserialize, Default)]
-#[serde(default)]
-struct SaveConfig {
-    partial: serde_json::Value,
-}
 
 /// Register one `config.*` method as a typed handler. File locking and
 /// fsync run off the executor; these operations are bounded and do not
@@ -174,7 +153,7 @@ fn blocking<P, F>(
     });
 }
 
-/// An agent's `notify` call as the `notify.post` event clients show. Only
+/// An agent's `notify` call as the `notifications.posted` event clients show. Only
 /// the documented fields are carried, each with its documented type.
 fn notification_event(params: &serde_json::Value) -> anyhow::Result<crate::protocol::Event> {
     let mut data = serde_json::Map::new();
@@ -210,7 +189,7 @@ fn notification_event(params: &serde_json::Value) -> anyhow::Result<crate::proto
     data.entry("title").or_insert_with(|| "workspacer".into());
     data.entry("body").or_insert_with(|| "".into());
     Ok(crate::protocol::Event::new(
-        "notify.post",
+        "notifications.posted",
         "notifications",
         serde_json::Value::Object(data),
     ))
@@ -228,7 +207,7 @@ mod notification_tests {
             "sessionId":"abc","silent":true,"topic":"sessions.snapshot","hub":"forged"
         }))
         .unwrap();
-        assert_eq!(event.topic, "notify.post");
+        assert_eq!(event.topic, "notifications.posted");
         assert!(event.hub.is_empty());
         assert_eq!(
             event.data,

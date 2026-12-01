@@ -3,14 +3,13 @@
 //! Owns **Jobs** and their **Runs**, the **Work queue** with its placement and
 //! host-resource admission gate (`host_resources`).
 //!
-//! Decision: project links (`work_queue::project_links`) stay inside the work
-//! queue for now: the queue opens them beside its state and answers
-//! `projects.links`/`setLink`/`removeLink`/`linkMatrix` from its own `call`.
-//! Section 3 of the domain model moves them to Workspace (`projectLinks.*`)
-//! when the work queue is split.
+//! Decision: the project-link store (`work_queue::project_links`) stays
+//! inside the work queue for now: the queue opens it beside its state.
+//! Workspace owns project links and registers `projectLinks.*` over it; the
+//! store moves to Workspace when the work queue is split.
 //!
-//! Bus namespaces: `jobs.*`, `queue.*` (target `workQueue.*`); today also
-//! `projects.*` links and `host.resources` (see `namespaces`).
+//! Bus namespaces: `jobs.*`, `queue.*` (target `workQueue.*`). The work
+//! queue's host-resource sample answers Topology's `hosts.resources`.
 pub mod host_resources;
 pub mod jobs;
 pub mod work_queue;

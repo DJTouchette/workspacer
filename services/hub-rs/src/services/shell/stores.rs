@@ -67,35 +67,29 @@ fn now_iso() -> String {
         now.millisecond()
     )
 }
-/// `layouts.save { name?, id?, agents? }`.
+/// `layoutPresets.load { filename }`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
-pub struct SaveLayout {
-    #[serde(deserialize_with = "lenient")]
-    pub name: Option<String>,
-    #[serde(deserialize_with = "lenient")]
-    pub id: Option<String>,
-    pub agents: Value,
-}
-/// `layouts.delete { id }`.
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub struct LayoutId {
-    #[serde(deserialize_with = "lenient")]
-    pub id: Option<String>,
-}
-/// `sessions.load` / `sessions.delete { filename }`.
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub struct SessionFile {
+pub struct PresetFile {
     #[serde(deserialize_with = "lenient")]
     pub filename: Option<String>,
 }
-/// `sessions.save { name?, agents?, activeAgentId?, tabs?, activeTabId? }`:
+/// `layoutPresets.delete { filename }`, or `{ id }` as the MCP
+/// `delete_layout` tool sends it: a preset name, slugged the way
+/// `layoutPresets.save` names its file. `filename` wins.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DeletePreset {
+    #[serde(deserialize_with = "lenient")]
+    pub filename: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    pub id: Option<String>,
+}
+/// `layoutPresets.save { name?, agents?, activeAgentId?, tabs?, activeTabId? }`:
 /// the agent-scoped form when `agents` is an array, else the legacy tabs.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-pub struct SaveSession {
+pub struct SavePreset {
     #[serde(deserialize_with = "lenient")]
     pub name: Option<String>,
     pub agents: Value,
@@ -103,6 +97,8 @@ pub struct SaveSession {
     pub tabs: Value,
     pub active_tab_id: Value,
 }
+/// Saved layout presets, one YAML document each under `<dir>/sessions/`
+/// (the folder keeps the name older builds wrote).
 pub struct Stores {
     directory: PathBuf,
     lock: Mutex<()>,
@@ -114,17 +110,8 @@ impl Stores {
             lock: Mutex::new(()),
         }
     }
-    fn folder(&self, kind: &str) -> PathBuf {
-        self.directory.join(kind)
-    }
-    fn layout_path(&self, id: &str) -> Result<PathBuf> {
-        if id.contains(['/', '\\']) || id.contains("..") {
-            bail!("layout id must not contain a path separator");
-        }
-        paths::selected_path(
-            &self.folder("layouts"),
-            &format!("{}.yaml", slug(id, "layout")),
-        )
+    fn folder(&self) -> PathBuf {
+        self.directory.join("sessions")
     }
     fn read(path: &Path) -> Option<Value> {
         std::fs::read(path)
@@ -136,93 +123,59 @@ impl Stores {
     /// registers each typed handler directly (see [`install`]).
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
         match method {
-            methods::LAYOUTS_LIST => Ok(self.list_layouts()),
-            methods::SESSIONS_LIST => Ok(self.list_sessions()),
-            methods::LAYOUTS_SAVE => self.save_layout(parse(params)?),
-            methods::LAYOUTS_DELETE => self.delete_layout(parse(params)?),
-            methods::SESSIONS_LOAD => self.load_session(parse(params)?),
-            methods::SESSIONS_DELETE => self.delete_session(parse(params)?),
-            methods::SESSIONS_SAVE => self.save_session(parse(params)?),
-            _ => bail!("unknown saved-state method"),
+            methods::LAYOUT_PRESETS_LIST => Ok(self.list()),
+            methods::LAYOUT_PRESETS_LOAD => self.load(parse(params)?),
+            methods::LAYOUT_PRESETS_DELETE => self.delete(parse(params)?),
+            methods::LAYOUT_PRESETS_SAVE => self.save(parse(params)?),
+            _ => bail!("unknown layout preset method"),
         }
     }
-    /// `layouts.list`: saved layouts, newest first.
-    pub fn list_layouts(&self) -> Value {
+    /// `layoutPresets.list`: saved presets, newest first.
+    pub fn list(&self) -> Value {
         let _lock = self.lock.lock().unwrap();
-        Value::Array(self.list(true))
+        Value::Array(self.rows())
     }
-    /// `sessions.list`: saved sessions, newest first.
-    pub fn list_sessions(&self) -> Value {
-        let _lock = self.lock.lock().unwrap();
-        Value::Array(self.list(false))
-    }
-    /// `layouts.save`: write a layout; returns the stored document.
-    pub fn save_layout(&self, input: SaveLayout) -> Result<Value> {
-        let _lock = self.lock.lock().unwrap();
-        let name = input.name.as_deref().unwrap_or("").trim();
-        let id = input
-            .id
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| slug(name, "layout"));
-        let path = self.layout_path(&id)?;
-        let id = slug(&id, "layout");
-        let agents = if input.agents.is_null() {
-            json!([])
-        } else {
-            input.agents
-        };
-        let mut layout = json!({"id":id,"name":if name.is_empty(){id.as_str()}else{name},"createdAt":now_iso(),"agents":agents});
-        scrub_saved_document(&mut layout);
-        atomic_bytes(&path, &yaml_strings::encode(&layout, "createdAt")?)?;
-        Ok(layout)
-    }
-    /// `layouts.delete { id }`.
-    pub fn delete_layout(&self, params: LayoutId) -> Result<Value> {
-        let _lock = self.lock.lock().unwrap();
-        let id = params
-            .id
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("layouts.delete requires {{ id }}"))?;
-        if let Ok(path) = self.layout_path(id) {
-            let _ = std::fs::remove_file(path);
-        }
-        Ok(json!({"ok":true}))
-    }
-    fn session_file(&self, method: &str, params: &SessionFile) -> Result<Result<PathBuf>> {
+    fn preset_file(&self, method: &str, params: &PresetFile) -> Result<Result<PathBuf>> {
         let name = params
             .filename
             .as_deref()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| anyhow::anyhow!("{method} requires {{ filename }}"))?;
-        Ok(paths::selected_path(&self.folder("sessions"), name))
+        Ok(paths::selected_path(&self.folder(), name))
     }
-    /// `sessions.load { filename }`: the saved document, or `null`.
-    pub fn load_session(&self, params: SessionFile) -> Result<Value> {
+    /// `layoutPresets.load { filename }`: the saved document, or `null`.
+    pub fn load(&self, params: PresetFile) -> Result<Value> {
         let _lock = self.lock.lock().unwrap();
-        let path = self.session_file(methods::SESSIONS_LOAD, &params)?;
+        let path = self.preset_file(methods::LAYOUT_PRESETS_LOAD, &params)?;
         Ok(path
             .ok()
             .and_then(|p| Self::read(&p))
             .unwrap_or(Value::Null))
     }
-    /// `sessions.delete { filename }`.
-    pub fn delete_session(&self, params: SessionFile) -> Result<Value> {
+    /// `layoutPresets.delete { filename }` (or `{ id }`, see [`DeletePreset`]).
+    pub fn delete(&self, params: DeletePreset) -> Result<Value> {
         let _lock = self.lock.lock().unwrap();
-        if let Ok(path) = self.session_file(methods::SESSIONS_DELETE, &params)? {
+        let filename = params.filename.filter(|s| !s.is_empty()).or_else(|| {
+            params
+                .id
+                .filter(|s| !s.is_empty())
+                .map(|id| format!("{}.yaml", slug(&id, "session")))
+        });
+        let file = PresetFile { filename };
+        if let Ok(path) = self.preset_file(methods::LAYOUT_PRESETS_DELETE, &file)? {
             let _ = std::fs::remove_file(path);
         }
         Ok(json!({"ok":true}))
     }
-    /// `sessions.save`: write a saved session; returns its file name.
-    pub fn save_session(&self, params: SaveSession) -> Result<Value> {
+    /// `layoutPresets.save`: write a preset; returns its file name.
+    pub fn save(&self, params: SavePreset) -> Result<Value> {
         let _lock = self.lock.lock().unwrap();
         let name = params.name.as_deref().unwrap_or("");
         let base = slug(name, "session");
         let mut filename = format!("{base}.yaml");
         let mut index = 2;
         let path = loop {
-            let path = paths::selected_path(&self.folder("sessions"), &filename)?;
+            let path = paths::selected_path(&self.folder(), &filename)?;
             match std::fs::read(&path) {
                 Err(_) => break path,
                 Ok(bytes) => {
@@ -254,8 +207,8 @@ impl Stores {
         atomic_bytes(&path, &yaml_strings::encode(&data, "timestamp")?)?;
         Ok(json!(filename))
     }
-    fn list(&self, layouts: bool) -> Vec<Value> {
-        let folder = self.folder(if layouts { "layouts" } else { "sessions" });
+    fn rows(&self) -> Vec<Value> {
+        let folder = self.folder();
         let _ = std::fs::create_dir_all(&folder);
         let Ok(entries) = std::fs::read_dir(&folder) else {
             return vec![];
@@ -275,61 +228,48 @@ impl Stores {
             let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };
-            let mut data = match serde_yaml::from_slice::<Value>(&bytes) {
+            let data = match serde_yaml::from_slice::<Value>(&bytes) {
                 Ok(v) if v.is_object() || v.is_null() => v,
                 _ => {
                     quarantine(&path, &bytes);
                     continue;
                 }
             };
-            let Some(timestamp_text) = yaml_strings::list_timestamp(
-                &bytes,
-                &data,
-                if layouts { "createdAt" } else { "timestamp" },
-            ) else {
+            let Some(timestamp_text) = yaml_strings::list_timestamp(&bytes, &data, "timestamp")
+            else {
                 continue;
             };
-            if layouts {
-                if data["agents"].is_array() {
-                    if data["createdAt"].is_string() {
-                        data["createdAt"] = json!(timestamp_text);
-                    }
-                    result.push(data);
+            let display = data["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(name.trim_end_matches(".yaml"));
+            let agents = data["agents"].as_array();
+            let mut pane_count = 0;
+            let count_tabs = |v: &Value| {
+                v.as_array()
+                    .map(|tabs| {
+                        tabs.iter()
+                            .map(|t| t["panes"].as_array().map(Vec::len).unwrap_or(0))
+                            .sum::<usize>()
+                    })
+                    .unwrap_or(0)
+            };
+            if let Some(agents) = agents.filter(|a| !a.is_empty()) {
+                for agent in agents {
+                    pane_count += count_tabs(&agent["tabs"]);
                 }
+            } else if let Some(tabs) = data.get("tabs") {
+                pane_count = count_tabs(tabs);
             } else {
-                let display = data["name"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(name.trim_end_matches(".yaml"));
-                let agents = data["agents"].as_array();
-                let mut pane_count = 0;
-                let count_tabs = |v: &Value| {
-                    v.as_array()
-                        .map(|tabs| {
-                            tabs.iter()
-                                .map(|t| t["panes"].as_array().map(Vec::len).unwrap_or(0))
-                                .sum::<usize>()
-                        })
-                        .unwrap_or(0)
-                };
-                if let Some(agents) = agents.filter(|a| !a.is_empty()) {
-                    for agent in agents {
-                        pane_count += count_tabs(&agent["tabs"]);
-                    }
-                } else if let Some(tabs) = data.get("tabs") {
-                    pane_count = count_tabs(tabs);
-                } else {
-                    pane_count = data["panes"].as_array().map(Vec::len).unwrap_or(0);
-                }
-                result.push(json!({"name":display,"filename":name,"timestamp":timestamp_text,"paneCount":pane_count,"agentCount":agents.map(|a|a.iter().filter(|v|v["global"]!=true).count()).unwrap_or(0)}));
+                pane_count = data["panes"].as_array().map(Vec::len).unwrap_or(0);
             }
+            result.push(json!({"name":display,"filename":name,"timestamp":timestamp_text,"paneCount":pane_count,"agentCount":agents.map(|a|a.iter().filter(|v|v["global"]!=true).count()).unwrap_or(0)}));
         }
-        let timestamp = if layouts { "createdAt" } else { "timestamp" };
         result.sort_by(|a, b| {
-            b[timestamp]
+            b["timestamp"]
                 .as_str()
                 .unwrap_or("")
-                .cmp(a[timestamp].as_str().unwrap_or(""))
+                .cmp(a["timestamp"].as_str().unwrap_or(""))
         });
         result
     }
@@ -375,44 +315,26 @@ pub(crate) fn install(registrar: &mut Registrar, directory: PathBuf) {
     let service = Arc::new(Stores::new(directory));
     blocking(
         registrar,
-        methods::LAYOUTS_LIST,
+        methods::LAYOUT_PRESETS_LIST,
         &service,
-        |s, _: Ignored| Ok(s.list_layouts()),
+        |s, _: Ignored| Ok(s.list()),
     );
     blocking(
         registrar,
-        methods::LAYOUTS_SAVE,
+        methods::LAYOUT_PRESETS_LOAD,
         &service,
-        Stores::save_layout,
+        Stores::load,
     );
     blocking(
         registrar,
-        methods::LAYOUTS_DELETE,
+        methods::LAYOUT_PRESETS_SAVE,
         &service,
-        Stores::delete_layout,
+        Stores::save,
     );
     blocking(
         registrar,
-        methods::SESSIONS_LIST,
+        methods::LAYOUT_PRESETS_DELETE,
         &service,
-        |s, _: Ignored| Ok(s.list_sessions()),
-    );
-    blocking(
-        registrar,
-        methods::SESSIONS_LOAD,
-        &service,
-        Stores::load_session,
-    );
-    blocking(
-        registrar,
-        methods::SESSIONS_SAVE,
-        &service,
-        Stores::save_session,
-    );
-    blocking(
-        registrar,
-        methods::SESSIONS_DELETE,
-        &service,
-        Stores::delete_session,
+        Stores::delete,
     );
 }

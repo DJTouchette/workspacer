@@ -17,7 +17,6 @@ mod pull_request;
 mod raw_preferences;
 mod respawn;
 mod spawn;
-mod status_summary;
 mod ui;
 mod wire;
 mod workflow_dispatch;
@@ -164,7 +163,7 @@ fn method(name: &str) -> Option<&'static str> {
         return Some("__facade.ui");
     }
     if workflows::op(name).is_some() {
-        return Some("fleetWorkflows.request");
+        return Some("workflows.request");
     }
     Some(match name {
         "help" => "__facade.help",
@@ -173,10 +172,10 @@ fn method(name: &str) -> Option<&'static str> {
         "close_session" => "sessions.close",
         "list_orphans" => "sessions.orphans",
         "adopt_workers" => "sessions.reparent",
-        "brief_append" => "brief.append",
-        "brief_archive" => "brief.archive",
-        "brief_check" => "brief.check",
-        "manager_context" => "fleetWorkflows.request",
+        "brief_append" => "briefs.append",
+        "brief_archive" => "briefs.archive",
+        "brief_check" => "briefs.check",
+        "manager_context" => "workflows.request",
         "dispatch_workflow_step" => "launch.spawn",
         "respawn_with" => "launch.spawn",
         "project_status" => "git.status",
@@ -185,10 +184,8 @@ fn method(name: &str) -> Option<&'static str> {
         "create_terminal" => "terminals.create",
         "open_terminal" => "terminals.open",
         "notify" => "notifications.post",
-        "list_dispatches" => "fleet.dispatches",
-        "list_resumable_sessions" => "sessions.sessionsForDir",
+        "list_resumable_sessions" => "sessions.forDirectory",
         "set_approval_gate" => "sessions.gate",
-        "summarize_agent_status" => "agents.summarizeStatus",
         "list_dispatch_targets" => "fleet.dispatchTargets",
         "select_dispatch_model" => "fleet.selectDispatchModel",
         "get_snapshot" => "sessions.snapshot",
@@ -196,7 +193,7 @@ fn method(name: &str) -> Option<&'static str> {
         "get_conversation" => "sessions.conversation",
         "list_snapshots" => "sessions.snapshots",
         "get_transcript" => "sessions.transcript",
-        "get_host_cwd" => "app.getCwd",
+        "get_host_cwd" => "fs.cwd",
         "read_file" => "fs.read",
         "write_file" => "fs.write",
         "list_dir" => "fs.listDir",
@@ -206,20 +203,20 @@ fn method(name: &str) -> Option<&'static str> {
         "get_config_path" => "config.getPath",
         "save_config" => "config.save",
         "reload_config" => "config.reload",
-        "list_profiles" => "claude.profiles.list",
-        "add_profile" => "claude.profiles.add",
-        "update_profile" => "claude.profiles.update",
-        "remove_profile" => "claude.profiles.remove",
+        "list_profiles" => "profiles.list",
+        "add_profile" => "profiles.add",
+        "update_profile" => "profiles.update",
+        "remove_profile" => "profiles.remove",
         "list_models" => "launch.models",
         "list_providers" => "launch.providers",
         "list_provider_models" => "launch.models",
-        "list_layouts" => "layouts.list",
-        "save_layout" => "layouts.save",
-        "delete_layout" => "layouts.delete",
-        "list_saved_sessions" => "sessions.list",
-        "load_saved_session" => "sessions.load",
-        "save_saved_session" => "sessions.save",
-        "delete_saved_session" => "sessions.delete",
+        "list_layouts" => "layoutPresets.list",
+        "save_layout" => "layoutPresets.save",
+        "delete_layout" => "layoutPresets.delete",
+        "list_saved_sessions" => "layoutPresets.list",
+        "load_saved_session" => "layoutPresets.load",
+        "save_saved_session" => "layoutPresets.save",
+        "delete_saved_session" => "layoutPresets.delete",
         "list_library" => "library.list",
         "save_library" => "library.save",
         "remove_library" => "library.remove",
@@ -345,7 +342,7 @@ impl ServerHandler for Adapter {
             .into_iter()
             .flatten()
             .filter(|tool| {
-                matches!(tool.name.as_ref(), "help" | "summarize_agent_status")
+                tool.name.as_ref() == "help"
                     || ui::topic(&tool.name).is_some()
                     || method(&tool.name).is_some_and(|m| {
                         self.upstream.is_some() || registered.iter().any(|v| v == m)
@@ -603,9 +600,7 @@ impl ServerHandler for Adapter {
                     }
                 }
             };
-            let value = if request.name == "summarize_agent_status" {
-                status_summary::call(&client, params.clone()).await?
-            } else if request.name == "set_approval_gate" {
+            let value = if request.name == "set_approval_gate" {
                 gate::call(&client, params.clone()).await?
             } else if request.name == "project_status" {
                 project_status::call(&client, params.clone()).await?

@@ -40,9 +40,7 @@ fn shared_profile_store_contract_covers_list_add_and_mutation() {
     }
     for case in fixture["add"].as_array().unwrap() {
         let (dir, profiles) = seed(case);
-        let mut added = profiles
-            .call("claude.profiles.add", case["add"].clone())
-            .unwrap();
+        let mut added = profiles.call("profiles.add", case["add"].clone()).unwrap();
         let id = added["id"].as_str().unwrap().to_owned();
         add.ran("other");
         assert_eq!(id.len(), 36);
@@ -66,19 +64,15 @@ fn shared_profile_store_contract_covers_list_add_and_mutation() {
         profiles.list();
         mutate.ran("other");
         if let Some(id) = case["updateId"].as_str() {
-            let result = profiles.call(
-                "claude.profiles.update",
-                json!({"id":id,"updates":case["update"]}),
-            );
+            let result =
+                profiles.call("profiles.update", json!({"id":id,"updates":case["update"]}));
             assert_eq!(result.is_ok(), case["expectFound"].as_bool().unwrap());
             if case["expectFound"] == true {
                 assert_eq!(result.unwrap()["name"], case["update"]["name"]);
             }
         }
         if let Some(id) = case["removeId"].as_str() {
-            profiles
-                .call("claude.profiles.remove", json!({"id":id}))
-                .unwrap();
+            profiles.call("profiles.remove", json!({"id":id})).unwrap();
         }
         if let Some(expected) = case.get("expectedFileIds") {
             let ids: Vec<_> = disk(dir.path()).into_iter().map(|p| p.id).collect();
@@ -119,12 +113,12 @@ fn profile_wire_lists_never_become_null_and_environment_uses_provider_home() {
     let path = root.path().join("claude-profiles.json");
     std::fs::write(&path, r#"{"profiles":[{"id":"old","name":"Old","isDefault":true,"extraArgs":null,"mcpItemIds":null}]}"#).unwrap();
     let profiles = Profiles::new(root.path().into());
-    let rows = profiles.call("claude.profiles.list", json!({})).unwrap();
+    let rows = profiles.call("profiles.list", json!({})).unwrap();
     for field in ["extraArgs", "mcpItemIds"] {
         assert_eq!(rows[0][field], json!([]));
     }
     let added = profiles
-        .call("claude.profiles.add", json!({"name":"New"}))
+        .call("profiles.add", json!({"name":"New"}))
         .unwrap();
     assert_eq!(added["configDir"], "");
     assert_eq!(added["extraArgs"], json!([]));
@@ -195,7 +189,7 @@ fn fractional_desktop_weights_survive_read_and_update_without_losing_profiles() 
     let original = json!({"profiles":[{"id":"fractional","name":"Weighted account","weight":0.5},{"id":"second","name":"Other account","weight":2}]});
     std::fs::write(&path, original.to_string()).unwrap();
     let profiles = Profiles::new(directory.path().into());
-    let rows = profiles.call("claude.profiles.list", json!({})).unwrap();
+    let rows = profiles.call("profiles.list", json!({})).unwrap();
     assert_eq!(rows.as_array().unwrap().len(), 2);
     assert_eq!(rows[0]["weight"], 0.5);
     assert_eq!(
@@ -204,20 +198,17 @@ fn fractional_desktop_weights_survive_read_and_update_without_losing_profiles() 
     );
     let updated = profiles
         .call(
-            "desktop.claudeProfilesUpdate",
+            "profiles.update",
             json!({"id":"fractional","updates":{"weight":0.25}}),
         )
         .unwrap();
     assert_eq!(updated["weight"], 0.25);
     assert_eq!(profiles.list().len(), 2);
     std::fs::write(&path, b"{broken").unwrap();
-    assert!(profiles.call("claude.profiles.list", json!({})).is_err());
+    assert!(profiles.call("profiles.list", json!({})).is_err());
     assert!(
         profiles
-            .call(
-                "claude.profiles.add",
-                json!({"name":"must not replace data"})
-            )
+            .call("profiles.add", json!({"name":"must not replace data"}))
             .is_err()
     );
     assert_eq!(std::fs::read(&path).unwrap(), b"{broken");
@@ -229,7 +220,7 @@ fn nullable_legacy_profile_scalars_use_zero_values_without_dropping_the_store() 
     let path = root.path().join("claude-profiles.json");
     std::fs::write(&path,json!({"profiles":[{"id":"nullable","name":null,"configDir":null,"extraArgs":null,"mcpItemIds":null,"isDefault":null,"weight":null,"provider":null,"preset":null,"tokenEnvVar":null}]}).to_string()).unwrap();
     let profiles = Profiles::new(root.path().into());
-    let rows = profiles.call("claude.profiles.list", json!({})).unwrap();
+    let rows = profiles.call("profiles.list", json!({})).unwrap();
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_eq!(
         rows[0],
@@ -237,7 +228,7 @@ fn nullable_legacy_profile_scalars_use_zero_values_without_dropping_the_store() 
     );
     profiles
         .call(
-            "claude.profiles.update",
+            "profiles.update",
             json!({"id":"nullable","updates":{"name":"Preserved"}}),
         )
         .unwrap();

@@ -202,7 +202,7 @@ fn a_notification_is_shown_in_a_pinned_window_and_a_quiet_one_posts_no_alert(
             this.requested_session = Some("a".into());
             let screen = this.screen;
             let (intent, payload) = wks_native::shell::ui_requests::parse(
-                "notify.post",
+                "notifications.posted",
                 &serde_json::json!({"title":"Job failed: nightly","body":"exit 2","sessionId":"b","inAppOnly":true}),
             )
             .unwrap()

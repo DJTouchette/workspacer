@@ -28,6 +28,13 @@ pub struct Index {
     pub(crate) locals: BTreeMap<String, BTreeMap<String, Data>>,
     pub(crate) ambiguous_locals: BTreeMap<String, BTreeSet<String>>,
 }
+/// The kernel crate's name as hub code writes it in paths.
+pub(crate) const KERNEL: &str = "workspacer_kernel";
+const KERNEL_DIR: &str = "crates/workspacer-kernel/src/";
+const KERNEL_SOURCES: &[&str] = &[
+    "crates/workspacer-kernel/src/lib.rs",
+    "crates/workspacer-kernel/src/vocabulary.rs",
+];
 pub fn read_sources(root: &Path) -> Result<BTreeMap<String, String>, String> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) -> Result<(), String> {
         for item in std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
@@ -57,6 +64,19 @@ pub fn read_sources(root: &Path) -> Result<BTreeMap<String, String>, String> {
     walk(root, &root.join("services/hub-rs/src"), &mut out)?;
     if out.is_empty() {
         return Err("no Rust source files".into());
+    }
+    // Registrations name methods through the kernel's generated consts
+    // (`methods::SESSIONS_SNAPSHOTS`), so the kernel's crate root and its
+    // vocabulary are indexed too: only those two files, so kernel types never
+    // compete with hub types in suffix resolution.
+    for file in KERNEL_SOURCES {
+        let path = root.join(file);
+        if path.exists() {
+            out.insert(
+                (*file).into(),
+                std::fs::read_to_string(&path).map_err(|e| format!("read {file}: {e}"))?,
+            );
+        }
     }
     Ok(out)
 }
@@ -265,6 +285,16 @@ impl Index {
                 continue;
             }
             index.files += 1;
+            if let Some(rel) = file.strip_prefix(KERNEL_DIR) {
+                let rel = rel.trim_end_matches(".rs");
+                let module = if rel == "lib" {
+                    KERNEL.to_string()
+                } else {
+                    join(KERNEL, &rel.trim_end_matches("/mod").replace('/', "::"))
+                };
+                index.collect(&module, &ast.items)?;
+                continue;
+            }
             let rel = file
                 .split("/src/")
                 .nth(1)
@@ -419,6 +449,11 @@ impl Index {
             return format!("unresolved::{module}::{name}");
         }
         let name = name.trim_start_matches("::");
+        if let Some(rest) = name.strip_prefix(KERNEL).and_then(|r| r.strip_prefix("::")) {
+            if module != KERNEL && !module.starts_with(&format!("{KERNEL}::")) {
+                return self.resolve_depth(KERNEL, rest, depth + 1);
+            }
+        }
         if let Some(rest) = name.strip_prefix("crate::") {
             if self.data.contains_key(rest)
                 || self.functions.contains_key(rest)

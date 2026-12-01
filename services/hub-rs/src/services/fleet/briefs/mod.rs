@@ -116,13 +116,13 @@ impl Briefs {
     /// each typed handler directly (see [`install`]).
     pub fn call(&self, method: &str, params: Value, rows: &[Value]) -> Result<Value> {
         match method {
-            methods::BRIEF_CHECK => self.check(parse(params)?, rows),
-            methods::BRIEF_APPEND => self.append(parse(params)?),
-            methods::BRIEF_ARCHIVE => self.archive(parse(params)?),
+            methods::BRIEFS_CHECK => self.check(parse(params)?, rows),
+            methods::BRIEFS_APPEND => self.append(parse(params)?),
+            methods::BRIEFS_ARCHIVE => self.archive(parse(params)?),
             _ => bail!("unknown brief method"),
         }
     }
-    /// `brief.check`: the brief's entries against the live sessions `rows`.
+    /// `briefs.check`: the brief's entries against the live sessions `rows`.
     fn check(&self, params: Check, rows: &[Value]) -> Result<Value> {
         let path = confined(&project(&params.project), "brief.md")?;
         Ok(report::check(
@@ -131,7 +131,7 @@ impl Briefs {
             &path.to_string_lossy(),
         ))
     }
-    /// `brief.append`: one dated line under a section.
+    /// `briefs.append`: one dated line under a section.
     fn append(&self, params: Append) -> Result<Value> {
         let project = project(&params.project);
         let path = confined(&project, "brief.md")?;
@@ -140,7 +140,7 @@ impl Briefs {
         let raw = params
             .line
             .as_deref()
-            .ok_or_else(|| anyhow!("brief.append requires line text"))?;
+            .ok_or_else(|| anyhow!("briefs.append requires line text"))?;
         let candidate = if !params.session_id.is_null() || !params.result.is_null() {
             report::compose(raw, &params.session_id, &params.result, &date)?
         } else {
@@ -149,7 +149,7 @@ impl Briefs {
         let line = document::normalized(&candidate)?;
         self.commit(&project, path, section, date, Change::Append(line), |_| {})
     }
-    /// `brief.archive`: move a section's oldest lines to the archive.
+    /// `briefs.archive`: move a section's oldest lines to the archive.
     fn archive(&self, params: Archive) -> Result<Value> {
         self.archive_observed(params, |_| {})
     }
@@ -174,7 +174,7 @@ impl Briefs {
         let (count, keep) = (bound(&params.count, "count")?, bound(&params.keep, "keep")?);
         if count.is_some() == keep.is_some() {
             bail!(
-                "brief.archive: give either count (archive this many of the oldest) or keep (leave this many of the newest), and not both"
+                "briefs.archive: give either count (archive this many of the oldest) or keep (leave this many of the newest), and not both"
             );
         }
         let change = Change::Archive { count, keep };
@@ -285,18 +285,18 @@ fn section(section: &Option<String>) -> Result<String> {
         .into_iter()
         .find(|s| s.eq_ignore_ascii_case(trim(raw)))
         .ok_or_else(|| {
-            anyhow!("brief.append: unknown section {raw:?} — expected one of Now, Direction, Recently, User")
+            anyhow!("briefs.append: unknown section {raw:?} — expected one of Now, Direction, Recently, User")
         })?
         .to_owned())
 }
-/// `brief.check { project }`.
+/// `briefs.check { project }`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Check {
     #[serde(deserialize_with = "lenient")]
     project: Option<String>,
 }
-/// `brief.append { project, section, line, sessionId?, result? }`.
+/// `briefs.append { project, section, line, sessionId?, result? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Append {
@@ -311,7 +311,7 @@ struct Append {
     /// An object, checked by `report::compose`.
     result: Value,
 }
-/// `brief.archive { project, section, count | keep }`.
+/// `briefs.archive { project, section, count | keep }`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Archive {
@@ -336,16 +336,16 @@ pub(crate) fn install(
     // dispatch check must retain those known rows, as the original store did.
     let owned_sessions = engine.map(|engine| (engine, rows, remote_rows));
     let briefs = service.clone();
-    registrar.typed(methods::BRIEF_APPEND, move |_, params: Append| {
+    registrar.typed(methods::BRIEFS_APPEND, move |_, params: Append| {
         let briefs = briefs.clone();
         async move { tokio::task::spawn_blocking(move || briefs.append(params)).await? }
     });
     let briefs = service.clone();
-    registrar.typed(methods::BRIEF_ARCHIVE, move |_, params: Archive| {
+    registrar.typed(methods::BRIEFS_ARCHIVE, move |_, params: Archive| {
         let briefs = briefs.clone();
         async move { tokio::task::spawn_blocking(move || briefs.archive(params)).await? }
     });
-    registrar.typed(methods::BRIEF_CHECK, move |_, params: Check| {
+    registrar.typed(methods::BRIEFS_CHECK, move |_, params: Check| {
         let service = service.clone();
         let hub = hub.clone();
         let owned_sessions = owned_sessions.clone();
@@ -533,7 +533,7 @@ mod tests {
                 .any(|r| r["sessionId"] == "deadbeef" || r["session_id"] == "deadbeef")
         );
         let report = client
-            .call("brief.check", json!({"project":root.path()}))
+            .call("briefs.check", json!({"project":root.path()}))
             .await
             .unwrap();
         assert_eq!(report["entriesLive"], 2);

@@ -375,15 +375,15 @@ Decisions taken on the way:
   `providers.listModels` returned, which refused `claude`). The two shapes
   stay: native, the phone and the routing sampler read both today.
 - The handoff briefs are `launch.*` but the session live controls still
-  compose them, so they are Sessions exceptions in `services::namespaces`
-  until the composition moves into Launch.
+  compose them, so they were Sessions exceptions in `services::namespaces`
+  (part 2 moved their registration into Launch).
 - Kept: `agents.dispatchPrepare`, `agents.dispatchReplay` and the
   `agent.dispatch.*` events (hub-to-hub). `agents.summarizeStatus` is not
   renamed yet: no Rust handler serves it (the MCP status summary falls back
   without it).
 - Federation forwards `sessions.*` and `agent.dispatch.*` instead of
   `agent.*`, and remote dispatch asks a peer for `launch.spawn`; peers and
-  Fly Nodes need this build (there is no protocol version bump yet).
+  Fly Nodes need this build (part 2 added the hub protocol version).
 - The surface contract records each rename in `renamedMethods` and each
   merge as a `droppedMethods` entry with `mergedInto`;
   `tools/capability-source-check` carries the policy decisions and original
@@ -391,6 +391,55 @@ Decisions taken on the way:
   because their source is the frozen Electron app:
   `assets/library-starters.json` (a plugin-writing prompt) and the captured
   `contracts/hub-bus-cases.json` corpus.
+
+**Done: the rest of the namespaces (part 2 of step 16).** One commit per
+family; every in-tree caller moved with it.
+
+| Old | New |
+|---|---|
+| `sessions.sessionsForDir` | `sessions.forDirectory` |
+| `sessions.list/load/save/delete` (presets), `layouts.list/save/delete` | `layoutPresets.list/load/save/delete` (one store; `layouts.*` merged) |
+| `claude.profiles.add/list/remove/update`, `desktop.claudeProfilesAdd/Update` | `profiles.*` (the desktop pair merged) |
+| `fleetWorkflows.request`, `desktop.fleetWorkflowRequest` | `workflows.request` (the owner wrapper merged) |
+| `brief.append/archive/check` | `briefs.*` |
+| `projects.links/linkMatrix/setLink/removeLink`, event `projects.linksChanged` | `projectLinks.list/matrix/set/remove`, `projectLinks.changed` |
+| `app.getCwd` | `fs.cwd` |
+| `pr.link/unlink/session` | `sessions.linkPullRequest/unlinkPullRequest/pullRequest` |
+| `host.resources` (method and event) | `hosts.resources` |
+| `desktop.diagnose`, `desktop.htmlCardReadDiff`, `desktop.downloadProjectIcon`, `desktop.providerReadiness` | `app.diagnose`, `ui.htmlCardDiff`, `ui.downloadProjectIcon`, `launch.providerReadiness` (still owner-only) |
+| `desktop.saveConfig` | merged into `config.save` |
+| `agents.summarizeStatus`, `fleet.dispatches` (and MCP `summarize_agent_status`, `list_dispatches`) | removed |
+| event `notify.post` | `notifications.posted` |
+
+Decisions taken on the way:
+
+- Layout presets keep the richer saved-session store (load, summaries, the
+  legacy tab form) and its `sessions/` folder, so saved presets survive; the
+  layout-template store and its `layouts/` folder go. `layoutPresets.delete`
+  also takes `{id}`, the MCP `delete_layout` spelling of a preset name.
+- A session's pull request link is Sessions' (it is keyed by session, held
+  and republished by the session service), so it moved into `sessions.*`;
+  the provider reads and writes stay Workspace's `pr.*`.
+- Registration follows ownership through the shared services: Workspace
+  registers `projectLinks.*` over the store the work queue keeps, Topology
+  registers `hosts.resources` over the work queue's sample, and Launch
+  registers the handoff briefs (composed by the session live controls) and
+  `launch.providerReadiness` (over the provider utilities).
+- `config.save` keeps host-trusted keys only from the server owner's own
+  connection, which is what `desktop.saveConfig` was for. The four renamed
+  `desktop.*` methods stay owner-only through the `ownerMethods` manifest
+  (`auth::owner_service`), and any `desktop.*` call is refused.
+- `services::namespaces` keeps five exceptions: the hub-to-hub
+  `agents.dispatchPrepare`, `agents.dispatchReplay`,
+  `fleet.dispatchCapabilities` and `fleet.dispatchTargets`, and
+  `fleet.quiescence`, which user-authored jobs and the CLI address by name.
+  `queue.*` and `brain.info` are owned where they are.
+- The hub protocol is now versioned (`protocol::HUB_PROTOCOL`, 2): peers and
+  Nodes of another protocol are refused with a logged, user-visible reason
+  (`docs/hub-federation.md`, decision 4).
+- `assets/launch-instructions.json` is generated from the frozen Electron
+  app (`managerDoctrine.ts`) and still mentions `list_dispatches`; its
+  generator check was already stale.
 
 ### 5b. Deletions (Electron-only)
 

@@ -121,8 +121,8 @@ pub enum Request {
     /// The hub's default shell for new terminals (shared `terminal.shell`)
     /// and the shells its host can start: read (`None`) or set and verified
     /// on readback. It is argv[0] of the hub host's next terminal, so only
-    /// the hub's owner may write it (`desktop.saveConfig`; `config.save`
-    /// drops it).
+    /// the hub's owner may write it (`config.save` keeps it only from the
+    /// owner's own connection).
     TerminalShell {
         set: Option<String>,
     },
@@ -444,10 +444,7 @@ impl Request {
                 let config = match set {
                     Some(shell) => {
                         let saved = backend
-                            .call(
-                                methods::DESKTOP_SAVE_CONFIG,
-                                json!({"partial":{"terminal":{"shell":shell}}}),
-                            )
+                            .call(methods::CONFIG_SAVE, json!({"terminal":{"shell":shell}}))
                             .await?;
                         ensure!(
                             crate::sessions::terminal::configured_shell(&saved) == *shell,

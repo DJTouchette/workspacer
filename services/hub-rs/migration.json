@@ -431,7 +431,7 @@
       ],
       "review": {
         "behaviors": [
-          "Mapped every original assertion: sessions.save and layouts.save remove launch fields; terminal argv/initial commands and plugin token-mint identity are removed; unrelated pane and agent data survive; a clean write removes a stale caller note; loss receipts describe only the affected agent.",
+          "Mapped every original assertion: layoutPresets.save (and the layouts.save it absorbed) remove launch fields; terminal argv/initial commands and plugin token-mint identity are removed; unrelated pane and agent data survive; a clean write removes a stale caller note; loss receipts describe only the affected agent.",
           "Actual persistence paths are exercised instead of only calling the pure helper. Separate layout tests retain host versus non-host behavior, generic pane receipts and shape semantics. Live TS declaration comparison proves both agent and pane list populations, while behavioral construction proves every extracted key is removed."
         ],
         "intentionalChanges": [],
@@ -526,7 +526,7 @@
       "review": {
         "behaviors": [
           "Entry/Archive/Check contract cases all run with executed floors4/5/6. Complete report goldens include advisory wording, details and notes; real capability checks compare brief bytes and prove no archive/lock/missing brief creation.",
-          "Missing/malformed session provider and live snake_case/ended rows run through actual hub brief.check handlers. UnavailableChecks names stale only, stale findings are omitted, malformed/unreferenced findings remain, and the note explicitly says ONE CHECK DID NOT RUN.",
+          "Missing/malformed session provider and live snake_case/ended rows run through actual hub briefs.check handlers. UnavailableChecks names stale only, stale findings are omitted, malformed/unreferenced findings remain, and the note explicitly says ONE CHECK DID NOT RUN.",
           "Archive both/neither/fractional/negative/string bounds, null/integral variants, absent/unknown section errors, idempotent keep, every removed line surviving archive, and actual outside-write CAS retry are covered. A real embedded engine test demonstrates known unknown-mode and remote-proxy rows remain live evidence even when public snapshots hide unknown rows."
         ],
         "intentionalChanges": [],
@@ -3008,8 +3008,8 @@
         "behaviors": [
           "Read every primitive and real-lister assertion. New Rust consumer executes the frozen4 order/7 scalar/10 suffix vectors with separate observed floors. Actual library.list and fs.listDir consume fixture inputs including the astral UTF8 ordering control; real saved-state rows cover descending timestamps and strict numeric/container fallback. Mixed .md casing derives the same IDs, and blank titles fall back to IDs.",
           "Measured the original missing behaviors before fixing: whitespace-only library title stayed blank, and Rust/desktop disagreed on unquoted YAML timestamps. Title fallback now checks exactly space/tab/LF/VT/FF/CR, preserving padded nonblank text, NEL and BOM; actual markdown-file controls cover them.",
-          "Existing Rust saves used unquoted timestamps. New upgrade tests reproduce that writer form, preserve date visibility/order and unchanged sessions.load documents, and verify LIST does not rewrite source files. Valid implicit or explicitly tagged timestamp values normalize only in LIST; quoted/explicit-string values remain exact. Generic scalar/title coercion remains strict.",
-          "Safe yaml-rust parser events recover only root timestamp/createdAt style, aliases and tag directives. The exact installed js-yaml scalar grammar\u2014not broad chrono parsing\u2014drives normalization, including two-digit minute/second requirements, date-only width, Date.UTC year0..99 behavior, calendar overflow, offset subtraction, fractional millisecond truncation and extended-year ISO output. Invalid explicit timestamp tags are omitted from LIST without rewriting files.",
+          "Existing Rust saves used unquoted timestamps. New upgrade tests reproduce that writer form, preserve date visibility/order and unchanged layoutPresets.load documents, and verify LIST does not rewrite source files. Valid implicit or explicitly tagged timestamp values normalize only in LIST; quoted/explicit-string values remain exact. Generic scalar/title coercion remains strict.",
+          "Safe yaml-rust parser events recover only root timestamp/createdAt style, aliases and tag directives. The exact installed js-yaml scalar grammar—not broad chrono parsing—drives normalization, including two-digit minute/second requirements, date-only width, Date.UTC year0..99 behavior, calendar overflow, offset subtraction, fractional millisecond truncation and extended-year ISO output. Invalid explicit timestamp tags are omitted from LIST without rewriting files.",
           "New saves retain the human YAML emitter and quote only the generated root timestamp using parser-reported character-to-byte span plus exact-value verification. The actual Stores producer emits two real saved documents and68 actual LIST projections; the desktop CLI decodes those exact bytes with installed js-yaml and checks all type/projection results. Original Go yaml.v3 separately decoded both actual new saves with string timestamps and identical document contents.",
           "Active fixture loaders now point at real Rust replay/public-lister tests while retaining original Go pointers as referenceLoaders. All frozen JSON case bytes and Go source files remain unchanged. Existing source guard remains122 methods/126 dangerous bindings/23 opaque with zero errors."
         ],
@@ -3811,7 +3811,7 @@
       ],
       "review": {
         "behaviors": [
-          "The executed legacy assertions are the omitted/explicit skipPermissions default and narrow bypass-mode vocabulary. Retained Rust matrix covers omitted,false,true \u00d7 configured toggle \u00d7 all seven mode spellings.",
+          "The executed legacy assertions are the omitted/explicit skipPermissions default and narrow bypass-mode vocabulary. Retained Rust matrix covers omitted,false,true × configured toggle × all seven mode spellings.",
           "Explicit false wins unless the separately host-configured fleet ancestry policy applies. Historical comments about removed profile-grant clamps are not treated as live policy."
         ],
         "intentionalChanges": []
@@ -5675,7 +5675,7 @@
         "services/hub-rs/src/mcp/workflows.rs",
         "services/hub-rs/assets/mcp-tools.json"
       ],
-      "review": "All four manager inbox/outcome tools remain operator-only and route literal fleetWorkflows.request operations with identity from authenticated session context. Added missing preforward empty requestId and outcome taskId/cwd/reason checks, preserving required revision guards and Go typed omission for empty optional strings/intents. Compact remains facade-only; host conflict ok:false/code/conflicting request content stays a successful MCP transport result, with no inferred replay or execution authority. Sessionless requests remain rejected by existing actual MCP identity fixture; host service retains ownership/atomicity.",
+      "review": "All four manager inbox/outcome tools remain operator-only and route literal workflows.request operations with identity from authenticated session context. Added missing preforward empty requestId and outcome taskId/cwd/reason checks, preserving required revision guards and Go typed omission for empty optional strings/intents. Compact remains facade-only; host conflict ok:false/code/conflicting request content stays a successful MCP transport result, with no inferred replay or execution authority. Sessionless requests remain rejected by existing actual MCP identity fixture; host service retains ownership/atomicity.",
       "sha256": "3fd6a85f5a2567f7e7b92f263fd373cfa674d6be9e80a2c7b83eaeb24aab4a56",
       "status": "ported",
       "tests": [
@@ -6131,8 +6131,8 @@
     },
     "services/hub/cmd/mcp/status_summary.go": {
       "replacement": [
-        "services/hub-rs/src/mcp/status_summary.rs",
-        "services/hub-rs/src/mcp.rs"
+        "services/hub-rs/src/mcp.rs",
+        "contracts/backend-capabilities.json"
       ],
       "review": {
         "behaviors": [
@@ -6140,22 +6140,22 @@
           "status_summary_federation_never_substitutes_local_lookalikes_or_hides_denial uses two actual federated peers plus a local same-ID lookalike: view-tier remote call reaches the selected peer, old peer degrades, denial remains exactly permission denied, and hub is removed from provider params. All three tool tiers retain the summary tool.",
           "Validation on2026-09-29:27 MCP helper library tests,23 actual HTTP/broker integration tests and5 SSE tests passed (55 total). Logs:/tmp/workspacer-mcp-unit-final.log and /tmp/workspacer-mcp-parity-final.log. Format/diff checks and current-source capability parameter scan are reported separately by the manager before recording; no cloud/model actions ran."
         ],
-        "intentionalChanges": []
+        "intentionalChanges": [
+          "Removed with agents.summarizeStatus (droppedMethods)."
+        ]
       },
       "sha256": "9aca610d34c1d172139713062a9bb50dca0b70257075e84780dd1a78db5dfe97",
-      "status": "ported",
+      "status": "retired",
       "tests": [
-        "services/hub-rs/tests/mcp.rs",
-        "services/hub-rs/tests/mcp/parity.rs",
-        "services/hub-rs/tests/mcp_sse.rs",
-        "services/hub-rs/tests/mcp/sse_preferences.rs",
-        "services/hub-rs/src/mcp/status_summary.rs"
-      ]
+        "services/hub-rs/tests/headless_completeness.rs",
+        "services/hub-rs/tests/mcp.rs"
+      ],
+      "reason": "Only the Electron main process answered agents.summarizeStatus; no Rust handler serves it, so the MCP summarize_agent_status tool always reported it unavailable. The method and the tool were removed with the bus renames (domain model, section 5a, part 2); contracts/backend-capabilities.json records the drop."
     },
     "services/hub/cmd/mcp/status_summary_test.go": {
       "replacement": [
-        "services/hub-rs/src/mcp/status_summary.rs",
-        "services/hub-rs/src/mcp.rs"
+        "services/hub-rs/src/mcp.rs",
+        "contracts/backend-capabilities.json"
       ],
       "review": {
         "behaviors": [
@@ -6163,17 +6163,17 @@
           "status_summary_federation_never_substitutes_local_lookalikes_or_hides_denial uses two actual federated peers plus a local same-ID lookalike: view-tier remote call reaches the selected peer, old peer degrades, denial remains exactly permission denied, and hub is removed from provider params. All three tool tiers retain the summary tool.",
           "Validation on2026-09-29:27 MCP helper library tests,23 actual HTTP/broker integration tests and5 SSE tests passed (55 total). Logs:/tmp/workspacer-mcp-unit-final.log and /tmp/workspacer-mcp-parity-final.log. Format/diff checks and current-source capability parameter scan are reported separately by the manager before recording; no cloud/model actions ran."
         ],
-        "intentionalChanges": []
+        "intentionalChanges": [
+          "Removed with agents.summarizeStatus (droppedMethods)."
+        ]
       },
       "sha256": "322222e2c617290ce9fcc37669b66445bae3a0acadc189d3c68d03feb79ccd1f",
-      "status": "ported",
+      "status": "retired",
       "tests": [
-        "services/hub-rs/tests/mcp.rs",
-        "services/hub-rs/tests/mcp/parity.rs",
-        "services/hub-rs/tests/mcp_sse.rs",
-        "services/hub-rs/tests/mcp/sse_preferences.rs",
-        "services/hub-rs/src/mcp/status_summary.rs"
-      ]
+        "services/hub-rs/tests/headless_completeness.rs",
+        "services/hub-rs/tests/mcp.rs"
+      ],
+      "reason": "Only the Electron main process answered agents.summarizeStatus; no Rust handler serves it, so the MCP summarize_agent_status tool always reported it unavailable. The method and the tool were removed with the bus renames (domain model, section 5a, part 2); contracts/backend-capabilities.json records the drop."
     },
     "services/hub/cmd/mcp/task_references.go": {
       "replacement": [
@@ -9153,7 +9153,7 @@
       "replacement": [
         "services/hub-rs/src/services/scheduling/jobs.rs"
       ],
-      "review": "Mapped ordered context collection/placeholder append, empty and empty-JSON vetoes with no agent call, matching/nonmatching regex, ignoreExitCode limited to an actual exit-status result, failed start/call rejection, quiet skipped runs versus notify.post errors, full-output guard before middle elision, malformed step/count validation. Proposal tests prove disarmed/fresh-ID creation, no overwrite of approved argv, 20-proposal cap, review notification click target, explicit approval and manual-run admission. Actual HTTP-independent broker events and persisted history are observed; Rune/Unicode behavior differences are documented. See services/hub-rs/JOBS_MIGRATION.md for scope and deliberate differences. Manager review on 2026-09-29 passed full library 311, jobs integration 8, and quiescence integration 3 (322 tests; /tmp/workspacer-jobs-manager-audit.log). Windows-specific quoted-shell execution remains a platform-CI gate; no universal regexp equivalence claim.",
+      "review": "Mapped ordered context collection/placeholder append, empty and empty-JSON vetoes with no agent call, matching/nonmatching regex, ignoreExitCode limited to an actual exit-status result, failed start/call rejection, quiet skipped runs versus notifications.posted errors, full-output guard before middle elision, malformed step/count validation. Proposal tests prove disarmed/fresh-ID creation, no overwrite of approved argv, 20-proposal cap, review notification click target, explicit approval and manual-run admission. Actual HTTP-independent broker events and persisted history are observed; Rune/Unicode behavior differences are documented. See services/hub-rs/JOBS_MIGRATION.md for scope and deliberate differences. Manager review on 2026-09-29 passed full library 311, jobs integration 8, and quiescence integration 3 (322 tests; /tmp/workspacer-jobs-manager-audit.log). Windows-specific quoted-shell execution remains a platform-CI gate; no universal regexp equivalence claim.",
       "sha256": "8d036459af9fe504d59286be2e23b86dda8b79098644e5a859ab64b36313111f",
       "status": "ported",
       "tests": [
@@ -9283,7 +9283,7 @@
         "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/services/mod.rs"
       ],
-      "review": "Preserved original8writer\u00d7300round assertion with an independent continuously-reading disk observer: every observation parses complete JSON and its version never decreases. Final version2401 includes seeded document, equals in-memory state and freshly reloaded disk; reader observation floor prevents vacuous pass. Uses actual atomic files/mutex, not mocked writer ordering.",
+      "review": "Preserved original8writer×300round assertion with an independent continuously-reading disk observer: every observation parses complete JSON and its version never decreases. Final version2401 includes seeded document, equals in-memory state and freshly reloaded disk; reader observation floor prevents vacuous pass. Uses actual atomic files/mutex, not mocked writer ordering.",
       "sha256": "16f55886e88a5a123ff8a379f18b36e64a5a5e93037f8733a0a6a9a982d954df",
       "status": "ported",
       "tests": [

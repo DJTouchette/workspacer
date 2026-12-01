@@ -788,7 +788,7 @@ filesystem. Sessions belong to a project by their working directory.
 **Edit name and icon** (the palette button on a project row) sets the
 project's identity in that same shared registry, in the desktop's own fields:
 `label` (display name), `icon` (an emoji or one or two letters) and an icon URL
-(`favicon`). The hub downloads the URL once (`desktop.downloadProjectIcon`:
+(`favicon`). The hub downloads the URL once (`ui.downloadProjectIcon`:
 http(s) image types up to 2 MiB) and records its content-addressed copy as
 `iconFile`; native reads that copy through `ui.asset` and draws it, scaled to a
 small PNG, in place of the emoji/initials. SVG icons keep the emoji/initials
@@ -978,9 +978,9 @@ be expanded, and attachment controls share the composer action row.
   PowerShell 7, Command Prompt, WSL and Git Bash on Windows; bash, zsh and fish
   elsewhere. It is the hub's shared `terminal.shell`, the same setting desktop
   Settings → Terminal edits, so it follows the hub (a remote hub lists its own
-  shells), is saved through the owner-only `desktop.saveConfig` (it is argv[0]
-  of a host process, so `config.save` drops it and non-owner clients see a
-  refusal) and is checked on readback. The controller reads it fresh before
+  shells), is saved through `config.save` on the owner's own connection (it
+  is argv[0] of a host process, so anyone else's save drops it and the
+  readback check reports it) and is checked on readback. The controller reads it fresh before
   every `terminals.create` and sends it as `shell`; the hub still refuses
   anything that is not one of the host's login shells. Shells already running
   keep theirs; Restart starts the new one.
@@ -1052,7 +1052,7 @@ be expanded, and attachment controls share the composer action row.
   OS settings still govern delivery. The Windows installer registers
   a dedicated Workspacer Native notification identity.
 - **Notices from agents and the hub.** An agent's `notify` call, and the hub's
-  own notices (a job that is proposed or fails), arrive as `notify.post` and
+  own notices (a job that is proposed or fails), arrive as `notifications.posted` and
   show as a notice in the window. When the window is in the background they
   also raise an OS notification, unless the notice is `silent` or `inAppOnly`.
   Clicking one opens the session it names, if any. A notice's `url` and pane
@@ -1421,7 +1421,7 @@ now; the Work queue still lives in `src/topology/hosts.rs`.
 | `src/ui/sessions/archive.rs` | Archive and restore, shared through the hub |
 | `src/fleet/jobs.rs` | Hub jobs as the Jobs view reads them, and the owner's approve/pause payloads |
 | `src/ui/fleet/jobs.rs` | Jobs screen: review, approve, pause, run and remove (agents author jobs) |
-| `src/topology/hosts.rs` | Host work queue model (`docs/host-work-queue.md`): `host.resources`, `queue.list`/`targets`/`config` replies and `host.resources`/`queue.changed` events folded into a live overlay; unknown metrics render as "—", never 0; older hubs read as unsupported |
+| `src/topology/hosts.rs` | Host work queue model (`docs/host-work-queue.md`): `hosts.resources`, `queue.list`/`targets`/`config` replies and `hosts.resources`/`queue.changed` events folded into a live overlay; unknown metrics render as "—", never 0; older hubs read as unsupported |
 | `src/ui/topology/hosts.rs` | Hosts screen (`g o`, sidebar): a card per host (this hub, then peers) with pressure meters, memory/disk, slots, gate and reasons, and its queue with Cancel on queued items; the owner's Limits editor; the New Agent host picker's targets |
 | `src/workspace/project_groups.rs` | Projects as named groups of folders (`projectGroups.list`): membership by longest folder (worktrees and workers resolve to their repository's project), editor drafts |
 | `src/ui/workspace/project_groups.rs` | Project cards and editor on Projects, the `group:<id>` sidebar filter and its helpers, pending counts |
@@ -1453,7 +1453,7 @@ test pass; run the complete native-client suites above.
 
 ## UI commands from the hub
 
-The controller subscribes to `facade.openTerminal`, `notify.post` and the
+The controller subscribes to `facade.openTerminal`, `notifications.posted` and the
 supported `command.*` topics. It retains up to 32 bounded display requests until a visible workspace
 consumes them. A headless controller never turns these events into a process,
 agent launch or claim that a pane opened. Foreign-hub commands are excluded;
@@ -1473,7 +1473,7 @@ The native equivalents use existing screens:
 | `analytics` | Open the usage panel. |
 | `browser` with an `http(s)` URL | Offer the page: **Open in browser** opens it in the system browser. Nothing is opened on receipt, and other schemes are refused. |
 | `facade.openTerminal` | Offer the command: the notice shows it and where it is for, and **Run in terminal** types it into a session's terminal. Nothing runs on receipt. |
-| `notify.post` | Show the notice in the window; raise an OS notification when the window is in the background and the notice is not `silent`/`inAppOnly`. Never navigates. |
+| `notifications.posted` | Show the notice in the window; raise an OS notification when the window is in the background and the notice is not `silent`/`inAppOnly`. Never navigates. |
 | `command.run_action` | Apply supported session navigation, new-session form, settings, review and inspector actions. Decision and session-control verbs are refused. |
 
 The `new-terminal` / `toggle-terminal` actions show or toggle the selected

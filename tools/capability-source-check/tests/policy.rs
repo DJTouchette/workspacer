@@ -34,11 +34,10 @@ fn setup() -> (Policy, Surface, serde_json::Value, Report) {
     opaque.opaque_paths.insert("overrides".into());
     for (m, f) in [
         ("terminals.create", "shell"),
-        ("sessions.load", "filename"),
-        ("claude.profiles.update", "configDir"),
+        ("layoutPresets.load", "filename"),
+        ("profiles.update", "configDir"),
         ("sessions.terminalInput", "bytesB64"),
-        ("layouts.save", "name"),
-        ("sessions.save", "name"),
+        ("layoutPresets.save", "name"),
     ] {
         r.methods
             .entry(m.into())
@@ -366,6 +365,41 @@ fn renamed_methods_carry_their_policy_and_leave_no_old_name_behind() {
             "{expected}: {errors:?}"
         );
     }
+    // A hub method (hub-to-hub or host plumbing) may be renamed too.
+    s.hub.push("renamed.gone".into());
+    assert!(
+        !p.check(&r, &s, &v)
+            .errors
+            .iter()
+            .any(|e| e.ends_with("not on the surface renamed.gone"))
+    );
+}
+#[test]
+fn a_merged_methods_field_decisions_follow_it_into_its_target() {
+    let (mut p, mut s, v, mut r) = setup();
+    // actor.m50 merges into actor.m0 and brings its `path` parameter along.
+    p.parameter_decisions.insert(
+        "actor.m50".into(),
+        serde_json::from_value(
+            json!({"path":{"kind":"path","reason":"reviewed on the merged method"}}),
+        )
+        .unwrap(),
+    );
+    p.parameter_decisions.remove("actor.m0");
+    r.methods.remove("actor.m50");
+    s.dropped_methods.insert(
+        "actor.m50".into(),
+        json!({"reason":"merged fixture","mergedInto":"actor.m0"}),
+    );
+    assert!(
+        p.check(&r, &s, &v).errors.is_empty(),
+        "{:?}",
+        p.check(&r, &s, &v).errors
+    );
+    s.dropped_methods
+        .insert("actor.m50".into(), json!({"reason":"dropped fixture"}));
+    let errors = p.check(&r, &s, &v).errors;
+    assert!(errors.iter().any(|e| e.contains("actor.m0")), "{errors:?}");
 }
 #[test]
 fn renamed_original_method_is_checked_under_its_new_name() {

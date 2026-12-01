@@ -29,10 +29,10 @@ change it first. This note is the map for changing the code.
 
 - `work_queue.rs` owns the durable queue (`queue.json`, 0600, atomic rewrite,
   next to `jobs.json`), admission, execution and the bus handlers
-  (`host.resources`, `queue.list|submit|cancel|config|setConfig|targets`).
+  (`hosts.resources`, `queue.list|submit|cancel|config|setConfig|targets`).
   `install` registers one handler per method (kernel `methods::` consts):
   host-aware ones (`queue.submit`, `queue.cancel`, `queue.targets`,
-  `queue.list {includePeers}`, `projects.linkMatrix`) run async, the rest
+  `queue.list {includePeers}`, `projectLinks.matrix`) run async, the rest
   run blocking off the async workers.
 - `model.rs`: pure rules — submit parsing, priority-then-FIFO order, per-kind
   slot admission (`plan`), restart recovery, retention, listing order.
@@ -41,7 +41,7 @@ change it first. This note is the map for changing the code.
   `best`). Unit-tested there; keep I/O out of it.
 - `routing.rs`: everything that talks to peers — `submit_routed`,
   `cancel_routed`, `list_with_peers`, `place`/`targets` (per-peer reads run
-  concurrently), the peer `host.resources` cache, and `job_item_active` for
+  concurrently), the peer `hosts.resources` cache, and `job_item_active` for
   the job scheduler's overlap rule.
 - `host_resources.rs`: the 5 s sampler and the resource gate.
 - Runtime wiring (`runtime.rs`): the queue installs **before** jobs (jobs get
@@ -79,9 +79,9 @@ re-check as backstop). Every stored change bumps `updatedAt`.
 
 ## Placement and federation
 
-`FORWARD_TOPICS` includes `host.*` and `queue.*`; the queue's run loop caches
-forwarded peer `host.resources` by the configured peer name (`event.hub`).
-`place` uses the cache when younger than 30 s, else `hub:<peer>/host.resources`
+`FORWARD_TOPICS` includes `hosts.*` and `queue.*`; the queue's run loop caches
+forwarded peer `hosts.resources` by the configured peer name (`event.hub`).
+`place` uses the cache when younger than 30 s, else `hub:<peer>/hosts.resources`
 (5 s), and `hub:<peer>/fleet.dispatchCapabilities` (the remote-dispatch
 readiness RPC, 10 s) for providers and directory choices. Local readiness
 comes from `options.remote_dispatch_execution` in-process. Peers use the
@@ -109,9 +109,9 @@ and each peer `Candidate::link`; `placement::target` resolves and reports
 named peer or a job). If a named peer's choices cannot be read, the link or
 the cwd as given is forwarded (the peer re-checks). Local items never
 translate; `submit_local` clears `originCwd` for a non-federated caller.
-RPCs `projects.links|linkMatrix` (reads, view/triage tiers) and
-`projects.setLink|removeLink` (owner) are dispatched by the queue;
-`projects.linksChanged` is published only on change and not forwarded.
+RPCs `projectLinks.list|matrix` (reads, view/triage tiers) and
+`projectLinks.set|remove` (owner) run on the queue's link store, registered by Workspace;
+`projectLinks.changed` is published only on change and not forwarded.
 
 ## Jobs
 

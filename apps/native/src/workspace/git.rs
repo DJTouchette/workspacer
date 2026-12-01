@@ -74,7 +74,7 @@ impl TurnChanges {
     }
 }
 
-/// An HTML card's before/after text (`desktop.htmlCardReadDiff`).
+/// An HTML card's before/after text (`ui.htmlCardDiff`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CardDiff {
     pub before: String,

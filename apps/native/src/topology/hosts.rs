@@ -8,7 +8,7 @@
 //! "unknown method"); that is a state of its own ([`Support::Unsupported`]),
 //! not an error to retry.
 //!
-//! Live updates arrive as `host.resources` and `queue.changed` events. They
+//! Live updates arrive as `hosts.resources` and `queue.changed` events. They
 //! are folded into [`Live`], an overlay over the last snapshot: a resource
 //! sample replaces an older one, and an item replaces the listed one unless
 //! the list already shows it in a later state (queued → running → finished).
@@ -930,7 +930,7 @@ pub struct Live {
 }
 
 impl Live {
-    /// Fold a `host.resources` or `queue.changed` event. `hub` is the peer a
+    /// Fold a `hosts.resources` or `queue.changed` event. `hub` is the peer a
     /// forwarded event came from; `None` (or empty) is this hub. Returns
     /// whether anything changed.
     pub fn apply(&mut self, topic: &str, hub: Option<&str>, data: &Value) -> bool {
@@ -940,7 +940,7 @@ impl Live {
             .unwrap_or(LOCAL)
             .to_owned();
         match topic {
-            events::HOST_RESOURCES => {
+            events::HOSTS_RESOURCES => {
                 let Some(sample) = Resources::parse(data) else {
                     return false;
                 };
@@ -1473,7 +1473,7 @@ mod tests {
     fn older_hubs_are_unsupported_not_failed() {
         let missing = |m: &str| json!({"error": format!("no provider for {m}")});
         let old = Snapshot::parse(&json!({
-            "resources": missing("host.resources"),
+            "resources": missing("hosts.resources"),
             "list": missing("queue.list"),
             "targets": missing("queue.targets"),
             "config": missing("queue.config"),
@@ -1501,8 +1501,8 @@ mod tests {
         let mut newer_sample = sample();
         newer_sample["sampledAt"] = json!(1_762_300_005_000_i64);
         newer_sample["queue"]["gate"] = json!({"open": true, "reasons": []});
-        assert!(live.apply("host.resources", None, &newer_sample));
-        assert!(!live.apply("host.resources", None, &sample()));
+        assert!(live.apply("hosts.resources", None, &newer_sample));
+        assert!(!live.apply("hosts.resources", None, &sample()));
         // The item started; a stale queued copy cannot roll it back.
         let mut running = item("a", "running", 0, 10);
         running["sessionId"] = json!("s-9");

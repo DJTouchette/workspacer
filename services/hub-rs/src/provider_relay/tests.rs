@@ -440,6 +440,7 @@ async fn withheld_registration_recovers_after_other_owner_eviction_without_recon
         &Frame {
             methods: vec!["brain.info".into()],
             wants_caller_context: true,
+            hub_protocol: crate::protocol::HUB_PROTOCOL,
             ..Frame::op("register")
         },
     )
@@ -661,7 +662,6 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     assert!(delegated.is_subset(&catalog));
     assert!(main.is_disjoint(&catalog));
     assert!(main.contains("fs.readImage") && !delegated.contains("fs.readImage"));
-    assert!(main.contains("agents.summarizeStatus") && !full.contains("agents.summarizeStatus"));
     for methods in [&full, &catalog] {
         assert!(methods.contains("brain.info"));
     }
@@ -675,7 +675,7 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     // the frozen Electron app still declares the old name.
     assert_eq!(
         rows.len(),
-        38,
+        33,
         "review the declared overlap contract, do not silently shrink it"
     );
     let allowed: BTreeSet<String> = rows
@@ -803,10 +803,13 @@ async fn partial_duplicate_ack_filters_ungranted_methods_and_shutdown_stops_retr
         let (stream, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
         socket
-            .send(Message::Text(json!({"op":"hello"}).to_string()))
+            .send(Message::Text(
+                json!({"op":"hello","hubProtocol":crate::protocol::HUB_PROTOCOL}).to_string(),
+            ))
             .await
             .unwrap();
         let first = frame(&mut socket).await;
+        assert_eq!(first.hub_protocol, crate::protocol::HUB_PROTOCOL);
         assert_eq!(first.op, "register");
         assert_eq!(first.methods, ["brain.info", "config.get"]);
         assert!(first.wants_caller_context);
@@ -897,4 +900,102 @@ async fn partial_duplicate_ack_filters_ungranted_methods_and_shutdown_stops_retr
     .unwrap()
     .unwrap();
     server.await.unwrap();
+}
+
+/// Hub protocol (`protocol::HUB_PROTOCOL`): a Node's relay refuses an
+/// upstream hub of another protocol and says so in its status; the central
+/// hub refuses a relay registration (its `brain.info` probe) that states
+/// another protocol or none.
+#[tokio::test]
+async fn relay_and_central_refuse_another_hub_protocol_with_a_reason() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                // A build before the hub protocol: no hubProtocol in hello.
+                let _ = socket
+                    .send(Message::Text(json!({"op":"hello"}).to_string()))
+                    .await;
+                while socket.next().await.is_some_and(|m| m.is_ok()) {}
+            });
+        }
+    });
+    let mut options = Options::default();
+    options.provider_relay = Some(Config {
+        url: format!("ws://{address}/bus"),
+        token: "fixture".into(),
+        scope: Scope::Catalog,
+        node_id: String::new(),
+        last_exit_file: None,
+        caller_token: None,
+    });
+    options = options.handler("config.get", |_, _| async { Ok(json!({})) });
+    let worker = crate::Hub::start(options).unwrap();
+    worker.ready().await.unwrap();
+    let admin = Client::connect(&worker.handle()).await.unwrap();
+    let detail = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let status = admin
+                .call("providerRelay.status", Value::Null)
+                .await
+                .unwrap();
+            let detail = status["detail"].as_str().unwrap_or("").to_owned();
+            if detail.contains("hub protocol") {
+                assert_eq!(status["connected"], false);
+                return detail;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        detail,
+        format!(
+            "the upstream hub runs an older Workspacer (hub protocol 1, this hub speaks {}); update both hubs to the same release",
+            crate::protocol::HUB_PROTOCOL
+        )
+    );
+    admin.close();
+    tokio::task::spawn_blocking(move || worker.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let central = crate::Hub::start(Options::default()).unwrap();
+    central.ready().await.unwrap();
+    for (protocol, accepted) in [
+        (0, false),
+        (1, false),
+        (crate::protocol::HUB_PROTOCOL, true),
+    ] {
+        let mut relay = central.handle().connect().await.unwrap();
+        assert_eq!(relay.recv().await.unwrap().op, "hello");
+        relay
+            .send(Frame {
+                methods: vec!["brain.info".into(), "fixture.relayed".into()],
+                wants_caller_context: true,
+                hub_protocol: protocol,
+                ..Frame::op("register")
+            })
+            .unwrap();
+        let reply = relay.recv().await.unwrap();
+        if accepted {
+            assert_eq!(reply.op, "registered");
+        } else {
+            assert_eq!(reply.op, "error");
+            assert!(
+                reply
+                    .error
+                    .starts_with("a Node relay runs an older Workspacer"),
+                "{}",
+                reply.error
+            );
+        }
+    }
+    central.shutdown().unwrap();
 }

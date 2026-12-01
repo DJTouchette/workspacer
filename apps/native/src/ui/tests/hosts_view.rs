@@ -162,7 +162,7 @@ fn an_older_hub_says_the_queue_is_not_supported(cx: &mut TestAppContext) {
         &mut visual,
         ContextRequest::Topology(TopologyRequest::Hosts),
         1,
-        json!({"resources": missing("host.resources"), "list": missing("queue.list"),
+        json!({"resources": missing("hosts.resources"), "list": missing("queue.list"),
             "targets": missing("queue.targets"), "config": missing("queue.config")}),
     );
     assert!(visual.debug_bounds("hosts-unsupported").is_some());
@@ -418,7 +418,7 @@ fn hosts_projects_link_matrix_accepts_chooses_and_unlinks(cx: &mut TestAppContex
             .iter()
             .any(|c| matches!(c, Command::Request(ContextRequest::Workspace(WorkspaceRequest::LinkAction(a)))
                 if *a == set("/work/app", "mac", "/Users/dj/app"))),
-        "Accept saves the suggestion with projects.setLink"
+        "Accept saves the suggestion with projectLinks.set"
     );
 
     click(&mut visual, "link-unlink-1-0");
@@ -454,7 +454,7 @@ fn hosts_projects_link_matrix_accepts_chooses_and_unlinks(cx: &mut TestAppContex
                     .into(),
                 number: 9,
                 loading: false,
-                error: Some("projects.setLink requires the server owner".into()),
+                error: Some("projectLinks.set requires the server owner".into()),
                 value: Arc::new(serde_json::Value::Null),
             });
             this.update_view(Arc::new(view), window, cx);
@@ -471,7 +471,7 @@ fn hosts_projects_link_matrix_accepts_chooses_and_unlinks(cx: &mut TestAppContex
         &mut visual,
         ContextRequest::Workspace(WorkspaceRequest::ProjectLinks),
         10,
-        json!({"matrix": missing("projects.linkMatrix"), "links": missing("projects.links")}),
+        json!({"matrix": missing("projectLinks.matrix"), "links": missing("projectLinks.list")}),
     );
     assert!(visual.debug_bounds("projects-unsupported").is_some());
 }

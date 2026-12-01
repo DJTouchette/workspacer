@@ -2,13 +2,13 @@
 //!
 //! Owns **Projects** and **Project groups**, files and file watches, git,
 //! **worktrees** (allocation and artifact cleanup), **pull requests** and their
-//! session links, search, and the prompt/skill **library**. Project links
-//! still live in `scheduling::work_queue` (see that context's doc).
+//! session links, search, the prompt/skill **library** and **Project links**
+//! (`projectLinks.*`, registered here over the store the work queue keeps,
+//! see `scheduling::work_queue::install_project_links`).
 //!
 //! Bus namespaces: `projects.*`, `projectGroups.*`, `projectLinks.*`, `fs.*`,
-//! `git.*`, `worktrees.*`, `pr.*`, `library.*`, `search.*`. Today
-//! `projects.*` (links) is registered by Scheduling, `pr.link`/`pr.session`/
-//! `pr.unlink` by Sessions, and `app.getCwd` here (see `namespaces`).
+//! `git.*`, `worktrees.*`, `pr.*`, `library.*`, `search.*`. A session's link
+//! to a pull request is Sessions' (`sessions.linkPullRequest`).
 pub mod files;
 pub mod filewatch;
 pub mod git;
@@ -72,6 +72,11 @@ pub(crate) fn install(
     }
     if let Some(directory) = host.config_dir.clone() {
         project_groups::install(registrar, directory, handle.clone());
+    }
+    // Project links are kept by the work queue's store (see
+    // `scheduling::work_queue::install_project_links`).
+    if let Some(queue) = services.work_queue.clone() {
+        crate::services::scheduling::work_queue::install_project_links(registrar, queue);
     }
     if let Some(home) = host.home_dir.clone().filter(|_| !host.control_plane_only) {
         files::install(registrar, home);

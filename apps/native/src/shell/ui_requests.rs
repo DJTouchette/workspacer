@@ -11,7 +11,7 @@ pub const TOPICS: &[&str] = &[
     events::COMMAND_OPEN_GUIDE,
     events::COMMAND_RUN_ACTION,
     events::COMMAND_OPEN_PLUGIN,
-    events::NOTIFY_POST,
+    events::NOTIFICATIONS_POSTED,
 ];
 pub const MAX_PENDING: usize = 32;
 pub const MAX_BYTES: usize = 64 * 1024;
@@ -122,7 +122,7 @@ pub fn parse(topic: &str, data: &Value) -> Result<Option<(Intent, Value)>> {
             },
             vec!["cwd"],
         ),
-        events::NOTIFY_POST => {
+        events::NOTIFICATIONS_POSTED => {
             let flag = |key: &str| match data.get(key) {
                 None | Some(Value::Null) => Ok(false),
                 Some(Value::Bool(flag)) => Ok(*flag),
@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn a_notification_is_shown_never_applied_as_navigation() {
         let data = json!({"title":"Job failed: nightly","body":"exit 2","level":"error","key":"job-1","sessionId":"abc","paneType":"settings","inAppOnly":true});
-        let (intent, payload) = parse("notify.post", &data).unwrap().unwrap();
+        let (intent, payload) = parse("notifications.posted", &data).unwrap().unwrap();
         assert_eq!(
             intent,
             Intent::Notify {
@@ -219,8 +219,8 @@ mod tests {
             effect(&intent),
             Effect::Notify { quiet: true, .. }
         ));
-        assert!(parse("notify.post", &json!({"title":" ","body":""})).is_err());
-        assert!(parse("notify.post", &json!({"title":"x","silent":"yes"})).is_err());
+        assert!(parse("notifications.posted", &json!({"title":" ","body":""})).is_err());
+        assert!(parse("notifications.posted", &json!({"title":"x","silent":"yes"})).is_err());
     }
     #[test]
     fn bounded_typed_intents_do_not_accept_privileged_action_envelopes() {

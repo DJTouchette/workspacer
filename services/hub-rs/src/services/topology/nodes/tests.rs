@@ -610,6 +610,7 @@ async fn real_broker_node_routes_use_scope_and_named_external_provider_liveness(
     connection
         .send(Frame {
             methods: vec!["brain.info".into()],
+            hub_protocol: crate::protocol::HUB_PROTOCOL,
             ..Frame::op("register")
         })
         .unwrap();

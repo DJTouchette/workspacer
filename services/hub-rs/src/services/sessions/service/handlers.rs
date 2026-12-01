@@ -186,19 +186,19 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
     // Pull request links (`pull_requests`).
     route(
         registrar,
-        methods::PR_LINK,
+        methods::SESSIONS_LINK_PULL_REQUEST,
         service,
         Sessions::link_pull_request,
     );
     route(
         registrar,
-        methods::PR_UNLINK,
+        methods::SESSIONS_UNLINK_PULL_REQUEST,
         service,
         Sessions::unlink_pull_request,
     );
     route(
         registrar,
-        methods::PR_SESSION,
+        methods::SESSIONS_PULL_REQUEST,
         service,
         Sessions::pull_request_link,
     );

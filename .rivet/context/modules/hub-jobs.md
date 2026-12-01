@@ -105,7 +105,7 @@ A due invocation encountered while that job is still running records
 `skipped`, never queues. Sleeping through multiple interval ticks produces
 one due run on wake, then reschedules from now. Run history keeps the latest
 30 records per job with status `ok`, `error`, or `skipped`; `jobs.list` also
-exposes `running`, `nextRunAt`, and `lastRun`. Failed runs publish `notify.post`.
+exposes `running`, `nextRunAt`, and `lastRun`. Failed runs publish `notifications.posted`.
 There is no dedicated job event namespace; the Jobs editor polls while open.
 
 ## Context steps and guards
@@ -163,7 +163,7 @@ can still be replaced by the atomic save.
 `proposedBy` (default “an agent”). It never overwrites a row directly. A
 proposal may name `replaces: <id>` of an existing APPROVED job (validated at
 propose time; a proposal cannot target another proposal). Pending
-proposals are capped at 20 and publish an informational `notify.post` targeting
+proposals are capped at 20 and publish an informational `notifications.posted` targeting
 Settings → Jobs. The label records who proposed it; it is not authenticated
 identity or a permission field.
 

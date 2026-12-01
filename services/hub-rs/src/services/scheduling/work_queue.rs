@@ -150,7 +150,7 @@ pub struct WorkQueue {
     /// Set once the federation manager has started (it starts after the
     /// queue is installed).
     federation: OnceLock<Routes>,
-    /// The latest `host.resources` each peer published, with when it arrived.
+    /// The latest `hosts.resources` each peer published, with when it arrived.
     peer_resources: Mutex<BTreeMap<String, (Instant, Value)>>,
     /// The owner's saved project links (`project-links.json` beside the
     /// queue file).
@@ -253,7 +253,7 @@ impl WorkQueue {
         let items: Vec<Value> = self.snapshot().iter().map(Item::wire).collect();
         json!({"host": self.host(), "items": items, "peers": []})
     }
-    /// The `host.resources` object: the latest sample, slot usage and gate.
+    /// The `hosts.resources` object: the latest sample, slot usage and gate.
     pub fn resources(&self) -> Value {
         let config = self.limits.get();
         let sample = self.monitor.latest();
@@ -385,13 +385,13 @@ impl WorkQueue {
         Ok(config)
     }
 
-    /// `projects.setLink` / `projects.removeLink` (owner only): change one
+    /// `projectLinks.set` / `projectLinks.remove` (owner only): change one
     /// project link and publish the new set when it changed. Blocking.
     fn change_link(&self, caller: &Caller, method: &str, params: &Value) -> Result<Value> {
         if !is_owner(caller) {
             bail!("{method} requires the server owner");
         }
-        let (changed, links) = if method == methods::PROJECTS_SET_LINK {
+        let (changed, links) = if method == methods::PROJECT_LINKS_SET {
             self.links.set(params, now())?
         } else {
             self.links.remove(params)?
@@ -399,7 +399,7 @@ impl WorkQueue {
         let links = project_links::Links::wire(&links);
         if changed {
             let _ = self.hub.publish(Event::new(
-                events::PROJECTS_LINKS_CHANGED,
+                events::PROJECT_LINKS_CHANGED,
                 "queue",
                 links.clone(),
             ));
@@ -418,10 +418,10 @@ impl WorkQueue {
         }
         blocking(move || Ok(self.list())).await
     }
-    /// `projects.linkMatrix` (no parameters).
+    /// `projectLinks.matrix` (no parameters).
     async fn link_matrix_call(self: Arc<Self>, caller: Caller, params: Value) -> Result<Value> {
         if !params.as_object().is_some_and(|m| m.is_empty()) {
-            bail!("projects.linkMatrix takes no parameters");
+            bail!("projectLinks.matrix takes no parameters");
         }
         Ok(self.link_matrix(&caller).await)
     }
@@ -463,7 +463,7 @@ impl WorkQueue {
     fn publish_resources(&self) {
         let _ = self
             .hub
-            .publish(Event::new("host.resources", "queue", self.resources()));
+            .publish(Event::new("hosts.resources", "queue", self.resources()));
     }
     /// Apply `update` to one item, persist and publish. Returns the updated
     /// item (None when the item is gone).
@@ -684,7 +684,7 @@ impl WorkQueue {
         client
             .topics(BTreeSet::from([
                 "sessions.snapshot".to_owned(),
-                "host.resources".to_owned(),
+                "hosts.resources".to_owned(),
             ]))
             .await?;
         let mut tasks = tokio::task::JoinSet::new();
@@ -719,7 +719,7 @@ impl WorkQueue {
                 event = events.recv() => {
                     match event {
                         Ok(event) => {
-                            if event.topic == "host.resources" {
+                            if event.topic == "hosts.resources" {
                                 // A peer's sample, forwarded by federation.
                                 if let Some(value) = event.data {
                                     self.note_peer_resources(&event.hub, value);
@@ -947,14 +947,11 @@ fn route<F, Fut>(
     });
 }
 
-/// Registers the work queue (and today's project links) and starts it.
+/// Registers the work queue and starts it.
 pub(crate) fn install(
     registrar: &mut crate::Registrar,
     queue: Arc<WorkQueue>,
 ) -> tokio::task::JoinHandle<Result<()>> {
-    route(registrar, methods::HOST_RESOURCES, &queue, |q, _, _| {
-        blocking(move || Ok(q.resources()))
-    });
     route(registrar, methods::QUEUE_LIST, &queue, WorkQueue::list_call);
     route(
         registrar,
@@ -983,19 +980,36 @@ pub(crate) fn install(
         &queue,
         |q, caller, params| async move { q.targets(&caller, &params).await },
     );
-    route(registrar, methods::PROJECTS_LINKS, &queue, |q, _, _| {
+    tokio::spawn(queue.run())
+}
+
+/// Registers `hosts.resources`: this host's resource sample with the work
+/// queue's slot usage and admission gate. A host's resources are Topology's
+/// (`services::topology::install` calls this); the queue keeps the sampler
+/// because its admission gate reads it.
+pub(crate) fn install_host_resources(registrar: &mut crate::Registrar, queue: Arc<WorkQueue>) {
+    route(registrar, methods::HOSTS_RESOURCES, &queue, |q, _, _| {
+        blocking(move || Ok(q.resources()))
+    });
+}
+
+/// Registers `projectLinks.*` over the link store the work queue opens
+/// beside its state. Workspace owns project links and installs these
+/// (`services::workspace::install`); the store moves out of the queue when
+/// the work queue is split.
+pub(crate) fn install_project_links(registrar: &mut crate::Registrar, queue: Arc<WorkQueue>) {
+    route(registrar, methods::PROJECT_LINKS_LIST, &queue, |q, _, _| {
         blocking(move || Ok(project_links::Links::wire(&q.links.list())))
     });
     route(
         registrar,
-        methods::PROJECTS_LINK_MATRIX,
+        methods::PROJECT_LINKS_MATRIX,
         &queue,
         WorkQueue::link_matrix_call,
     );
-    for method in [methods::PROJECTS_SET_LINK, methods::PROJECTS_REMOVE_LINK] {
+    for method in [methods::PROJECT_LINKS_SET, methods::PROJECT_LINKS_REMOVE] {
         route(registrar, method, &queue, move |q, caller, params| {
             blocking(move || q.change_link(&caller, method, &params))
         });
     }
-    tokio::spawn(queue.run())
 }

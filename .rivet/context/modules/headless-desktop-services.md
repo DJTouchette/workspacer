@@ -52,7 +52,7 @@ Without a configuration directory neither starts.
 
 When no host has registered `notifications.post`, the Rust services install a
 handler that validates the documented fields and publishes them as a
-`notify.post` event (`notification_event` in `services/shell/mod.rs`), the topic
+`notifications.posted` event (`notification_event` in `services/shell/mod.rs`), the topic
 jobs already use. Attached clients decide how to show it; the native app shows
 a notice and, in the background, an OS notification. With no client attached
 the notification is only logged.

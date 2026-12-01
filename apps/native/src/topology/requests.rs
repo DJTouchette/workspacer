@@ -19,7 +19,7 @@ pub enum HostAction {
 
 #[derive(Clone, Debug)]
 pub enum Request {
-    /// Every host's resources, queue and limits (`host.resources`,
+    /// Every host's resources, queue and limits (`hosts.resources`,
     /// `queue.list {includePeers}`, `queue.targets`, `queue.config`), read
     /// together; see `hosts::Snapshot`.
     Hosts,

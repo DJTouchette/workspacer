@@ -222,7 +222,7 @@ fn operation_budgets_match_the_legacy_provider_contract() {
         ("hub:worker/launch.spawn", 360),
         ("launch.handoffAgentBrief", 180),
         ("launch.handoffSummaryBrief", 150),
-        ("desktop.diagnose", 120),
+        ("app.diagnose", 120),
         ("sessions.snapshots", 30),
     ] {
         assert_eq!(

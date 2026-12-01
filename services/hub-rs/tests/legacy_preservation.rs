@@ -64,7 +64,7 @@ async fn owned_startup_preserves_retired_intent_database_and_refuses_its_method(
         let current = client.call("config.get", json!({})).await.unwrap();
         assert_eq!(current["ui"]["mode"], "focus");
         let readiness = client
-            .call("desktop.providerReadiness", json!({"provider":"claude"}))
+            .call("launch.providerReadiness", json!({"provider":"claude"}))
             .await
             .unwrap();
         assert!(readiness.is_object());
@@ -79,7 +79,7 @@ async fn owned_startup_preserves_retired_intent_database_and_refuses_its_method(
         // Prove refusal is not a disconnected client or lost owner authority:
         // a current owner-only desktop method still succeeds on the same caller.
         client
-            .call("desktop.providerReadiness", json!({"provider":"claude"}))
+            .call("launch.providerReadiness", json!({"provider":"claude"}))
             .await
             .unwrap();
         client.call("config.get", json!({})).await.unwrap();

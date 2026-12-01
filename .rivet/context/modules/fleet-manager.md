@@ -195,9 +195,9 @@ The shared doctrine directs first-turn reading of its own fleet brief, then
 project context relevant to the request, not an unconditional scan/write of every
 project. A brief is durable task memory, not a runtime liveness database.
 
-`brief.append` is an inspect-then-edit addition under an advisory lock with
+`briefs.append` is an inspect-then-edit addition under an advisory lock with
 outside-write checks; overlong lines are refused rather than truncated.
-`brief.check` is a read-only reconciliation report. `brief.archive` moves old
+`briefs.check` is a read-only reconciliation report. `briefs.archive` moves old
 Recently entries into the archive rather than silently deleting their history.
 When result/session fields are supplied, preserve the host’s factual contribution
 and keep the manager’s own text to significance rather than duplicating evidence.
