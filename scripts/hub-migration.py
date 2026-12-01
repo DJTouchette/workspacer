@@ -17,23 +17,59 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "services/hub-rs/migration.json"
 LEGACY = ROOT / "services/hub"
-# Recorded evidence deleted with the Electron app: its TypeScript guards and
-# fixtures, the generator and contract fixture that existed only for them, and
-# the hub's link to a separately run claudemon (`serve --external-claudemon`),
-# which only the Electron app's hub-only launch used.
-# The ledger keeps naming them as history; their absence is not a problem.
-ELECTRON_EVIDENCE = ("apps/desktop/",)
-ELECTRON_EVIDENCE_FILES = {
-    "scripts/generate-rust-fleet-assets.mjs",
-    "services/hub-rs/examples/hub_contract_fixture.rs",
-    "services/hub-rs/examples/support/paired.rs",
-    "services/hub-rs/src/cli/readiness.rs",
-    "services/hub-rs/src/services/sessions/external_claudemon.rs",
-}
+# Recorded evidence deleted on purpose (with the Electron app and the hub's
+# external-claudemon link), frozen as the exact (record, path) pairs the ledger
+# cites. Only these may be missing; see `evidence_problems`.
+DELETED_EVIDENCE = Path(__file__).with_name("hub-migration-deleted-evidence.json")
 
 
-def retired_with_electron(path):
-    return path.startswith(ELECTRON_EVIDENCE) or path in ELECTRON_EVIDENCE_FILES
+def deleted_evidence():
+    pairs = json.loads(DELETED_EVIDENCE.read_text())["pairs"]
+    return {(record, path) for record, paths in pairs.items() for path in paths}
+
+
+def evidence_problems(records, deleted, root):
+    """Problems with the replacement and test evidence of finished records.
+
+    A missing evidence file is a problem unless its exact (record, path) pair
+    is in `deleted`; a pair in `deleted` that no record cites any more is
+    stale. A ported record needs at least one live replacement file and one
+    live test file: one left with none must be re-marked retired, with a
+    reason. Returns (problems, retired records with no live evidence).
+    """
+    problems = []
+    cited = set()
+    unbacked = 0
+    for name, row in sorted(records.items()):
+        if row.get("status") not in ("ported", "retired"):
+            continue
+        if row["status"] == "retired" and not row.get("reason", "").strip():
+            problems.append(f"Missing architectural retirement reason: {name}")
+        without_live = False
+        for key in ("replacement", "tests"):
+            paths = row.get(key) or []
+            if not paths:
+                problems.append(f"Missing {key} evidence: {name}")
+            live = 0
+            for path in paths:
+                cited.add((name, path))
+                if path.startswith("services/hub/"):
+                    problems.append(f"Evidence still depends on retiring implementation: {path}")
+                if (root / path).is_file():
+                    live += 1
+                elif (name, path) not in deleted:
+                    problems.append(f"Missing evidence file: {path} ({name})")
+            if paths and not live:
+                without_live = True
+                if row["status"] != "retired":
+                    problems.append(
+                        f"No live {key} evidence for a ported record: {name}; "
+                        "record live evidence or re-mark it retired with a reason"
+                    )
+        unbacked += without_live and row["status"] == "retired"
+    for name, path in sorted(deleted - cited):
+        problems.append(f"Stale deleted-evidence exemption: {name} -> {path}")
+    return problems, unbacked
 
 
 def sources():
@@ -72,7 +108,7 @@ def write(manifest):
     with tempfile.NamedTemporaryFile(mode="w", dir=MANIFEST.parent, delete=False) as target:
         temporary = Path(target.name)
         try:
-            target.write(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+            target.write(json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
             target.flush()
             os.fsync(target.fileno())
         except BaseException:
@@ -194,35 +230,19 @@ def main():
             problems.append(f"Unreviewed legacy source change: {name}")
     complete = 0
     retired = 0
-    electron_only = 0
+    found, unbacked = evidence_problems(records, deleted_evidence(), ROOT)
+    problems.extend(found)
     for name, row in records.items():
         if row["status"] in ("ported", "retired"):
-            if row["status"] == "retired":
-                retired += 1
-                if not row.get("reason", "").strip():
-                    problems.append(f"Missing architectural retirement reason: {name}")
-            only_electron = False
-            for key in ("replacement", "tests"):
-                if not row.get(key):
-                    problems.append(f"Missing {key} evidence: {name}")
-                present = 0
-                for path in row.get(key, []):
-                    if (ROOT / path).is_file():
-                        present += 1
-                    elif not retired_with_electron(path):
-                        problems.append(f"Missing evidence file: {path}")
-                    if path.startswith("services/hub/"):
-                        problems.append(f"Evidence still depends on retiring implementation: {path}")
-                only_electron |= bool(row.get(key)) and not present
-            electron_only += only_electron
+            retired += row["status"] == "retired"
             complete += 1
         elif row["status"] != "pending":
             problems.append(f"Unknown migration status: {name}")
         if name not in live and row["status"] not in ("ported", "retired"):
             problems.append(f"Deleted before migration was recorded: {name}")
     print(f"Legacy source/test files: {len(records)}; ported: {complete - retired}; architecturally retired: {retired}; pending: {len(records) - complete}")
-    if electron_only:
-        print(f"Records whose replacement or test evidence was deleted with the Electron app: {electron_only}")
+    if unbacked:
+        print(f"Retired records whose replacement or test evidence was all deleted: {unbacked}")
     pending_cutover = [name for name, row in manifest["cutover"].items() if row["status"] != "verified"]
     print("Pending cutover gates: " + ", ".join(pending_cutover))
     if args.command == "ready":

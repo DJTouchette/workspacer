@@ -78,5 +78,46 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(manifest["files"]["old/source.go"], row)
 
 
+class EvidenceTests(unittest.TestCase):
+    def test_only_the_frozen_deleted_pairs_may_be_missing_and_unbacked_records_must_be_retired(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "live.rs").write_text("live")
+            records = {
+                "old/partly.go": {"status": "ported", "replacement": ["live.rs", "gone/a.ts"], "tests": ["live.rs"]},
+                "old/unbacked.go": {"status": "ported", "replacement": ["gone/b.ts"], "tests": ["live.rs"]},
+                "old/retired.go": {"status": "retired", "reason": "Deleted with its only user.",
+                                   "replacement": ["gone/c.ts"], "tests": ["gone/c.ts"]},
+                "old/pending.go": {"status": "pending"},
+            }
+            deleted = {("old/partly.go", "gone/a.ts"), ("old/unbacked.go", "gone/b.ts"),
+                       ("old/retired.go", "gone/c.ts")}
+            problems, unbacked = migration.evidence_problems(records, deleted, root)
+            self.assertEqual(problems, [
+                "No live replacement evidence for a ported record: old/unbacked.go; "
+                "record live evidence or re-mark it retired with a reason",
+            ])
+            self.assertEqual(unbacked, 1)
+            # The exemption is per (record, path): the same deleted path cited
+            # by another record, or any other missing file, is a problem.
+            records["old/partly.go"]["tests"].append("gone/c.ts")
+            records["old/partly.go"]["tests"].append("gone/new.ts")
+            problems, _ = migration.evidence_problems(records, deleted, root)
+            self.assertIn("Missing evidence file: gone/c.ts (old/partly.go)", problems)
+            self.assertIn("Missing evidence file: gone/new.ts (old/partly.go)", problems)
+            # A frozen pair no record cites any more is stale.
+            problems, _ = migration.evidence_problems(records, deleted | {("old/none.go", "x.ts")}, root)
+            self.assertIn("Stale deleted-evidence exemption: old/none.go -> x.ts", problems)
+            # A retired record still needs its reason.
+            del records["old/retired.go"]["reason"]
+            problems, _ = migration.evidence_problems(records, deleted, root)
+            self.assertIn("Missing architectural retirement reason: old/retired.go", problems)
+
+    def test_the_recorded_ledger_passes_against_the_frozen_pairs(self):
+        manifest = migration.read()
+        problems, _ = migration.evidence_problems(manifest["files"], migration.deleted_evidence(), migration.ROOT)
+        self.assertEqual(problems, [])
+
+
 if __name__ == "__main__":
     unittest.main()

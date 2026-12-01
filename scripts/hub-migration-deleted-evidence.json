@@ -1,0 +1,386 @@
+{
+  "description": "Evidence paths services/hub-rs/migration.json still cites that were deleted on purpose: the Electron app's TypeScript guards and fixtures (apps/desktop), the generator and contract fixture that existed only for them, and the hub's link to a separately run claudemon (serve --external-claudemon), which only the Electron app's hub-only launch used. The ledger keeps naming them as history. scripts/hub-migration.py accepts exactly these (record, path) pairs as missing: any other missing evidence file, or a pair here that a record no longer cites, fails the check. A record left with no live replacement or test evidence must be status retired with a reason.",
+  "pairs": {
+    "services/hub/cmd/brain/agent_collaboration_skills.go": [
+      "apps/desktop/src/main/services/agentSkillPlugins.test.ts"
+    ],
+    "services/hub/cmd/brain/agent_collaboration_skills_generated.go": [
+      "apps/desktop/src/main/services/agentSkillPlugins.test.ts"
+    ],
+    "services/hub/cmd/brain/agent_collaboration_skills_test.go": [
+      "apps/desktop/src/main/services/agentSkillPlugins.test.ts"
+    ],
+    "services/hub/cmd/brain/cachepin_test.go": [
+      "apps/desktop/src/main/services/contractsVocabulary.test.ts"
+    ],
+    "services/hub/cmd/brain/capspec_guard_test.go": [
+      "apps/desktop/src/main/services/brainParameterContract.test.ts",
+      "apps/desktop/src/main/services/capabilityParameterPolicy.test.ts",
+      "apps/desktop/src/main/services/capabilityRegistration.test.ts",
+      "apps/desktop/tests/fixtures/capability-parameter-policy.json",
+      "apps/desktop/tests/support/capabilityParameters.ts"
+    ],
+    "services/hub/cmd/brain/capspec_params_test.go": [
+      "apps/desktop/src/main/services/brainParameterContract.test.ts",
+      "apps/desktop/src/main/services/capabilityParameterPolicy.test.ts",
+      "apps/desktop/tests/fixtures/capability-parameter-policy.json"
+    ],
+    "services/hub/cmd/brain/claudemon.go": [
+      "services/hub-rs/src/services/sessions/external_claudemon.rs"
+    ],
+    "services/hub/cmd/brain/config_defaults.json": [
+      "apps/desktop/src/main/services/configService.test.ts"
+    ],
+    "services/hub/cmd/brain/config_orphans.go": [
+      "apps/desktop/src/main/services/configService.test.ts"
+    ],
+    "services/hub/cmd/brain/config_orphans_test.go": [
+      "apps/desktop/src/main/services/configService.test.ts"
+    ],
+    "services/hub/cmd/brain/config_vanished_test.go": [
+      "apps/desktop/src/main/services/configService.test.ts"
+    ],
+    "services/hub/cmd/brain/config_wholesale_test.go": [
+      "apps/desktop/src/main/services/configService.test.ts"
+    ],
+    "services/hub/cmd/brain/config_wholesale_typeguard_test.go": [
+      "apps/desktop/src/main/services/configService.test.ts"
+    ],
+    "services/hub/cmd/brain/config_wipeguard_test.go": [
+      "apps/desktop/src/main/services/configService.test.ts"
+    ],
+    "services/hub/cmd/brain/config_writefailure_test.go": [
+      "apps/desktop/src/main/lib/configLock.test.ts",
+      "apps/desktop/src/main/lib/fileLock.test.ts",
+      "apps/desktop/src/main/lib/fileLock.ts",
+      "apps/desktop/src/main/services/configService.test.ts"
+    ],
+    "services/hub/cmd/brain/configlock.go": [
+      "apps/desktop/src/main/lib/configLock.test.ts",
+      "apps/desktop/src/main/lib/fileLock.test.ts",
+      "apps/desktop/src/main/lib/fileLock.ts",
+      "apps/desktop/src/main/services/configService.test.ts"
+    ],
+    "services/hub/cmd/brain/configlock_test.go": [
+      "apps/desktop/src/main/lib/configLock.test.ts",
+      "apps/desktop/src/main/lib/fileLock.test.ts",
+      "apps/desktop/src/main/lib/fileLock.ts",
+      "apps/desktop/src/main/services/configService.test.ts"
+    ],
+    "services/hub/cmd/brain/contexthealth_contract_test.go": [
+      "apps/desktop/src/main/services/thresholdWatch.test.ts"
+    ],
+    "services/hub/cmd/brain/contracts_test.go": [
+      "apps/desktop/src/main/lib/pathConfinement.test.ts",
+      "apps/desktop/src/main/services/contractsVocabulary.test.ts"
+    ],
+    "services/hub/cmd/brain/corpusvocab_test.go": [
+      "apps/desktop/src/main/lib/pathConfinement.test.ts",
+      "apps/desktop/src/main/services/contractsVocabulary.test.ts"
+    ],
+    "services/hub/cmd/brain/desktopnode_test.go": [
+      "apps/desktop/scripts/prepare-main-build.mjs",
+      "apps/desktop/scripts/prepare-main-build.test.mjs",
+      "apps/desktop/src/main/services/nativeDesktopServices.ts",
+      "apps/desktop/src/main/shared/desktopServices.test.ts"
+    ],
+    "services/hub/cmd/brain/dispatchlease.go": [
+      "apps/desktop/tests/integration/dispatchChain.integration.ts",
+      "services/hub-rs/examples/support/paired.rs"
+    ],
+    "services/hub/cmd/brain/dispatchlease_test.go": [
+      "apps/desktop/tests/integration/dispatchChain.integration.ts",
+      "services/hub-rs/examples/support/paired.rs"
+    ],
+    "services/hub/cmd/brain/events.go": [
+      "services/hub-rs/src/services/sessions/external_claudemon.rs"
+    ],
+    "services/hub/cmd/brain/events_reseed_test.go": [
+      "services/hub-rs/src/services/sessions/external_claudemon.rs"
+    ],
+    "services/hub/cmd/brain/fleetmsg.go": [
+      "scripts/generate-rust-fleet-assets.mjs"
+    ],
+    "services/hub/cmd/brain/handlers.go": [
+      "apps/desktop/src/main/services/spawnSupport.test.ts"
+    ],
+    "services/hub/cmd/brain/handlers_test.go": [
+      "apps/desktop/src/main/services/spawnSupport.test.ts"
+    ],
+    "services/hub/cmd/brain/hostgate_test.go": [
+      "apps/desktop/src/main/services/sweepSourceGuard.test.ts",
+      "apps/desktop/tests/support/sweepSourceGuard.ts"
+    ],
+    "services/hub/cmd/brain/main.go": [
+      "services/hub-rs/src/services/sessions/external_claudemon.rs"
+    ],
+    "services/hub/cmd/brain/paired_dispatch_fixture_test.go": [
+      "apps/desktop/tests/integration/dispatchChain.integration.ts",
+      "services/hub-rs/examples/support/paired.rs"
+    ],
+    "services/hub/cmd/brain/parity_ordering_test.go": [
+      "apps/desktop/scripts/check-store-yaml-parity.mjs",
+      "apps/desktop/src/main/lib/providerParity.test.ts",
+      "apps/desktop/src/main/lib/providerParity.ts",
+      "apps/desktop/src/main/services/layoutService.ts",
+      "apps/desktop/src/main/services/sessionService.ts",
+      "apps/desktop/src/main/services/storeListerParity.test.ts"
+    ],
+    "services/hub/cmd/brain/parity_test.go": [
+      "apps/desktop/src/main/services/spawnSupport.test.ts",
+      "apps/desktop/tests/support/spawnSupport.ts"
+    ],
+    "services/hub/cmd/brain/permissionmode_test.go": [
+      "apps/desktop/src/main/lib/permissionBypass.ts"
+    ],
+    "services/hub/cmd/brain/remotedispatch.go": [
+      "apps/desktop/tests/integration/dispatchChain.integration.ts",
+      "services/hub-rs/examples/support/paired.rs"
+    ],
+    "services/hub/cmd/brain/repofile_test.go": [
+      "apps/desktop/src/main/services/contractsVocabulary.test.ts"
+    ],
+    "services/hub/cmd/brain/slug_test.go": [
+      "apps/desktop/src/main/lib/fileUtils.test.ts"
+    ],
+    "services/hub/cmd/brain/spawncwd_test.go": [
+      "apps/desktop/src/main/services/spawnKeyDrift.test.ts"
+    ],
+    "services/hub/cmd/brain/spawnkeydrift_test.go": [
+      "apps/desktop/src/main/services/spawnKeyDrift.test.ts"
+    ],
+    "services/hub/cmd/brain/sweepmeta_test.go": [
+      "apps/desktop/src/main/services/sweepSourceGuard.test.ts",
+      "apps/desktop/tests/support/sweepSourceGuard.ts"
+    ],
+    "services/hub/cmd/brain/unpinnedguards_test.go": [
+      "apps/desktop/src/main/services/spawnKeyDrift.test.ts"
+    ],
+    "services/hub/cmd/brain/workerescalation.go": [
+      "apps/desktop/src/main/shared/structuredResult.test.ts",
+      "apps/desktop/src/main/shared/workerEscalation.test.ts"
+    ],
+    "services/hub/cmd/brain/workerescalation_test.go": [
+      "apps/desktop/src/main/shared/structuredResult.test.ts",
+      "apps/desktop/src/main/shared/workerEscalation.test.ts"
+    ],
+    "services/hub/cmd/brain/workerfailure.go": [
+      "apps/desktop/src/main/shared/workerFailure.test.ts"
+    ],
+    "services/hub/cmd/brain/workerfailure_test.go": [
+      "apps/desktop/src/main/shared/workerFailure.test.ts"
+    ],
+    "services/hub/cmd/hub/main.go": [
+      "apps/desktop/src/main/services/hubDaemon.slowstart.test.ts"
+    ],
+    "services/hub/cmd/hub/mobile_capabilities_test.go": [
+      "apps/desktop/tests/e2e/appBrowserParity.test.ts",
+      "apps/desktop/tests/e2e/appClient.test.ts",
+      "apps/desktop/tests/e2e/mobileClient.test.ts"
+    ],
+    "services/hub/cmd/hub/remote.go": [
+      "apps/desktop/tests/e2e/appBrowserParity.test.ts",
+      "apps/desktop/tests/e2e/appClient.test.ts",
+      "apps/desktop/tests/e2e/mobileClient.test.ts"
+    ],
+    "services/hub/cmd/hub/usageprefs.go": [
+      "apps/desktop/src/main/services/capabilityRegistration.test.ts",
+      "apps/desktop/src/main/services/compositionWitnesses.test.ts"
+    ],
+    "services/hub/cmd/hub/usageprefs_test.go": [
+      "apps/desktop/src/main/services/capabilityRegistration.test.ts",
+      "apps/desktop/src/main/services/compositionWitnesses.test.ts"
+    ],
+    "services/hub/cmd/mcp/dispatch_chain_fixture_test.go": [
+      "apps/desktop/tests/e2e/fixtures/rustHub.ts",
+      "apps/desktop/tests/integration/dispatchChain.integration.ts",
+      "services/hub-rs/examples/hub_contract_fixture.rs"
+    ],
+    "services/hub/cmd/mcp/workflow_dispatch.go": [
+      "apps/desktop/tests/integration/dispatchChain.integration.ts"
+    ],
+    "services/hub/cmd/mcp/workflow_dispatch_test.go": [
+      "apps/desktop/tests/integration/dispatchChain.integration.ts"
+    ],
+    "services/hub/cmd/workspacer/external_claudemon_test.go": [
+      "services/hub-rs/src/cli/readiness.rs",
+      "services/hub-rs/src/services/sessions/external_claudemon.rs"
+    ],
+    "services/hub/cmd/workspacer/serve.go": [
+      "services/hub-rs/src/cli/readiness.rs"
+    ],
+    "services/hub/internal/bus/origin_test.go": [
+      "apps/desktop/src/main/services/httpRouteRegistry.test.ts"
+    ],
+    "services/hub/internal/bus/rebinding_test.go": [
+      "apps/desktop/src/main/services/httpRouteRegistry.test.ts"
+    ],
+    "services/hub/internal/bus/trustedhost_test.go": [
+      "apps/desktop/src/main/services/httpRouteRegistry.test.ts"
+    ],
+    "services/hub/internal/capspec/capspec.go": [
+      "apps/desktop/src/main/services/capabilityParameterPolicy.test.ts",
+      "apps/desktop/src/main/services/capabilityParameters.test.ts",
+      "apps/desktop/src/main/services/capabilityRegistration.test.ts",
+      "apps/desktop/src/main/services/compositionBearings.test.ts",
+      "apps/desktop/src/main/services/compositionObjectBearings.test.ts",
+      "apps/desktop/src/main/services/compositionRecord.test.ts",
+      "apps/desktop/src/main/services/compositionWitnesses.test.ts",
+      "apps/desktop/src/main/services/rustParameterBindings.test.ts",
+      "apps/desktop/src/main/services/rustProductionSource.test.ts",
+      "apps/desktop/tests/fixtures/capability-parameter-vocabulary.json",
+      "apps/desktop/tests/support/capabilityParameterDecisions.ts",
+      "apps/desktop/tests/support/capabilityParameters.ts",
+      "apps/desktop/tests/support/parameterBindings.ts",
+      "apps/desktop/tests/support/rustParameterBindings.ts"
+    ],
+    "services/hub/internal/capspec/capspec_test.go": [
+      "apps/desktop/src/main/services/capabilityParameterPolicy.test.ts",
+      "apps/desktop/src/main/services/capabilityParameters.test.ts",
+      "apps/desktop/src/main/services/capabilityRegistration.test.ts",
+      "apps/desktop/src/main/services/compositionBearings.test.ts",
+      "apps/desktop/src/main/services/compositionObjectBearings.test.ts",
+      "apps/desktop/src/main/services/compositionRecord.test.ts",
+      "apps/desktop/src/main/services/compositionWitnesses.test.ts",
+      "apps/desktop/src/main/services/rustParameterBindings.test.ts",
+      "apps/desktop/src/main/services/rustProductionSource.test.ts",
+      "apps/desktop/tests/fixtures/capability-parameter-vocabulary.json",
+      "apps/desktop/tests/support/capabilityParameterDecisions.ts",
+      "apps/desktop/tests/support/capabilityParameters.ts",
+      "apps/desktop/tests/support/capabilitySource.ts",
+      "apps/desktop/tests/support/parameterBindings.ts",
+      "apps/desktop/tests/support/rustParameterBindings.ts",
+      "apps/desktop/tests/support/rustProductionSource.ts"
+    ],
+    "services/hub/internal/capspec/claudemoncallers_test.go": [
+      "apps/desktop/src/main/services/claudemonRouteContract.test.ts",
+      "apps/desktop/tests/support/claudemonCallers.json"
+    ],
+    "services/hub/internal/capspec/composition.go": [
+      "apps/desktop/src/main/services/capabilityRegistration.test.ts",
+      "apps/desktop/src/main/services/compositionBearings.test.ts",
+      "apps/desktop/src/main/services/compositionObjectBearings.test.ts",
+      "apps/desktop/src/main/services/compositionRecord.test.ts",
+      "apps/desktop/src/main/services/compositionWitnesses.test.ts",
+      "apps/desktop/tests/support/capabilitySource.ts",
+      "apps/desktop/tests/support/compositionDecisions.ts",
+      "apps/desktop/tests/support/compositionSource.ts",
+      "apps/desktop/tests/support/compositionWitnesses.ts"
+    ],
+    "services/hub/internal/capspec/composition_test.go": [
+      "apps/desktop/src/main/services/capabilityRegistration.test.ts",
+      "apps/desktop/src/main/services/compositionBearings.test.ts",
+      "apps/desktop/src/main/services/compositionObjectBearings.test.ts",
+      "apps/desktop/src/main/services/compositionRecord.test.ts",
+      "apps/desktop/src/main/services/compositionWitnesses.test.ts",
+      "apps/desktop/tests/support/capabilitySource.ts",
+      "apps/desktop/tests/support/compositionDecisions.ts",
+      "apps/desktop/tests/support/compositionSource.ts",
+      "apps/desktop/tests/support/compositionWitnesses.ts"
+    ],
+    "services/hub/internal/capspec/desktop.go": [
+      "apps/desktop/src/main/services/capabilityParameterPolicy.test.ts",
+      "apps/desktop/src/main/services/capabilityParameters.test.ts",
+      "apps/desktop/src/main/services/capabilityRegistration.test.ts",
+      "apps/desktop/src/main/services/compositionBearings.test.ts",
+      "apps/desktop/src/main/services/compositionObjectBearings.test.ts",
+      "apps/desktop/src/main/services/compositionRecord.test.ts",
+      "apps/desktop/src/main/services/compositionWitnesses.test.ts",
+      "apps/desktop/src/main/services/rustParameterBindings.test.ts",
+      "apps/desktop/src/main/services/rustProductionSource.test.ts",
+      "apps/desktop/tests/support/capabilityParameterDecisions.ts"
+    ],
+    "services/hub/internal/capspec/eventtopics.go": [
+      "apps/desktop/src/main/services/busAuthorityRegistry.test.ts",
+      "apps/desktop/src/main/services/busPublicationSites.test.ts"
+    ],
+    "services/hub/internal/capspec/eventtopics_test.go": [
+      "apps/desktop/src/main/services/busAuthorityRegistry.test.ts",
+      "apps/desktop/src/main/services/busPublicationSites.test.ts"
+    ],
+    "services/hub/internal/capspec/httproutes.go": [
+      "apps/desktop/src/main/services/claudemonRouteContract.test.ts",
+      "apps/desktop/src/main/services/contractsVocabulary.test.ts",
+      "apps/desktop/src/main/services/httpRouteRegistry.test.ts",
+      "apps/desktop/tests/support/rustHttpSource.ts"
+    ],
+    "services/hub/internal/capspec/httproutes_test.go": [
+      "apps/desktop/src/main/services/claudemonRouteContract.test.ts",
+      "apps/desktop/src/main/services/contractsVocabulary.test.ts",
+      "apps/desktop/src/main/services/httpRouteRegistry.test.ts",
+      "apps/desktop/tests/support/rustHttpSource.ts"
+    ],
+    "services/hub/internal/capspec/hubnative_test.go": [
+      "apps/desktop/src/main/services/busAuthorityRegistry.test.ts",
+      "apps/desktop/src/main/services/capabilityRegistration.test.ts",
+      "apps/desktop/tests/support/capabilitySource.ts"
+    ],
+    "services/hub/internal/capspec/publisher_test.go": [
+      "apps/desktop/src/main/services/busAuthorityRegistry.test.ts",
+      "apps/desktop/src/main/services/busPublicationSites.test.ts"
+    ],
+    "services/hub/internal/capspec/repofile_test.go": [
+      "apps/desktop/src/main/services/capabilityParameterPolicy.test.ts",
+      "apps/desktop/src/main/services/capabilityParameters.test.ts",
+      "apps/desktop/src/main/services/capabilityRegistration.test.ts",
+      "apps/desktop/src/main/services/compositionBearings.test.ts",
+      "apps/desktop/src/main/services/compositionObjectBearings.test.ts",
+      "apps/desktop/src/main/services/compositionRecord.test.ts",
+      "apps/desktop/src/main/services/compositionWitnesses.test.ts",
+      "apps/desktop/src/main/services/rustParameterBindings.test.ts",
+      "apps/desktop/src/main/services/rustProductionSource.test.ts",
+      "apps/desktop/tests/support/capabilitySource.ts",
+      "apps/desktop/tests/support/rustHttpSource.ts",
+      "apps/desktop/tests/support/rustProductionSource.ts"
+    ],
+    "services/hub/internal/capspec/serveradmin.go": [
+      "apps/desktop/src/main/services/capabilityParameterPolicy.test.ts",
+      "apps/desktop/src/main/services/capabilityParameters.test.ts",
+      "apps/desktop/src/main/services/capabilityRegistration.test.ts",
+      "apps/desktop/src/main/services/compositionBearings.test.ts",
+      "apps/desktop/src/main/services/compositionObjectBearings.test.ts",
+      "apps/desktop/src/main/services/compositionRecord.test.ts",
+      "apps/desktop/src/main/services/compositionWitnesses.test.ts",
+      "apps/desktop/src/main/services/rustParameterBindings.test.ts",
+      "apps/desktop/src/main/services/rustProductionSource.test.ts",
+      "apps/desktop/tests/support/capabilityParameterDecisions.ts"
+    ],
+    "services/hub/internal/capspec/testdata/param-vocabulary.json": [
+      "apps/desktop/src/main/services/capabilityParameterPolicy.test.ts",
+      "apps/desktop/src/main/services/capabilityParameters.test.ts",
+      "apps/desktop/src/main/services/rustParameterBindings.test.ts",
+      "apps/desktop/tests/fixtures/capability-parameter-vocabulary.json",
+      "apps/desktop/tests/support/capabilityParameters.ts"
+    ],
+    "services/hub/internal/claudemon/bridge.go": [
+      "services/hub-rs/src/services/sessions/external_claudemon.rs"
+    ],
+    "services/hub/internal/claudemon/bridge_test.go": [
+      "services/hub-rs/src/services/sessions/external_claudemon.rs"
+    ],
+    "services/hub/internal/extinput/extinput.go": [
+      "apps/desktop/src/main/services/contractsVocabulary.test.ts"
+    ],
+    "services/hub/internal/extinput/extinput_test.go": [
+      "apps/desktop/src/main/services/contractsVocabulary.test.ts"
+    ],
+    "services/hub/internal/integration/spine_test.go": [
+      "services/hub-rs/src/services/sessions/external_claudemon.rs"
+    ],
+    "services/hub/internal/modelselection/modelselection.go": [
+      "apps/desktop/src/main/shared/modelContextWindowsContract.test.ts"
+    ],
+    "services/hub/internal/sweepguard/gate_test.go": [
+      "apps/desktop/src/main/services/sweepSourceGuard.test.ts",
+      "apps/desktop/tests/support/sweepSourceGuard.ts"
+    ],
+    "services/hub/internal/sweepguard/sweepguard.go": [
+      "apps/desktop/src/main/services/sweepSourceGuard.test.ts",
+      "apps/desktop/tests/support/sweepSourceGuard.ts"
+    ],
+    "services/hub/internal/sweepguard/sweepguard_test.go": [
+      "apps/desktop/src/main/services/sweepSourceGuard.test.ts",
+      "apps/desktop/tests/support/sweepSourceGuard.ts"
+    ]
+  }
+}
