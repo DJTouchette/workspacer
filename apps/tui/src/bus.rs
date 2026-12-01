@@ -305,7 +305,7 @@ impl Driver {
     }
 
     pub async fn answer_text(&self, sid: &str, text: &str) -> Result<()> {
-        // Remote: `claude.answer` is not reliably available across federation
+        // Remote: `sessions.answer` is not reliably available across federation
         // (the peer's provider set varies) — the chosen text goes down the
         // ordinary message path instead, which every peer provides.
         if self.hub.is_some() {
@@ -314,7 +314,7 @@ impl Driver {
         match &self.bus {
             Some(b) => b
                 .call(
-                    methods::CLAUDE_ANSWER,
+                    methods::SESSIONS_ANSWER,
                     json!({ "sessionId": sid, "text": text }),
                 )
                 .await
@@ -324,7 +324,7 @@ impl Driver {
     }
 
     pub async fn answer_all(&self, sid: &str, answers: Vec<String>) -> Result<()> {
-        // Remote: no `claude.answer` — the collected answers travel as one
+        // Remote: no `sessions.answer` — the collected answers travel as one
         // message, newline-joined in question order (the caller has already
         // resolved digit picks to their labels; see `remote_answers`).
         if self.hub.is_some() {
@@ -333,7 +333,7 @@ impl Driver {
         match &self.bus {
             Some(b) => b
                 .call(
-                    methods::CLAUDE_ANSWER,
+                    methods::SESSIONS_ANSWER,
                     json!({ "sessionId": sid, "answers": answers }),
                 )
                 .await
@@ -344,7 +344,7 @@ impl Driver {
 
     pub async fn answer_option(&self, sid: &str, option: u64) -> Result<()> {
         // Remote pick-by-number needs the option's TEXT (there is no
-        // `claude.answer` across federation); the App resolves the label and
+        // `sessions.answer` across federation); the App resolves the label and
         // routes through `answer_text`, so reaching here remotely is a bug.
         if self.hub.is_some() {
             return Err(anyhow!(
@@ -354,7 +354,7 @@ impl Driver {
         match &self.bus {
             Some(b) => b
                 .call(
-                    methods::CLAUDE_ANSWER,
+                    methods::SESSIONS_ANSWER,
                     json!({ "sessionId": sid, "option": option }),
                 )
                 .await
@@ -370,7 +370,7 @@ impl Driver {
                 if let Some(r) = reason {
                     params["reason"] = json!(r);
                 }
-                b.call(&self.method(methods::CLAUDE_APPROVE), params)
+                b.call(&self.method(methods::SESSIONS_APPROVE), params)
                     .await
                     .map(|_| ())
             }
@@ -383,7 +383,7 @@ impl Driver {
         match (&self.bus, &self.hub) {
             (Some(b), _) => b
                 .call(
-                    &self.method(methods::CLAUDE_SIGNAL),
+                    &self.method(methods::SESSIONS_SIGNAL),
                     json!({ "sessionId": sid, "signal": signal }),
                 )
                 .await
@@ -495,7 +495,7 @@ impl Driver {
         }
     }
 
-    /// Live model/effort switch. On the bus this is `claude.setModel`, qualified
+    /// Live model/effort switch. On the bus this is `sessions.setModel`, qualified
     /// for remote sessions; REST otherwise. The canonical pair is derived by the
     /// same Rust contract as spawn while the marker stays in `model` only.
     pub async fn set_model(
@@ -521,7 +521,7 @@ impl Driver {
                     params["effort"] = json!(e);
                 }
                 let value = check_ok(
-                    b.call(&self.method(methods::CLAUDE_SET_MODEL), params)
+                    b.call(&self.method(methods::SESSIONS_SET_MODEL), params)
                         .await?,
                 )?;
                 Ok(crate::claudemon::ModelSwitchOutcome::from_wire(&value))
@@ -532,13 +532,13 @@ impl Driver {
     }
 
     /// Live permission-mode switch; returns the mode the daemon settled on. Bus
-    /// path is `claude.setPermissionMode`, REST otherwise.
+    /// path is `sessions.setPermissionMode`, REST otherwise.
     pub async fn set_permission_mode(&self, sid: &str, mode: &str) -> Result<String> {
         match &self.bus {
             Some(b) => {
                 let v = check_ok(
                     b.call(
-                        methods::CLAUDE_SET_PERMISSION_MODE,
+                        methods::SESSIONS_SET_PERMISSION_MODE,
                         json!({ "sessionId": sid, "mode": mode }),
                     )
                     .await?,
@@ -822,7 +822,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.approve");
+        assert_eq!(method, "sessions.approve");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["decision"], json!("yes"));
         assert_eq!(params["reason"], json!("reviewed"));
@@ -832,7 +832,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.answer");
+        assert_eq!(method, "sessions.answer");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["option"], json!(2));
 
@@ -844,7 +844,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.answer");
+        assert_eq!(method, "sessions.answer");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["answers"], json!(["2", "free text"]));
     }
@@ -895,7 +895,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.setModel");
+        assert_eq!(method, "sessions.setModel");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["model"], json!("gpt-5"));
         assert_eq!(params["modelIdentity"], json!("gpt-5"));
@@ -930,7 +930,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "hub:work/claude.setModel");
+        assert_eq!(method, "hub:work/sessions.setModel");
         assert_eq!(params["model"], json!("opus[1m]"));
         assert_eq!(params["modelIdentity"], json!("opus"));
         assert_eq!(params["contextWindow"], json!(1_000_000_u64));
@@ -965,7 +965,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.setPermissionMode");
+        assert_eq!(method, "sessions.setPermissionMode");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["mode"], json!("plan"));
     }
@@ -1146,14 +1146,14 @@ mod tests {
         assert_eq!(params["sessionId"], json!("r1"));
         assert_eq!(params["text"], json!("hello"));
         let (method, params) = next_call(&mut rx).await;
-        assert_eq!(method, "hub:work/claude.approve");
+        assert_eq!(method, "hub:work/sessions.approve");
         assert_eq!(params["decision"], json!("yes"));
         let (method, params) = next_call(&mut rx).await;
-        assert_eq!(method, "hub:work/claude.signal");
+        assert_eq!(method, "hub:work/sessions.signal");
         assert_eq!(params["signal"], json!("SIGINT"));
     }
 
-    /// Across federation there is no `claude.answer`: answer text (and a
+    /// Across federation there is no `sessions.answer`: answer text (and a
     /// collected multi-answer set) rides the peer's message path instead.
     #[tokio::test]
     async fn remote_driver_answers_via_the_message_path() {

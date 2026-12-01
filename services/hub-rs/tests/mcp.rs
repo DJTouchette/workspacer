@@ -1150,7 +1150,7 @@ async fn forwarding_tools_keep_identity_click_targets_and_operator_boundaries() 
             }
         });
     }
-    options = options.handler("claude.gate", |_, params| async move {
+    options = options.handler("sessions.gate", |_, params| async move {
         Ok(json!({"ok":true,"gate_enabled":params["on"],"session_id":params["sessionId"]}))
     }).handler("sessions.snapshot", |_, params| async move {
         match params["sessionId"].as_str() {

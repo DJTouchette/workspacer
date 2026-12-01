@@ -39,21 +39,6 @@
       "requiresAdoptedNote": true
     },
     {
-      "method": "claude.answer",
-      "rationale": "Both forward an answer to the same engine-owned question endpoint, preserving session and request identity.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "claude.approve",
-      "rationale": "Both forward approval to the engine-owned prompt endpoint rather than maintaining independent permission state.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "claude.gate",
-      "rationale": "Both use the engine permission-gate operation; a UI local rendering layer is not the gate owner.",
-      "requiresAdoptedNote": false
-    },
-    {
       "method": "claude.handoffAgentBrief",
       "rationale": "Both use the same handoff instruction, bounded file completion and fallback contract on the serving host.",
       "requiresAdoptedNote": false
@@ -61,26 +46,6 @@
     {
       "method": "claude.handoffBrief",
       "rationale": "Both use the engine handoff result with its markdown/path instead of fabricating a local completion.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "claude.setEffort",
-      "rationale": "The engine receives the effort operation; Electron local optimistic effort notes are a separate projection.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "claude.setModel",
-      "rationale": "The owner distinguishes accepted versus queued model selection; desktop local optimistic cache behavior is not duplicated by the adopted owner.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "claude.setPermissionMode",
-      "rationale": "Both use the provider/engine permission operation; Electron local optimistic metadata is distinct from authoritative engine acknowledgement.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "claude.signal",
-      "rationale": "Both signal the selected engine-owned process; no separate unmanaged process is selected by the overlapping method.",
       "requiresAdoptedNote": false
     },
     {

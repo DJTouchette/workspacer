@@ -108,7 +108,7 @@ reconnects reseed rather than assuming the missed deltas will replay.
 The desktop can attach a GUI-only viewer to a peer session without creating a
 local MessagePort. Its gate housekeeping can no-op for that remote row; explicit
 local-only operations remain refused. Remote model switching is now qualified
-through `hub:<peer>/claude.setModel`, with only the accepted canonical result
+through `hub:<peer>/sessions.setModel`, with only the accepted canonical result
 updating the mirror. Do not repeat the old blanket claim that every remote model
 switch is forbidden. Separate permission/effort/handoff/terminal handlers have
 their own current routing rules.

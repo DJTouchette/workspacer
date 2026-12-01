@@ -90,8 +90,8 @@ pub async fn serve_with_transcript(
 /// Visual acceptance fixture. The optional request exercises the native
 /// unavailable-session notice through the actual bus event path.
 /// `pending_questions` gives the first sessions question sets (see
-/// [`fixture_questions`]); each `claude.answer` is printed to stderr as one
-/// `fixture claude.answer <params>` line and resolves that session's set.
+/// [`fixture_questions`]); each `sessions.answer` is printed to stderr as one
+/// `fixture sessions.answer <params>` line and resolves that session's set.
 /// `child_lifecycle` (rich only) finishes the first session's native
 /// children and ends its turn a few seconds after connecting, then replays
 /// that identical snapshot every 1.5s, for child-row stability captures.
@@ -445,7 +445,7 @@ impl Fixture {
                     "defaultEffort": "low",
                 },
             ]),
-            methods::CLAUDE_SET_EFFORT => json!({"ok": true, "disposition": "queued"}),
+            methods::SESSIONS_SET_EFFORT => json!({"ok": true, "disposition": "queued"}),
             methods::DESKTOP_DOWNLOAD_PROJECT_ICON => {
                 json!({"ok": true, "file": "fixture-project-icon.png"})
             }
@@ -561,7 +561,7 @@ impl Fixture {
             methods::GIT_COMMIT_DIFF => {
                 json!({"diff": "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,4 @@\n fn main() {\n-    start();\n+    restore_workspace();\n+    start();\n }"})
             }
-            methods::CLAUDE_SET_PERMISSION_MODE => json!({"ok": true, "mode": params["mode"]}),
+            methods::SESSIONS_SET_PERMISSION_MODE => json!({"ok": true, "mode": params["mode"]}),
             methods::GIT_DIFF => {
                 json!({"diff": "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,4 @@\n fn main() {\n-    start();\n+    restore_workspace();\n+    start();\n }"})
             }
@@ -594,7 +594,7 @@ impl Fixture {
                 ])
             }
             methods::DESKTOP_PROVIDER_READINESS => json!({"state": "unchecked"}),
-            methods::CLAUDE_SET_MODEL => json!({"ok": true, "disposition": "queued"}),
+            methods::SESSIONS_SET_MODEL => json!({"ok": true, "disposition": "queued"}),
             methods::SESSIONS_SNAPSHOTS => self.snapshots(),
             methods::SESSION_SEEN_GET => self.unseen(),
             methods::SESSION_SEEN_MARK => {
@@ -631,16 +631,16 @@ impl Fixture {
                 self.send_message(socket, id, &params["text"]).await;
                 json!({"ok": true})
             }
-            methods::CLAUDE_APPROVE => {
+            methods::SESSIONS_APPROVE => {
                 self.pending = false;
                 json!({"ok": true})
             }
-            methods::CLAUDE_SIGNAL => {
+            methods::SESSIONS_SIGNAL => {
                 self.streaming = false;
                 json!({"ok": true})
             }
-            methods::CLAUDE_ANSWER => {
-                eprintln!("fixture claude.answer {params}");
+            methods::SESSIONS_ANSWER => {
+                eprintln!("fixture sessions.answer {params}");
                 self.answered.insert(id.to_owned());
                 let resolved = json!({"sessionId": id, "mode": "input", "pendingQuestions": null});
                 if self.topics.contains(events::AGENT_SNAPSHOT) {

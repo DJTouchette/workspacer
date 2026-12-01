@@ -283,8 +283,8 @@ are never automatically forwarded to an explicitly remote hub.
 
 The client connects to existing sessions and creates sessions via `agents.spawn`.
 Existing-hub mode does not own or stop backend processes on exit. The connected hub needs a provider for `sessions.snapshots`,
-`sessions.conversation`, `sessions.sendMessage`, `claude.approve`, `claude.answer`,
-`claude.signal`, and `agents.spawn`; background-task logs and stops use
+`sessions.conversation`, `sessions.sendMessage`, `sessions.approve`, `sessions.answer`,
+`sessions.signal`, and `agents.spawn`; background-task logs and stops use
 `sessions.taskOutput` and `sessions.taskStop` when the hub offers them.
 
 ## Typography
@@ -1007,7 +1007,7 @@ be expanded, and attachment controls share the composer action row.
   a deny with your note, so Claude revises the plan from your feedback.
 - **Deny with note…** on a Claude or Codex approval card opens a one-line box:
   Enter (or **Deny and tell it**) denies the tool and hands the agent your note
-  (`claude.approve` with a `reason`; Claude's stream deny message or PTY hook
+  (`sessions.approve` with a `reason`; Claude's stream deny message or PTY hook
   block reason; Codex declines and then receives the note as a user message,
   `Denied …: note`, which shows in the chat like any other), so it can change
   course. The composer draft is untouched, and the box closes when that
@@ -1023,7 +1023,7 @@ be expanded, and attachment controls share the composer action row.
   (`pendingApproval.alwaysOptions`), the card shows one button per grant in the
   hub's exact words, such as **Always allow Bash(npm test:*) this session** or
   **Allow all edits this session**, beside **Allow once**. Choosing one allows
-  this request and grants exactly that option (`claude.approve` with
+  this request and grants exactly that option (`sessions.approve` with
   `decision: "yes"`, `alwaysOption` and `requestId`). There is no generic
   "Allow all" button: the hub now treats a bare `"always"` as a plain allow.
   An "Allow all edits" grant changes the CLI's own mode, which the title chip
@@ -1101,14 +1101,14 @@ be expanded, and attachment controls share the composer action row.
   when the catalog has that exact ID, never a near match — and its effort, and
   lists the efforts the provider reports for the chosen model (Claude's
   `--effort` ladder; Codex's per-model catalog). **Apply** sends only what
-  changed: `claude.setModel` for the model and context, then `claude.setEffort`
+  changed: `sessions.setModel` for the model and context, then `sessions.setEffort`
   for the effort (the hub routes it to Claude's `/effort` or Codex's thread
   settings). An unchanged form sends nothing. Accepted, queued and refused
   changes are reported, including a model change accepted with its effort
   refused; a refusal reads **Model/Effort/Access change refused: …** and the
   title chip keeps the hub's recorded value (Claude stream sessions now refuse
   a live switch the CLI rejects). Drafts are untouched. The same page's **Access** row switches the
-  running session's mode live, on one click (`claude.setPermissionMode`;
+  running session's mode live, on one click (`sessions.setPermissionMode`;
   Claude's four modes, Codex's Ask to approve / Full access). The daemon
   drives and verifies it, and its refusal, such as Claude full access for a
   session launched with approvals on, appears as the notice. A mode other than
@@ -1117,12 +1117,12 @@ be expanded, and attachment controls share the composer action row.
   or requested one. A Codex session whose Codex offers plan mode
   (`collaborationMode` on its row) also gets **Plan mode** / **Leave plan
   mode** under Access: plan mode rides beside Ask/Full access rather than
-  replacing it (`claude.setPermissionMode` with `plan`, and back with the
+  replacing it (`sessions.setPermissionMode` with `plan`, and back with the
   session's `ask`/`yolo`), a **Plan** chip shows on the title while it is on,
   and a refusal (Codex without the opt-in) is shown as the notice. A handoff
   from a Codex session in plan mode starts the Claude successor in Plan mode.
 - **Context and history.** Session details has a **Context and history**
-  card: **Compact context** (`claude.compact`, with optional instructions for
+  card: **Compact context** (`sessions.compact`, with optional instructions for
   what the summary keeps) and **Fork session** (`agents.fork`), which opens
   the new session as soon as the hub has made it. At 90% context the title's
   context notice also offers **Compact now**. While the provider compacts, a
@@ -1137,7 +1137,7 @@ be expanded, and attachment controls share the composer action row.
   one still running; a refusal or an answer slower than 35 seconds offers
   **Retry**, which only previews again); **Undo from here** on Codex, which
   after a confirmation drops that message and every later turn
-  (`claude.revert`); and **Fork from here**, a new session with the
+  (`sessions.revert`); and **Fork from here**, a new session with the
   conversation before that message (not on a stopped Codex session, which
   needs its live driver to find the fork point; **Fork session** still works). When the agent reports delivery
   receipts, the bubble also says **Queued by the agent**, **Started** or
@@ -1161,7 +1161,7 @@ be expanded, and attachment controls share the composer action row.
   reconnect reloads every MCP server of the session, and the card says so),
   and fast mode
   (**Fast**, **Fast · cooling down**, **Fast off**; a click toggles it with
-  `claude.setFastMode` unless the CLI says it is unavailable, and the chip
+  `sessions.setFastMode` unless the CLI says it is unavailable, and the chip
   follows what the CLI reports). After **Stop**, the notice names any of your
   messages that will still run (they are never sent again), and any that were
   cancelled; when the CLI could not say, the notice says that instead. A queued send

@@ -59,21 +59,21 @@
       "source": "services/hub/examples/transcript-timeline/README.md",
       "destination": "plugins/examples/transcript-timeline/README.md",
       "sha256": "335bf6a17ac5a8fde8e512aa6192531035f52c5071e9ff259268ba3633e6f489",
-      "destinationSha256": "641cc8846eb49ea63d3f33fa40a16e5dc2fe0e57fa8c5812dfa2b6cef4a40836",
+      "destinationSha256": "d31e89adedd575ab26b546147df658f6ddf402f92887a4da80d1155ad64897e4",
       "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names."
     },
     {
       "source": "services/hub/examples/transcript-timeline/plugin.json",
       "destination": "plugins/examples/transcript-timeline/plugin.json",
       "sha256": "a9382e7d12aaf5c4a677095825a6b36a6318b76ff92c854e86f189a848b15576",
-      "destinationSha256": "db10323c2dcab7902e3adf047e8342cf45ae1802a6c05aebe8eb68c18b2bd7fe",
+      "destinationSha256": "187ccce03e84c219388876e0104ecd2fefb6c7bf6c9fb2e3858633e022a4ab23",
       "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names."
     },
     {
       "source": "services/hub/examples/transcript-timeline/ui/index.html",
       "destination": "plugins/examples/transcript-timeline/ui/index.html",
       "sha256": "49f53e28798692673b2d34183bfd4600e927fff5a3958ac73b7e10b0a2b82092",
-      "destinationSha256": "619ab6baa05304f82a875237469f288da02808ffdd2e2068287c96cef708d1cc",
+      "destinationSha256": "f23386ed42dadea35ce5aa7aaf034ac0a98dda9ac7127aa7f6ef2956a715453e",
       "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names."
     }
   ],

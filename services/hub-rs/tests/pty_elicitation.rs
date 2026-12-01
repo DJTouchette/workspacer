@@ -1,5 +1,5 @@
 //! An MCP question on a PTY Claude session, end to end through the real
-//! embedded engine, the hub's `claude.answer` and an inert WS wrapper. Its own
+//! embedded engine, the hub's `sessions.answer` and an inert WS wrapper. Its own
 //! test binary: one embedded engine may run per process.
 use base64::Engine;
 use claudemon::{
@@ -16,7 +16,7 @@ use workspacer_hub::{Hub, Options, client::Client};
 
 /// An MCP server's question on a PTY Claude session reaches the engine as the
 /// CLI's `Elicitation` hook, which the engine holds open while the question
-/// card is up. `claude.answer` must answer that card structurally — the hook
+/// card is up. `sessions.answer` must answer that card structurally — the hook
 /// returns the answer to the CLI — and type nothing into the terminal: the old
 /// PTY path typed `prod⏎3⏎Submit⏎` as prompts (seen live against claude
 /// 2.1.332) and left the MCP server waiting.
@@ -111,7 +111,7 @@ async fn an_mcp_question_on_a_pty_session_is_answered_through_its_hook() {
     assert_eq!(card["transport"], "pty");
     let request_id = card["pending"]["raw"]["pending_id"].as_str().unwrap();
     bus.call(
-        "claude.answer",
+        "sessions.answer",
         json!({"sessionId":"elicit-fixture","requestId":request_id,
             "answers":["prod","3","","","Submit"],
             "answerKinds":["option","text","text","text","option"]}),
@@ -125,7 +125,7 @@ async fn an_mcp_question_on_a_pty_session_is_answered_through_its_hook() {
     );
     // Nothing was typed into the terminal before this marker.
     bus.call(
-        "claude.answer",
+        "sessions.answer",
         json!({"sessionId":"elicit-fixture","text":"delivery-marker"}),
     )
     .await

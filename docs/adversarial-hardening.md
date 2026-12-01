@@ -277,7 +277,7 @@ the commit that shipped them.
    8 of 9 host-only rows.
 6. `BearsOnGrantedRoots` is the weakest Bearing kind and could not be made
    method-specific.
-7. Three inert composition claims remain prose (`claude.signal`,
+7. Three inert composition claims remain prose (`sessions.signal`,
    `claude.handoffBrief`, `claude.handoffAgentBrief`) — pinned by name, and each
    must say *NOTHING HERE IS MACHINE-CHECKED* in its own reason.
 8. Windows branches are untested (no Windows CI job). Case-insensitive filesystems

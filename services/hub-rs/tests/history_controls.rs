@@ -1,9 +1,9 @@
 #![cfg(unix)]
 //! Conversation-history controls through the real bus, the embedded engine and
 //! a deterministic fake Claude stream CLI (no model calls): the conversation
-//! carries reasoning and user-message uuids, `claude.compact` marks a
-//! compaction boundary, `claude.rewindFiles` returns the CLI's own verdict, and
-//! `claude.revert` is refused for Claude with the alternative named.
+//! carries reasoning and user-message uuids, `sessions.compact` marks a
+//! compaction boundary, `sessions.rewindFiles` returns the CLI's own verdict, and
+//! `sessions.revert` is refused for Claude with the alternative named.
 use claudemon::{
     child_env::SanitizeChildEnvironment,
     daemon::{ServeConfig, embedded::Options as EngineOptions},
@@ -249,7 +249,7 @@ async fn run(root: PathBuf) {
     // lands on the conversation and the row.
     let compacted = client
         .call(
-            "claude.compact",
+            "sessions.compact",
             json!({"sessionId":id,"instructions":"keep the API notes"}),
         )
         .await
@@ -275,7 +275,7 @@ async fn run(root: PathBuf) {
     // Rewind files: the CLI's own verdict comes back either way.
     let preview = client
         .call(
-            "claude.rewindFiles",
+            "sessions.rewindFiles",
             json!({"sessionId":id,"userMessageId":uuid,"preview":true}),
         )
         .await
@@ -287,7 +287,7 @@ async fn run(root: PathBuf) {
     );
     let refused = client
         .call(
-            "claude.rewindFiles",
+            "sessions.rewindFiles",
             json!({"sessionId":id,"userMessageId":uuid}),
         )
         .await
@@ -307,17 +307,17 @@ async fn run(root: PathBuf) {
     // Claude does not revert turns; malformed calls never reach the engine.
     let revert = client
         .call(
-            "claude.revert",
+            "sessions.revert",
             json!({"sessionId":id,"userMessageId":uuid}),
         )
         .await
         .unwrap_err();
     assert!(revert.to_string().contains("rewindFiles"), "{revert}");
     for (method, bad) in [
-        ("claude.rewindFiles", json!({"sessionId":id})),
-        ("claude.revert", json!({"sessionId":id})),
+        ("sessions.rewindFiles", json!({"sessionId":id})),
+        ("sessions.revert", json!({"sessionId":id})),
         (
-            "claude.rewindFiles",
+            "sessions.rewindFiles",
             json!({"sessionId":id,"userMessageId":"../x"}),
         ),
     ] {

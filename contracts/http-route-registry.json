@@ -191,8 +191,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "answers an AskUserQuestion picker. claude.answer is TRIAGE-tier; its params are classified as the same PTY bytes sessions.terminalInput carries",
-      "twin": "claude.answer",
+      "reason": "answers an AskUserQuestion picker. sessions.answer is TRIAGE-tier; its params are classified as the same PTY bytes sessions.terminalInput carries",
+      "twin": "sessions.answer",
       "twinKind": "bus-method"
     },
     {
@@ -206,8 +206,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "resolves a parked permission prompt. claude.approve is TRIAGE-tier and is half of the one accepted composition pair, so the bus grants this to a scoped token too",
-      "twin": "claude.approve",
+      "reason": "resolves a parked permission prompt. sessions.approve is TRIAGE-tier and is half of the one accepted composition pair, so the bus grants this to a scoped token too",
+      "twin": "sessions.approve",
       "twinKind": "bus-method"
     },
     {
@@ -221,8 +221,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "summarizes the session's conversation now: claudemon hands it to that session's live driver, which sends the CLI's own /compact user message (Claude stream) or codex's thread/compact/start. claude.compact is FULL-tier on the bus; the only caller value besides the session is optional focus text for the summary, never a path, argv or policy value",
-      "twin": "claude.compact",
+      "reason": "summarizes the session's conversation now: claudemon hands it to that session's live driver, which sends the CLI's own /compact user message (Claude stream) or codex's thread/compact/start. sessions.compact is FULL-tier on the bus; the only caller value besides the session is optional focus text for the summary, never a path, argv or policy value",
+      "twin": "sessions.compact",
       "twinKind": "bus-method"
     },
     {
@@ -252,7 +252,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "records a decision on a parked prompt — the same approval surface as /approve, arriving through the decision-record path rather than the yes/no one",
-      "twin": "claude.approve",
+      "twin": "sessions.approve",
       "twinKind": "bus-method"
     },
     {
@@ -279,8 +279,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "arms or disarms the approval gate. claude.gate is deliberately OPERATOR-only and its exclusion from triage is pinned by composition_test — so this route hands a loopback caller a verb the bus refuses every scoped tier, and it is the sharpest asymmetry on this router after spawn",
-      "twin": "claude.gate",
+      "reason": "arms or disarms the approval gate. sessions.gate is deliberately OPERATOR-only and its exclusion from triage is pinned by composition_test — so this route hands a loopback caller a verb the bus refuses every scoped tier, and it is the sharpest asymmetry on this router after spawn",
+      "twin": "sessions.gate",
       "twinKind": "bus-method"
     },
     {
@@ -324,8 +324,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "turns Claude fast mode on or off through the CLI's own apply_flag_settings {fastMode} control request (applied from the next turn). claude.setFastMode is operator-tier like claude.setEffort; the only caller value is the boolean `enabled`",
-      "twin": "claude.setFastMode",
+      "reason": "turns Claude fast mode on or off through the CLI's own apply_flag_settings {fastMode} control request (applied from the next turn). sessions.setFastMode is operator-tier like sessions.setEffort; the only caller value is the boolean `enabled`",
+      "twin": "sessions.setFastMode",
       "twinKind": "bus-method"
     },
     {
@@ -354,8 +354,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "reconnects one MCP server the session already lists (Claude mcp_reconnect). Codex has no per-server reconnect, so there it reloads the whole MCP configuration (config/mcpServer/reload), which can start servers added to the config since launch. claude.mcpReconnect is therefore OPERATOR-tier, like claude.setFastMode",
-      "twin": "claude.mcpReconnect",
+      "reason": "reconnects one MCP server the session already lists (Claude mcp_reconnect). Codex has no per-server reconnect, so there it reloads the whole MCP configuration (config/mcpServer/reload), which can start servers added to the config since launch. sessions.mcpReconnect is therefore OPERATOR-tier, like sessions.setFastMode",
+      "twin": "sessions.mcpReconnect",
       "twinKind": "bus-method"
     },
     {
@@ -385,7 +385,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "owner boundary for live model switching: managed threads receive a structural update, while Claude PTY gets a daemon-built command only after model validation. PTY effort is refused as unapplied, and the response distinguishes queued delivery from accepted delivery. Model choice remains operator business on the bus and owner-authored requested_selection remains canonical",
-      "twin": "claude.setModel",
+      "twin": "sessions.setModel",
       "twinKind": "bus-method"
     },
     {
@@ -415,7 +415,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "live permission-mode switch. Both host and authenticated agent routes apply only provider vocabulary validation; Workspacer no longer maintains a separate bypass grant",
-      "twin": "claude.setPermissionMode",
+      "twin": "sessions.setPermissionMode",
       "twinKind": "bus-method"
     },
     {
@@ -444,8 +444,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "drops one turn and every later one from a Codex session's thread history through codex's own thread/revert (files are untouched). claude.revert is FULL-tier on the bus; the caller names a session and a message or turn id only",
-      "twin": "claude.revert",
+      "reason": "drops one turn and every later one from a Codex session's thread history through codex's own thread/revert (files are untouched). sessions.revert is FULL-tier on the bus; the caller names a session and a message or turn id only",
+      "twin": "sessions.revert",
       "twinKind": "bus-method"
     },
     {
@@ -459,8 +459,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "restores the files a Claude stream session's agent changed to their checkpoint at one of that session's own user messages, through the CLI's own rewind_files control request (the CLI refuses symlinks, hard links and parents that moved). claude.rewindFiles is FULL-tier on the bus; the caller names a session and a message id only, never a path",
-      "twin": "claude.rewindFiles",
+      "reason": "restores the files a Claude stream session's agent changed to their checkpoint at one of that session's own user messages, through the CLI's own rewind_files control request (the CLI refuses symlinks, hard links and parents that moved). sessions.rewindFiles is FULL-tier on the bus; the caller names a session and a message id only, never a path",
+      "twin": "sessions.rewindFiles",
       "twinKind": "bus-method"
     },
     {
@@ -474,8 +474,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "sends SIGINT / interrupt to the child. claude.signal is TRIAGE-tier on the bus",
-      "twin": "claude.signal",
+      "reason": "sends SIGINT / interrupt to the child. sessions.signal is TRIAGE-tier on the bus",
+      "twin": "sessions.signal",
       "twinKind": "bus-method"
     },
     {
@@ -534,7 +534,7 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "stops one background task through the CLI's own stop_task control request (no signal is sent). sessions.taskStop is TRIAGE-tier like claude.signal, and claudemon only forwards it for a task that session's live stream driver reports as running",
+      "reason": "stops one background task through the CLI's own stop_task control request (no signal is sent). sessions.taskStop is TRIAGE-tier like sessions.signal, and claudemon only forwards it for a task that session's live stream driver reports as running",
       "twin": "sessions.taskStop",
       "twinKind": "bus-method"
     },

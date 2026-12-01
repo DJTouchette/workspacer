@@ -14,7 +14,7 @@ const offline = (id) => { if (hubGone(id)) { notice('That hub is offline', 'warn
 export async function approve(id, decision) {
   if (offline(id)) return false;
   try {
-    await call(qualify(id, 'claude.approve'), { sessionId: id, decision });
+    await call(qualify(id, 'sessions.approve'), { sessionId: id, decision });
     notice(decision === 'no' ? 'Denied' : 'Allowed once', 'success');
     return true;
   } catch (e) { notice('Could not answer: ' + errText(e), 'error'); return false; }
@@ -27,7 +27,7 @@ export async function answer(id, answers, labels) {
   const questions = (s && s.pendingQuestions) || [];
   const anchorLen = s ? turnsOf(s).length : 0;
   try {
-    await call(qualify(id, 'claude.answer'), { sessionId: id, answers });
+    await call(qualify(id, 'sessions.answer'), { sessionId: id, answers });
     recordResolved(id, false, labels, questions, anchorLen);
     notice('Answer sent', 'success');
     changed(id);
@@ -39,21 +39,21 @@ export async function declineQuestion(id) {
   if (offline(id)) return;
   const s = sessions.get(id);
   recordResolved(id, true, null, (s && s.pendingQuestions) || [], s ? turnsOf(s).length : 0);
-  try { await call(qualify(id, 'claude.signal'), { sessionId: id, signal: 'SIGINT' }); notice('Declined'); }
+  try { await call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGINT' }); notice('Declined'); }
   catch (e) { notice('Could not decline: ' + errText(e), 'error'); }
   changed(id);
 }
 
 export async function interrupt(id) {
   if (offline(id)) return;
-  try { await call(qualify(id, 'claude.signal'), { sessionId: id, signal: 'SIGINT' }); notice('Interrupted'); }
+  try { await call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGINT' }); notice('Interrupted'); }
   catch (e) { notice('Could not interrupt: ' + errText(e), 'error'); }
 }
 
 /** SIGTERM: ends the process; the session stays and can be resumed. */
 export async function endSession(id) {
   if (offline(id)) return;
-  try { await call(qualify(id, 'claude.signal'), { sessionId: id, signal: 'SIGTERM' }); notice('Session ended'); }
+  try { await call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGTERM' }); notice('Session ended'); }
   catch (e) { notice('Could not end the session: ' + errText(e), 'error'); }
 }
 
@@ -109,7 +109,7 @@ export async function resumeWith(id, text) {
 
 // ── live switches (model / effort / access) ──────────────────────────────
 let switchUnsupported = false;
-export const canSwitch = () => !switchUnsupported && can('claude.setModel');
+export const canSwitch = () => !switchUnsupported && can('sessions.setModel');
 function switchFailed(e) {
   const m = errText(e);
   if (/no provider|unknown method|not authorized/i.test(m)) switchUnsupported = true;
@@ -120,7 +120,7 @@ export async function setModel(id, model, identity, contextWindow) {
   if (identity) params.modelIdentity = identity;
   if (contextWindow != null) params.contextWindow = contextWindow;
   try {
-    const r = await call(qualify(id, 'claude.setModel'), params);
+    const r = await call(qualify(id, 'sessions.setModel'), params);
     if (r && r.ok === false) { notice(r.error || 'Model change refused', 'error'); return; }
     const queued = r && (r.queued === true || r.disposition === 'queued');
     const label = shortModel((r && (r.model || (r.requestedSelection && r.requestedSelection.model))) || model);
@@ -131,15 +131,15 @@ export async function setEffort(id, effort) {
   const s = sessions.get(id);
   try {
     const r = providerOf(s) === 'claude'
-      ? await call(qualify(id, 'claude.setEffort'), { sessionId: id, effort })
-      : await call(qualify(id, 'claude.setModel'), { sessionId: id, effort });
+      ? await call(qualify(id, 'sessions.setEffort'), { sessionId: id, effort })
+      : await call(qualify(id, 'sessions.setModel'), { sessionId: id, effort });
     if (r && r.ok === false) { notice(r.error || 'Effort change refused', 'error'); return; }
     notice('Effort: ' + effort, 'success');
   } catch (e) { switchFailed(e); }
 }
 export async function setAccess(id, mode) {
   try {
-    const r = await call(qualify(id, 'claude.setPermissionMode'), { sessionId: id, mode });
+    const r = await call(qualify(id, 'sessions.setPermissionMode'), { sessionId: id, mode });
     if (r && r.ok === false) { notice(r.error || 'Access change refused', 'error'); return; }
     notice('Access: ' + accessLabel(mode), 'success');
   } catch (e) { switchFailed(e); }

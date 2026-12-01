@@ -153,7 +153,7 @@ pure. See [Claude asset roots](claude-asset-roots.md) for path/origin resolution
 `pending.raw.pending_id` (a string: the CLI control `request_id` / the codex
 JSON-RPC id). The hub projects it as top-level `pendingRequestId`, and for an
 approval also as `pendingApproval.requestId`. Clients echo it as `requestId` on
-`claude.approve` / `claude.answer` (claudemon `/approve` and `/answer`
+`sessions.approve` / `sessions.answer` (claudemon `/approve` and `/answer`
 `requestId`).
 - claudemon refuses a `requestId` that names a card other than the one shown,
   with 409 `{error, requestId, current}`.
@@ -184,7 +184,7 @@ shown anything that would be granted.
   still hold.
 - `id` is `<pending_id>:<index>`, unique to that request.
 
-The user grants exactly ONE option with `claude.approve {sessionId,
+The user grants exactly ONE option with `sessions.approve {sessionId,
 decision:"yes", alwaysOption:<id>, requestId:<pending_id>}`.
 - `alwaysOption` requires `decision:"yes"` AND `requestId`. The hub rejects it
   otherwise, and claudemon answers 400.
@@ -399,7 +399,7 @@ hook shapes come from the schema only:
   `threadId` is passed, and the reply waits for servers that are still
   starting.
 - `config/mcpServer/reload` takes no params and returns `{}`. Codex has no
-  per-server reconnect, so `claude.mcpReconnect` reloads all servers.
+  per-server reconnect, so `sessions.mcpReconnect` reloads all servers.
 - `hook/started` and `hook/completed {run:{id,eventName,status,sourcePath,entries}}`.
   Only `status:"failed"` adds a notice.
 - Fast mode and interrupt receipts are refused on Codex.
@@ -423,11 +423,11 @@ Hub bus methods:
 
 - `sessions.mcpStatus {sessionId}` returns `{ok, mcpServers}` (view and triage
   tiers).
-- `claude.mcpReconnect {sessionId, server}` returns `{ok, server}` (operator
+- `sessions.mcpReconnect {sessionId, server}` returns `{ok, server}` (operator
   tier, because on Codex it reloads the whole MCP configuration).
-- `claude.setFastMode {sessionId, enabled}` returns `{ok, enabled}` (operator
+- `sessions.setFastMode {sessionId, enabled}` returns `{ok, enabled}` (operator
   tier).
-- `claude.signal` now adds `interrupt: {supported, stillQueued, cancelled}`
+- `sessions.signal` now adds `interrupt: {supported, stillQueued, cancelled}`
   (or `null`), plus `interruptError` when the CLI refused the interrupt.
 - A delivered `sessions.sendMessage` result carries `messageUuid` when the driver
   stamped one.
@@ -788,9 +788,9 @@ error naming the alternative.
 
 | Bus method | claudemon route | Claude stream | Codex |
 | --- | --- | --- | --- |
-| `claude.compact {sessionId, instructions?}` | `POST /sessions/:id/compact {instructions?}` | `/compact [instructions]` as a user message (documented headless path; verified live on 2.1.299) plus a `slash_command` echo; reply `{queued:true}` | `thread/compact/start {threadId}`; reply `{}` |
-| `claude.rewindFiles {sessionId, userMessageId, preview?}` (`preview` is the dry run) | `POST /sessions/:id/rewind-files {user_message_id, dry_run?}` | `rewind_files` control request; reply `RewindFilesResult {canRewind, error?, filesChanged?, insertions?, deletions?, skippedLinks?}` | refused |
-| `claude.revert {sessionId, userMessageId \| beforeTurnId}` | `POST /sessions/:id/revert {user_message_id?, before_turn_id?}` | refused | `thread/revert {threadId, beforeTurnId}`; on success the shown conversation is cut before that turn's user message (a `reset` delta) |
+| `sessions.compact {sessionId, instructions?}` | `POST /sessions/:id/compact {instructions?}` | `/compact [instructions]` as a user message (documented headless path; verified live on 2.1.299) plus a `slash_command` echo; reply `{queued:true}` | `thread/compact/start {threadId}`; reply `{}` |
+| `sessions.rewindFiles {sessionId, userMessageId, preview?}` (`preview` is the dry run) | `POST /sessions/:id/rewind-files {user_message_id, dry_run?}` | `rewind_files` control request; reply `RewindFilesResult {canRewind, error?, filesChanged?, insertions?, deletions?, skippedLinks?}` | refused |
+| `sessions.revert {sessionId, userMessageId \| beforeTurnId}` | `POST /sessions/:id/revert {user_message_id?, before_turn_id?}` | refused | `thread/revert {threadId, beforeTurnId}`; on success the shown conversation is cut before that turn's user message (a `reset` delta) |
 
 HTTP answers: `200 {ok:true, result}`, `502 {ok:false, error}` (provider
 refused), `501` (no live stream/Codex driver), `504` (no answer in 30s), `400`
@@ -813,7 +813,7 @@ Fork (claudemon `/sessions/spawn-managed {provider, cwd, resume:<source>,
 fork:true, fork_before?:<user message uuid>}`): a NEW row id (never the
 source's). "Fork before message U" keeps the history before U. Claude runs
 `--resume <source> --fork-session --session-id <new> [--resume-session-at
-<the nearest user/assistant entry up U's parent chain>]`; forking before the first message is refused, and so is a message absent from the source's visible history. The direct parent is often a `system` row (turn duration, hooks); a resume at one was refused live on 2.1.299 (`error_during_execution`), so those rows (and `attachment` rows) are skipped. Verified live on 2.1.299: forking before the 2nd of three turns resumed at the 1st turn's assistant entry (walking past `stop_hook_summary` and `attachment` rows), and the fork remembered turn 1 only. A `priority:"next"` message sent while IDLE keeps our uuid (verified live); only one steered into a running turn does not. `claude.compact` while a turn runs is fine: `/compact` with `priority:"next"` ran as the command after the turn, keeping its uuid (verified live).
+<the nearest user/assistant entry up U's parent chain>]`; forking before the first message is refused, and so is a message absent from the source's visible history. The direct parent is often a `system` row (turn duration, hooks); a resume at one was refused live on 2.1.299 (`error_during_execution`), so those rows (and `attachment` rows) are skipped. Verified live on 2.1.299: forking before the 2nd of three turns resumed at the 1st turn's assistant entry (walking past `stop_hook_summary` and `attachment` rows), and the fork remembered turn 1 only. A `priority:"next"` message sent while IDLE keeps our uuid (verified live); only one steered into a running turn does not. `sessions.compact` while a turn runs is fine: `/compact` with `priority:"next"` ran as the command after the turn, keeping its uuid (verified live).
 Codex bootstraps the new driver with `thread/fork {threadId:<source thread>,
 lastTurnId?, cwd}` as request id 101 (same capture as `thread/start`); the fork
 point (the turn before U's turn) comes from the LIVE source driver

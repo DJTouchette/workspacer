@@ -96,7 +96,7 @@ fn approvals_offer_each_always_option_in_its_own_words_bound_to_the_card(cx: &mu
                 card: card.clone(),
             }
             .wire("a");
-            assert_eq!(method, "claude.approve");
+            assert_eq!(method, "sessions.approve");
             assert_eq!(
                 params,
                 json!({"sessionId":"a","decision":"yes","alwaysOption":"req-1:0","requestId":"req-1"})

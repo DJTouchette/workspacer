@@ -74,7 +74,7 @@ pub enum Request {
         session: String,
         archived: bool,
     },
-    /// End a live session's agent process (`claude.signal` SIGTERM), as
+    /// End a live session's agent process (`sessions.signal` SIGTERM), as
     /// "End session" does. Archiving sends it first, so an archived session
     /// holds no running agent and resuming it starts a fresh one. Never
     /// superseded: ending two sessions quickly ends both.
@@ -82,7 +82,7 @@ pub enum Request {
         session: String,
     },
     /// Claude stream: restore files to how they were at a user message
-    /// (`claude.rewindFiles`). `preview` is the dry run that says what would
+    /// (`sessions.rewindFiles`). `preview` is the dry run that says what would
     /// change; only a confirmed preview is followed by the real call.
     RewindFiles {
         session: String,
@@ -176,10 +176,10 @@ impl Policy for Request {
             // Hubs before shared finished-turn marks do not list these.
             Self::Unseen => Some(methods::SESSION_SEEN_GET),
             Self::MarkSeen { .. } => Some(methods::SESSION_SEEN_MARK),
-            Self::RewindFiles { .. } => Some(methods::CLAUDE_REWIND_FILES),
+            Self::RewindFiles { .. } => Some(methods::SESSIONS_REWIND_FILES),
             Self::HistoryPage { .. } => Some(methods::SESSIONS_HISTORY),
             Self::ForgetSession { .. } => Some(methods::SESSIONS_FORGET),
-            Self::EndSession { .. } => Some(methods::CLAUDE_SIGNAL),
+            Self::EndSession { .. } => Some(methods::SESSIONS_SIGNAL),
             _ => None,
         }
     }
@@ -295,7 +295,7 @@ impl Request {
             Self::EndSession { session } => {
                 backend
                     .call(
-                        methods::CLAUDE_SIGNAL,
+                        methods::SESSIONS_SIGNAL,
                         json!({"sessionId":session,"signal":"SIGTERM"}),
                     )
                     .await
@@ -311,7 +311,7 @@ impl Request {
                 );
                 backend
                     .call(
-                        methods::CLAUDE_REWIND_FILES,
+                        methods::SESSIONS_REWIND_FILES,
                         json!({"sessionId":session,"userMessageId":message,"preview":preview}),
                     )
                     .await
@@ -562,11 +562,11 @@ mod tests {
         };
         assert_eq!(end.key(), "session-end");
         // Gated on the same bus method as "End session".
-        assert_eq!(end.method(), Some("claude.signal"));
+        assert_eq!(end.method(), Some("sessions.signal"));
         assert_eq!(
             crate::controller::Action::Terminate.wire("s1"),
             (
-                "claude.signal",
+                "sessions.signal",
                 json!({"sessionId":"s1","signal":"SIGTERM"})
             )
         );

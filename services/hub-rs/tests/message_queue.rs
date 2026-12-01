@@ -378,7 +378,7 @@ async fn run(root: PathBuf) {
     assert_eq!(
         client
             .call(
-                "claude.mcpReconnect",
+                "sessions.mcpReconnect",
                 json!({"sessionId":id,"server":"fixture-mcp"})
             )
             .await
@@ -388,7 +388,7 @@ async fn run(root: PathBuf) {
     assert!(
         client
             .call(
-                "claude.mcpReconnect",
+                "sessions.mcpReconnect",
                 json!({"sessionId":id,"server":"not-listed"})
             )
             .await
@@ -396,7 +396,10 @@ async fn run(root: PathBuf) {
     );
     assert_eq!(
         client
-            .call("claude.setFastMode", json!({"sessionId":id,"enabled":true}))
+            .call(
+                "sessions.setFastMode",
+                json!({"sessionId":id,"enabled":true})
+            )
             .await
             .unwrap(),
         json!({"ok":true,"enabled":true})
@@ -404,7 +407,7 @@ async fn run(root: PathBuf) {
     assert!(
         client
             .call(
-                "claude.setFastMode",
+                "sessions.setFastMode",
                 json!({"sessionId":id,"enabled":"yes"})
             )
             .await
@@ -432,7 +435,7 @@ async fn run(root: PathBuf) {
     // 3. Answering ends that turn; the next entry goes once.
     client
         .call(
-            "claude.answer",
+            "sessions.answer",
             json!({"sessionId":id,"answers":["Yes"],"answerKinds":["text"]}),
         )
         .await

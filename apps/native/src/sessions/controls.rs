@@ -41,13 +41,13 @@ pub enum Action {
     Answers(Vec<String>, Option<PendingRequestId>),
     Terminate,
     /// Summarise the conversation out of the context window now
-    /// (`claude.compact`), optionally steering what the summary keeps.
+    /// (`sessions.compact`), optionally steering what the summary keeps.
     Compact(String),
-    /// Codex: drop the turns from this user message on (`claude.revert`);
+    /// Codex: drop the turns from this user message on (`sessions.revert`);
     /// the conversation is re-read from the cut.
     Revert(String),
     /// Codex plan (collaboration) mode on, or off back to `posture` (the
-    /// session's `ask` / `yolo`), through `claude.setPermissionMode`.
+    /// session's `ask` / `yolo`), through `sessions.setPermissionMode`.
     SetPlanMode {
         plan: bool,
         posture: String,
@@ -63,22 +63,22 @@ pub enum Action {
     Rename(String),
     /// Re-read the session's MCP servers (`sessions.mcpStatus`).
     McpStatus,
-    /// Reconnect one MCP server (`claude.mcpReconnect`).
+    /// Reconnect one MCP server (`sessions.mcpReconnect`).
     McpReconnect(String),
-    /// Ask the CLI to turn fast mode on or off (`claude.setFastMode`); the
+    /// Ask the CLI to turn fast mode on or off (`sessions.setFastMode`); the
     /// row's `fastMode` says what it did.
     SetFastMode(bool),
     SetModel {
         model: String,
         context_window: Option<u64>,
-        /// Then also switch effort (`claude.setEffort`, after the model call
+        /// Then also switch effort (`sessions.setEffort`, after the model call
         /// succeeds); `None` leaves the session's effort alone.
         effort: Option<String>,
     },
     /// Live reasoning-effort switch: Claude's `/effort` command or Codex's
     /// thread settings, chosen by the hub per provider.
     SetEffort(String),
-    /// Live access-mode switch (`claude.setPermissionMode`): the provider's
+    /// Live access-mode switch (`sessions.setPermissionMode`): the provider's
     /// wire id, verified by the daemon (Claude's shift+tab cycle, Codex's
     /// approval flag), and the label the notice names.
     SetPermission {
@@ -103,18 +103,18 @@ impl Action {
     pub fn wire(&self, id: &str) -> (&'static str, Value) {
         match self {
             Self::Terminate => (
-                methods::CLAUDE_SIGNAL,
+                methods::SESSIONS_SIGNAL,
                 json!({"sessionId":id,"signal":"SIGTERM"}),
             ),
             Self::Answers(answers, card) => (
-                methods::CLAUDE_ANSWER,
+                methods::SESSIONS_ANSWER,
                 bound(
                     json!({"sessionId":id,"answers":answers,"answerKinds":vec!["text"; answers.len()]}),
                     card,
                 ),
             ),
             Self::AlwaysAllow { option, card, .. } => (
-                methods::CLAUDE_APPROVE,
+                methods::SESSIONS_APPROVE,
                 json!({"sessionId":id,"decision":"yes","alwaysOption":option,"requestId":card}),
             ),
             Self::Compact(instructions) => {
@@ -122,14 +122,14 @@ impl Action {
                 if !instructions.trim().is_empty() {
                     params["instructions"] = json!(instructions.trim());
                 }
-                (methods::CLAUDE_COMPACT, params)
+                (methods::SESSIONS_COMPACT, params)
             }
             Self::Revert(uuid) => (
-                methods::CLAUDE_REVERT,
+                methods::SESSIONS_REVERT,
                 json!({"sessionId":id,"userMessageId":uuid}),
             ),
             Self::SetPlanMode { plan, posture } => (
-                methods::CLAUDE_SET_PERMISSION_MODE,
+                methods::SESSIONS_SET_PERMISSION_MODE,
                 json!({"sessionId":id,"mode":if *plan { "plan" } else { posture.as_str() }}),
             ),
             Self::Review(target) => (
@@ -147,11 +147,11 @@ impl Action {
             ),
             Self::McpStatus => (methods::SESSIONS_MCP_STATUS, json!({"sessionId":id})),
             Self::McpReconnect(server) => (
-                methods::CLAUDE_MCP_RECONNECT,
+                methods::SESSIONS_MCP_RECONNECT,
                 json!({"sessionId":id,"server":server}),
             ),
             Self::SetFastMode(enabled) => (
-                methods::CLAUDE_SET_FAST_MODE,
+                methods::SESSIONS_SET_FAST_MODE,
                 json!({"sessionId":id,"enabled":enabled}),
             ),
             Self::SetModel {
@@ -159,15 +159,15 @@ impl Action {
                 context_window,
                 ..
             } => (
-                methods::CLAUDE_SET_MODEL,
+                methods::SESSIONS_SET_MODEL,
                 json!({"sessionId":id,"model":model,"modelIdentity":model,"contextWindow":context_window}),
             ),
             Self::SetEffort(effort) => (
-                methods::CLAUDE_SET_EFFORT,
+                methods::SESSIONS_SET_EFFORT,
                 json!({"sessionId":id,"effort":effort}),
             ),
             Self::SetPermission { mode, .. } => (
-                methods::CLAUDE_SET_PERMISSION_MODE,
+                methods::SESSIONS_SET_PERMISSION_MODE,
                 json!({"sessionId":id,"mode":mode}),
             ),
             Self::Send(text) => (
@@ -188,25 +188,25 @@ impl Action {
             }
             Self::Queue(op) => op.wire(id),
             Self::DenyWithNote(reason, card) => (
-                methods::CLAUDE_APPROVE,
+                methods::SESSIONS_APPROVE,
                 bound(
                     json!({"sessionId":id, "decision":"no", "reason":reason}),
                     card,
                 ),
             ),
             Self::Approve(yes, card) => (
-                methods::CLAUDE_APPROVE,
+                methods::SESSIONS_APPROVE,
                 bound(
                     json!({"sessionId":id, "decision":if *yes {"yes"} else {"no"}}),
                     card,
                 ),
             ),
             Self::Stop => (
-                methods::CLAUDE_SIGNAL,
+                methods::SESSIONS_SIGNAL,
                 json!({"sessionId":id, "signal":"SIGINT"}),
             ),
             Self::Answer(text, card) => (
-                methods::CLAUDE_ANSWER,
+                methods::SESSIONS_ANSWER,
                 bound(
                     json!({"sessionId":id, "text":text,"answers":[text],"answerKinds":["text"]}),
                     card,

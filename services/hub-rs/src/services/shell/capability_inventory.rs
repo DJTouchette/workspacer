@@ -106,7 +106,7 @@ mod tests {
             empty["full"]["missing"]
                 .as_array()
                 .unwrap()
-                .contains(&json!("claude.setModel"))
+                .contains(&json!("sessions.setModel"))
         );
         eprintln!("{}", serde_json::to_string_pretty(&report).unwrap());
     }

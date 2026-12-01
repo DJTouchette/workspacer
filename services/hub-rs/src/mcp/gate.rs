@@ -23,7 +23,7 @@ pub(super) async fn call(client: &Client, mut params: Value) -> Result<Value> {
             format!("hub:{peer}/{method}")
         }
     };
-    let mut result = client.call(&route("claude.gate"), params.clone()).await?;
+    let mut result = client.call(&route("sessions.gate"), params.clone()).await?;
     if !result.is_object() {
         result = json!({"ok":true});
     }

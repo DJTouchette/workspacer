@@ -347,7 +347,7 @@ impl App {
         if self.blocked_by_offline_hub(&sid) {
             return;
         }
-        // `driver_for`: remote sessions signal via `hub:<peer>/claude.signal`.
+        // `driver_for`: remote sessions signal via `hub:<peer>/sessions.signal`.
         let drv = self.driver_for(&sid);
         let signal = signal.to_string();
         self.dispatch(ok, async move { drv.signal(&sid, &signal).await });

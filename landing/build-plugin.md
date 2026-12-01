@@ -442,9 +442,9 @@ The methods the host registers today are provided by the Rust hub itself, in the
 
 - `sessions.snapshots`, running agents with state / usage / pending asks.
 - `sessions.sendMessage`, send a prompt to an agent (`{ sessionId, text }`).
-- `agents.spawn`, start a new agent (returns its sessionId). There is no `agents.kill`; terminate one with `claude.signal` (`{ sessionId, signal: 'SIGKILL' }`).
+- `agents.spawn`, start a new agent (returns its sessionId). There is no `agents.kill`; terminate one with `sessions.signal` (`{ sessionId, signal: 'SIGKILL' }`).
 - `notifications.post`, notify the user (`{ title, body }` at minimum). What happens next depends on the host. In the Electron app every call lands in the in-app notification center (the bell in the top bar) and, unless the user disabled OS notifications or you pass `inAppOnly: true`, also shows a clickable desktop notification. Under the native app and `workspacer serve` the call succeeds and the hub writes the title and body to its log; nothing is shown yet, so do not make it your only signal there. Optional in the Electron app: `level` (`info`|`success`|`warn`|`error`), `source` (shown in the center, e.g. `"plugin:ci"`), a click target (`sessionId` to focus that agent, `paneType` to open your pane, or `url`), `key` (same-key replaces instead of stacking), `silent` (no toast, history only).
-- `claude.approve` / `claude.answer` / `claude.signal`, resolve an approval, answer an AskUserQuestion, send a signal.
+- `sessions.approve` / `sessions.answer` / `sessions.signal`, resolve an approval, answer an AskUserQuestion, send a signal.
 - `sessions.snapshot` / `sessions.transcript` / `sessions.conversation`, live session state and history.
 - `fs.read` / `fs.write` / `fs.watch` / `search.project`, host file I/O and search. Manifest paths document intended use but do not sandbox enabled code.
 

@@ -175,10 +175,10 @@ async fn scoped_calls_and_hello_are_exact_while_registered_unknown_methods_fail_
     let methods = [
         "sessions.snapshots",
         "sessions.transcript",
-        "claude.approve",
+        "sessions.approve",
         "sessions.sendMessage",
         "push.subscribe",
-        "claude.answer",
+        "sessions.answer",
         "terminals.create",
         "git.push",
         "config.save",
@@ -197,7 +197,7 @@ async fn scoped_calls_and_hello_are_exact_while_registered_unknown_methods_fail_
             vec![
                 "sessions.snapshots",
                 "sessions.transcript",
-                "claude.approve",
+                "sessions.approve",
                 "sessions.sendMessage",
                 "push.subscribe",
             ],
@@ -302,7 +302,7 @@ async fn provider_publish_uses_declared_grant_even_when_registration_is_shadowed
         "sessions.snapshot",
         "sessions.attachTerminal",
         "terminals.open",
-        "claude.approve",
+        "sessions.approve",
         "brain.info"
     ]);
     send(&mut wide, json!({"op":"register","methods":registered})).await;
@@ -325,7 +325,7 @@ async fn provider_publish_uses_declared_grant_even_when_registration_is_shadowed
     for method in [
         "nodes.wake",
         "agents.spawn",
-        "claude.approve",
+        "sessions.approve",
         "config.save",
         "jobs.upsert",
         "layout.set",

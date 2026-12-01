@@ -357,7 +357,7 @@ export function mount(root, ctx, sessionId) {
     const desc = typeof input.description === 'string' ? input.description : '';
     const body = summarizeInput(input);
     const details = open.has('approval');
-    const allowed = can('claude.approve');
+    const allowed = can('sessions.approve');
     return `<div class="ask" role="region" aria-label="Needs approval">
       <div class="ah"><span class="dot"></span>Needs approval</div>
       <div class="ap">${ic(/bash|shell|command/i.test(a.toolName || '') ? 'square-terminal' : 'shield-check', 's18 t-accent')}<div><div class="tn">${esc(a.toolName || 'Tool')}</div>${desc ? `<div class="td muted">${esc(desc)}</div>` : ''}</div></div>
@@ -380,7 +380,7 @@ export function mount(root, ctx, sessionId) {
     const done = questions.filter((_, i) => answeredQ(q, i)).length;
     const opts = (question.options || []).map((o, oi) => `<button class="opt${picks.has(oi) ? ' on' : ''}" data-q="${qi}" data-opt="${oi}" aria-pressed="${picks.has(oi)}">
         <span class="num">${oi + 1}</span><span><span class="ot">${esc(o.label)}</span>${o.description ? `<span class="od">${esc(o.description)}</span>` : ''}</span></button>`).join('');
-    const can_ = can('claude.answer');
+    const can_ = can('sessions.answer');
     return `<div class="ask" role="region" aria-label="Needs your input">
       <div class="ah"><span class="dot"></span>Needs your input${n > 1 ? ` · ${n} questions` : ''}${n > 1 ? `<span class="r">${done} of ${n} answered</span>` : ''}</div>
       <div class="qh">${n > 1 ? `<span class="overline">${qi + 1} of ${n}${question.header ? ' · ' + esc(question.header) : ''}</span>` : question.header ? `<span class="overline">${esc(question.header)}</span>` : ''}
@@ -401,12 +401,12 @@ export function mount(root, ctx, sessionId) {
       : !last ? `<button class="btn sm primary" data-qnext${answeredQ(q, qi) ? '' : ' disabled'}>Next ${ic('arrow-right', 's14')}</button>`
       : `<button class="btn sm primary" data-qsend${left ? ' disabled' : ''}>${n > 1 ? 'Send answers' : 'Send answer'}</button>`;
     return `${qi > 0 ? `<button class="ibtn sm" data-qprev aria-label="Previous question">${ic('chevron-left', 's16')}</button>` : ''}${pager}<span class="grow">${esc(hint)}</span>` +
-      `${allowed && can('claude.signal') ? '<button class="btn sm quiet" data-decline>Decline</button>' : ''}${btn}`;
+      `${allowed && can('sessions.signal') ? '<button class="btn sm quiet" data-decline>Decline</button>' : ''}${btn}`;
   }
   function renderDockFooter() {
     const s = sessions.get(sessionId);
     const f = root.querySelector('[data-qfooter]');
-    if (s && f && s.pendingQuestions) f.innerHTML = footerHtml(s, qs(s), can('claude.answer'));
+    if (s && f && s.pendingQuestions) f.innerHTML = footerHtml(s, qs(s), can('sessions.answer'));
   }
 
   let lastCards = '';

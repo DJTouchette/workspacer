@@ -289,7 +289,7 @@
       const history = [];
       for (const cwd of cwds) {
         try {
-          const list = (await call('claude.sessionsForDir', { cwd })) || [];
+          const list = (await call('sessions.sessionsForDir', { cwd })) || [];
           for (const s of list) {
             if (!liveIds.has(s.sessionId)) history.push({ ...s, cwd });
           }

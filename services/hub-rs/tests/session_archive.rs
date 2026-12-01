@@ -16,7 +16,7 @@ use workspacer_hub::{
 /// that records the call, so "archive stopped or deleted it" fails loudly.
 /// (`sessions.delete` is not here: it deletes a saved layout preset, and the
 /// layout store owns it.)
-const LIFECYCLE: &[&str] = &["sessions.close", "claude.signal", "claude.gate"];
+const LIFECYCLE: &[&str] = &["sessions.close", "sessions.signal", "sessions.gate"];
 
 fn options(dir: &std::path::Path, calls: &Arc<Mutex<Vec<String>>>) -> Options {
     let mut options = Options::default();

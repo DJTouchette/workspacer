@@ -572,15 +572,15 @@
       const s = sessions.get(sessionId);
       // If the agent is asking a question, answer it; otherwise send a message.
       const answering = !!(s && s.pendingQuestions && s.pendingQuestions.length);
-      const method = answering ? 'claude.answer' : 'sessions.sendMessage';
+      const method = answering ? 'sessions.answer' : 'sessions.sendMessage';
       echoUser(text); // optimistic bubble — survives until the real turn lands
       doCall(method, { sessionId, text }, answering ? 'Answered' : 'Sent');
       input.value = '';
     };
     $('chatSend').onclick = send;
     input.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
-    $('chatInterrupt').onclick = () => doCall('claude.signal', { sessionId, signal: 'SIGINT' }, 'Interrupted');
-    $('chatStop').onclick      = () => doCall('claude.signal', { sessionId, signal: 'SIGTERM' }, 'Stopped');
+    $('chatInterrupt').onclick = () => doCall('sessions.signal', { sessionId, signal: 'SIGINT' }, 'Interrupted');
+    $('chatStop').onclick      = () => doCall('sessions.signal', { sessionId, signal: 'SIGTERM' }, 'Stopped');
     $('tabChat').onclick = () => setTermMode(false);
     $('tabTerm').onclick = () => setTermMode(true);
     wireTermBar();
@@ -819,9 +819,9 @@
           <button class="always">Always</button>
         </div></div>`;
       const [yes, no, always] = ask.querySelectorAll('button');
-      yes.onclick    = () => doCall('claude.approve', { sessionId: s.sessionId, decision: 'yes' }, 'Approved');
-      no.onclick     = () => doCall('claude.approve', { sessionId: s.sessionId, decision: 'no' }, 'Denied');
-      always.onclick = () => doCall('claude.approve', { sessionId: s.sessionId, decision: 'always' }, 'Approved (always)');
+      yes.onclick    = () => doCall('sessions.approve', { sessionId: s.sessionId, decision: 'yes' }, 'Approved');
+      no.onclick     = () => doCall('sessions.approve', { sessionId: s.sessionId, decision: 'no' }, 'Denied');
+      always.onclick = () => doCall('sessions.approve', { sessionId: s.sessionId, decision: 'always' }, 'Approved (always)');
       maybeScroll();
       return;
     }
@@ -837,7 +837,7 @@
         ${o.description ? `<small>${esc(o.description)}</small>` : ''}</button>`).join('')}
     </div>`;
     for (const btn of ask.querySelectorAll('.opt')) {
-      btn.onclick = () => doCall('claude.answer',
+      btn.onclick = () => doCall('sessions.answer',
         { sessionId: s.sessionId, option: Number(btn.dataset.i) }, 'Answered');
     }
     maybeScroll();

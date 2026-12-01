@@ -284,7 +284,7 @@ impl App {
             self.set_toast("no agent selected");
             return;
         };
-        // `claude.setPermissionMode` isn't routed across federation.
+        // `sessions.setPermissionMode` isn't routed across federation.
         if self.is_remote_session(&sid) {
             self.set_toast("remote session — change its mode on its own machine");
             return;

@@ -572,7 +572,7 @@ impl Workspace {
         if let Some(context) = context {
             let can_compact = self.view.shell.connected
                 && !self.view.shell.busy
-                && self.view.may_call(methods::CLAUDE_COMPACT)
+                && self.view.may_call(methods::SESSIONS_COMPACT)
                 && self
                     .selected_session()
                     .is_some_and(|s| !s.stopped() && !s.compacting && s.provider.launchable());

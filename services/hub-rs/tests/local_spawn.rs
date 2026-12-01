@@ -220,7 +220,7 @@ async fn run(root: PathBuf) {
             .is_ok_and(|row| row["mode"] == "question")
     })
     .await;
-    client.call("claude.answer",json!({"sessionId":parent_id,"answers":["2","3","2"],"answerKinds":["text","text","option"]})).await.unwrap();
+    client.call("sessions.answer",json!({"sessionId":parent_id,"answers":["2","3","2"],"answerKinds":["text","text","option"]})).await.unwrap();
     until("numeric-answer-receipt", async || {
         rows(&root, &parent_id).iter().any(|row| {
             row["numericAnswers"]
@@ -410,7 +410,7 @@ async fn run(root: PathBuf) {
     );
     let mode = client
         .call(
-            "claude.setPermissionMode",
+            "sessions.setPermissionMode",
             json!({"sessionId":successor_id,"mode":"plan"}),
         )
         .await
@@ -418,7 +418,7 @@ async fn run(root: PathBuf) {
     assert_eq!(mode, json!({"ok":true,"mode":"plan"}));
     let changed = client
         .call(
-            "claude.setModel",
+            "sessions.setModel",
             json!({"sessionId":successor_id,"model":"opus[1m]"}),
         )
         .await
@@ -428,7 +428,7 @@ async fn run(root: PathBuf) {
     assert_eq!(changed["requestedSelection"]["contextWindow"], 1_000_000);
     let effort = client
         .call(
-            "claude.setEffort",
+            "sessions.setEffort",
             json!({"sessionId":successor_id,"effort":"high"}),
         )
         .await
@@ -452,7 +452,7 @@ async fn run(root: PathBuf) {
     std::fs::create_dir(&journal).unwrap();
     let accepted = client
         .call(
-            "claude.setEffort",
+            "sessions.setEffort",
             json!({"sessionId":successor_id,"effort":"low"}),
         )
         .await
@@ -470,7 +470,7 @@ async fn run(root: PathBuf) {
     assert_eq!(
         client
             .call(
-                "claude.setEffort",
+                "sessions.setEffort",
                 json!({"sessionId":successor_id,"effort":"high"})
             )
             .await

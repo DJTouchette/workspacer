@@ -319,7 +319,7 @@ impl HistoryControls {
         let ManagedSessionControl { action, reply } = control;
         if let SessionControlAction::RewindFiles { .. } = action {
             let _ = reply.send(Err(
-                "Codex does not checkpoint files; claude.revert drops turns from the thread but leaves files as they are".into(),
+                "Codex does not checkpoint files; sessions.revert drops turns from the thread but leaves files as they are".into(),
             ));
             return;
         }

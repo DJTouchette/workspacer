@@ -21,26 +21,13 @@ pub const ALL_METHODS: &[&str] = &[
     methods::BRIEF_APPEND,
     methods::BRIEF_ARCHIVE,
     methods::BRIEF_CHECK,
-    methods::CLAUDE_ANSWER,
-    methods::CLAUDE_APPROVE,
-    methods::CLAUDE_COMPACT,
-    methods::CLAUDE_GATE,
     methods::CLAUDE_HANDOFF_AGENT_BRIEF,
     methods::CLAUDE_HANDOFF_BRIEF,
     methods::CLAUDE_LIST_MODELS,
-    methods::CLAUDE_MCP_RECONNECT,
     methods::CLAUDE_PROFILES_ADD,
     methods::CLAUDE_PROFILES_LIST,
     methods::CLAUDE_PROFILES_REMOVE,
     methods::CLAUDE_PROFILES_UPDATE,
-    methods::CLAUDE_REVERT,
-    methods::CLAUDE_REWIND_FILES,
-    methods::CLAUDE_SESSIONS_FOR_DIR,
-    methods::CLAUDE_SET_EFFORT,
-    methods::CLAUDE_SET_FAST_MODE,
-    methods::CLAUDE_SET_MODEL,
-    methods::CLAUDE_SET_PERMISSION_MODE,
-    methods::CLAUDE_SIGNAL,
     methods::CONFIG_GET,
     methods::CONFIG_GET_PATH,
     methods::CONFIG_RELOAD,
@@ -146,15 +133,20 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSION_OPEN_SNOOZE_CLEANUP,
     methods::SESSION_SEEN_GET,
     methods::SESSION_SEEN_MARK,
+    methods::SESSIONS_ANSWER,
+    methods::SESSIONS_APPROVE,
     methods::SESSIONS_ATTACH_TERMINAL,
     methods::SESSIONS_CLEAR_GOAL,
     methods::SESSIONS_CLOSE,
+    methods::SESSIONS_COMPACT,
     methods::SESSIONS_CONVERSATION,
     methods::SESSIONS_DELETE,
     methods::SESSIONS_DETACH_TERMINAL,
+    methods::SESSIONS_GATE,
     methods::SESSIONS_KEPT,
     methods::SESSIONS_LIST,
     methods::SESSIONS_LOAD,
+    methods::SESSIONS_MCP_RECONNECT,
     methods::SESSIONS_MCP_STATUS,
     methods::SESSIONS_ORPHANS,
     methods::SESSIONS_QUEUE_ADD,
@@ -169,10 +161,18 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_RECENT,
     methods::SESSIONS_RENAME,
     methods::SESSIONS_REPARENT,
+    methods::SESSIONS_REVERT,
     methods::SESSIONS_REVIEW,
+    methods::SESSIONS_REWIND_FILES,
     methods::SESSIONS_SAVE,
     methods::SESSIONS_SEND_MESSAGE,
+    methods::SESSIONS_SESSIONS_FOR_DIR,
+    methods::SESSIONS_SET_EFFORT,
+    methods::SESSIONS_SET_FAST_MODE,
     methods::SESSIONS_SET_GOAL,
+    methods::SESSIONS_SET_MODEL,
+    methods::SESSIONS_SET_PERMISSION_MODE,
+    methods::SESSIONS_SIGNAL,
     methods::SESSIONS_SNAPSHOT,
     methods::SESSIONS_SNAPSHOTS,
     methods::SESSIONS_SUBAGENT_CONVERSATION,
@@ -279,22 +279,12 @@ pub mod methods {
     pub const BRIEF_ARCHIVE: &str = "brief.archive";
     /// `brief.check`
     pub const BRIEF_CHECK: &str = "brief.check";
-    /// `claude.answer`
-    pub const CLAUDE_ANSWER: &str = "claude.answer";
-    /// `claude.approve`
-    pub const CLAUDE_APPROVE: &str = "claude.approve";
-    /// `claude.compact`
-    pub const CLAUDE_COMPACT: &str = "claude.compact";
-    /// `claude.gate`
-    pub const CLAUDE_GATE: &str = "claude.gate";
     /// `claude.handoffAgentBrief`
     pub const CLAUDE_HANDOFF_AGENT_BRIEF: &str = "claude.handoffAgentBrief";
     /// `claude.handoffBrief`
     pub const CLAUDE_HANDOFF_BRIEF: &str = "claude.handoffBrief";
     /// `claude.listModels`
     pub const CLAUDE_LIST_MODELS: &str = "claude.listModels";
-    /// `claude.mcpReconnect`
-    pub const CLAUDE_MCP_RECONNECT: &str = "claude.mcpReconnect";
     /// `claude.profiles.add`
     pub const CLAUDE_PROFILES_ADD: &str = "claude.profiles.add";
     /// `claude.profiles.list`
@@ -303,22 +293,6 @@ pub mod methods {
     pub const CLAUDE_PROFILES_REMOVE: &str = "claude.profiles.remove";
     /// `claude.profiles.update`
     pub const CLAUDE_PROFILES_UPDATE: &str = "claude.profiles.update";
-    /// `claude.revert`
-    pub const CLAUDE_REVERT: &str = "claude.revert";
-    /// `claude.rewindFiles`
-    pub const CLAUDE_REWIND_FILES: &str = "claude.rewindFiles";
-    /// `claude.sessionsForDir`
-    pub const CLAUDE_SESSIONS_FOR_DIR: &str = "claude.sessionsForDir";
-    /// `claude.setEffort`
-    pub const CLAUDE_SET_EFFORT: &str = "claude.setEffort";
-    /// `claude.setFastMode`
-    pub const CLAUDE_SET_FAST_MODE: &str = "claude.setFastMode";
-    /// `claude.setModel`
-    pub const CLAUDE_SET_MODEL: &str = "claude.setModel";
-    /// `claude.setPermissionMode`
-    pub const CLAUDE_SET_PERMISSION_MODE: &str = "claude.setPermissionMode";
-    /// `claude.signal`
-    pub const CLAUDE_SIGNAL: &str = "claude.signal";
     /// `config.get`
     pub const CONFIG_GET: &str = "config.get";
     /// `config.getPath`
@@ -529,24 +503,34 @@ pub mod methods {
     pub const SESSION_SEEN_GET: &str = "sessionSeen.get";
     /// `sessionSeen.mark`
     pub const SESSION_SEEN_MARK: &str = "sessionSeen.mark";
+    /// `sessions.answer`
+    pub const SESSIONS_ANSWER: &str = "sessions.answer";
+    /// `sessions.approve`
+    pub const SESSIONS_APPROVE: &str = "sessions.approve";
     /// `sessions.attachTerminal`
     pub const SESSIONS_ATTACH_TERMINAL: &str = "sessions.attachTerminal";
     /// `sessions.clearGoal`
     pub const SESSIONS_CLEAR_GOAL: &str = "sessions.clearGoal";
     /// `sessions.close`
     pub const SESSIONS_CLOSE: &str = "sessions.close";
+    /// `sessions.compact`
+    pub const SESSIONS_COMPACT: &str = "sessions.compact";
     /// `sessions.conversation`
     pub const SESSIONS_CONVERSATION: &str = "sessions.conversation";
     /// `sessions.delete`
     pub const SESSIONS_DELETE: &str = "sessions.delete";
     /// `sessions.detachTerminal`
     pub const SESSIONS_DETACH_TERMINAL: &str = "sessions.detachTerminal";
+    /// `sessions.gate`
+    pub const SESSIONS_GATE: &str = "sessions.gate";
     /// `sessions.kept`
     pub const SESSIONS_KEPT: &str = "sessions.kept";
     /// `sessions.list`
     pub const SESSIONS_LIST: &str = "sessions.list";
     /// `sessions.load`
     pub const SESSIONS_LOAD: &str = "sessions.load";
+    /// `sessions.mcpReconnect`
+    pub const SESSIONS_MCP_RECONNECT: &str = "sessions.mcpReconnect";
     /// `sessions.mcpStatus`
     pub const SESSIONS_MCP_STATUS: &str = "sessions.mcpStatus";
     /// `sessions.orphans`
@@ -575,14 +559,30 @@ pub mod methods {
     pub const SESSIONS_RENAME: &str = "sessions.rename";
     /// `sessions.reparent`
     pub const SESSIONS_REPARENT: &str = "sessions.reparent";
+    /// `sessions.revert`
+    pub const SESSIONS_REVERT: &str = "sessions.revert";
     /// `sessions.review`
     pub const SESSIONS_REVIEW: &str = "sessions.review";
+    /// `sessions.rewindFiles`
+    pub const SESSIONS_REWIND_FILES: &str = "sessions.rewindFiles";
     /// `sessions.save`
     pub const SESSIONS_SAVE: &str = "sessions.save";
     /// `sessions.sendMessage`
     pub const SESSIONS_SEND_MESSAGE: &str = "sessions.sendMessage";
+    /// `sessions.sessionsForDir`
+    pub const SESSIONS_SESSIONS_FOR_DIR: &str = "sessions.sessionsForDir";
+    /// `sessions.setEffort`
+    pub const SESSIONS_SET_EFFORT: &str = "sessions.setEffort";
+    /// `sessions.setFastMode`
+    pub const SESSIONS_SET_FAST_MODE: &str = "sessions.setFastMode";
     /// `sessions.setGoal`
     pub const SESSIONS_SET_GOAL: &str = "sessions.setGoal";
+    /// `sessions.setModel`
+    pub const SESSIONS_SET_MODEL: &str = "sessions.setModel";
+    /// `sessions.setPermissionMode`
+    pub const SESSIONS_SET_PERMISSION_MODE: &str = "sessions.setPermissionMode";
+    /// `sessions.signal`
+    pub const SESSIONS_SIGNAL: &str = "sessions.signal";
     /// `sessions.snapshot`
     pub const SESSIONS_SNAPSHOT: &str = "sessions.snapshot";
     /// `sessions.snapshots`

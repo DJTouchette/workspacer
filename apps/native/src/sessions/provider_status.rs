@@ -213,7 +213,7 @@ impl Status {
     }
 }
 
-/// `claude.signal` SIGINT's receipt: which of our messages still run after
+/// `sessions.signal` SIGINT's receipt: which of our messages still run after
 /// the interrupt, and which it dropped (uuids).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Interrupt {

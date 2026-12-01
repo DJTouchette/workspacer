@@ -193,7 +193,7 @@ pub fn compat(mut snapshot: Value) -> Value {
             // The card's "Always allow" choices: claudemon's
             // `raw.always_options`, each `{id, label, scope:"session", kind}`.
             // Present only when non-empty. A client grants ONE by sending
-            // `claude.approve {decision:"yes", alwaysOption:<id>}`; the legacy
+            // `sessions.approve {decision:"yes", alwaysOption:<id>}`; the legacy
             // `decision:"always"` stays a plain allow.
             if let Some(options) = raw
                 .get("always_options")
@@ -234,8 +234,8 @@ pub fn compat(mut snapshot: Value) -> Value {
         }
         _ => (),
     }
-    // The shown card's id, echoed as `requestId` on `claude.approve` /
-    // `claude.answer` so an answer can never land on a newer card. Absent
+    // The shown card's id, echoed as `requestId` on `sessions.approve` /
+    // `sessions.answer` so an answer can never land on a newer card. Absent
     // when unknown (hook approvals, older daemons, OpenCode/Pi).
     match pending["raw"].get("pending_id").filter(|id| id.is_string()) {
         Some(id) => snapshot["pendingRequestId"] = id.clone(),

@@ -117,14 +117,14 @@ fn check(policy: &Value, tiers: &BTreeMap<String, BTreeSet<String>>) -> Vec<Stri
         "terminals.create",
         "sessions.terminalInput",
         "sessions.attachTerminal",
-        "claude.answer",
+        "sessions.answer",
         "fs.write",
         "fs.read",
         "git.commit",
         "git.push",
         "config.save",
         "layout.set",
-        "claude.gate",
+        "sessions.gate",
     ] {
         if tiers["triage"].contains(absent) {
             errors.push(format!("triage acquired deliberately absent {absent}"));
@@ -152,7 +152,7 @@ fn composition_mutations_cannot_hide_in_a_closed_or_stale_exception() {
     tiers
         .get_mut("view")
         .unwrap()
-        .insert("claude.approve".into());
+        .insert("sessions.approve".into());
     assert!(check(&p, &tiers).iter().any(|e| e.contains("unaccepted")));
     let mut p = policy();
     p["pairs"][7]["closedProof"] = json!("push-endpoint");
@@ -163,7 +163,7 @@ fn composition_mutations_cannot_hide_in_a_closed_or_stale_exception() {
             .any(|e| e.contains("pair-bound"))
     );
     let mut tiers = scopes();
-    tiers.get_mut("triage").unwrap().remove("claude.approve");
+    tiers.get_mut("triage").unwrap().remove("sessions.approve");
     assert!(
         check(&policy(), &tiers)
             .iter()
@@ -226,9 +226,9 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
     // send a prompt or resolve a real provider approval.
     for method in [
         "sessions.sendMessage",
-        "claude.approve",
+        "sessions.approve",
         "sessions.save",
-        "claude.setPermissionMode",
+        "sessions.setPermissionMode",
         "fs.write",
         "agents.spawn",
     ] {
@@ -246,7 +246,7 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
                 .await
                 .unwrap(),
         );
-        for method in ["sessions.sendMessage", "claude.approve"] {
+        for method in ["sessions.sendMessage", "sessions.approve"] {
             let result = client
                 .call(method, json!({"sessionId":"fixture","text":"inert"}))
                 .await;
@@ -260,7 +260,7 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
         }
         for method in [
             "sessions.save",
-            "claude.setPermissionMode",
+            "sessions.setPermissionMode",
             "fs.write",
             "agents.spawn",
         ] {

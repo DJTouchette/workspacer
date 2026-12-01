@@ -12,7 +12,7 @@
   ],
   "capabilities": [
     "sessions.snapshots",
-    "claude.sessionsForDir",
+    "sessions.sessionsForDir",
     "sessions.conversation",
     "sessions.transcript"
   ],

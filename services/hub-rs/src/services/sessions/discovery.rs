@@ -80,7 +80,7 @@ pub fn list(home: &Path, cwd: &str) -> Value {
     json!(rows)
 }
 pub(crate) fn install(registrar: &mut crate::Registrar, home: std::path::PathBuf) {
-    registrar.handler(methods::CLAUDE_SESSIONS_FOR_DIR, move |_, params| {
+    registrar.handler(methods::SESSIONS_SESSIONS_FOR_DIR, move |_, params| {
         let home = home.clone();
         async move {
             let cwd = match params.get("cwd") {

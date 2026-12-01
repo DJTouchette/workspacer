@@ -75,7 +75,7 @@ async fn malformed_control_fields_never_become_gate_changes_or_pty_input() {
     let bus = Client::connect(&hub.handle()).await.unwrap();
     let floor = bus
         .call(
-            "claude.gate",
+            "sessions.gate",
             json!({"sessionId":"adapter-fixture","on":true}),
         )
         .await
@@ -85,7 +85,7 @@ async fn malformed_control_fields_never_become_gate_changes_or_pty_input() {
     for bad in [json!("true"), json!(42), json!([]), json!({})] {
         let result = bus
             .call(
-                "claude.gate",
+                "sessions.gate",
                 json!({"sessionId":"adapter-fixture","on":bad}),
             )
             .await;
@@ -99,12 +99,12 @@ async fn malformed_control_fields_never_become_gate_changes_or_pty_input() {
         json!({"sessionId":"adapter-fixture","on":false}),
     ] {
         assert_eq!(
-            bus.call("claude.gate", params).await.unwrap()["gate_enabled"],
+            bus.call("sessions.gate", params).await.unwrap()["gate_enabled"],
             false
         );
     }
     bus.call(
-        "claude.answer",
+        "sessions.answer",
         json!({"sessionId":"adapter-fixture","text":"positive-floor","opaque":{"keep":[42,null,{"flag":false}]}}),
     )
     .await
@@ -131,7 +131,7 @@ async fn malformed_control_fields_never_become_gate_changes_or_pty_input() {
             "limit must be a non-negative integer",
         ),
         (
-            "claude.approve",
+            "sessions.approve",
             json!({"decision":"yes","reason":42}),
             "reason must be text",
         ),
@@ -158,13 +158,13 @@ async fn malformed_control_fields_never_become_gate_changes_or_pty_input() {
         json!({"option":1.5,"text":"bad-fraction"}),
     ] {
         bad["sessionId"] = json!("adapter-fixture");
-        if bus.call("claude.answer", bad.clone()).await.is_ok() {
+        if bus.call("sessions.answer", bad.clone()).await.is_ok() {
             failures.push(format!("answer accepted malformed carrier {bad}"));
         }
     }
     // A same-wrapper delivery marker proves the queue is drained, avoiding a
     // timing-only claim that malformed calls emitted no input.
-    bus.call("claude.answer",json!({"sessionId":"adapter-fixture","option":null,"text":"delivery-marker","answers":null,"answerKinds":null})).await.unwrap();
+    bus.call("sessions.answer",json!({"sessionId":"adapter-fixture","option":null,"text":"delivery-marker","answers":null,"answerKinds":null})).await.unwrap();
     let observed = tokio::time::timeout(Duration::from_secs(3), async {
         let mut unexpected = Vec::new();
         loop {
@@ -201,7 +201,7 @@ async fn malformed_control_fields_never_become_gate_changes_or_pty_input() {
         ),
     ] {
         params["sessionId"] = json!("adapter-fixture");
-        if let Err(error) = bus.call("claude.answer", params.clone()).await {
+        if let Err(error) = bus.call("sessions.answer", params.clone()).await {
             failures.push(format!("valid Go-default answer refused {params}: {error}"));
             continue;
         }

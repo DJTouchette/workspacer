@@ -38,7 +38,7 @@ impl App {
             return;
         }
         // `driver_for`: a remote session's approve goes hub-qualified
-        // (`hub:<peer>/claude.approve`) over the federation link.
+        // (`hub:<peer>/sessions.approve`) over the federation link.
         let drv = self.driver_for(sid.as_str());
         let decision = decision.to_string();
         self.dispatch(ok, async move {
@@ -131,7 +131,7 @@ impl App {
             .map(|a| a.clone().unwrap_or_default())
             .collect();
         self.question_flow = None;
-        // Remote: there is no `claude.answer` across federation — the set goes
+        // Remote: there is no `sessions.answer` across federation — the set goes
         // down the message path, so digit picks must first be resolved to the
         // option text they meant (a bare "2" in a chat message answers nothing).
         if self.hub_of(sid).is_some() {
@@ -235,7 +235,7 @@ impl App {
                 return;
             }
             // Single question keeps the immediate `{option}` fast path — except
-            // remotely, where `claude.answer` isn't available across federation:
+            // remotely, where `sessions.answer` isn't available across federation:
             // the CHOSEN OPTION'S TEXT goes down the message path instead.
             self.question_flow = None;
             if self.hub_of(&sid).is_some() {

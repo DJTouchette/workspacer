@@ -915,7 +915,7 @@ pub(super) fn session_control(
         }
         SessionControlAction::Revert { .. } => {
             let _ = reply.send(Err(
-                "Claude does not revert conversation turns in place; use claude.rewindFiles to restore files, or agents.fork with atMessageId to continue from an earlier point".into(),
+                "Claude does not revert conversation turns in place; use sessions.rewindFiles to restore files, or agents.fork with atMessageId to continue from an earlier point".into(),
             ));
         }
     }

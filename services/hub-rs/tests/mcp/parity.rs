@@ -1037,7 +1037,7 @@ async fn typed_legacy_wire_omits_value_zeros_but_keeps_pointer_values_and_opaque
             "terminals.create",
             "sessions.terminalResize",
             "sessions.terminalInput",
-            "claude.answer",
+            "sessions.answer",
             "routing.select",
             "config.save",
             "library.save",
@@ -1103,7 +1103,7 @@ async fn explicit_null_context_remains_provider_default_across_canonical_mcp_spa
     let facade = Facade::start(options).await;
     let seen = Arc::new(Mutex::new(Vec::new()));
     let calls = seen.clone();
-    let worker=provider(&facade,&["config.get","agents.spawn","sessions.snapshot","sessions.conversation","claude.setModel","fleetWorkflows.request","fleet.notifyWhen"],move|method,params|{
+    let worker=provider(&facade,&["config.get","agents.spawn","sessions.snapshot","sessions.conversation","sessions.setModel","fleetWorkflows.request","fleet.notifyWhen"],move|method,params|{
         calls.lock().unwrap().push((method.to_owned(),params.clone()));
         match method{
             "config.get"=>Ok(json!({"claude":{}})),
@@ -1111,7 +1111,7 @@ async fn explicit_null_context_remains_provider_default_across_canonical_mcp_spa
             "sessions.conversation"=>Ok(json!({"items":[{"kind":"user_message","text":"original task"}]})),
             "fleetWorkflows.request"=>Ok(json!({"ok":true,"dispatch":{"taskId":"task","cwd":"/repo","stepId":"implement","expectedTaskRevision":0,"role":"implementer","stage":"implement","template":"ship-task","toolScope":"operator"}})),
             "agents.spawn"=>Ok(json!({"sessionId":"successor","messageQueued":true,"params":params})),
-            "claude.setModel"|"fleet.notifyWhen"=>Ok(params),_=>panic!("unexpected composed call")
+            "sessions.setModel"|"fleet.notifyWhen"=>Ok(params),_=>panic!("unexpected composed call")
         }
     }).await;
     for (args, window) in [

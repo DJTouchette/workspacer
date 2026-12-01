@@ -81,7 +81,8 @@ async fn every_shipped_client_literal_has_a_registered_headless_provider() {
         "agent-facing brief methods lack providers: {missing_briefs:?}"
     );
     // The deprecated Electron renderer (`web`) still names methods deleted
-    // with their dropped features; those are recorded, not re-registered.
+    // with their dropped features and the old names of methods renamed on
+    // the bus; those are recorded, not re-registered.
     let dropped = dropped_methods();
     for (client, names) in clients {
         let missing: Vec<_> = names
@@ -216,14 +217,14 @@ async fn every_registered_method_belongs_to_the_context_that_installed_it() {
     );
 }
 
+/// The methods `droppedMethods` deletes and the old names `renamedMethods`
+/// replaces (contracts/backend-capabilities.json).
 fn dropped_methods() -> BTreeSet<String> {
     let contract: serde_json::Value =
         serde_json::from_str(include_str!("../../../contracts/backend-capabilities.json")).unwrap();
-    contract["droppedMethods"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
+    ["droppedMethods", "renamedMethods"]
+        .into_iter()
+        .flat_map(|key| contract[key].as_object().unwrap().keys().cloned())
         .collect()
 }
 
@@ -285,9 +286,9 @@ fn headless_port_keeps_explicit_scope_standing_and_shared_client_wire_markers() 
         ("brief.check", false),
         ("terminals.open", false),
         ("fs.readImage", false),
-        ("claude.setPermissionMode", false),
-        ("claude.setModel", false),
-        ("claude.setEffort", false),
+        ("sessions.setPermissionMode", false),
+        ("sessions.setModel", false),
+        ("sessions.setEffort", false),
         ("claude.handoffBrief", false),
     ]
     .into();

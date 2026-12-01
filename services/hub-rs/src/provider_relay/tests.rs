@@ -626,7 +626,7 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     for method in [
         "agents.spawn",
         "sessions.transcript",
-        "claude.approve",
+        "sessions.approve",
         "notifications.post",
         "search.project",
     ] {
@@ -640,7 +640,19 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
             .map(|c| c[1].to_owned())
             .collect()
     };
-    let delegated = declarations("cat");
+    // The frozen Electron app keeps the old names of methods renamed on the
+    // bus; read its delegations under their current names.
+    let surface: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/backend-capabilities.json"
+    ))
+    .unwrap();
+    let current = |name: String| -> String {
+        surface["renamedMethods"][&name]
+            .as_str()
+            .or_else(|| surface["droppedMethods"][&name]["mergedInto"].as_str())
+            .map_or(name, str::to_owned)
+    };
+    let delegated: BTreeSet<String> = declarations("cat").into_iter().map(current).collect();
     let main = declarations("registerCapability");
     assert!(
         delegated.len() >= 20 && main.len() >= 50,
@@ -663,7 +675,7 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     // the frozen Electron app still declares the old name.
     assert_eq!(
         rows.len(),
-        50,
+        43,
         "review the declared overlap contract, do not silently shrink it"
     );
     let allowed: BTreeSet<String> = rows

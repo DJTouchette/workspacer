@@ -117,7 +117,7 @@ pub async fn run(
     if !keep_open || result.is_err() {
         let cleanup = bus
             .call(
-                methods::CLAUDE_SIGNAL,
+                methods::SESSIONS_SIGNAL,
                 json!({"sessionId":id,"signal":"SIGTERM"}),
             )
             .await;

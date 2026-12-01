@@ -282,13 +282,13 @@ fn method_selected_literal_lists_and_optional_keys_do_not_leak_into_other_method
     let report = fixture(
         r#"
     fn validate(method:&str, params:&mut Value) {
-        let texts:&[&str]=match method {"sessions.transcript"=>&["cwd"],"claude.answer"=>&["text"],_=>&[]};
+        let texts:&[&str]=match method {"sessions.transcript"=>&["cwd"],"sessions.answer"=>&["text"],_=>&[]};
         for key in texts {let _=params.get(*key);}
-        let integer=match method {"sessions.conversation"=>Some("sinceSeq"),"claude.answer"=>Some("option"),_=>None};
+        let integer=match method {"sessions.conversation"=>Some("sinceSeq"),"sessions.answer"=>Some("option"),_=>None};
         if let Some(key)=integer {let _=params.get(key);}
-        if method=="claude.gate" && params.get("on").is_some() {}
+        if method=="sessions.gate" && params.get("on").is_some() {}
     }
-    fn install(options:Options) {for method in ["sessions.snapshot","sessions.transcript","sessions.conversation","claude.answer","claude.gate"] {
+    fn install(options:Options) {for method in ["sessions.snapshot","sessions.transcript","sessions.conversation","sessions.answer","sessions.gate"] {
       options.handler(method,move|_,mut params|async move {validate(method,&mut params);Ok(())});
     }}
     "#,
@@ -297,8 +297,8 @@ fn method_selected_literal_lists_and_optional_keys_do_not_leak_into_other_method
         ("sessions.snapshot", vec![]),
         ("sessions.transcript", vec!["cwd"]),
         ("sessions.conversation", vec!["sinceSeq"]),
-        ("claude.answer", vec!["option", "text"]),
-        ("claude.gate", vec!["on"]),
+        ("sessions.answer", vec!["option", "text"]),
+        ("sessions.gate", vec!["on"]),
     ] {
         let bound = &report.methods[method];
         assert_eq!(

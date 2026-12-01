@@ -750,7 +750,7 @@ async fn approval_contract_send_receipt_and_reconnect_reseed_use_real_websocket(
             action: Action::Approve(true, None),
         })
         .unwrap();
-    let approval = hub.frame("call", Some("claude.approve")).await;
+    let approval = hub.frame("call", Some("sessions.approve")).await;
     assert_eq!(
         approval.value["params"],
         json!({"sessionId":"a","decision":"yes"})
@@ -796,7 +796,7 @@ async fn decisions_carry_their_card_and_a_stale_card_is_reread_not_retried() {
             action: Action::Approve(true, card),
         })
         .unwrap();
-    let approval = hub.frame("call", Some("claude.approve")).await;
+    let approval = hub.frame("call", Some("sessions.approve")).await;
     assert_eq!(
         approval.value["params"],
         json!({"sessionId":"a","decision":"yes","requestId":"req-1"})
@@ -857,11 +857,11 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
         }))
     };
     controller.command(rewind("u-1", true)).unwrap();
-    let first = hub.frame("call", Some("claude.rewindFiles")).await;
+    let first = hub.frame("call", Some("sessions.rewindFiles")).await;
     assert_eq!(first.value["params"]["userMessageId"], "u-1");
     // The first preview never answers; another message's preview still goes.
     controller.command(rewind("u-2", true)).unwrap();
-    let second = hub.frame("call", Some("claude.rewindFiles")).await;
+    let second = hub.frame("call", Some("sessions.rewindFiles")).await;
     assert_eq!(second.value["params"]["userMessageId"], "u-2");
     assert_eq!(second.value["params"]["preview"], true);
     second
@@ -876,7 +876,7 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
     .await;
     // A real rewind in flight is not recalled by a later preview.
     controller.command(rewind("u-2", false)).unwrap();
-    let real = hub.frame("call", Some("claude.rewindFiles")).await;
+    let real = hub.frame("call", Some("sessions.rewindFiles")).await;
     assert_eq!(real.value["params"]["preview"], false);
     controller.command(rewind("u-1", true)).unwrap();
     let v = view(&controller, |v| v.sessions.rewind.is_loading()).await;
@@ -1111,7 +1111,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                             followup.store(true, Ordering::SeqCst);
                             json!({"ok":true})
                         }
-                        "claude.signal" => {
+                        "sessions.signal" => {
                             assert_eq!(f["params"]["signal"], "SIGTERM");
                             mutations
                                 .lock()
@@ -1163,7 +1163,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
         *recorded.lock().unwrap(),
         vec![
             ("sessions.sendMessage".into(), json!("disposable")),
-            ("claude.signal".into(), json!("disposable"))
+            ("sessions.signal".into(), json!("disposable"))
         ]
     );
     server.abort();
@@ -1766,7 +1766,7 @@ async fn end_model_and_question_controls_use_structured_contracts() {
             action: Action::Answers(vec!["One".into()], None),
         })
         .unwrap();
-    let answer = hub.frame("call", Some("claude.answer")).await;
+    let answer = hub.frame("call", Some("sessions.answer")).await;
     assert_eq!(answer.value["params"]["answers"], json!(["One"]));
     assert_eq!(answer.value["params"]["answerKinds"], json!(["text"]));
     answer.result(json!({"ok":true})).await;
@@ -1784,7 +1784,7 @@ async fn end_model_and_question_controls_use_structured_contracts() {
             },
         })
         .unwrap();
-    let model = hub.frame("call", Some("claude.setModel")).await;
+    let model = hub.frame("call", Some("sessions.setModel")).await;
     assert_eq!(model.value["params"]["contextWindow"], 1_000_000);
     assert!(
         model.value["params"].get("effort").is_none(),
@@ -1797,7 +1797,7 @@ async fn end_model_and_question_controls_use_structured_contracts() {
         v.shell.notice.contains("queued") && !v.shell.busy
     })
     .await;
-    // Model and effort together: the model call first, then claude.setEffort,
+    // Model and effort together: the model call first, then sessions.setEffort,
     // which the hub routes per provider (Claude's /effort, Codex's thread).
     controller
         .command(Command::Act {
@@ -1809,11 +1809,11 @@ async fn end_model_and_question_controls_use_structured_contracts() {
             },
         })
         .unwrap();
-    hub.frame("call", Some("claude.setModel"))
+    hub.frame("call", Some("sessions.setModel"))
         .await
         .result(json!({"ok":true,"model":"gpt-5.5"}))
         .await;
-    let effort = hub.frame("call", Some("claude.setEffort")).await;
+    let effort = hub.frame("call", Some("sessions.setEffort")).await;
     assert_eq!(effort.value["params"]["effort"], "high");
     assert_eq!(effort.value["params"]["sessionId"], "a");
     effort
@@ -1831,7 +1831,7 @@ async fn end_model_and_question_controls_use_structured_contracts() {
             action: Action::SetEffort("low".into()),
         })
         .unwrap();
-    let effort = hub.frame("call", Some("claude.setEffort")).await;
+    let effort = hub.frame("call", Some("sessions.setEffort")).await;
     assert_eq!(effort.value["params"]["effort"], "low");
     effort.result(json!({"ok":true,"effort":"low"})).await;
     view(&controller, |v| {
@@ -1848,7 +1848,7 @@ async fn end_model_and_question_controls_use_structured_contracts() {
             action: Action::Terminate,
         })
         .unwrap();
-    let end = hub.frame("call", Some("claude.signal")).await;
+    let end = hub.frame("call", Some("sessions.signal")).await;
     assert_eq!(end.value["params"]["signal"], "SIGTERM");
 }
 
@@ -2116,7 +2116,7 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
             action: Action::SetEffort("high".into()),
         })
         .unwrap();
-    let effort = hub.frame("call", Some("claude.setEffort")).await;
+    let effort = hub.frame("call", Some("sessions.setEffort")).await;
     effort
         .result(json!({"ok":false,"error":"the CLI rejected the effort switch"}))
         .await;
@@ -3213,8 +3213,8 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
     );
 
     for method in [
-        "claude.signal",
-        "claude.gate",
+        "sessions.signal",
+        "sessions.gate",
         "sessions.close",
         "sessions.delete",
     ] {
@@ -3309,7 +3309,7 @@ fn assert_no_side_effects(hub: &mut Hub) {
                 method,
                 "agents.spawn"
                     | "sessions.sendMessage"
-                    | "claude.signal"
+                    | "sessions.signal"
                     | "claude.handoffBrief"
                     | "claude.handoffAgentBrief"
                     | "claude.handoffSummaryBrief"

@@ -1647,7 +1647,7 @@ focused off-screen answer scrolls into view). Full native suite (`cargo test
 
 Real windows: private Xvfb `:127`, lavapipe, throwaway HOME/XDG, debug build,
 `native-harness serve --pending-questions` on 18127 (new flag: mixed,
-two-option and free-text sets; each `claude.answer` printed to stderr and the
+two-option and free-text sets; each `sessions.answer` printed to stderr and the
 set resolved). `smoke.py --session` opens a fixture session. Keyboard run
 (click, Tab, Space, 3, Tab, typed text, Ctrl+Enter) logged exactly one
 `{"answers":["Stop-the-world","cargo test, rustfmt --check","Ship it, 2"],"answerKinds":["text","text","text"]}`;
@@ -1687,7 +1687,7 @@ questions and delivers the old receipt in one update.
 
 Combined Linux suite: **351 passed, 1 ignored**; the Windows-only handoff target
 explicitly reported a platform skip. Combined strict native Clippy and formatting
-passed. A fresh private Xvfb/fixture run sent exactly one `claude.answer` with
+passed. A fresh private Xvfb/fixture run sent exactly one `sessions.answer` with
 `["Online backfill", "Clippy, strict", "2"]`, every `answerKinds` entry `text`,
 and preserved `KEEP_INTEGRATION_DRAFT`. The 720×480 Latte card kept Send visible.
 [Ready](docs/ui-integration-question-ready.png),

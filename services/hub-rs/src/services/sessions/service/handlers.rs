@@ -99,26 +99,41 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
     );
     route(
         registrar,
-        methods::CLAUDE_APPROVE,
+        methods::SESSIONS_APPROVE,
         service,
         Sessions::approve,
     );
-    route(registrar, methods::CLAUDE_ANSWER, service, Sessions::answer);
-    route(registrar, methods::CLAUDE_SIGNAL, service, Sessions::signal);
-    route(registrar, methods::CLAUDE_GATE, service, Sessions::gate);
     route(
         registrar,
-        methods::CLAUDE_COMPACT,
+        methods::SESSIONS_ANSWER,
+        service,
+        Sessions::answer,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_SIGNAL,
+        service,
+        Sessions::signal,
+    );
+    route(registrar, methods::SESSIONS_GATE, service, Sessions::gate);
+    route(
+        registrar,
+        methods::SESSIONS_COMPACT,
         service,
         Sessions::compact,
     );
     route(
         registrar,
-        methods::CLAUDE_REWIND_FILES,
+        methods::SESSIONS_REWIND_FILES,
         service,
         Sessions::rewind_files,
     );
-    route(registrar, methods::CLAUDE_REVERT, service, Sessions::revert);
+    route(
+        registrar,
+        methods::SESSIONS_REVERT,
+        service,
+        Sessions::revert,
+    );
     route(
         registrar,
         methods::SESSIONS_MCP_STATUS,
@@ -127,13 +142,13 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
     );
     route(
         registrar,
-        methods::CLAUDE_MCP_RECONNECT,
+        methods::SESSIONS_MCP_RECONNECT,
         service,
         Sessions::mcp_reconnect,
     );
     route(
         registrar,
-        methods::CLAUDE_SET_FAST_MODE,
+        methods::SESSIONS_SET_FAST_MODE,
         service,
         Sessions::set_fast_mode,
     );
@@ -389,7 +404,7 @@ struct SendMessage {
     from_session_id: Option<SessionId>,
 }
 
-/// `claude.approve { sessionId, decision, reason?, alwaysOption?, requestId? }`.
+/// `sessions.approve { sessionId, decision, reason?, alwaysOption?, requestId? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Approve {
@@ -405,7 +420,7 @@ struct Approve {
     request_id: Option<String>,
 }
 
-/// `claude.answer { sessionId, option? | text? | answers? , … }`. The rest of
+/// `sessions.answer { sessionId, option? | text? | answers? , … }`. The rest of
 /// the parameters are forwarded to a structural answer as they came.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -420,7 +435,7 @@ struct Answer {
     answers: Option<Vec<Value>>,
 }
 
-/// `claude.signal { sessionId, signal }`.
+/// `sessions.signal { sessionId, signal }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Signal {
@@ -430,7 +445,7 @@ struct Signal {
     signal: Option<String>,
 }
 
-/// `claude.gate { sessionId, on? }`.
+/// `sessions.gate { sessionId, on? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Gate {
@@ -440,7 +455,7 @@ struct Gate {
     on: Option<bool>,
 }
 
-/// `claude.compact { sessionId, instructions? }`.
+/// `sessions.compact { sessionId, instructions? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Compact {
@@ -450,7 +465,7 @@ struct Compact {
     instructions: Option<String>,
 }
 
-/// `claude.rewindFiles { sessionId, userMessageId, preview? }`.
+/// `sessions.rewindFiles { sessionId, userMessageId, preview? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct RewindFiles {
@@ -462,7 +477,7 @@ struct RewindFiles {
     preview: Option<bool>,
 }
 
-/// `claude.revert { sessionId, userMessageId | beforeTurnId }`.
+/// `sessions.revert { sessionId, userMessageId | beforeTurnId }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Revert {
@@ -474,7 +489,7 @@ struct Revert {
     before_turn_id: Option<String>,
 }
 
-/// `claude.mcpReconnect { sessionId, server }`.
+/// `sessions.mcpReconnect { sessionId, server }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct McpReconnect {
@@ -484,7 +499,7 @@ struct McpReconnect {
     server: Option<String>,
 }
 
-/// `claude.setFastMode { sessionId, enabled }`.
+/// `sessions.setFastMode { sessionId, enabled }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SetFastMode {
@@ -621,7 +636,7 @@ impl Sessions {
     async fn approve(self: Arc<Self>, params: Approve) -> Result<Value> {
         let root = root(session(&params.session_id)?);
         let decision = non_empty(&params.decision).ok_or_else(|| {
-            anyhow!("claude.approve requires {{ sessionId, decision: 'yes'|'no'|'always' }}")
+            anyhow!("sessions.approve requires {{ sessionId, decision: 'yes'|'no'|'always' }}")
         })?;
         let mut payload = json!({"decision":decision});
         if let Some(reason) = non_empty(&params.reason) {
@@ -634,7 +649,7 @@ impl Sessions {
         // card on screen differs.
         if let Some(option) = non_empty(&params.always_option) {
             if decision != "yes" {
-                bail!("claude.approve alwaysOption requires decision 'yes'");
+                bail!("sessions.approve alwaysOption requires decision 'yes'");
             }
             payload["alwaysOption"] = option.into();
         }
@@ -649,7 +664,7 @@ impl Sessions {
     async fn signal(self: Arc<Self>, params: Signal) -> Result<Value> {
         let root = root(session(&params.session_id)?);
         let signal = non_empty(&params.signal)
-            .ok_or_else(|| anyhow!("claude.signal requires {{ sessionId, signal }}"))?;
+            .ok_or_else(|| anyhow!("sessions.signal requires {{ sessionId, signal }}"))?;
         let reply = self
             .request(
                 "POST",
@@ -674,7 +689,7 @@ impl Sessions {
     async fn mcp_reconnect(self: Arc<Self>, params: McpReconnect) -> Result<Value> {
         let root = root(session(&params.session_id)?);
         let server = non_empty(&params.server)
-            .ok_or_else(|| anyhow!("claude.mcpReconnect requires {{ sessionId, server }}"))?;
+            .ok_or_else(|| anyhow!("sessions.mcpReconnect requires {{ sessionId, server }}"))?;
         self.request(
             "POST",
             format!("{root}/mcp-reconnect"),
@@ -690,7 +705,7 @@ impl Sessions {
         let root = root(session(&params.session_id)?);
         let enabled = params
             .enabled
-            .ok_or_else(|| anyhow!("claude.setFastMode requires {{ sessionId, enabled }}"))?;
+            .ok_or_else(|| anyhow!("sessions.setFastMode requires {{ sessionId, enabled }}"))?;
         self.request(
             "POST",
             format!("{root}/fast-mode"),
@@ -759,7 +774,7 @@ impl Sessions {
         let root = root(session(&params.session_id)?);
         let answers = params.answers.as_ref();
         if params.option.is_none() && params.text.is_none() && answers.is_none_or(Vec::is_empty) {
-            bail!("claude.answer requires one of {{ option, text, answers }}");
+            bail!("sessions.answer requires one of {{ option, text, answers }}");
         }
         let row = self.request("GET", root.clone(), None).await?;
         // An MCP server's question on a PTY session is parked by the engine
@@ -812,7 +827,7 @@ impl Sessions {
     }
 }
 
-/// `claude.signal`'s result: `{ok}`, plus the interrupt receipt a Claude
+/// `sessions.signal`'s result: `{ok}`, plus the interrupt receipt a Claude
 /// stream SIGINT reports — `interrupt: {supported, stillQueued, cancelled}`
 /// (uuids of OUR messages; `stillQueued` ones run after the interrupt and must
 /// never be resent), or `interrupt: null` when the CLI sent none in time.
