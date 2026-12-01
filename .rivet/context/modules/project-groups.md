@@ -6,7 +6,7 @@ related_paths:
   - "services/hub-rs/src/runtime.rs"
   - "services/hub-rs/tests/project_groups.rs"
   - "docs/features/projects.md"
-  - "apps/native/src/projects.rs"
+  - "apps/native/src/workspace/projects.rs"
 owner: Damien Touchette
 last_reviewed: 2026-11-01
 ---

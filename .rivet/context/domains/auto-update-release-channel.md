@@ -4,10 +4,10 @@ tags: [auto-update, native, release, nightly, distribution, windows, signing]
 related_paths:
   - "VERSION"
   - "scripts/check-version.mjs"
-  - "apps/native/src/updates.rs"
-  - "apps/native/src/update_helper.ps1"
-  - "apps/native/src/ui/updater.rs"
-  - "apps/native/src/data_dir.rs"
+  - "apps/native/src/shell/updates.rs"
+  - "apps/native/src/shell/update_helper.ps1"
+  - "apps/native/src/ui/shell/updater.rs"
+  - "apps/native/src/shell/data_dir.rs"
   - "apps/native/packaging/windows/installer.nsi"
   - "apps/native/scripts/package-windows.mjs"
   - "apps/native/scripts/resolve-nsis.mjs"
@@ -32,8 +32,8 @@ last_reviewed: 2026-11-14
 # Updates and release channels
 
 The released product is the native app. Its updater is
-`apps/native/src/updates.rs` with the Windows helper
-`apps/native/src/update_helper.ps1`. The Electron updater is covered only by
+`apps/native/src/shell/updates.rs` with the Windows helper
+`apps/native/src/shell/update_helper.ps1`. The Electron updater is covered only by
 the short note at the end.
 
 ## Version source
@@ -186,7 +186,7 @@ preview install's folder, else the default; a preview registration replaced in
 place is retired (uninstall key, registry key, shortcuts) so Windows lists one
 app; a preview in a different folder is left alone. The installer never
 touches `%LOCALAPPDATA%\Workspacer Native` or the preview data folder. The app
-itself renames the data folder on first launch (`apps/native/src/data_dir.rs`)
+itself renames the data folder on first launch (`apps/native/src/shell/data_dir.rs`)
 when that is safe; device-local settings keep their preview-path scope key
 (`RustOptions::settings_scope`).
 

@@ -92,7 +92,7 @@ gate.
 ## Hub to UI requests
 
 Agents and hub services can ask the window to do things. All of it goes through
-`apps/native/src/ui_requests.rs` and `apps/native/src/ui/bus_commands.rs`.
+`apps/native/src/shell/ui_requests.rs` and `apps/native/src/ui/shell/bus_commands.rs`.
 
 - Only eight topics are parsed (`TOPICS`). Anything else is ignored.
 - A request must be a JSON object of at most 64 KiB. Each field is typed and
@@ -135,7 +135,7 @@ whatever the agent wrote. An agent can phrase either to mislead.
 
 ## Links and files in chat
 
-`apps/native/src/links.rs` classifies every link from Markdown, HTML cards,
+`apps/native/src/conversation/links.rs` classifies every link from Markdown, HTML cards,
 image thumbnails and tool file targets in one place.
 
 - Only `http`/`https` URLs reach the system browser. `file:` URLs are treated
@@ -152,13 +152,13 @@ is an operator capability of the connected hub, not something a link triggers.
 
 The terminal pane is the selected session's own shell, on the machine that
 runs the session. Output is untrusted bytes rendered by the app's terminal
-emulator (`apps/native/src/terminal.rs`, pending output capped at 4 MiB per
+emulator (`apps/native/src/sessions/terminal.rs`, pending output capped at 4 MiB per
 session). The emulator's handling of escape sequences (title changes,
 clipboard requests, hyperlinks) has not been reviewed adversarially.
 
 ## Updates
 
-`apps/native/src/updates.rs`, `apps/native/src/update_helper.ps1`.
+`apps/native/src/shell/updates.rs`, `apps/native/src/shell/update_helper.ps1`.
 
 Check, all platforms:
 
@@ -236,7 +236,7 @@ is already full control.
 
 ## Single-instance guard
 
-`apps/native/src/instance.rs`. One running app per data folder.
+`apps/native/src/shell/instance.rs`. One running app per data folder.
 
 - The owner listens on `127.0.0.1` on an OS-assigned port and writes the port,
   a random token and its PID to `instance.json` in the data folder.
@@ -254,7 +254,7 @@ one at a time, so a local process can delay a raise request.
 
 ## Data folder migration
 
-`apps/native/src/data_dir.rs`. The folder was renamed from
+`apps/native/src/shell/data_dir.rs`. The folder was renamed from
 `Workspacer Native Rust Preview` to `Workspacer Native`.
 
 - On start, a preview folder is renamed to the new name when the new name does

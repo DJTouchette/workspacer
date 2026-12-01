@@ -141,7 +141,7 @@ and the caveat line under the grid says why.
 
 Each tag says what that provider can do **from the native app**: Claude Code
 and Codex can be started from New Agent and spawned as children; OpenCode and
-Copilot only arrive as children (`apps/native/src/navigation.rs` has two
+Copilot only arrive as children (`apps/native/src/shell/navigation.rs` has two
 `Provider` variants; `spawn_agent` accepts four). Keep the tags honest if
 either list changes.
 

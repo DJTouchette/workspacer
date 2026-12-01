@@ -14,9 +14,9 @@ active theme, so it is also the preview for a custom theme.
 
 | Layer | Where | Changes with theme? |
 |---|---|---|
-| **Palette** — colors and the three surface radii | `src/appearance.rs` (`Palette`, built-ins, `CustomTheme`) | Yes: built-in or custom |
-| **Tokens** — type, icon sizes, small radii, control heights, washes | `src/ui/tokens.rs` | No |
-| **Components** — buttons, cards, notices, page frame | `src/ui/chrome.rs`, `Workspace::button*` in `src/ui.rs`, `segmented` in `src/ui/settings.rs` | Inherit both |
+| **Palette** — colors and the three surface radii | `src/shell/appearance.rs` (`Palette`, built-ins, `CustomTheme`) | Yes: built-in or custom |
+| **Tokens** — type, icon sizes, small radii, control heights, washes | `src/ui/kit/tokens.rs` | No |
+| **Components** — buttons, cards, notices, page frame | `src/ui/kit/chrome.rs`, `Workspace::button*` in `src/ui.rs`, `segmented` in `src/ui/shell/settings.rs` | Inherit both |
 
 Rule of thumb: **name a role, never a value.** `rgb(p.muted)`, not `rgb(0x92979f)`;
 `px(scale::META)`, not `px(12.)`; `self.button(..)`, not a hand-built div with a bg.

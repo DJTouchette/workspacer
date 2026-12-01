@@ -2,11 +2,11 @@
 title: Native design system: palette, tokens, custom themes, gallery
 tags: [native, gpui, theme, design-system, custom-themes]
 related_paths:
-  - "apps/native/src/appearance.rs"
-  - "apps/native/src/ui/tokens.rs"
-  - "apps/native/src/ui/chrome.rs"
-  - "apps/native/src/ui/theme_editor.rs"
-  - "apps/native/src/ui/design_system.rs"
+  - "apps/native/src/shell/appearance.rs"
+  - "apps/native/src/ui/kit/tokens.rs"
+  - "apps/native/src/ui/kit/chrome.rs"
+  - "apps/native/src/ui/shell/theme_editor.rs"
+  - "apps/native/src/ui/kit/design_system.rs"
   - "apps/native/DESIGN_SYSTEM.md"
 owner: Damien Touchette
 last_reviewed: 2026-11-06
@@ -16,7 +16,7 @@ last_reviewed: 2026-11-06
 
 ## Overview
 The GPUI client's look has three layers: the `Palette` (colors + surface radii, built-in
-`Appearance` or a user `CustomTheme`), theme-independent tokens in `src/ui/tokens.rs`
+`Appearance` or a user `CustomTheme`), theme-independent tokens in `src/ui/kit/tokens.rs`
 (`scale`, `icon_size`, `radius`, `control`, `alpha`), and shared components in
 `chrome.rs` / `Workspace::button*`. `apps/native/DESIGN_SYSTEM.md` is the human guide;
 `Screen::DesignSystem` (`g y`, Settings → Appearance) renders it live.
