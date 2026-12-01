@@ -10,8 +10,8 @@
       "source": "services/hub/examples/clock-plugin/plugin.json",
       "destination": "plugins/examples/clock-plugin/plugin.json",
       "sha256": "c74e510cb0d2d84a35379d2a4a3aaa67522bf822312ae83d74db49a9304ae470",
-      "destinationSha256": "73537c38d6eb0d64d5afcd30b0a51e8c3073971f28b004dbbf75a58abb6228cc",
-      "relocationReason": "Bus methods renamed in place (domain model, section 5a): the example calls the current names."
+      "destinationSha256": "059f6edce4c1fd5703c94aec273ae97ccd2b7ba02f7b433e2d2b7280a18e41b8",
+      "relocationReason": "Bus methods renamed in place (domain model, section 5a): the example calls the current names. sessions.stateChanged retired (its only publisher, the hub's external-claudemon link, went with the Electron app): the example consumes sessions.snapshot, which carries the same sessionId and mode."
     },
     {
       "source": "services/hub/examples/editor/plugin.json",
@@ -68,15 +68,15 @@
       "source": "services/hub/examples/transcript-timeline/plugin.json",
       "destination": "plugins/examples/transcript-timeline/plugin.json",
       "sha256": "a9382e7d12aaf5c4a677095825a6b36a6318b76ff92c854e86f189a848b15576",
-      "destinationSha256": "f09913e58bcc68e673f16f5427c36f40244bcd745f3b005be09ed6834b31b3c0",
-      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names."
+      "destinationSha256": "e776ae0cd4e9abfd02c916c1cbf11c4703bb2d213b1fe96410a518ec5d0f0193",
+      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names. sessions.stateChanged retired (its only publisher, the hub's external-claudemon link, went with the Electron app): the example consumes sessions.snapshot, which carries the same sessionId and mode."
     },
     {
       "source": "services/hub/examples/transcript-timeline/ui/index.html",
       "destination": "plugins/examples/transcript-timeline/ui/index.html",
       "sha256": "49f53e28798692673b2d34183bfd4600e927fff5a3958ac73b7e10b0a2b82092",
-      "destinationSha256": "da49e2bcf9b1449e4d5a4d79242d2d23341c7ddb168467f3cc43f7d54d64ff43",
-      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names."
+      "destinationSha256": "7ebba7c56c1a3beacad6891d6bab1c922e676b9d43c57a40c83a637a7f8e77ba",
+      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app. Bus methods renamed in place (domain model, section 5a): the example calls the current names. sessions.stateChanged retired (its only publisher, the hub's external-claudemon link, went with the Electron app): the example consumes sessions.snapshot, which carries the same sessionId and mode."
     }
   ]
 }

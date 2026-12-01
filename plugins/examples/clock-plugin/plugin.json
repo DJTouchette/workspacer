@@ -15,6 +15,6 @@
   "hotkeys": [
     { "id": "open-clock", "default": "ctrl+shift+k", "command": "open-pane:example.clock" }
   ],
-  "consumes": ["sessions.stateChanged"],
+  "consumes": ["sessions.snapshot"],
   "emits": ["example.clock.tick"]
 }
