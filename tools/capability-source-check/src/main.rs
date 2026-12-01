@@ -66,9 +66,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 root.join("tools/capability-source-check/go-reference.json"),
             )?)?;
         let dropped = surface.dropped_methods.keys().cloned().collect();
-        checked
-            .errors
-            .extend(original.check_except(&root, &report, &dropped));
+        checked.errors.extend(original.check_changed(
+            &root,
+            &report,
+            &dropped,
+            &surface.renamed_methods,
+        ));
         let spawn_keys = serde_json::from_slice(&std::fs::read(
             root.join("contracts/spawn-parameter-keys.json"),
         )?)?;
