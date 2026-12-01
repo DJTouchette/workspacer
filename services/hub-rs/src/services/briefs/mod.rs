@@ -1,7 +1,7 @@
 //! Additive brief maintenance: append, archive and the live-session check.
 pub mod document;
 pub mod report;
-use super::{config::atomic_bytes, paths};
+use crate::services::{config::atomic_bytes, platform::paths};
 use crate::{Handle, Options};
 use anyhow::{Result, anyhow, bail};
 use document::{stats, trim};

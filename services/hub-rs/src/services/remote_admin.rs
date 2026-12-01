@@ -123,7 +123,12 @@ impl Command for NativeCommand {
         Box::pin(async move {
             let mut command = tokio::process::Command::new("tailscale");
             command.args(args);
-            let output = super::owned_process::capture(&mut command, 1024 * 1024, timeout).await?;
+            let output = crate::services::platform::owned_process::capture(
+                &mut command,
+                1024 * 1024,
+                timeout,
+            )
+            .await?;
             if !output.status.success() {
                 bail!(
                     "Tailscale command failed: {}",

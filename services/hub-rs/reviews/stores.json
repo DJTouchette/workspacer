@@ -6,7 +6,7 @@
       "replacement": [
         "services/hub-rs/src/services/stores.rs",
         "services/hub-rs/src/services/config.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/stores.rs",
@@ -30,7 +30,7 @@
       "replacement": [
         "services/hub-rs/src/services/stores.rs",
         "services/hub-rs/src/services/config.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/stores.rs",
@@ -54,7 +54,7 @@
       "replacement": [
         "services/hub-rs/src/services/stores.rs",
         "services/hub-rs/src/services/config.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/stores.rs",

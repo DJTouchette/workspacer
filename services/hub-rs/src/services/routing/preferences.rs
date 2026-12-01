@@ -721,7 +721,7 @@ pub(super) fn handle(
         // Rename preserves this protected DACL on the installed sidecar.
         drop(super::windows_audit::open(staged.path())?);
     }
-    // One write, not one per serialized token (see `services::atomic_json`).
+    // One write, not one per serialized token (see `services::platform::atomic_json`).
     let mut bytes = serde_json::to_vec(&raw)?;
     bytes.push(b'\n');
     staged.write_all(&bytes)?;

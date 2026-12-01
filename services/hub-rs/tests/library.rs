@@ -256,7 +256,10 @@ fn claude_basename_and_unknown_frontmatter_survive_edit() {
     let saved = service.save(&json!({"scope":"claude","kind":"skill","cwd":cwd,"id":"my-skill","title":"Edited","body":"new"})).unwrap();
     assert_eq!(
         saved["path"],
-        json!(workspacer_hub::services::paths::canonicalize(&sibling.join("SKILL.md")).unwrap())
+        json!(
+            workspacer_hub::services::platform::paths::canonicalize(&sibling.join("SKILL.md"))
+                .unwrap()
+        )
     );
     for id in ["..", "a/b", "../../.."] {
         assert!(service.save(&json!({"scope":"claude","kind":"skill","cwd":cwd,"id":id,"title":"Refused","body":"new"})).is_err());

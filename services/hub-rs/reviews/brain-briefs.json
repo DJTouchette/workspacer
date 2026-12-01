@@ -32,11 +32,11 @@
         "services/hub-rs/src/services/briefs/mod.rs",
         "services/hub-rs/src/services/briefs/document.rs",
         "services/hub-rs/src/services/briefs/report.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [

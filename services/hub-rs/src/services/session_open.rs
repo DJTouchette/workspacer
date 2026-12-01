@@ -399,7 +399,7 @@ impl SessionOpen {
         }
         next["version"] = json!(document["version"].as_i64().unwrap_or(0) + 1);
         if let Some(path) = &self.path
-            && let Err(error) = super::atomic_json(path, &next, false)
+            && let Err(error) = crate::services::platform::atomic_json(path, &next, false)
         {
             if strict {
                 return Err(error);
@@ -633,7 +633,7 @@ impl SessionOpen {
         if matches!(result, Ok((_, false)))
             && let Some(path) = &self.path
             && !path.exists()
-            && let Err(error) = super::atomic_json(path, &self.get(), false)
+            && let Err(error) = crate::services::platform::atomic_json(path, &self.get(), false)
         {
             eprintln!("session sidebar: seeded document could not be persisted: {error}");
         }

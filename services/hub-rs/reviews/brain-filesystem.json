@@ -5,7 +5,7 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/files.rs",
@@ -30,7 +30,7 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/files.rs",
@@ -53,7 +53,7 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/files.rs",

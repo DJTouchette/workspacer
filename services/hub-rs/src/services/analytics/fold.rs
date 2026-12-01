@@ -14,9 +14,9 @@ pub struct Fold {
     pub models: serde_json::Map<String, Value>,
 }
 fn path_allowed(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
-    let canonical = super::super::paths::canonicalize(path)?;
+    let canonical = crate::services::platform::paths::canonicalize(path)?;
     if !roots.iter().any(|root| {
-        super::super::paths::canonicalize(root)
+        crate::services::platform::paths::canonicalize(root)
             .is_ok_and(|root| super::super::routing::path::path_within(&canonical, &root))
     }) {
         bail!("analytics transcript outside configured Claude roots");

@@ -185,7 +185,7 @@ fn read_store(path: &Path) -> Result<Store> {
 }
 
 fn write_store(path: &Path, store: &Store) -> Result<()> {
-    super::atomic_json(
+    crate::services::platform::atomic_json(
         path,
         &json!({"version": VERSION, "revision": store.revision, "groups": store.groups}),
         false,

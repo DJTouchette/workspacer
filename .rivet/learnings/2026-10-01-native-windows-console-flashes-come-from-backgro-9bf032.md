@@ -4,7 +4,7 @@ date: 2026-10-01
 suggested_doc: native-embedded-backend
 related_paths:
   - services/claudemon/src/background_process.rs
-  - services/hub-rs/src/services/owned_process.rs
+  - services/hub-rs/src/services/platform/owned_process.rs
 promoted: false
 ---
 

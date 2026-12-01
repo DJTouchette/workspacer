@@ -1,6 +1,6 @@
 //! Host-owned worktree allocation and dependency linking. Nothing in the hub
 //! removes a worktree; artifact cleanup only prunes build output inside one.
-use super::{atomic_json, config::Config, files::GIT_NO_EXEC, paths};
+use crate::services::{config::Config, files::GIT_NO_EXEC, platform::atomic_json, platform::paths};
 use anyhow::{Result, anyhow, bail};
 use claudemon::daemon::{WorktreeAdmission, WorktreeMaintenance};
 use serde_json::{Value, json};
@@ -22,7 +22,9 @@ struct Output {
     stderr: String,
 }
 async fn capture(command: &mut tokio::process::Command, timeout: Duration) -> Result<Output> {
-    let output = super::owned_process::capture(command, 16 * 1024 * 1024, timeout).await?;
+    let output =
+        crate::services::platform::owned_process::capture(command, 16 * 1024 * 1024, timeout)
+            .await?;
     Ok(Output {
         ok: output.status.success(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

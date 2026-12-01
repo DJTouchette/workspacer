@@ -6,7 +6,7 @@
       "status": "ported",
       "sha256": "c4fc7d39a0a34e7b5a0e99c49e0b385d55b3658a58ac2b2263f8da5425ae00e9",
       "replacement": [
-        "services/hub-rs/src/services/paths.rs",
+        "services/hub-rs/src/services/platform/paths.rs",
         "services/hub-rs/src/services/routing/path.rs",
         "services/hub-rs/src/services/routing.rs",
         "services/hub-rs/src/plugins/http.rs"
@@ -23,7 +23,7 @@
       "status": "ported",
       "sha256": "f8bae3c449e5f909771fb9f10f45a7cd26ea46e1c1c9fd77b6f273ca4b21b920",
       "replacement": [
-        "services/hub-rs/src/services/paths.rs",
+        "services/hub-rs/src/services/platform/paths.rs",
         "services/hub-rs/src/services/routing/path.rs",
         "services/hub-rs/src/services/routing.rs",
         "services/hub-rs/src/plugins/http.rs"

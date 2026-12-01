@@ -186,7 +186,7 @@ impl ReplacementState {
                 bail!("Replacement journal capacity reached; retained evidence was not discarded");
             }
             if !self.path.exists() || serde_json::to_value(&*current)? != value {
-                super::atomic_json(&self.path, &value, true)?;
+                crate::services::platform::atomic_json(&self.path, &value, true)?;
             }
             Ok(result)
         })();

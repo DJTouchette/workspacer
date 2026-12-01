@@ -54,7 +54,7 @@ impl Layout {
             .ok_or_else(|| anyhow!("layout version overflow"))?;
         *document = json!({"version":version,"data":data});
         if let Some(path) = &self.path
-            && let Err(e) = super::atomic_json(path, &document, false)
+            && let Err(e) = crate::services::platform::atomic_json(path, &document, false)
         {
             eprintln!(
                 "layout: failed to persist version {version}; live changes will be lost on restart: {e}"

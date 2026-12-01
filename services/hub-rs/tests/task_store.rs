@@ -8,7 +8,7 @@ use workspacer_hub::services::{
 fn fixture_cwd(dir: &tempfile::TempDir) -> String {
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    workspacer_hub::services::paths::canonicalize(&project)
+    workspacer_hub::services::platform::paths::canonicalize(&project)
         .unwrap()
         .to_string_lossy()
         .into_owned()
@@ -517,7 +517,7 @@ fn windows_project_aliases_preserve_task_owner_revision_and_distinct_project_gua
     let other = dir.path().join("DifferentProject");
     std::fs::create_dir(&project).unwrap();
     std::fs::create_dir(&other).unwrap();
-    let canonical = workspacer_hub::services::paths::canonicalize(&project).unwrap();
+    let canonical = workspacer_hub::services::platform::paths::canonicalize(&project).unwrap();
     let canonical = canonical.to_str().unwrap();
     let plain = canonical.strip_prefix(r"\\?\").unwrap_or(canonical);
     let git_style = plain.replace('\\', "/").to_lowercase();

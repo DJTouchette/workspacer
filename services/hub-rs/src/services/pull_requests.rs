@@ -399,7 +399,7 @@ fn cwd(params: &Value) -> Result<PathBuf> {
     if !path.is_absolute() {
         bail!("cwd must be an absolute directory");
     }
-    let path = super::paths::canonicalize(&path)?;
+    let path = crate::services::platform::paths::canonicalize(&path)?;
     if !path.is_dir() {
         bail!("cwd must be a directory");
     }

@@ -1,8 +1,8 @@
 //! Managed display assets are distinct from arbitrary filesystem reads: ui.* is
 //! view-scoped, whereas downloading a project icon is an authenticated owner
 //! operation.
-use super::{config::atomic_bytes, files::bounded_bytes, paths};
 use crate::Options;
+use crate::services::{config::atomic_bytes, files::bounded_bytes, platform::paths};
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use serde_json::{Value, json};

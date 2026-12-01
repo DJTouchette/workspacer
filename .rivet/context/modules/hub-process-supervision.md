@@ -4,7 +4,7 @@ tags: [hub, rust, process-lifecycle, supervisor, shutdown, cross-platform]
 related_paths:
   - "services/hub-rs/src/plugins/supervisor.rs"
   - "services/hub-rs/src/plugins/windows_job.rs"
-  - "services/hub-rs/src/services/owned_process.rs"
+  - "services/hub-rs/src/services/platform/owned_process.rs"
   - "services/hub-rs/src/cli/parent.rs"
   - "services/hub-rs/src/backend.rs"
   - "apps/desktop/src/main/lib/daemonUtils.ts"

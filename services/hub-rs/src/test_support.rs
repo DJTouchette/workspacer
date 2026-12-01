@@ -50,7 +50,7 @@ pub async fn git(cwd: &std::path::Path, args: &[&str]) -> Result<Vec<u8>> {
         command.args(["-c", value]);
     }
     command.args(args);
-    let output = crate::services::owned_process::capture(
+    let output = crate::services::platform::owned_process::capture(
         &mut command,
         1024 * 1024,
         std::time::Duration::from_secs(15),

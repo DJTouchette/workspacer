@@ -939,7 +939,10 @@ impl Queues {
         let Some(path) = self.path.clone() else {
             return Ok(());
         };
-        tokio::task::spawn_blocking(move || super::atomic_json(&path, &document, true)).await?
+        tokio::task::spawn_blocking(move || {
+            crate::services::platform::atomic_json(&path, &document, true)
+        })
+        .await?
     }
 }
 

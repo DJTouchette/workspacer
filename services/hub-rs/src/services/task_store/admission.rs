@@ -188,7 +188,7 @@ impl TaskStore {
             if let Some((_,source))=&source{attempt["retryOfDispatchId"]=source["dispatchId"].clone();attempt["afterDispatchId"]=source["dispatchId"].clone();}
             if attempt.get("executionTarget").is_none() && attempt["worktree"]["allocated"]==true && attempt["worktree"]["fallback"]!=true {
                 let requested=Path::new(text(&attempt["executionCwd"]));
-                if let Ok(canonical)=super::super::paths::canonicalize(requested) {
+                if let Ok(canonical)=crate::services::platform::paths::canonicalize(requested) {
                     if canonical==requested {if let Ok((dev,ino))=super::directory::identity(&canonical){attempt["worktree"]["directoryIdentity"]=json!({"dev":dev,"ino":ino});}}
                 }
             }

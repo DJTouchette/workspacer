@@ -4,7 +4,7 @@
 //! DevOps. They are held in memory only, and dropped on a 401 so the next
 //! call asks the CLI again.
 use super::remote::Kind;
-use crate::services::{owned_process, provider_utilities::tools::on_path};
+use crate::services::{platform::owned_process, provider_utilities::tools::on_path};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use serde_json::{Value, json};

@@ -67,7 +67,7 @@ impl<T: Clone + Serialize + DeserializeOwned> Journal<T> {
         let mut rows = self.rows.lock().unwrap();
         let mut next = rows.clone();
         let result = update(&mut next)?;
-        super::atomic_json(
+        crate::services::platform::atomic_json(
             &self.path,
             &serde_json::to_value(next.values().collect::<Vec<_>>())?,
             true,

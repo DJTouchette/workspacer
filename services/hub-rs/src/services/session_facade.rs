@@ -1,11 +1,11 @@
 //! Lifecycle-bound facade credentials and provider injection. Configured facade
 //! readiness is verified for every launch; a migration-only listener is refused.
-use super::{
+use crate::auth;
+use crate::services::{
     agent_lifecycle::{LaunchPreparation, Operation},
-    atomic_json,
+    platform::atomic_json,
     spawn_plan::Plan,
 };
-use crate::auth;
 use anyhow::{Result, bail};
 use base64::Engine;
 use rand::RngCore;

@@ -4,7 +4,7 @@ use super::{
     completion::{self, Outcome},
     text::{self, Failure},
 };
-use crate::services::owned_process;
+use crate::services::platform::owned_process;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{

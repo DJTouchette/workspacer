@@ -4,7 +4,7 @@
       "status": "ported",
       "sha256": "89f036761914213c1c63e03d90b1cf124f52d5c1912ada6f444e6135354d5d0e",
       "replacement": [
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs",
@@ -26,7 +26,7 @@
       "status": "ported",
       "sha256": "c1206b932923b54e9c8d78302fdfb53d912f5c80611d43e661e050032b22e8ac",
       "replacement": [
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs",
@@ -49,7 +49,7 @@
       "status": "ported",
       "sha256": "a03b37ff06fb5b092bb2f11b20959deea0de830f679230370cd4da00a83a8216",
       "replacement": [
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs",

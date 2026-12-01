@@ -18,7 +18,7 @@
       "sha256": "8f9dee061afa51b23423fed3aaf4545b8a66d45a9bdc794bb8cba830dbe1e2c7",
       "replacement": [
         "services/hub-rs/src/services/jobs.rs",
-        "services/hub-rs/src/services/owned_process.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs",
         "services/hub-rs/src/services/jobs/go_regex.rs"
       ],
       "tests": [
@@ -26,7 +26,7 @@
         "services/hub-rs/src/services/jobs/execution_tests.rs",
         "services/hub-rs/tests/jobs.rs",
         "services/hub-rs/src/services/jobs/go_regex.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": "Retains 30-second production polling, one invocation per job, skip-not-queue overlap, missed interval reanchor, once disarm before effects, fifteen-minute shared run budget, context-before-spawn, exact prompt substitution, guarded outputs, prompt-after-spawn and no blind spawn replay, newest 30 run history, quiet vetoes/error notifications. Owned combined capture replaces detached shell reading and preserves cross-stream order while bounding output and cleaning descendants. Windows raw cmd quoting has a real platform fixture. Go regex ASCII classes/boundaries and repeat syntax use a 79-case independent oracle plus 200 compile-verified property names; Unicode table-version differences and UTF-8 cap differences are explicit, so this is not a universal byte/engine equivalence claim. See services/hub-rs/JOBS_MIGRATION.md for scope and deliberate differences. Manager review on 2026-09-29 passed full library 311, jobs integration 8, and quiescence integration 3 (322 tests; /tmp/workspacer-jobs-manager-audit.log). Windows-specific quoted-shell execution remains a platform-CI gate; no universal regexp equivalence claim.",
       "status": "ported"

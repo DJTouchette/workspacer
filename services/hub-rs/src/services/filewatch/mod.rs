@@ -1,7 +1,7 @@
 //! Polling survives atomic replacements and missing files without retaining
 //! contents. Named browser leases expire; legacy references remain explicit.
 mod sample;
-use super::paths;
+use crate::services::platform::paths;
 use crate::{Handle, Options, protocol::Event};
 use anyhow::{Result, anyhow, bail};
 use sample::Sample;
@@ -224,7 +224,7 @@ mod tests {
             watches.watch(&params, now).unwrap();
         }
         // Watches key by the canonical spelling (/var may alias /private/var).
-        let canonical = crate::services::paths::canonicalize(&path).unwrap();
+        let canonical = crate::services::platform::paths::canonicalize(&path).unwrap();
         assert_eq!(watches.files.lock().unwrap()[&canonical].refs, 0);
         assert_eq!(watches.files.lock().unwrap()[&canonical].leases.len(), 1);
         watches.poll(182000);

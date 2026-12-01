@@ -146,7 +146,7 @@ impl SessionArchive {
         }
         next["version"] = json!(document["version"].as_i64().unwrap_or(0) + 1);
         if let Some(path) = &self.path {
-            super::atomic_json(path, &next, false)?;
+            crate::services::platform::atomic_json(path, &next, false)?;
         }
         *document = next;
         if let Some(hub) = &self.hub
@@ -195,7 +195,7 @@ impl SessionArchive {
         // Persist before acknowledging: an archive that would silently come
         // back after a restart is worse than a refused click.
         if let Some(path) = &self.path {
-            super::atomic_json(path, &next, false)?;
+            crate::services::platform::atomic_json(path, &next, false)?;
         }
         *document = next;
         if let Some(hub) = &self.hub

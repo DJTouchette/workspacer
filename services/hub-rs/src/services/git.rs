@@ -1,5 +1,5 @@
-use super::{files::GIT_NO_EXEC, paths};
 use crate::Options;
+use crate::services::{files::GIT_NO_EXEC, platform::paths};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::{
@@ -73,7 +73,7 @@ fn command(cwd: &Path, args: &[String]) -> tokio::process::Command {
 }
 async fn run(cwd: &Path, args: &[String]) -> Result<Output> {
     let mut command = command(cwd, args);
-    let output = super::owned_process::capture_limits(
+    let output = crate::services::platform::owned_process::capture_limits(
         &mut command,
         256 * 1024 * 1024,
         1024 * 1024,
@@ -81,7 +81,9 @@ async fn run(cwd: &Path, args: &[String]) -> Result<Output> {
     )
     .await
     .map_err(|error| {
-        if let Some(limit) = error.downcast_ref::<super::owned_process::OutputLimit>() {
+        if let Some(limit) =
+            error.downcast_ref::<crate::services::platform::owned_process::OutputLimit>()
+        {
             anyhow!("git output exceeded the size cap ({} bytes)", limit.0)
         } else if error
             .downcast_ref::<std::io::Error>()

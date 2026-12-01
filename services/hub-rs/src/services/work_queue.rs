@@ -487,7 +487,7 @@ impl WorkQueue {
     }
 
     fn persist(&self, state: &State) -> Result<()> {
-        super::atomic_json(
+        crate::services::platform::atomic_json(
             &self.path,
             &json!({"version": 1, "items": state.items}),
             true,
@@ -830,7 +830,7 @@ async fn run_shell(spec: &ShellSpec) -> Result<(String, Option<i32>, bool)> {
         command.current_dir(&spec.cwd);
     }
     let timeout = spec.timeout_sec.clamp(1, model::MAX_SHELL_TIMEOUT_SEC);
-    let output = super::owned_process::capture_combined(
+    let output = crate::services::platform::owned_process::capture_combined(
         &mut command,
         64 * 1024 * 1024,
         Duration::from_secs(timeout),

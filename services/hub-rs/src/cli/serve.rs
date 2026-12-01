@@ -108,7 +108,7 @@ fn push_directory(selected: &Path, explicit: Option<&Path>) -> PathBuf {
     }
     if let Ok(standard) = super::identity::config_directory() {
         if let Some(historical) =
-            crate::services::state_paths::historical_directory(selected, &standard)
+            crate::services::platform::state_paths::historical_directory(selected, &standard)
         {
             return historical;
         }
@@ -325,7 +325,10 @@ pub(super) async fn run(
         super::config_directory()
             .ok()
             .and_then(|standard| {
-                crate::services::state_paths::historical_directory(&plan.config, &standard)
+                crate::services::platform::state_paths::historical_directory(
+                    &plan.config,
+                    &standard,
+                )
             })
             .unwrap_or_else(|| plan.config.clone())
     });

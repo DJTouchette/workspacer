@@ -18,7 +18,7 @@ pub fn configure_local_integrations(options: &mut Options) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("local integrations require a config directory"))?;
     std::fs::create_dir_all(directory)?;
     let historical = crate::cli::config_directory().ok().and_then(|standard| {
-        crate::services::state_paths::historical_directory(directory, &standard)
+        crate::services::platform::state_paths::historical_directory(directory, &standard)
     });
     if options.push_dir.is_none() {
         options.push_dir = historical.clone();

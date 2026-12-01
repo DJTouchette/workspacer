@@ -232,7 +232,11 @@ impl TaskStore {
         validate(&next)?;
         self.prune(&mut next)?;
         if serde_json::to_value(&before)? != serde_json::to_value(&next)? {
-            super::atomic_json(&self.path, &serde_json::to_value(&next)?, true)?;
+            crate::services::platform::atomic_json(
+                &self.path,
+                &serde_json::to_value(&next)?,
+                true,
+            )?;
         }
         Ok(result)
     }

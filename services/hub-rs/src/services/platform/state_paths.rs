@@ -6,14 +6,14 @@ pub(crate) fn historical_directory(
     standard: &std::path::Path,
 ) -> Option<PathBuf> {
     let normalized = |path: &std::path::Path| {
-        super::paths::canonicalize(path)
+        crate::services::platform::paths::canonicalize(path)
             .or_else(|_| std::path::absolute(path))
             .unwrap_or_else(|_| path.to_path_buf())
     };
     let selected_normalized = normalized(selected);
     let standard_normalized = normalized(standard);
-    if !super::paths::contained(&selected_normalized, &standard_normalized)
-        || !super::paths::contained(&standard_normalized, &selected_normalized)
+    if !crate::services::platform::paths::contained(&selected_normalized, &standard_normalized)
+        || !crate::services::platform::paths::contained(&standard_normalized, &selected_normalized)
     {
         return None;
     }

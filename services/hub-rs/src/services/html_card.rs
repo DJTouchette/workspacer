@@ -1,6 +1,6 @@
 //! Model-authored card targets stay within their owning project's selected file.
-use super::{files, paths};
 use crate::Options;
+use crate::services::{files, platform::paths};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::{
@@ -43,8 +43,12 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
         command.args(["-c", item]);
     }
     command.args(args);
-    let output =
-        super::owned_process::capture(&mut command, 256 * 1024, Duration::from_secs(10)).await?;
+    let output = crate::services::platform::owned_process::capture(
+        &mut command,
+        256 * 1024,
+        Duration::from_secs(10),
+    )
+    .await?;
     if !output.status.success() {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }

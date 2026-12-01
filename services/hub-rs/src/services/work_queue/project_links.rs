@@ -8,7 +8,7 @@
 //! A peer's advertised choices only choose a path; the destination still
 //! re-checks that the folder exists before it accepts the item.
 use super::routing::peer_name_shaped;
-use crate::services::{paths, remote_dispatch::Directory};
+use crate::services::{platform::paths, remote_dispatch::Directory};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -317,7 +317,7 @@ impl Links {
             return Ok((false, next));
         }
         next.sort_by(|a, b| (&a.local_path, &a.peer).cmp(&(&b.local_path, &b.peer)));
-        super::super::atomic_json(&self.path, &Self::wire(&next), true)
+        crate::services::platform::atomic_json(&self.path, &Self::wire(&next), true)
             .map_err(|error| error.context("project links were not saved"))?;
         *rows = next.clone();
         Ok((true, next))

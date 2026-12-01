@@ -501,7 +501,7 @@ fn image_confinement_reference_refuses_secret_extensions_and_keeps_png_control()
 #[test]
 fn ambient_windows_project_spellings_and_ordinal_containment_match_reference() {
     use std::path::Path;
-    use workspacer_hub::services::paths;
+    use workspacer_hub::services::platform::paths;
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("FleetManager");
     let service = Briefs::new();

@@ -142,7 +142,7 @@ async fn serve_app(
     let name = path.clone();
     let bytes = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
         let _permit = permit;
-        let target = crate::services::paths::canonicalize(&root.join(&name))?;
+        let target = crate::services::platform::paths::canonicalize(&root.join(&name))?;
         anyhow::ensure!(target.starts_with(&root), "asset escaped root");
         anyhow::ensure!(
             entry || target != root.join("index.html"),
@@ -265,7 +265,7 @@ pub(crate) fn router(
     directory: Option<PathBuf>,
 ) -> anyhow::Result<Router> {
     let root = directory
-        .and_then(|directory| crate::services::paths::canonicalize(&directory).ok())
+        .and_then(|directory| crate::services::platform::paths::canonicalize(&directory).ok())
         .filter(|directory| directory.join("index.html").is_file());
     let state = Web {
         auth,

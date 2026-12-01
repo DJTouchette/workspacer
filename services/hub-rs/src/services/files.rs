@@ -1,5 +1,5 @@
-use super::paths;
 use crate::Options;
+use crate::services::platform::paths;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::{
@@ -351,7 +351,7 @@ async fn git_ignored_async(path: &Path, names: &[String], git: GitCommand) -> BT
         "-z",
         "--stdin",
     ]);
-    let Ok(output) = super::owned_process::capture_input(
+    let Ok(output) = crate::services::platform::owned_process::capture_input(
         &mut command,
         &bytes,
         16 * 1024 * 1024,
@@ -396,7 +396,7 @@ async fn git_tracked_async(path: &Path, git: GitCommand) -> Option<BTreeSet<Stri
         command.args(["-c", pair]);
     }
     command.args(["-c", "core.quotePath=false", "ls-files", "-z"]);
-    let output = super::owned_process::capture_limits(
+    let output = crate::services::platform::owned_process::capture_limits(
         &mut command,
         64 * 1024 * 1024,
         1024 * 1024,

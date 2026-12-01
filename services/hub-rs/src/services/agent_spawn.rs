@@ -1,12 +1,12 @@
 //! Concrete local spawn orchestration. Network adapters must apply the shared
 //! provenance sanitizer before calling `spawn_sanitized`. Remote dispatch and
 //! plugin launch callbacks remain explicit admission adapters, not fallbacks.
-use super::{
+use crate::services::{
     agent_lifecycle::Lifecycle,
     config::Config,
     dispatch_templates,
     library::Library,
-    paths,
+    platform::paths,
     profiles::Profiles,
     routing::RoutingService,
     spawn_plan::{self, Plan},

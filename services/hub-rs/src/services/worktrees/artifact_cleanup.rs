@@ -10,7 +10,7 @@
 //!
 //! The filesystem walks here are synchronous. Run a pass on a thread that may
 //! block (the scheduler gives each pass its own), not on a shared runtime.
-use super::super::paths;
+use crate::services::platform::paths;
 use anyhow::{Result, anyhow, bail};
 use claudemon::daemon::WorktreeMaintenance;
 use serde::Serialize;

@@ -301,7 +301,7 @@ impl WorkflowRuntime {
                 .as_str()
                 .ok_or_else(|| anyhow!("Workflow project cwd must be absolute"))?;
             *value = json!(
-                super::paths::canonicalize(std::path::Path::new(cwd))?
+                crate::services::platform::paths::canonicalize(std::path::Path::new(cwd))?
                     .to_string_lossy()
                     .into_owned()
             );

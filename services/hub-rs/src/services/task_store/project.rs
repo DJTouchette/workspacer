@@ -17,8 +17,8 @@ pub(crate) fn same_cwd(left: &str, right: &str) -> bool {
     // Use the same link-before-parent resolver as spawn/confinement. A
     // lexical prefix strip or lowercase comparison could conflate objects.
     let (Ok(left), Ok(right)) = (
-        crate::services::paths::canonicalize(left),
-        crate::services::paths::canonicalize(right),
+        crate::services::platform::paths::canonicalize(left),
+        crate::services::platform::paths::canonicalize(right),
     ) else {
         return false;
     };
@@ -45,7 +45,7 @@ mod tests {
         let other = root.path().join("OtherProject");
         std::fs::create_dir(&project).unwrap();
         std::fs::create_dir(&other).unwrap();
-        let canonical = crate::services::paths::canonicalize(&project).unwrap();
+        let canonical = crate::services::platform::paths::canonicalize(&project).unwrap();
         let canonical = canonical.to_str().unwrap();
         let plain = canonical.strip_prefix(r"\\?\").unwrap_or(canonical);
         let git = plain.replace('\\', "/").to_lowercase();

@@ -702,7 +702,7 @@ async fn paired_workflow_books_local_proxy_before_remote_execution_and_unknown_i
         .unwrap(),
     )
     .unwrap();
-    let project = crate::services::paths::canonicalize(local_root.path())
+    let project = crate::services::platform::paths::canonicalize(local_root.path())
         .unwrap()
         .to_string_lossy()
         .into_owned();

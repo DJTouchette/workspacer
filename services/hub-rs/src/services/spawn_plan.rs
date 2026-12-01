@@ -1,12 +1,12 @@
 //! Pure launch resolution, before any token, worktree, or process is created.
 //! The runtime intentionally withholds agents.spawn until its admission,
 //! workflow, tool-facade and plugin preparation stages are connected.
-use super::{
+use crate::model_selection::{context_for_new_spawn, manager_preferences, normalize_model_input};
+use crate::services::{
     models::resolve_spawn_binary,
-    paths,
+    platform::paths,
     profiles::{Profile, environment},
 };
-use crate::model_selection::{context_for_new_spawn, manager_preferences, normalize_model_input};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::path::Path;

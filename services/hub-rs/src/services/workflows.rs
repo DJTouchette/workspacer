@@ -1,9 +1,9 @@
 //! Strict workflow definitions and immutable task pins. Definition changes do
 //! not rewrite an existing task's pinned template, policy, or result contract.
-use super::{
-    atomic_json,
+use crate::services::{
     config::{Config, SelectionConflict},
     library::Library,
+    platform::atomic_json,
 };
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -422,14 +422,15 @@ impl WorkflowStore {
         Ok(pin)
     }
     pub fn project_key(&self, cwd: &str) -> Result<String> {
-        let canonical = super::paths::canonicalize(Path::new(cwd))?;
+        let canonical = crate::services::platform::paths::canonicalize(Path::new(cwd))?;
         let config = self.config.get();
         Ok(config["projects"]
             .as_object()
             .into_iter()
             .flat_map(|p| p.keys())
             .find(|key| {
-                super::paths::canonicalize(Path::new(key)).is_ok_and(|path| path == canonical)
+                crate::services::platform::paths::canonicalize(Path::new(key))
+                    .is_ok_and(|path| path == canonical)
             })
             .cloned()
             .unwrap_or_else(|| canonical.to_string_lossy().into()))

@@ -101,7 +101,7 @@ struct Prepare {
 impl Receiver {
     pub fn open(root: PathBuf, hub: Handle, execution: Arc<dyn Execution>) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&root)?;
-        let root = crate::services::paths::canonicalize(&std::path::absolute(root)?)?;
+        let root = crate::services::platform::paths::canonicalize(&std::path::absolute(root)?)?;
         let journal = Journal::open_legacy(
             root.join("remote-dispatch-worker.json"),
             root.join("remote-dispatches.json"),

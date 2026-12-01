@@ -592,7 +592,7 @@ impl Service {
     }
     fn persist(&self, state: &mut State) {
         let value = json!({"jobs":state.jobs});
-        if let Err(error) = super::atomic_json(&self.path, &value, true) {
+        if let Err(error) = crate::services::platform::atomic_json(&self.path, &value, true) {
             eprintln!("jobs: failed to persist spec: {error}");
         } else if let Ok(raw) = std::fs::read(&self.path) {
             state.hash = Some(Sha256::digest(raw).to_vec());
@@ -602,9 +602,11 @@ impl Service {
         let rows = state.history.entry(run.job_id.clone()).or_default();
         rows.insert(0, run);
         rows.truncate(30);
-        if let Err(error) =
-            super::atomic_json(&self.history_path, &json!({"runs":state.history}), true)
-        {
+        if let Err(error) = crate::services::platform::atomic_json(
+            &self.history_path,
+            &json!({"runs":state.history}),
+            true,
+        ) {
             eprintln!("jobs: failed to persist history: {error}");
         }
     }
@@ -783,7 +785,7 @@ impl Service {
                     state.next.remove(id);
                     state.history.remove(id);
                     self.persist(&mut state);
-                    let _ = super::atomic_json(
+                    let _ = crate::services::platform::atomic_json(
                         &self.history_path,
                         &json!({"runs":state.history}),
                         true,
@@ -1226,7 +1228,7 @@ async fn shell(action: &Value) -> Result<(String, bool)> {
     if !string(action, "cwd").is_empty() {
         command.current_dir(string(action, "cwd"));
     }
-    let output = super::owned_process::capture_combined(
+    let output = crate::services::platform::owned_process::capture_combined(
         &mut command,
         64 * 1024 * 1024,
         Duration::from_secs(15 * 60),

@@ -13,7 +13,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let cwd = workspacer_hub::services::paths::canonicalize(dir.path())
+        let cwd = workspacer_hub::services::platform::paths::canonicalize(dir.path())
             .unwrap()
             .to_string_lossy()
             .into_owned();
@@ -165,7 +165,7 @@ fn exact_owned_history_remains_readable_offline_but_admission_resolves_the_selec
     let mut f = Fixture::new();
     let project = f._dir.path().join("offline-project");
     std::fs::create_dir(&project).unwrap();
-    f.cwd = workspacer_hub::services::paths::canonicalize(&project)
+    f.cwd = workspacer_hub::services::platform::paths::canonicalize(&project)
         .unwrap()
         .to_string_lossy()
         .into_owned();
@@ -239,7 +239,7 @@ fn manager_request_intents_persist_the_canonical_project_selector() {
     assert_eq!(tasks.len(), 1);
     assert_eq!(
         tasks[0]["projectCwd"],
-        workspacer_hub::services::paths::canonicalize(&project)
+        workspacer_hub::services::platform::paths::canonicalize(&project)
             .unwrap()
             .to_string_lossy()
             .as_ref()

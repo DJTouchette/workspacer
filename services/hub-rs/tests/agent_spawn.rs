@@ -580,10 +580,11 @@ async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_auth
     let mut fixture = Fixture::new(None);
     // Execution readiness advertises canonical choices, and prepare must echo
     // that exact choice. A raw Windows tempdir path violates the fake's contract.
-    fixture.project = workspacer_hub::services::paths::canonicalize(Path::new(&fixture.project))
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
+    fixture.project =
+        workspacer_hub::services::platform::paths::canonicalize(Path::new(&fixture.project))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
     let hub = Hub::start(Options::default()).unwrap();
     hub.ready().await.unwrap();
     let receiver = Receiver::open(
@@ -805,11 +806,12 @@ async fn symlink_project_workflow_spawns_with_canonical_or_legacy_manager_and_ta
     for manager_alias in [false, true] {
         for legacy_task_alias in [false, true] {
             let mut fixture = Fixture::new(None);
-            let canonical =
-                workspacer_hub::services::paths::canonicalize(Path::new(&fixture.project))
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned();
+            let canonical = workspacer_hub::services::platform::paths::canonicalize(Path::new(
+                &fixture.project,
+            ))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
             let alias = fixture.dir.path().join("project-alias");
             symlink(&canonical, &alias).unwrap();
             let alias_text = alias.to_string_lossy().into_owned();
@@ -1099,7 +1101,10 @@ async fn reserved_spawn_spellings_do_not_grant_caller_workflow_or_project_author
         assert_eq!(
             plan.metadata["projectCwd"],
             json!(
-                workspacer_hub::services::paths::canonicalize(Path::new(&fixture.project)).unwrap()
+                workspacer_hub::services::platform::paths::canonicalize(Path::new(
+                    &fixture.project
+                ))
+                .unwrap()
             )
         );
         let token = plan.metadata["workflowReservationToken"].as_str().unwrap();

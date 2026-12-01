@@ -1,5 +1,5 @@
-use super::paths;
 use crate::Options;
+use crate::services::platform::paths;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::{

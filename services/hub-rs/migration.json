@@ -474,7 +474,7 @@
         "services/hub-rs/src/services/briefs/mod.rs",
         "services/hub-rs/src/services/briefs/document.rs",
         "services/hub-rs/src/services/briefs/report.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -490,7 +490,7 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/briefs.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ]
     },
     "services/hub/cmd/brain/briefboard.go": {
@@ -814,7 +814,7 @@
       "replacement": [
         "services/hub-rs/src/services/stores.rs",
         "services/hub-rs/src/services/config.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -1514,7 +1514,7 @@
       "replacement": [
         "services/hub-rs/src/services/remote_dispatch/readiness.rs",
         "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": {
         "behaviors": [
@@ -2082,7 +2082,7 @@
     },
     "services/hub/cmd/brain/fsguard.go": {
       "replacement": [
-        "services/hub-rs/src/services/paths.rs",
+        "services/hub-rs/src/services/platform/paths.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/snapshots.rs",
         "services/hub-rs/src/services/library_watch.rs",
@@ -2115,7 +2115,7 @@
     "services/hub/cmd/brain/fsguard_edges_test.go": {
       "replacement": [
         "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -2137,7 +2137,7 @@
     "services/hub/cmd/brain/fsguard_test.go": {
       "replacement": [
         "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -2160,7 +2160,7 @@
     "services/hub/cmd/brain/fsops.go": {
       "replacement": [
         "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -2185,7 +2185,7 @@
     "services/hub/cmd/brain/git.go": {
       "replacement": [
         "services/hub-rs/src/services/git.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": {
         "behaviors": [
@@ -2211,7 +2211,7 @@
     "services/hub/cmd/brain/git_test.go": {
       "replacement": [
         "services/hub-rs/src/services/git.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": {
         "behaviors": [
@@ -2232,7 +2232,7 @@
     "services/hub/cmd/brain/gitactions.go": {
       "replacement": [
         "services/hub-rs/src/services/git.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": {
         "behaviors": [
@@ -2255,7 +2255,7 @@
     "services/hub/cmd/brain/gitactions_test.go": {
       "replacement": [
         "services/hub-rs/src/services/git.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": {
         "behaviors": [
@@ -2275,7 +2275,7 @@
     "services/hub/cmd/brain/gitconfinement_test.go": {
       "replacement": [
         "services/hub-rs/src/services/git.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": {
         "behaviors": [
@@ -3078,7 +3078,7 @@
     },
     "services/hub/cmd/brain/pathmatch_other.go": {
       "replacement": [
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -3100,7 +3100,7 @@
     },
     "services/hub/cmd/brain/pathmatch_windows.go": {
       "replacement": [
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -3123,7 +3123,7 @@
     },
     "services/hub/cmd/brain/pathmatch_windows_semantics_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -3563,7 +3563,7 @@
     "services/hub/cmd/brain/search.go": {
       "replacement": [
         "services/hub-rs/src/services/search.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -3586,7 +3586,7 @@
     "services/hub/cmd/brain/search_test.go": {
       "replacement": [
         "services/hub-rs/src/services/search.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -4045,7 +4045,7 @@
       "replacement": [
         "services/hub-rs/src/services/stores.rs",
         "services/hub-rs/src/services/config.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -4069,7 +4069,7 @@
       "replacement": [
         "services/hub-rs/src/services/stores.rs",
         "services/hub-rs/src/services/config.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -6972,7 +6972,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/server.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "sha256": "1533c247f8418a2a4845568c2a57f09b91b79657500ee4e16fffc7489504f005",
       "status": "retired",
@@ -6987,7 +6987,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/server.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "sha256": "f6ff0c0441767249868df2ad88fccb61d6ec89c5ace0912d1422399fec919477",
       "status": "retired",
@@ -7368,7 +7368,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/server.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "sha256": "3a16fb52d8532ee1bd6f21b277b453b5f52439f1073280447d6e63489aa45840",
       "status": "retired",
@@ -7579,7 +7579,7 @@
     "services/hub/internal/bus/policy.go": {
       "note": "Active component-wise canonicalization and selected-object containment are retained: resolve links before parent components, refuse relative/empty paths, retain prospective tails, refuse traversal through regular files, distinguish sibling prefixes, normalize existing Windows ancestors without weakening confinement, and enforce exactly40 link hops. Real filesystem regression reads the shared fixture budget and proves40accept/41refuse on supported platforms without Windows skips. Go CanonicalizeRoot callers are routing preference/selection and plugin UI selected-root derivation. Legacy anonymous fsRoots/secret-path filtering and paramString harness responsibility is retired by the current trust model: every real connection bypasses it; PathIsSecret only feeds unused plugin resolveRoots/expandScope compatibility helpers. Retired path-parameter-shapes corpus remains explicitly accounted for by ownership guards. This does not retire active selected-object path checks.",
       "replacement": [
-        "services/hub-rs/src/services/paths.rs",
+        "services/hub-rs/src/services/platform/paths.rs",
         "services/hub-rs/src/services/routing/path.rs",
         "services/hub-rs/src/services/routing.rs",
         "services/hub-rs/src/plugins/http.rs"
@@ -7596,7 +7596,7 @@
     "services/hub/internal/bus/policy_test.go": {
       "note": "Active component-wise canonicalization and selected-object containment are retained: resolve links before parent components, refuse relative/empty paths, retain prospective tails, refuse traversal through regular files, distinguish sibling prefixes, normalize existing Windows ancestors without weakening confinement, and enforce exactly40 link hops. Real filesystem regression reads the shared fixture budget and proves40accept/41refuse on supported platforms without Windows skips. Go CanonicalizeRoot callers are routing preference/selection and plugin UI selected-root derivation. Legacy anonymous fsRoots/secret-path filtering and paramString harness responsibility is retired by the current trust model: every real connection bypasses it; PathIsSecret only feeds unused plugin resolveRoots/expandScope compatibility helpers. Retired path-parameter-shapes corpus remains explicitly accounted for by ownership guards. This does not retire active selected-object path checks.",
       "replacement": [
-        "services/hub-rs/src/services/paths.rs",
+        "services/hub-rs/src/services/platform/paths.rs",
         "services/hub-rs/src/services/routing/path.rs",
         "services/hub-rs/src/services/routing.rs",
         "services/hub-rs/src/plugins/http.rs"
@@ -9072,7 +9072,7 @@
       "reason": "The comment-only Go package and non-Windows Confine no-op have no executable responsibility after removing the Go process owner; real platform ownership lives in Rust per-child guards.",
       "replacement": [
         "services/claudemon/src/wrapper/pty_windows_job.rs",
-        "services/hub-rs/src/services/owned_process.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs",
         "services/hub-rs/src/backend.rs"
       ],
       "review": {
@@ -9098,7 +9098,7 @@
       "reason": "The comment-only Go package and non-Windows Confine no-op have no executable responsibility after removing the Go process owner; real platform ownership lives in Rust per-child guards.",
       "replacement": [
         "services/claudemon/src/wrapper/pty_windows_job.rs",
-        "services/hub-rs/src/services/owned_process.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs",
         "services/hub-rs/src/backend.rs"
       ],
       "review": {
@@ -9123,7 +9123,7 @@
     "services/hub/internal/jobobject/jobobject_windows.go": {
       "replacement": [
         "services/claudemon/src/wrapper/pty_windows_job.rs",
-        "services/hub-rs/src/services/owned_process.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs",
         "services/hub-rs/src/backend.rs",
         "vendor/portable-pty/src/win/psuedocon.rs"
       ],
@@ -9251,7 +9251,7 @@
     "services/hub/internal/jobs/scheduler.go": {
       "replacement": [
         "services/hub-rs/src/services/jobs.rs",
-        "services/hub-rs/src/services/owned_process.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs",
         "services/hub-rs/src/services/jobs/go_regex.rs"
       ],
       "review": "Retains 30-second production polling, one invocation per job, skip-not-queue overlap, missed interval reanchor, once disarm before effects, fifteen-minute shared run budget, context-before-spawn, exact prompt substitution, guarded outputs, prompt-after-spawn and no blind spawn replay, newest 30 run history, quiet vetoes/error notifications. Owned combined capture replaces detached shell reading and preserves cross-stream order while bounding output and cleaning descendants. Windows raw cmd quoting has a real platform fixture. Go regex ASCII classes/boundaries and repeat syntax use a 79-case independent oracle plus 200 compile-verified property names; Unicode table-version differences and UTF-8 cap differences are explicit, so this is not a universal byte/engine equivalence claim. See services/hub-rs/JOBS_MIGRATION.md for scope and deliberate differences. Manager review on 2026-09-29 passed full library 311, jobs integration 8, and quiescence integration 3 (322 tests; /tmp/workspacer-jobs-manager-audit.log). Windows-specific quoted-shell execution remains a platform-CI gate; no universal regexp equivalence claim.",
@@ -9262,7 +9262,7 @@
         "services/hub-rs/src/services/jobs/execution_tests.rs",
         "services/hub-rs/tests/jobs.rs",
         "services/hub-rs/src/services/jobs/go_regex.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ]
     },
     "services/hub/internal/layout/layout.go": {

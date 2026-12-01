@@ -3,7 +3,7 @@
 //! Admission (remote dispatch, workflows, worktrees and plugin ownership) must
 //! precede this module. A `LaunchPreparation` implementation is mandatory: the
 //! coordinator cannot silently launch without the configured facade/skills.
-use super::{atomic_json, spawn_plan::Plan};
+use crate::services::{platform::atomic_json, spawn_plan::Plan};
 use anyhow::{Result, anyhow, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
 use serde::{Deserialize, Serialize};

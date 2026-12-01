@@ -8,7 +8,7 @@ use workspacer_hub::services::{
 fn fixture_cwd(dir: &tempfile::TempDir) -> String {
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    workspacer_hub::services::paths::canonicalize(&project)
+    workspacer_hub::services::platform::paths::canonicalize(&project)
         .unwrap()
         .to_string_lossy()
         .into_owned()

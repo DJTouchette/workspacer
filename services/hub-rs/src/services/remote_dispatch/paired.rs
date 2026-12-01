@@ -8,7 +8,8 @@ use crate::{
         agent_lifecycle::Operation,
         dispatch_templates,
         library::Library,
-        paths, task_store,
+        platform::paths,
+        task_store,
         workflow_runtime::{Admission, WorkflowRuntime},
     },
 };

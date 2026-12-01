@@ -1,5 +1,5 @@
-use super::{config::atomic_bytes, layout::scrub_saved_document, paths};
 use crate::Options;
+use crate::services::{config::atomic_bytes, layout::scrub_saved_document, platform::paths};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::{

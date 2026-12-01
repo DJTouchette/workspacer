@@ -35,7 +35,7 @@ mod services;
 #[path = "../../../services/hub-rs/src/services/filewatch/sample.rs"]
 mod filewatch_sample;
 
-#[path = "../../../services/hub-rs/src/services/atomic_persist.rs"]
+#[path = "../../../services/hub-rs/src/services/platform/atomic_persist.rs"]
 mod atomic_persist;
 #[path = "../../../services/claudemon/src/protocol.rs"]
 mod protocol;
@@ -55,7 +55,7 @@ pub mod child_env;
 #[path = "../../../services/claudemon/src/wrapper/pty_windows_job.rs"]
 pub mod child_job;
 
-#[path = "../../../services/hub-rs/src/services/owned_process.rs"]
+#[path = "../../../services/hub-rs/src/services/platform/owned_process.rs"]
 mod owned_process;
 
 #[path = "../../../services/hub-rs/src/services/task_store/project.rs"]

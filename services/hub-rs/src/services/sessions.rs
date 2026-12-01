@@ -1267,7 +1267,7 @@ mod deferred_history_tests {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let cwd = super::super::paths::canonicalize(&project).unwrap();
+        let cwd = crate::services::platform::paths::canonicalize(&project).unwrap();
         let cwd = cwd.to_str().unwrap();
         let path = dir.path().join("history.json");
         let store = Arc::new(super::super::task_store::TaskStore::open(path.clone()).unwrap());

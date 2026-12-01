@@ -3,7 +3,6 @@ pub mod agent_lifecycle;
 pub mod agent_ops;
 pub mod agent_spawn;
 pub mod analytics;
-mod atomic_persist;
 pub mod briefs;
 pub mod capability_inventory;
 pub mod config;
@@ -35,7 +34,7 @@ pub mod manager_requests;
 pub mod message_queue;
 pub mod models;
 pub mod nodes;
-pub mod paths;
+pub mod platform;
 pub mod pricing;
 pub mod profile_accounts;
 pub mod profiles;
@@ -57,7 +56,6 @@ pub mod session_seen;
 pub mod sessions;
 pub mod snapshots;
 pub mod spawn_plan;
-pub(crate) mod state_paths;
 pub mod stores;
 pub mod task_store;
 pub mod terminals;
@@ -563,40 +561,7 @@ pub(crate) fn install(
     Ok(options)
 }
 
-pub(crate) fn atomic_json(
-    path: &std::path::Path,
-    value: &serde_json::Value,
-    private: bool,
-) -> anyhow::Result<()> {
-    use std::io::Write;
-    let parent = path.parent().unwrap_or(std::path::Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(if private {
-                0o600
-            } else {
-                0o644
-            }))?;
-    }
-    #[cfg(not(unix))]
-    let _ = private;
-    // Serialized in memory and written once: serde writes token by token, and
-    // straight to an unbuffered file that is a syscall each, which took about
-    // a second per save of a 2 MB launch journal on Windows.
-    let mut bytes = serde_json::to_vec(value)?;
-    bytes.push(b'\n');
-    file.write_all(&bytes)?;
-    file.as_file().sync_all()?;
-    atomic_persist::persist(file, path)?;
-    Ok(())
-}
-
 pub mod live_streams;
-pub(crate) mod owned_process;
 
 #[cfg(test)]
 mod idle_shutdown_tests {

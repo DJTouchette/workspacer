@@ -160,10 +160,10 @@ impl Manager {
                 eprintln!(
                     "push: VAPID key state loss; {lost} old subscriptions cannot receive and must subscribe again"
                 );
-                super::atomic_json(&path, &json!([]), true)?;
+                crate::services::platform::atomic_json(&path, &json!([]), true)?;
                 subscriptions.clear();
             }
-            super::atomic_json(&key_path, &serde_json::to_value(&keys)?, true)?;
+            crate::services::platform::atomic_json(&key_path, &serde_json::to_value(&keys)?, true)?;
             keys
         };
         let (stop, _) = tokio::sync::watch::channel(false);
@@ -185,7 +185,7 @@ impl Manager {
         let mut current = self.subscriptions.lock().unwrap();
         let mut next = current.clone();
         let result = mutate(&mut next)?;
-        super::atomic_json(
+        crate::services::platform::atomic_json(
             &self.path,
             &serde_json::to_value(next.values().collect::<Vec<_>>())?,
             true,

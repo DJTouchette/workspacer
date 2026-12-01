@@ -1,9 +1,10 @@
 //! Markdown/YAML library storage. Derived files stay in semantic library roots;
 //! public results mask MCP credentials, while launch resolution reads originals.
-use super::{
-    atomic_json,
+use crate::services::{
     config::{ConfigLock, atomic_bytes},
-    dispatch_templates, paths,
+    dispatch_templates,
+    platform::atomic_json,
+    platform::paths,
 };
 use anyhow::{Result, bail};
 use serde_json::{Value, json};

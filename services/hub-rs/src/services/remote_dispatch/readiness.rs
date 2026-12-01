@@ -3,7 +3,9 @@
 use super::{Capabilities, Directory, Execution, PROTOCOL, Provider, RemoteAdmission};
 use crate::{
     Caller,
-    services::{agent_lifecycle::Operation, config::Config, files::GIT_NO_EXEC, models, paths},
+    services::{
+        agent_lifecycle::Operation, config::Config, files::GIT_NO_EXEC, models, platform::paths,
+    },
 };
 use anyhow::{Result, anyhow, bail};
 use claudemon::daemon::{
@@ -72,7 +74,7 @@ async fn capture(
     timeout: Duration,
     limit: u64,
 ) -> Result<Output> {
-    let output = super::super::owned_process::capture_limits(
+    let output = crate::services::platform::owned_process::capture_limits(
         command,
         limit as usize,
         limit as usize,
