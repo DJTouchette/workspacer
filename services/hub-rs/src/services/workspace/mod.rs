@@ -7,8 +7,8 @@
 //!
 //! Bus namespaces: `projects.*`, `projectGroups.*`, `projectLinks.*`, `fs.*`,
 //! `git.*`, `worktrees.*`, `pr.*`, `library.*`, `search.*`. Today
-//! `projects.*` (links) is registered by Scheduling, `pr.link`/`pr.session`/
-//! `pr.unlink` by Sessions, and `app.getCwd` here (see `namespaces`).
+//! `projects.*` (links) is registered by Scheduling and `pr.link`/
+//! `pr.session`/`pr.unlink` by Sessions (see `namespaces`).
 pub mod files;
 pub mod filewatch;
 pub mod git;

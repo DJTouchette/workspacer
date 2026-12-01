@@ -46,7 +46,7 @@ impl Events {
     }
 }
 fn options(tokens: &std::path::Path) -> Options {
-    let mut options = Options::default().handler("app.getCwd", |caller, _| async move {
+    let mut options = Options::default().handler("fs.cwd", |caller, _| async move {
         Ok(json!({"cwd":"/fixture","host":caller.authenticated_host}))
     });
     options.token = "host-key".into();

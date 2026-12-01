@@ -155,8 +155,6 @@ pub const EXCEPTIONS: &[(&str, Context)] = &[
     ("projects.setLink", Scheduling),
     // The work queue's admission gate reads host resources.
     ("host.resources", Scheduling),
-    // The hub's working directory is answered by the files service.
-    ("app.getCwd", Workspace),
     // `desktop.*` (no owner; section 8: no `desktop.*` namespace).
     ("desktop.claudeProfilesAdd", Accounts),
     ("desktop.claudeProfilesUpdate", Accounts),

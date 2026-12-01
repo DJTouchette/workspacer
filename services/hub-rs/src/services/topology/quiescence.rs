@@ -578,7 +578,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "federation.peers"
             | "nodes.list"
             | "brain.info"
-            | "app.getCwd"
+            | "fs.cwd"
             | "usage.report"
             | "analytics.summary"
             | "analytics.recent"

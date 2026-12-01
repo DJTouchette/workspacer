@@ -94,7 +94,7 @@ const FULL: &[&str] = &[
     "briefs.archive",
     "terminals.open",
     "launch.providers",
-    "app.getCwd",
+    "fs.cwd",
     "fs.readImage",
     "fs.watch",
     "fs.unwatch",

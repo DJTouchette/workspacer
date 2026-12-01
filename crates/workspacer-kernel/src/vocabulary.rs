@@ -14,7 +14,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::AGENTS_SUMMARIZE_STATUS,
     methods::ANALYTICS_RECENT,
     methods::ANALYTICS_SUMMARY,
-    methods::APP_GET_CWD,
+    methods::FS_CWD,
     methods::BRAIN_INFO,
     methods::BRIEFS_APPEND,
     methods::BRIEFS_ARCHIVE,
@@ -264,8 +264,8 @@ pub mod methods {
     pub const ANALYTICS_RECENT: &str = "analytics.recent";
     /// `analytics.summary`
     pub const ANALYTICS_SUMMARY: &str = "analytics.summary";
-    /// `app.getCwd`
-    pub const APP_GET_CWD: &str = "app.getCwd";
+    /// `fs.cwd`
+    pub const FS_CWD: &str = "fs.cwd";
     /// `brain.info`
     pub const BRAIN_INFO: &str = "brain.info";
     /// `briefs.append`

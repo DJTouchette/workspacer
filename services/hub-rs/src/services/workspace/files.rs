@@ -29,7 +29,7 @@ fn install_with_git(registrar: &mut Registrar, home: PathBuf, git: GitCommand) {
     route(registrar, "fs.listEntries", move |p| {
         list_entries(p, git.clone())
     });
-    registrar.typed("app.getCwd", |_, _: NoParams| async { current_dir() });
+    registrar.typed("fs.cwd", |_, _: NoParams| async { current_dir() });
 }
 /// Register one `fs.*` method: the parameters must be an object (or null),
 /// then they parse into `P`.
@@ -62,7 +62,7 @@ where
 /// typed handler directly (see [`install`]); `fs.listEntries` here asks git
 /// synchronously.
 pub fn call(method: &str, params: Value, home: &Path) -> Result<Value> {
-    if method == "app.getCwd" {
+    if method == "fs.cwd" {
         return current_dir();
     }
     object(&params)?;
@@ -123,7 +123,7 @@ struct WriteFile {
     #[serde(deserialize_with = "present")]
     force: Option<Value>,
 }
-/// `app.getCwd`: the hub's working directory.
+/// `fs.cwd`: the hub's working directory.
 fn current_dir() -> Result<Value> {
     Ok(json!(std::env::current_dir()?))
 }

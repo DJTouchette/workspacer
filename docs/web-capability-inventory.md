@@ -65,7 +65,7 @@ Includes inherited and optional ElectronAPI functions, preload bindings, and web
 | getClaudeSession | no | transport wired | sessions.snapshot | [source](../apps/desktop/src/main/preload.ts#L496) | [source](../apps/desktop/src/renderer/src/backend/webBackend.ts#L1104) |
 | getConfig | no | transport wired | config.get | [source](../apps/desktop/src/main/preload.ts#L166) | [source](../apps/desktop/src/renderer/src/backend/webBackend.ts#L1082) |
 | getConfigPath | no | transport wired | config.getPath | [source](../apps/desktop/src/main/preload.ts#L170) | [source](../apps/desktop/src/renderer/src/backend/webBackend.ts#L1084) |
-| getCwd | no | transport wired | app.getCwd | [source](../apps/desktop/src/main/preload.ts#L812) | [source](../apps/desktop/src/renderer/src/backend/webBackend.ts#L1494) |
+| getCwd | no | transport wired | fs.cwd | [source](../apps/desktop/src/main/preload.ts#L812) | [source](../apps/desktop/src/renderer/src/backend/webBackend.ts#L1494) |
 | getHubStatus | no | transport wired | Delegates to HubBusClient connection status and subscriptions. | [source](../apps/desktop/src/main/preload.ts#L547) | [source](../apps/desktop/src/renderer/src/backend/webBackend.ts#L1311) |
 | getPathForFile | no | browser equivalent | Empty host path/null clipboard result deliberately selects browser byte upload fallback. | [source](../apps/desktop/src/main/preload.ts#L827) | [source](../apps/desktop/src/renderer/src/backend/webBackend.ts#L1533) |
 | getPluginSettings | yes | HTTP wired | Guarded /plugins/settings route; failed reads degrade to {}, writes to null. | [source](../apps/desktop/src/main/preload.ts#L771) | [source](../apps/desktop/src/renderer/src/backend/webBackend.ts#L1447) |

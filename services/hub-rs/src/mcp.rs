@@ -196,7 +196,7 @@ fn method(name: &str) -> Option<&'static str> {
         "get_conversation" => "sessions.conversation",
         "list_snapshots" => "sessions.snapshots",
         "get_transcript" => "sessions.transcript",
-        "get_host_cwd" => "app.getCwd",
+        "get_host_cwd" => "fs.cwd",
         "read_file" => "fs.read",
         "write_file" => "fs.write",
         "list_dir" => "fs.listDir",

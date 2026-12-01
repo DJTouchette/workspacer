@@ -203,7 +203,7 @@ mod tests {
         .unwrap();
         let writes = Arc::new(AtomicUsize::new(0));
         let count = writes.clone();
-        let mut central_options=crate::Options::default().handler("app.getCwd",|caller,_|async move{Ok(json!({"scope":caller.scope,"host":caller.authenticated_host,"tokenId":caller.token_id}))})
+        let mut central_options=crate::Options::default().handler("fs.cwd",|caller,_|async move{Ok(json!({"scope":caller.scope,"host":caller.authenticated_host,"tokenId":caller.token_id}))})
             .handler("fs.write",move|caller,_|{let count=count.clone();async move{count.fetch_add(1,Ordering::SeqCst);Ok(json!({"host":caller.authenticated_host}))}});
         central_options.listen = Some("127.0.0.1:0".parse().unwrap());
         central_options.token = "central-owner".into();

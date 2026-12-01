@@ -73,7 +73,7 @@ the surviving hub's tool catalog should reflect its remaining providers.
 ## Status and credentials
 
 `status` probes claudemon and hub health, then uses **brain.info** to distinguish a
-registered brain from a bus with no provider. The retired app.getCwd probe could
+registered brain from a bus with no provider. The retired fs.cwd probe could
 be answered by desktop and is not the current implementation. The brain line is
 informative; the command’s success criteria for daemon/hub health must not be
 mistaken for proof that every provider capability is present.

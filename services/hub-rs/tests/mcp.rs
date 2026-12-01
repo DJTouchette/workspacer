@@ -57,7 +57,7 @@ async fn modern_and_legacy_catalogs_have_private_cache_hints_and_preserve_scope(
     let tokens = root.path().join("tokens.json");
     let view = auth::mint(&tokens, Scope::View, "catalog viewer").unwrap();
     let mut options = Options::default()
-        .handler("app.getCwd", |_, _| async { Ok(json!("/fixture")) })
+        .handler("fs.cwd", |_, _| async { Ok(json!("/fixture")) })
         .handler("fs.write", |_, _| async { Ok(json!(true)) });
     options.control_plane_only = true;
     options.token = "catalog-owner".into();
@@ -159,7 +159,7 @@ async fn explicit_guest_policy_is_live_scoped_and_never_fallback_for_bad_credent
     let before = std::fs::read(&tokens).unwrap();
     let writes = Arc::new(AtomicUsize::new(0));
     let count = writes.clone();
-    let mut options=Options::default().handler("app.getCwd",|caller,_|async move{Ok(json!({"scope":caller.scope,"host":caller.authenticated_host,"tokenId":caller.token_id}))})
+    let mut options=Options::default().handler("fs.cwd",|caller,_|async move{Ok(json!({"scope":caller.scope,"host":caller.authenticated_host,"tokenId":caller.token_id}))})
         .handler("fs.write",move|caller,_|{let count=count.clone();async move{count.fetch_add(1,Ordering::SeqCst);Ok(json!({"scope":caller.scope,"host":caller.authenticated_host}))}})
         .handler("fleet.reportProgress",|caller,params|async move{Ok(json!({"host":caller.authenticated_host,"callerSessionId":params["callerSessionId"]}))});
     options.control_plane_only = true;
@@ -259,7 +259,7 @@ async fn explicit_guest_policy_is_live_scoped_and_never_fallback_for_bad_credent
 
 #[tokio::test]
 async fn separate_static_facade_credential_disables_guest_but_never_becomes_host() {
-    let mut options = Options::default().handler("app.getCwd", |caller, _| async move {
+    let mut options = Options::default().handler("fs.cwd", |caller, _| async move {
         Ok(json!({"scope":caller.scope,"host":caller.authenticated_host,"tokenId":caller.token_id}))
     });
     options.token = "owner".into();

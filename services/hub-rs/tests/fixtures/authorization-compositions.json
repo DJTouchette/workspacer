@@ -144,7 +144,7 @@
     "agents.summarizeStatus",
     "analytics.recent",
     "analytics.summary",
-    "app.getCwd",
+    "fs.cwd",
     "brain.info",
     "claude.profiles.list",
     "config.get",

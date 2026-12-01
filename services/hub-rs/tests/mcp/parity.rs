@@ -894,7 +894,7 @@ async fn progress_schema_tiers_non_session_identity_and_provider_refusal_are_pre
 #[tokio::test]
 async fn actual_wildcard_facade_pins_health_and_mcp_hosts_to_the_accepting_socket() {
     let mut options =
-        Options::default().handler("app.getCwd", |_, _| async { Ok(json!("/fixture")) });
+        Options::default().handler("fs.cwd", |_, _| async { Ok(json!("/fixture")) });
     options.control_plane_only = true;
     options.token = "host-pin".into();
     options.mcp_listen = Some("0.0.0.0:0".parse().unwrap());
