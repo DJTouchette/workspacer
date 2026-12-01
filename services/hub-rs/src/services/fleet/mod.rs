@@ -33,6 +33,7 @@ use crate::{
     services::{Services, namespaces::Context, shell::config::Config},
 };
 use std::{path::Path, sync::Arc};
+use workspacer_kernel::methods;
 
 /// Opens the manager replacement state of a configured hub, with the message
 /// tracker that delivers through it (`Services::build`). Owner lookups, the
@@ -92,7 +93,7 @@ pub(crate) fn install(
             );
         }
         if let Some(workflow) = services.workflow_runtime.clone() {
-            registrar.handler("fleetWorkflows.request", move |_, params| {
+            registrar.handler(methods::FLEET_WORKFLOWS_REQUEST, move |_, params| {
                 let workflow = workflow.clone();
                 async move {
                     tokio::task::spawn_blocking(move || {

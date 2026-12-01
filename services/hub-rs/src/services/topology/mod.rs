@@ -25,6 +25,7 @@ use crate::{
 };
 use anyhow::anyhow;
 use std::sync::Arc;
+use workspacer_kernel::methods;
 
 /// What Topology started: the runtime selects on these and stops them.
 pub(crate) struct Running {
@@ -101,7 +102,7 @@ pub(crate) async fn install(
         remote_dispatch::runtime::install(registrar, services, paired_target, federation.routes())?;
     crate::federation::install_resume(registrar, federation.routes());
     let routes = federation.routes();
-    registrar.handler("federation.peers", move |_, _| {
+    registrar.handler(methods::FEDERATION_PEERS, move |_, _| {
         let peers = routes.peers();
         async move { Ok(serde_json::to_value(peers)?) }
     });
@@ -155,7 +156,7 @@ fn install_info(registrar: &mut Registrar, options: &Options) {
                 .trim()
                 .to_owned()
         });
-    registrar.handler("brain.info", move |_, _| {
+    registrar.handler(methods::BRAIN_INFO, move |_, _| {
         let node = node.clone();
         async move {
             let mut info = serde_json::json!({"scope":scope,"provider":"brain"});

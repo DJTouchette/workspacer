@@ -937,7 +937,12 @@ async fn paired_proxy_projection_ignores_peer_parent_and_host_capability_fields(
     };
     let proxies = Arc::new(std::sync::RwLock::new(std::collections::BTreeMap::new()));
     super::paired::project_snapshot(&record,&json!({"sessionId":"local-owner","parentSessionId":"other-manager","isWakeTarget":true,"hub":"","_wksConfig":{"fullAccess":true},"settings":{"permissionMode":"bypassPermissions"},"cwd":"Z:\\still-remote","status":"running"}),&proxies,None,&hub.handle()).await.unwrap();
-    let row = proxies.read().unwrap().get(&session).cloned().unwrap();
+    let row = proxies
+        .read()
+        .unwrap()
+        .get(session.as_str())
+        .cloned()
+        .unwrap();
     assert_eq!(row["sessionId"], session);
     assert_eq!(row["parentSessionId"], "local-owner");
     assert_eq!(row["hub"], "@paired");
@@ -956,7 +961,7 @@ async fn native_session_queries_include_proxies_without_granting_local_engine_id
     let options = Options::default();
     let local_rows = options.session_snapshots.clone();
     let session = format!("paired:{}", uuid::Uuid::new_v4());
-    options.remote_proxy_snapshots.write().unwrap().insert(session.clone(),json!({"sessionId":session,"parentSessionId":"manager","hub":"@paired","isWakeTarget":false,"status":"running","cwd":"Q:\\remote-only"}));
+    options.remote_proxy_snapshots.write().unwrap().insert(session.clone().into(),json!({"sessionId":session,"parentSessionId":"manager","hub":"@paired","isWakeTarget":false,"status":"running","cwd":"Q:\\remote-only"}));
     let backend = crate::backend::Backend::start(
         claudemon::daemon::ServeConfig {
             host: "127.0.0.1".into(),
@@ -988,7 +993,7 @@ async fn native_session_queries_include_proxies_without_granting_local_engine_id
             .iter()
             .any(|row| row["sessionId"] == session)
     );
-    assert!(!local_rows.read().unwrap().contains_key(&session));
+    assert!(!local_rows.read().unwrap().contains_key(session.as_str()));
     assert!(
         client
             .call("agents.close", json!({"sessionId":session}))

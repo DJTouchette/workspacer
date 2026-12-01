@@ -68,7 +68,7 @@ impl Sessions {
             return;
         };
         if row["autoTitle"]["state"] != "pending"
-            || row["hub"].as_str().is_some_and(|hub| !hub.is_empty())
+            || crate::services::sessions::row::SessionRow::new(row).is_remote()
         {
             return;
         }
@@ -92,7 +92,7 @@ impl Sessions {
         if !utilities.titles_enabled() {
             return None;
         }
-        let (mode, thread_named) = self.rows.read().unwrap().get(&id).map(|row| {
+        let (mode, thread_named) = self.rows.read().unwrap().get(id.as_str()).map(|row| {
             (
                 row["mode"].as_str().map(str::to_owned),
                 row["thread_name"]

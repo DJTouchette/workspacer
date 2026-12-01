@@ -8,6 +8,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
+use workspacer_kernel::methods;
 
 pub type Deliver = Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 #[derive(Default)]
@@ -199,7 +200,7 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
         service = service.with_replacements(state);
     }
     let service = Arc::new(service);
-    registrar.handler("agents.reportProgress", move |_, params| {
+    registrar.handler(methods::AGENTS_REPORT_PROGRESS, move |_, params| {
         let service = service.clone();
         async move {
             service

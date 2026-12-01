@@ -34,34 +34,40 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     if let Some(layout) = services.layout.clone() {
         let get = layout.clone();
         registrar
-            .handler("layout.get", move |_, _| {
+            .handler(workspacer_kernel::methods::LAYOUT_GET, move |_, _| {
                 let service = get.clone();
                 async move { Ok(service.get()) }
             })
-            .handler("layout.set", move |caller, params| {
-                let service = layout.clone();
-                async move { service.set(&caller, params) }
-            });
+            .handler(
+                workspacer_kernel::methods::LAYOUT_SET,
+                move |caller, params| {
+                    let service = layout.clone();
+                    async move { service.set(&caller, params) }
+                },
+            );
     }
     if let (Some(directory), Some(config)) = (services.configured_dir(), services.config.clone()) {
         // Unless a host claimed it first, a notification goes to every attached
         // client as `notify.post` (the topic jobs already use). A client
         // decides how to show it; with none attached it is only logged.
         let notifier = services.handle.clone();
-        registrar.fallback_handler("notifications.post", move |_, params| {
-            let notifier = notifier.clone();
-            async move {
-                let event = notification_event(&params)?;
-                let data = event.data.clone().unwrap_or_default();
-                eprintln!(
-                    "hub: notification: {} — {}",
-                    data["title"].as_str().unwrap_or_default(),
-                    data["body"].as_str().unwrap_or_default()
-                );
-                notifier.publish(event)?;
-                Ok(serde_json::json!({"ok":true}))
-            }
-        });
+        registrar.fallback_handler(
+            workspacer_kernel::methods::NOTIFICATIONS_POST,
+            move |_, params| {
+                let notifier = notifier.clone();
+                async move {
+                    let event = notification_event(&params)?;
+                    let data = event.data.clone().unwrap_or_default();
+                    eprintln!(
+                        "hub: notification: {} — {}",
+                        data["title"].as_str().unwrap_or_default(),
+                        data["body"].as_str().unwrap_or_default()
+                    );
+                    notifier.publish(event)?;
+                    Ok(serde_json::json!({"ok":true}))
+                }
+            },
+        );
         stores::install(registrar, directory.clone());
         if let (Some(home), Some(utilities)) = (
             services.host.home_dir.clone(),

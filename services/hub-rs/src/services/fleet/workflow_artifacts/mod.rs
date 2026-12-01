@@ -2,6 +2,7 @@
 //! daemon/session ownership remains authoritative for liveness and provenance.
 mod state;
 mod telemetry;
+use crate::services::sessions::row::SessionRow;
 use crate::services::{
     fleet::desktop_workflows::Artifacts, launch::agent_lifecycle::Lifecycle,
     usage::pricing::Pricing,
@@ -9,7 +10,7 @@ use crate::services::{
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::watch;
@@ -22,7 +23,7 @@ struct Entry {
 pub struct Service {
     artifacts: Artifacts,
     pricing: Pricing,
-    rows: Arc<RwLock<BTreeMap<String, Value>>>,
+    rows: crate::services::Rows,
     lifecycle: Option<Arc<Lifecycle>>,
     watches: Mutex<BTreeMap<String, Entry>>,
     /// Sessions whose transcript `locate` did not find: when to look again
@@ -107,7 +108,7 @@ impl Service {
     }
     fn scan(&self) -> Vec<(String, Value, Value, Vec<Value>)> {
         let rows = self.rows.read().unwrap().clone();
-        let present: BTreeSet<_> = rows.keys().cloned().collect();
+        let present: BTreeSet<String> = rows.keys().map(|id| id.to_string()).collect();
         let now = chrono::Utc::now().timestamp_millis();
         let mut watches = self.watches.lock().unwrap();
         let removed: Vec<_> = watches
@@ -127,8 +128,13 @@ impl Service {
             if *self.stop.borrow() {
                 break;
             }
-            if !text(&row, "hub").is_empty()
-                || (!text(&row, "provider").is_empty() && text(&row, "provider") != "claude")
+            let id = id.into_string();
+            // Claude transcripts of this hub's own sessions only.
+            let view = SessionRow::new(&row);
+            if view.is_remote()
+                || view
+                    .provider_wire()
+                    .is_some_and(|provider| !provider.is_empty() && provider != "claude")
             {
                 continue;
             }
@@ -170,7 +176,7 @@ impl Service {
                 );
             }
             let entry = watches.get_mut(&id).unwrap();
-            if row["status"] != "ended" && row["ambientState"] != "idle" {
+            if view.status() != Some("ended") && row["ambientState"] != "idle" {
                 entry.watch.last_poke = now;
             }
             if !entry.watch.active(now) {
@@ -181,11 +187,11 @@ impl Service {
                     .lock()
                     .unwrap()
                     .insert(id.clone(), (identity.clone(), update.clone()));
-                let events =
-                    self.telemetry
-                        .lock()
-                        .unwrap()
-                        .update(&id, text(&row, "cwd"), &update["runs"]);
+                let events = self.telemetry.lock().unwrap().update(
+                    &id,
+                    view.cwd().unwrap_or(""),
+                    &update["runs"],
+                );
                 changes.push((id, identity, update, events));
             }
         }
@@ -224,7 +230,7 @@ impl Service {
 pub(crate) fn open(
     home: std::path::PathBuf,
     config: std::path::PathBuf,
-    rows: Arc<RwLock<BTreeMap<String, Value>>>,
+    rows: crate::services::Rows,
     lifecycle: Option<Arc<Lifecycle>>,
 ) -> Arc<Service> {
     let (stop, _) = watch::channel(false);

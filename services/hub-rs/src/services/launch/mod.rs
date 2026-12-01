@@ -28,6 +28,7 @@ use crate::{
     },
 };
 use std::{net::SocketAddr, sync::Arc};
+use workspacer_kernel::methods;
 
 /// The launch lifecycle journal of a hub that owns an engine and serves its
 /// session MCP facade, with the launch preparation that facade drives
@@ -102,13 +103,13 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     };
     if let Some(coordinator) = services.spawn_coordinator.clone() {
         let forks = coordinator.clone();
-        registrar.handler("agents.spawn", move |caller, params| {
+        registrar.handler(methods::AGENTS_SPAWN, move |caller, params| {
             let coordinator = coordinator.clone();
             async move { coordinator.spawn_for(caller, params).await }
         });
         // A fork is a launch: same coordinator, admission and journal as
         // agents.spawn, with the source's launch record as its template.
-        registrar.handler("agents.fork", move |caller, params| {
+        registrar.handler(methods::AGENTS_FORK, move |caller, params| {
             let coordinator = forks.clone();
             async move { coordinator.fork_for(caller, params).await }
         });

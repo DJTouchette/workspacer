@@ -2,6 +2,7 @@
 use claudemon::session::transcript::project_dir_name as directory_name;
 use serde_json::{Value, json};
 use std::{io::Read, path::Path};
+use workspacer_kernel::methods;
 fn summary(bytes: &[u8]) -> String {
     let mut first = String::new();
     for line in bytes.split(|byte| *byte == b'\n') {
@@ -79,7 +80,7 @@ pub fn list(home: &Path, cwd: &str) -> Value {
     json!(rows)
 }
 pub(crate) fn install(registrar: &mut crate::Registrar, home: std::path::PathBuf) {
-    registrar.handler("claude.sessionsForDir", move |_, params| {
+    registrar.handler(methods::CLAUDE_SESSIONS_FOR_DIR, move |_, params| {
         let home = home.clone();
         async move {
             let cwd = match params.get("cwd") {

@@ -14,6 +14,7 @@
 //!
 //! The user's Hide is the shared archive (`sessionArchive`), which removes the
 //! id from the sidebar set; clients still filter by it while that propagates.
+use crate::services::sessions::row::SessionRow;
 use crate::services::sessions::snapshots::{parse_time, state_fields_valid};
 use serde_json::Value;
 use std::{
@@ -37,10 +38,7 @@ pub struct Ctx {
 }
 
 fn id(row: &Value) -> &str {
-    row["session_id"]
-        .as_str()
-        .or_else(|| row["sessionId"].as_str())
-        .unwrap_or("")
+    SessionRow::new(row).id_str()
 }
 
 fn valid(row: &Value) -> bool {
@@ -49,8 +47,9 @@ fn valid(row: &Value) -> bool {
 
 /// Stopped (or a legacy row that only says `status: ended`).
 pub fn ended(row: &Value) -> bool {
-    let mode = row["mode"].as_str().unwrap_or("");
-    mode == "stopped" || (mode.is_empty() && row["status"] == "ended")
+    let row = SessionRow::new(row);
+    let mode = row.mode_wire().unwrap_or("");
+    mode == "stopped" || (mode.is_empty() && row.status() == Some("ended"))
 }
 
 /// A running session with a known state.
@@ -66,9 +65,10 @@ pub fn starting(row: &Value, ctx: &Ctx) -> bool {
     if !valid(row) || row["mode"] != "unknown" || ctx.shells.contains(id(row)) {
         return false;
     }
-    row["transport"] == "stream"
-        || row["provider"]
-            .as_str()
+    let row = SessionRow::new(row);
+    row.is_stream()
+        || row
+            .provider_wire()
             .is_some_and(|provider| !provider.is_empty() && provider != "claude")
 }
 

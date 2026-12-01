@@ -11,6 +11,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use workspacer_kernel::methods;
 struct NativeDelivery {
     lookup: OwnerLookup,
     replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
@@ -138,7 +139,7 @@ pub(crate) fn install(
     // A configured workers-only pairing answers this itself (Paired::install);
     // without one the method still exists and says none is configured.
     if !services.host.control_plane_only {
-        registrar.fallback_handler("fleet.dispatchTargets",|_,_|async{Ok(serde_json::json!({"targets":[],"linkedButNotEnabled":[],"note":"No workers-only pairing is configured."}))});
+        registrar.fallback_handler(methods::FLEET_DISPATCH_TARGETS,|_,_|async{Ok(serde_json::json!({"targets":[],"linkedButNotEnabled":[],"note":"No workers-only pairing is configured."}))});
     }
     Ok(started)
 }
@@ -230,7 +231,7 @@ fn install_origin(
                 _=tick.tick()=>{
                     let peers=routes.peers();let active:BTreeSet<String>=peers.into_iter().filter(|peer|peer.connected).map(|peer|peer.name).collect();
                     for peer in &active{if !connected.contains(peer)||origin.records().iter().any(|record|record.peer==*peer&&record.state=="open"){if let Err(error)=origin.reconcile(peer).await{eprintln!("remote dispatch reconciliation deferred: {error}");}}}
-                    for peer in active.difference(&connected){for record in origin.records().iter().filter(|record|record.peer==*peer&&record.local_session_id.is_some()){if let Some(session)=&record.session_id{if let Ok(snapshot)=routes.forward(peer,"sessions.snapshot",serde_json::json!({"sessionId":session})).await{let _=super::paired::project_snapshot(record,&snapshot,&proxies,workflow.as_deref(),&hub).await;}}}}
+                    for peer in active.difference(&connected){for record in origin.records().iter().filter(|record|record.peer==*peer&&record.local_session_id.is_some()){if let Some(session)=&record.session_id{if let Ok(snapshot)=routes.forward(peer,methods::SESSIONS_SNAPSHOT,serde_json::json!({"sessionId":session})).await{let _=super::paired::project_snapshot(record,&snapshot,&proxies,workflow.as_deref(),&hub).await;}}}}
                 for peer in connected.difference(&active){for record in origin.records().iter().filter(|record|record.peer==*peer&&record.local_session_id.is_some()){let _=super::paired::mark_offline(record,&proxies,&hub).await;}}
                 connected=active;
                 }

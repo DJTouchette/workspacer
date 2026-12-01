@@ -3,6 +3,7 @@
 use crate::client::Client;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
+use workspacer_kernel::methods;
 
 pub(super) fn handles(name: &str) -> bool {
     matches!(
@@ -37,7 +38,7 @@ fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
 
 async fn linked(client: &Client, session: &str) -> Result<Option<Value>> {
     let reply = client
-        .call("pr.session", json!({"sessionId": session}))
+        .call(methods::PR_SESSION, json!({"sessionId": session}))
         .await?;
     Ok(Some(reply["pullRequest"].clone()).filter(|link| link["url"].is_string()))
 }
@@ -72,7 +73,7 @@ pub(super) async fn call(
         "pull_request" => {
             let Some(link) = linked(client, &session).await? else {
                 let snapshot = client
-                    .call("sessions.snapshot", json!({"sessionId": session}))
+                    .call(methods::SESSIONS_SNAPSHOT, json!({"sessionId": session}))
                     .await?;
                 let cwd = snapshot["cwd"]
                     .as_str()
@@ -82,7 +83,7 @@ pub(super) async fn call(
                     Value::Null
                 } else {
                     client
-                        .call("pr.forBranch", json!({"cwd": cwd}))
+                        .call(methods::PR_FOR_BRANCH, json!({"cwd": cwd}))
                         .await
                         .unwrap_or_else(|error| json!({"error": error.to_string()}))
                 };
@@ -95,7 +96,9 @@ pub(super) async fn call(
                 }));
             };
             let url = link["url"].as_str().unwrap_or_default();
-            let mut threads = client.call("pr.threads", json!({"url": url})).await?;
+            let mut threads = client
+                .call(methods::PR_THREADS, json!({"url": url}))
+                .await?;
             if params["includeResolved"] != true
                 && let Some(list) = threads["threads"].as_array_mut()
             {

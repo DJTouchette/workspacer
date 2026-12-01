@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use workspacer_kernel::methods;
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -123,7 +124,7 @@ pub(crate) fn install(registrar: &mut Registrar, services: &crate::services::Ser
         services.host.home_dir.clone(),
     ) {
         let lookup = services.local_lookup();
-        registrar.handler("desktop.htmlCardReadDiff", move |caller, params| {
+        registrar.handler(methods::DESKTOP_HTML_CARD_READ_DIFF, move |caller, params| {
             let config = config.clone();
             let home = home.clone();
             let lookup = lookup.clone();

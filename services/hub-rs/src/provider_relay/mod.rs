@@ -285,7 +285,10 @@ impl Relay {
         }
         // Initial/reconnect fleet state is a read, not replay of any accepted mutation.
         if accepted.contains("sessions.snapshots") && !previous.contains("sessions.snapshots") {
-            if let Ok(rows) = events.call("sessions.snapshots", Value::Null).await {
+            if let Ok(rows) = events
+                .call(workspacer_kernel::methods::SESSIONS_SNAPSHOTS, Value::Null)
+                .await
+            {
                 if let Some(rows) = rows.as_array() {
                     for row in rows {
                         let event = Event::new("agent.snapshot", "brain", row.clone());
@@ -371,7 +374,7 @@ impl Relay {
      _=>{}
     }
    },
-   event=stream.recv()=>match event{Ok(event)=>{if event.hub.is_empty()&&methods::event_allowed(&event.topic,&accepted,&demand){send(socket,&Frame{event:Some(event),..Frame::op("publish")}).await?;}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{if accepted.contains("sessions.snapshots"){if let Ok(rows)=events.call("sessions.snapshots",Value::Null).await{if let Some(rows)=rows.as_array(){for row in rows{send(socket,&Frame{event:Some(Event::new("agent.snapshot","brain",row.clone())),..Frame::op("publish")}).await?;}}}}let mut topics=base.clone();topics.extend(demand.iter().cloned());events.topics(BTreeSet::new()).await?;events.topics(topics).await?;},Err(_)=>bail!("local provider event stream closed")},
+   event=stream.recv()=>match event{Ok(event)=>{if event.hub.is_empty()&&methods::event_allowed(&event.topic,&accepted,&demand){send(socket,&Frame{event:Some(event),..Frame::op("publish")}).await?;}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{if accepted.contains("sessions.snapshots"){if let Ok(rows)=events.call(workspacer_kernel::methods::SESSIONS_SNAPSHOTS,Value::Null).await{if let Some(rows)=rows.as_array(){for row in rows{send(socket,&Frame{event:Some(Event::new("agent.snapshot","brain",row.clone())),..Frame::op("publish")}).await?;}}}}let mut topics=base.clone();topics.extend(demand.iter().cloned());events.topics(BTreeSet::new()).await?;events.topics(topics).await?;},Err(_)=>bail!("local provider event stream closed")},
    _=sweep.tick()=>callers.retain(|_,caller|caller.active.load(Ordering::Acquire)>0||caller.last.lock().unwrap().elapsed()<Duration::from_secs(60)),
   }}}.await;
         // Close cached identities even while active calls hold Arc clones. Local

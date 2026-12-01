@@ -6,6 +6,7 @@ use crate::{Caller, Handle, protocol::Event, services::launch::agent_lifecycle::
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
+use workspacer_kernel::methods;
 pub trait Link: Send + Sync + 'static {
     fn dispatch_enabled(&self, peer: &str) -> bool;
     fn call<'a>(&'a self, peer: &'a str, method: &'a str, params: Value) -> Operation<'a, Value>;
@@ -242,7 +243,7 @@ impl Origin {
             .filter(|owner| !owner.is_empty())
             .map(str::to_owned);
         let Some(owner) = owner else {
-            return self.link.call(peer, "agents.spawn", params).await;
+            return self.link.call(peer, methods::AGENTS_SPAWN, params).await;
         };
         if self.delivery.recipient(&owner).await?.is_none() {
             bail!("remote dispatch requires a live local owner")
@@ -271,7 +272,7 @@ impl Origin {
             .to_owned();
         let caps: Capabilities = serde_json::from_value(
             self.link
-                .call(peer, "fleet.dispatchCapabilities", Value::Null)
+                .call(peer, methods::FLEET_DISPATCH_CAPABILITIES, Value::Null)
                 .await?,
         )?;
         if caps.protocol != PROTOCOL || !caps.executes {
@@ -349,14 +350,14 @@ impl Origin {
         let result=async{
             let stamp=json!({"protocol":PROTOCOL,"dispatchId":id});
             let requested_worktree=params["worktree"]==true;
-            let prepared=self.link.call(peer,"agents.dispatchPrepare",json!({"remoteOrigin":stamp,"cwd":cwd,"provider":provider,"worktree":requested_worktree})).await?;
+            let prepared=self.link.call(peer,methods::AGENTS_DISPATCH_PREPARE,json!({"remoteOrigin":stamp,"cwd":cwd,"provider":provider,"worktree":requested_worktree})).await?;
             let actual=prepared["cwd"].as_str().filter(|cwd|!cwd.is_empty()).ok_or_else(||anyhow!("remote preparation returned no cwd"))?;
             if prepared["repo"]!=cwd||prepared["worktree"]!=requested_worktree||(!requested_worktree&&actual!=cwd){bail!("remote preparation changed the selected repository or isolation request")}
             let mut wire=json!({"remoteOrigin":stamp,"cwd":actual,"provider":provider,"transport":"stream","skipPermissions":false});
             for key in ["message","label","model","modelIdentity","contextWindow","effort","role","capability","decisionId","exactModel","toolScope"]{if let Some(value)=params.get(key){wire[key]=value.clone();}}
             let booked=if let Some(booking)=&booking { let booked=booking.prepare(&record,&prepared).await?;wire["message"]=booked["renderedMessage"].clone();Some(booked) }else{None};
             if let Some(schema)=&record.result_schema {let contract=crate::services::fleet::worker_results::result_contract(schema).map_err(|error|anyhow!(error))?;wire["message"]=format!("{}\n\n{contract}",wire["message"].as_str().unwrap_or("")).into();}
-            let response=self.link.call(peer,"agents.spawn",wire.clone()).await?;
+            let response=self.link.call(peer,methods::AGENTS_SPAWN,wire.clone()).await?;
             let session=response["sessionId"].as_str().filter(|session|!session.is_empty()).ok_or_else(||anyhow!("remote admission uncertain; do not repeat spawn"))?;
             if (booking.is_some()||wire["message"].as_str().is_some_and(|message|!message.trim().is_empty()))&&response["messageQueued"]!=true{bail!("remote first-message delivery uncertain; do not repeat spawn or initial message")}
             self.attach(&id,session)?;
@@ -497,7 +498,7 @@ impl Origin {
                 .link
                 .call(
                     peer,
-                    "agents.dispatchReplay",
+                    methods::AGENTS_DISPATCH_REPLAY,
                     json!({"dispatchId":update.dispatch_id,"ackedSeq":update.seq}),
                 )
                 .await;
@@ -533,7 +534,7 @@ impl Origin {
                     .link
                     .call(
                         peer,
-                        "agents.dispatchReplay",
+                        methods::AGENTS_DISPATCH_REPLAY,
                         json!({"dispatchId":record.dispatch_id,"ackedSeq":record.acked_seq}),
                     )
                     .await;
@@ -555,7 +556,7 @@ impl Origin {
                     let _ = self.accept_and_deliver(peer, update).await?;
                 }
             }
-            match self.link.call(peer,"agents.dispatchReplay",json!({"dispatchId":record.dispatch_id})).await{
+            match self.link.call(peer,methods::AGENTS_DISPATCH_REPLAY,json!({"dispatchId":record.dispatch_id})).await{
                 Ok(reply) if reply["state"]=="unknown"=>self.journal.change(|rows|{if let Some(current)=rows.get_mut(&record.dispatch_id){if current.state=="open"{current.note=Some(if current.last_update.as_ref().is_some_and(|update|update.terminal){"Remote journal lost; terminal outcome retained locally, wake delivery unconfirmed. Do not repeat spawn or wake."}else{"Remote journal lost; worker outcome unknown. Do not repeat spawn."}.into());}}Ok(())})?,_=>{}
             }
         }

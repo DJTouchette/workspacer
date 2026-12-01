@@ -9,6 +9,7 @@ use std::{
     path::Path,
     sync::Arc,
 };
+use workspacer_kernel::methods;
 
 fn concrete(model: &str) -> Option<(String, Vec<u64>)> {
     let regex = regex::Regex::new(r"^claude-([a-z]+)-(\d+(?:-\d+)*?)(?:-\d{6,})?$").unwrap();
@@ -227,7 +228,7 @@ pub(crate) fn install(
     let engine = services.host.engine.clone();
     let cfg = config.clone();
     let routing = services.routing.clone();
-    registrar.handler("claude.listModels", move |_, _| {
+    registrar.handler(methods::CLAUDE_LIST_MODELS, move |_, _| {
         let engine = engine.clone();
         let cfg = cfg.clone();
         let routing = routing.clone();
@@ -281,7 +282,7 @@ pub(crate) fn install(
         .home_dir
         .clone()
         .or_else(|| directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf()));
-    registrar.handler("providers.listModels", move |_, params| {
+    registrar.handler(methods::PROVIDERS_LIST_MODELS, move |_, params| {
         let engine = engine.clone();
         let cfg = cfg.clone();
         let routing = routing.clone();
@@ -314,7 +315,7 @@ pub(crate) fn install(
             Ok(Value::Array(rows))
         }
     });
-    registrar.handler("providers.checkAll", move |_, _| {
+    registrar.handler(methods::PROVIDERS_CHECK_ALL, move |_, _| {
         let cfg = config.clone();
         async move { tokio::task::spawn_blocking(move || Ok(check_all(&cfg.get()))).await? }
     });

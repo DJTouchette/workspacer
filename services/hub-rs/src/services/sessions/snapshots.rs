@@ -1,5 +1,6 @@
 //! The existing desktop/headless snapshot projection. Provider facts are
 //! retained alongside camelCase fields; unknown measurements stay unknown.
+use crate::services::sessions::row::SessionRow;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -255,8 +256,8 @@ pub fn compat(mut snapshot: Value) -> Value {
 /// Optional TUI cwd display names never replace a recorded/present label and
 /// never label another hub's row using this host's local configuration.
 pub fn with_cwd_name(mut row: Value, names: &Value) -> Value {
-    if row.get("label").is_none() && row["hub"].as_str().unwrap_or("").is_empty() {
-        if let Some(cwd) = row["cwd"].as_str().filter(|cwd| !cwd.is_empty()) {
+    if row.get("label").is_none() && !SessionRow::new(&row).is_remote() {
+        if let Some(cwd) = SessionRow::new(&row).cwd().filter(|cwd| !cwd.is_empty()) {
             if let Some(name) = names[cwd].as_str().filter(|name| !name.is_empty()) {
                 row["label"] = json!(name);
             }
@@ -274,7 +275,7 @@ pub fn with_auto_title(mut row: Value) -> Value {
     let unnamed = row["label"]
         .as_str()
         .is_none_or(|label| label.trim().is_empty());
-    if unnamed && row["hub"].as_str().unwrap_or("").is_empty() {
+    if unnamed && !SessionRow::new(&row).is_remote() {
         let named = |value: &Value| {
             value
                 .as_str()
@@ -407,10 +408,7 @@ pub(crate) type RowLookup = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
 
 /// The session row from the hub projection, with its host metadata: who owns
 /// a dispatch record, whom a wake or progress note reaches.
-pub(crate) fn local_lookup(
-    rows: Arc<std::sync::RwLock<std::collections::BTreeMap<String, Value>>>,
-    enrichers: SnapshotEnrichers,
-) -> RowLookup {
+pub(crate) fn local_lookup(rows: crate::services::Rows, enrichers: SnapshotEnrichers) -> RowLookup {
     Arc::new(move |id| {
         let row = rows.read().unwrap().get(id).cloned()?;
         Some(enrichers.apply(row))

@@ -1,4 +1,5 @@
 //! Owned finish/block wake scheduling over the shared engine projection.
+use crate::services::sessions::row::SessionRow;
 use crate::services::{
     fleet::fleet_messages,
     fleet::manager_replacements::ReplacementState,
@@ -22,7 +23,7 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("")
 }
 fn ended(row: &Value) -> bool {
-    row["status"] == "ended" || row["mode"] == "stopped"
+    SessionRow::new(row).ended()
 }
 fn idle(row: &Value) -> bool {
     ended(row) || matches!(text(row, "ambientState"), "" | "idle")
@@ -212,7 +213,7 @@ impl Wakes {
         let mut targets = BTreeSet::new();
         if blocked(mode) {
             for manager in (self.list)() {
-                if manager["isWakeTarget"] == true
+                if SessionRow::new(&manager).is_wake_target()
                     && !ended(&manager)
                     && text(&manager, "sessionId") != id
                 {
@@ -424,7 +425,7 @@ impl Wakes {
         let ordinary = !action.remote
             && parent
                 .as_ref()
-                .is_none_or(|row| row["isWakeTarget"] != true);
+                .is_none_or(|row| !SessionRow::new(row).is_wake_target());
         let mut completed = Vec::new();
         let mut escalated = Vec::new();
         for (id, generation) in action.workers {
@@ -652,7 +653,7 @@ impl Wakes {
                     // change must not deliver the old task instructions.
                     if !self.available(&action.parent)
                         || (self.lookup)(&action.parent)
-                            .is_none_or(|row| row["isWakeTarget"] != true)
+                            .is_none_or(|row| !SessionRow::new(&row).is_wake_target())
                         || entries.iter().any(|entry| {
                             let id = text(entry, "sessionId");
                             (self.lookup)(id).is_none_or(|row| {

@@ -3,6 +3,7 @@
 //! the session's snapshot, whose `pullRequest` field carries the link.
 use super::{Sessions, segment};
 use crate::protocol::Event;
+use crate::services::sessions::row::SessionRow;
 use crate::services::workspace::pull_requests::{
     links::{Link, Source},
     remote::Kind,
@@ -17,13 +18,17 @@ impl Sessions {
             .as_ref()
             .ok_or_else(|| anyhow!("pull requests are not available on this hub"))?;
         let id = segment(params["sessionId"].as_str().unwrap_or(""))?.to_owned();
-        let remote = self.remote_proxies.read().unwrap().contains_key(&id)
+        let remote = self
+            .remote_proxies
+            .read()
+            .unwrap()
+            .contains_key(id.as_str())
             || self
                 .rows
                 .read()
                 .unwrap()
-                .get(&id)
-                .is_some_and(|row| row["hub"].as_str().is_some_and(|hub| !hub.is_empty()));
+                .get(id.as_str())
+                .is_some_and(|row| SessionRow::new(row).is_remote());
         if remote {
             bail!("link a remote session's pull request on its owning hub");
         }
@@ -39,7 +44,7 @@ impl Sessions {
                 Ok(json!({"ok": true}))
             }
             "pr.link" => {
-                if !self.rows.read().unwrap().contains_key(&id) {
+                if !self.rows.read().unwrap().contains_key(id.as_str()) {
                     bail!("unknown session");
                 }
                 let source = match params["source"].as_str() {

@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 use tokio::task::JoinSet;
+use workspacer_kernel::methods;
 
 pub const FORWARD_TOPICS: [&str; 4] = ["agent.*", "workflow.*", "host.*", "queue.*"];
 
@@ -494,7 +495,7 @@ async fn run_link(hub: Handle, link: Arc<Link>) {
 /// Registration is internal; the public entry point independently checks actual
 /// owner provenance rather than treating a scoped operator as wake authority.
 pub(crate) fn install_resume(registrar: &mut crate::Registrar, routes: Routes) {
-    registrar.handler("federation.resumePeer", move |caller, params| {
+    registrar.handler(methods::FEDERATION_RESUME_PEER, move |caller, params| {
         let routes = routes.clone();
         async move {
             if !caller.authenticated_host

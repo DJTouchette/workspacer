@@ -1,14 +1,15 @@
 //! Local dismissal and orphan discovery. Dismissals are generation fenced so
 //! retained daemon history cannot resurrect rows, while an intentional resume can.
+use crate::services::sessions::row::SessionRow;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Mutex};
 
 pub fn ended(row: &Value) -> bool {
-    row["status"] == "ended" || row["mode"] == "stopped"
+    SessionRow::new(row).ended()
 }
 pub fn validate_close(row: &Value) -> Result<()> {
-    if row["hub"].as_str().is_some_and(|h| !h.is_empty()) {
+    if SessionRow::new(row).is_remote() {
         bail!("remote sessions must be closed on their owning hub");
     }
     if !ended(row)
@@ -72,13 +73,11 @@ pub fn orphans(rows: &[Value]) -> Value {
     let mut candidates: BTreeMap<String, Value> = BTreeMap::new();
     for row in rows {
         let id = row["sessionId"].as_str().unwrap_or("");
-        let parent = row["parentSessionId"].as_str().unwrap_or("");
-        if id.is_empty()
-            || parent.is_empty()
-            || parent == id
-            || ended(row)
-            || row["hub"].as_str().is_some_and(|s| !s.is_empty())
-        {
+        let view = SessionRow::new(row);
+        let Some(parent) = view.parent() else {
+            continue;
+        };
+        if id.is_empty() || parent == id || view.ended() || view.is_remote() {
             continue;
         }
         let known = parents.get(parent).copied();
@@ -86,7 +85,7 @@ pub fn orphans(rows: &[Value]) -> Value {
             continue;
         }
         let candidate=candidates.entry(parent.into()).or_insert_with(||{
-            let mut value=json!({"sessionId":parent,"confirmedManager":known.is_some_and(|r|r["isWakeTarget"]==true),"children":[]});
+            let mut value=json!({"sessionId":parent,"confirmedManager":known.is_some_and(|r|SessionRow::new(r).is_wake_target()),"children":[]});
             if let Some(known)=known{for key in ["label","cwd"]{if let Some(field)=known.get(key){value[key]=field.clone();}}if let Some(at)=known.get("lastActivity"){value["endedAt"]=at.clone();}}
             value
         });

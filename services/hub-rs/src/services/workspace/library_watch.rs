@@ -1,17 +1,14 @@
 //! Observe external edits through the same redacted projections clients read.
 //! One joined task owns polling; no file bytes are carried in change events.
+use crate::services::sessions::row::SessionRow;
 use crate::services::{sessions::snapshots, workspace::library::Library};
 use crate::{Handle, client::Client, protocol::Event};
 use anyhow::Result;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::{Arc, RwLock},
-    time::Duration,
-};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
-type Rows = Arc<RwLock<BTreeMap<String, Value>>>;
+use crate::services::Rows;
 /// External library edits show within this; each sample reads every library
 /// file of every live project.
 const PERIOD: Duration = Duration::from_secs(5);
@@ -26,7 +23,7 @@ pub(crate) struct Watcher {
 }
 fn roots<'a>(rows: impl Iterator<Item = &'a Value>) -> BTreeSet<String> {
     rows.filter(|row| snapshots::live(row) && row.get("hub").is_none_or(Value::is_null))
-        .filter_map(|row| row["cwd"].as_str().filter(|cwd| !cwd.is_empty()))
+        .filter_map(|row| SessionRow::new(row).cwd().filter(|cwd| !cwd.is_empty()))
         .map(str::to_owned)
         .chain([String::new()])
         .collect()
@@ -157,7 +154,7 @@ mod tests {
         std::fs::create_dir_all(project.join(".workspacer/library")).unwrap();
         let library = Arc::new(Library::new(directory.path().join("config")));
         library.list(&json!({})).unwrap();
-        let rows = Arc::new(RwLock::new(BTreeMap::new()));
+        let rows = Arc::new(std::sync::RwLock::new(Default::default()));
         let mut options = crate::Options::default();
         options.control_plane_only = true;
         let hub = crate::Hub::start(options).unwrap();

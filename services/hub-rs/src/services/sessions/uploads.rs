@@ -7,6 +7,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+use workspacer_kernel::methods;
 const MAX_BYTES: usize = 24 << 20;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,7 +110,7 @@ fn within_envelope(params: &Value) -> bool {
     serde_json::to_writer(Budget((MAX_BYTES / 3 + 1) * 4 + 16 * 1024), params).is_ok()
 }
 pub(crate) fn install_front(registrar: &mut crate::Registrar, forward: bool, hub: crate::Handle) {
-    registrar.handler("files.upload", move |_, params| {
+    registrar.handler(methods::FILES_UPLOAD, move |_, params| {
         let hub = hub.clone();
         async move {
             if forward {
@@ -131,7 +132,7 @@ pub(crate) fn install_front(registrar: &mut crate::Registrar, forward: bool, hub
     });
 }
 pub(crate) fn install(registrar: &mut crate::Registrar) {
-    registrar.handler("files.receiveUpload", |_, params| async move {
+    registrar.handler(methods::FILES_RECEIVE_UPLOAD, |_, params| async move {
         tokio::task::spawn_blocking(move || store(params, &directory())).await?
     });
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::sessions::row::SessionRow;
 const STAGES: &[&str] = &[
     "scout",
     "implement",
@@ -216,7 +217,7 @@ impl TaskStore {
         let mut observed = self.observations.lock().unwrap();
         let snapshots: Vec<Value> = snapshots
             .iter()
-            .filter(|s| text(&s["hub"]).is_empty())
+            .filter(|s| !SessionRow::new(s).is_remote())
             .filter_map(|s| {
                 let mut reading = json!({});
                 for key in [

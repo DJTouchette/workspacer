@@ -8,6 +8,7 @@ mod queue;
 mod send;
 mod sidebar_fill;
 mod titles;
+use crate::services::sessions::row::{SessionRow, SessionRows};
 use crate::services::sessions::{
     fleet_hooks::{FleetHooks, ManagerLineage, TaskHistory, WakeObserver, WorkflowRows},
     snapshots,
@@ -19,11 +20,9 @@ use claudemon::{
     session::store::SessionUpdate,
 };
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, RwLock},
-};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::broadcast;
+use workspacer_kernel::SessionId;
 
 struct Sessions {
     dismissals: crate::services::sessions::agent_ops::Dismissals,
@@ -32,8 +31,8 @@ struct Sessions {
     config_dir: Option<std::path::PathBuf>,
     mutations: tokio::sync::Mutex<()>,
     engine: EmbeddedClient,
-    rows: Arc<RwLock<BTreeMap<String, Value>>>,
-    remote_proxies: Arc<RwLock<BTreeMap<String, Value>>>,
+    rows: crate::services::Rows,
+    remote_proxies: crate::services::Rows,
     /// Roster membership inputs (open set, layout curation, shells).
     roster: crate::services::sessions::roster::Sources,
     hub: Handle,
@@ -272,9 +271,9 @@ impl DeferredHistory {
         true
     }
     /// The periodic full record covers everything pending.
-    fn recorded_all(&mut self, rows: &BTreeMap<String, Value>) {
+    fn recorded_all(&mut self, rows: &SessionRows) {
         self.pending.clear();
-        self.recorded.retain(|id, _| rows.contains_key(id));
+        self.recorded.retain(|id, _| rows.contains_key(id.as_str()));
     }
 }
 impl Drop for DeferredHistory {
@@ -343,8 +342,13 @@ impl Sessions {
             self.engine.request(Command::Sessions).await?
         };
         step("inventory");
-        let mut known: std::collections::BTreeSet<String> =
-            self.rows.read().unwrap().keys().cloned().collect();
+        let mut known: std::collections::BTreeSet<String> = self
+            .rows
+            .read()
+            .unwrap()
+            .keys()
+            .map(SessionId::to_string)
+            .collect();
         if let Some(lifecycle) = &self.lifecycle {
             // A host-owned launch can finish while both its start and end
             // notifications are lost, before its first projected row exists.
@@ -353,7 +357,7 @@ impl Sessions {
         let array = raw
             .as_array()
             .ok_or_else(|| anyhow!("daemon session seed is not an array"))?;
-        let mut rows = BTreeMap::new();
+        let mut rows = SessionRows::new();
         for row in array {
             if let Some(id) = row["session_id"].as_str() {
                 // A lag recovery must recover known terminal edges without
@@ -377,20 +381,22 @@ impl Sessions {
             .collect();
         for row in rows.values() {
             let row = self.enrich(row.clone());
-            if !crate::services::sessions::agent_ops::ended(&row) {
-                if let Some(parent) = row["parentSessionId"].as_str().filter(|s| !s.is_empty()) {
-                    retained.insert(parent.into());
-                }
+            let row = SessionRow::new(&row);
+            if !row.ended()
+                && let Some(parent) = row.parent()
+            {
+                retained.insert(parent.into());
             }
         }
         step("rows");
         self.dismissals.retain_inventory(&retained);
-        self.confirmed.retain(&rows.keys().cloned().collect());
+        self.confirmed
+            .retain(&rows.keys().map(SessionId::to_string).collect());
         {
             let mut announced = self.announced.lock().unwrap();
             for (id, row) in &rows {
                 if crate::services::sessions::roster::live(row) {
-                    announced.insert(id.clone());
+                    announced.insert(id.to_string());
                 }
             }
         }
@@ -640,8 +646,13 @@ impl Sessions {
         };
         let version = open.version();
         let ids = open.ids();
-        let resident: std::collections::BTreeSet<String> =
-            self.rows.read().unwrap().keys().cloned().collect();
+        let resident: std::collections::BTreeSet<String> = self
+            .rows
+            .read()
+            .unwrap()
+            .keys()
+            .map(ToString::to_string)
+            .collect();
         self.evicted
             .fill(version, &ids, &resident, |id| async move {
                 self.request("GET", format!("/sessions/{}", segment(&id)?), None)
@@ -674,7 +685,7 @@ impl Sessions {
         let row = snapshots::compat(row);
         self.confirmed.observe(&row);
         let row = self.confirmed.enrich(row);
-        self.rows.write().unwrap().insert(id, row.clone());
+        self.rows.write().unwrap().insert(id.into(), row.clone());
         if deferred.urgent(&row) {
             self.record_history(vec![row.clone()]).await;
         }
@@ -821,8 +832,8 @@ impl Sessions {
             .read()
             .unwrap()
             .iter()
-            .filter(|(_, r)| !crate::services::sessions::agent_ops::ended(r))
-            .map(|(id, _)| id.clone())
+            .filter(|(_, r)| !SessionRow::new(r).ended())
+            .map(|(id, _)| id.to_string())
             .collect();
         let mut planned: Vec<String> = lifecycle
             .records()
@@ -836,13 +847,14 @@ impl Sessions {
             .map(|(id, _)| id)
             .collect();
         for (id, row) in self.rows.read().unwrap().iter() {
+            let row = SessionRow::new(row);
             if id != to
-                && row["parentSessionId"] == from
-                && !crate::services::sessions::agent_ops::ended(row)
-                && row["hub"].as_str().is_none_or(str::is_empty)
-                && !planned.contains(id)
+                && row.parent() == Some(from)
+                && !row.ended()
+                && !row.is_remote()
+                && !planned.iter().any(|planned| id == planned.as_str())
             {
-                planned.push(id.clone());
+                planned.push(id.to_string());
             }
         }
         // Commit the overlay before awaiting lifecycle persistence: after task
@@ -855,15 +867,17 @@ impl Sessions {
         {
             let mut rows = self.rows.write().unwrap();
             for (id, row) in rows.iter_mut() {
+                let view = SessionRow::new(row);
+                let id = id.as_str();
                 if id != to
-                    && row["hub"].as_str().is_none_or(str::is_empty)
-                    && (changed.contains(id) || row["parentSessionId"] == from)
-                    && !crate::services::sessions::agent_ops::ended(row)
+                    && !view.is_remote()
+                    && (changed.iter().any(|c| c == id) || view.parent() == Some(from))
+                    && !view.ended()
                 {
                     row["parentSessionId"] = json!(to);
-                    moved.push(id.clone());
-                    if !changed.contains(id) {
-                        changed.push(id.clone());
+                    moved.push(id.to_owned());
+                    if !changed.iter().any(|c| c == id) {
+                        changed.push(id.to_owned());
                     }
                 }
             }
@@ -888,7 +902,7 @@ impl Sessions {
                     .filter(|row| crate::services::sessions::roster::listed(row, &ctx, now))
                     .cloned()
                     .collect(),
-                held.keys().cloned().collect(),
+                held.keys().map(ToString::to_string).collect(),
             )
         };
         // Sidebar sessions the engine no longer holds in memory.
@@ -1010,7 +1024,7 @@ mod projection_tests {
         let viewer = crate::client::Client::connect(&hub.handle()).await?;
         let mut events = viewer.events();
         viewer.topics(["agent.snapshot".into()].into()).await?;
-        let rows = Arc::new(RwLock::new(BTreeMap::new()));
+        let rows = Arc::new(std::sync::RwLock::new(BTreeMap::new()));
         let journal = dir.path().join("launches.json");
         std::fs::write(
             &journal,
@@ -1238,7 +1252,7 @@ mod projection_tests {
         let viewer = crate::client::Client::connect(&hub.handle()).await?;
         let mut events = viewer.events();
         viewer.topics(["agent.snapshot".into()].into()).await?;
-        let layout = Arc::new(RwLock::new(
+        let layout = Arc::new(std::sync::RwLock::new(
             json!({"version":1,"data":{"agents":[{"sessionId":"curated-other"}]}}),
         ));
         let open = Arc::new(crate::services::sessions::session_open::SessionOpen::open(
@@ -1337,8 +1351,13 @@ mod projection_tests {
         // is not listed.
         open.set(json!({"sessionId":"evicted-old","open":true}))?;
         open.set(json!({"sessionId":"never-existed","open":true}))?;
-        let resident: std::collections::BTreeSet<String> =
-            service.rows.read().unwrap().keys().cloned().collect();
+        let resident: std::collections::BTreeSet<String> = service
+            .rows
+            .read()
+            .unwrap()
+            .keys()
+            .map(ToString::to_string)
+            .collect();
         service
             .evicted
             .fill(open.version(), &open.ids(), &resident, |id| async move {

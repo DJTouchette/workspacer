@@ -10,6 +10,7 @@ use claudemon::{
     session::{Delivery, MessageSender},
 };
 use serde_json::{Value, json};
+use workspacer_kernel::methods;
 
 /// How long after resuming an idle-stopped session a message that raced the
 /// resume keeps retrying definite refusals while the new driver comes up.
@@ -197,7 +198,7 @@ impl Sessions {
         }
         let resumed = async {
             let client = crate::client::Client::connect_service(&self.hub).await?;
-            client.call("agents.spawn", params).await
+            client.call(methods::AGENTS_SPAWN, params).await
         }
         .await;
         Some(match resumed {

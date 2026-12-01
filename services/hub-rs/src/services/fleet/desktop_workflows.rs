@@ -4,6 +4,7 @@ use crate::services::{accounts::profiles::Profiles, platform::paths};
 use anyhow::bail;
 use serde_json::Value;
 use std::path::PathBuf;
+use workspacer_kernel::methods;
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -89,16 +90,19 @@ pub(crate) fn install(
     runtime: Option<std::sync::Arc<crate::services::fleet::workflow_runtime::WorkflowRuntime>>,
 ) {
     if let Some(runtime) = runtime {
-        registrar.handler("desktop.fleetWorkflowRequest", move |caller, params| {
-            let runtime = runtime.clone();
-            async move {
-                if !caller.authenticated_host {
-                    bail!("desktop services require authenticated owner authority");
+        registrar.handler(
+            methods::DESKTOP_FLEET_WORKFLOW_REQUEST,
+            move |caller, params| {
+                let runtime = runtime.clone();
+                async move {
+                    if !caller.authenticated_host {
+                        bail!("desktop services require authenticated owner authority");
+                    }
+                    tokio::task::spawn_blocking(move || Ok(runtime.request(&params["request"], "")))
+                        .await?
                 }
-                tokio::task::spawn_blocking(move || Ok(runtime.request(&params["request"], "")))
-                    .await?
-            }
-        });
+            },
+        );
     }
 }
 
