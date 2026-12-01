@@ -1,6 +1,6 @@
 # Workspacer Native update helper (Windows PowerShell 5.1+).
 #
-# Started hidden by the app (src/updates.rs) with the path of a JSON plan in
+# Started hidden by the app (src/shell/updates.rs) with the path of a JSON plan in
 # WKS_UPDATE_PLAN. This text is constant: every path and argument comes from
 # the plan, so nothing user-controlled is ever parsed as PowerShell. Avoid
 # double quotes here; the script travels on a Windows command line.
