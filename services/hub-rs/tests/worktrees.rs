@@ -67,11 +67,8 @@ async fn setup_timeout_kills_the_process_group_and_skips_successors() {
     assert!(!dir.path().join("escaped").exists());
 }
 #[tokio::test]
-async fn actual_allocation_reservation_setup_dependency_links_and_conservative_cleanup() {
-    use claudemon::daemon::{
-        ServeConfig, WorktreeAdmission, WorktreeMaintenance,
-        embedded::{Command as EngineCommand, EmbeddedDaemon, Options as EngineOptions},
-    };
+async fn actual_allocation_reservation_setup_and_dependency_links() {
+    use claudemon::daemon::{WorktreeAdmission, WorktreeMaintenance};
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("repo");
     repository(&project);
@@ -93,20 +90,7 @@ async fn actual_allocation_reservation_setup_dependency_links_and_conservative_c
         "type nul > should-not-run",
     );
     cfg.save(json!({"agents":{"worktreeRoot":root},"projects":{project.to_str().unwrap():{"worktreeSetup":[check,fail,skipped]}}}),true).unwrap();
-    let mut engine = EmbeddedDaemon::start_with_options(
-        ServeConfig {
-            host: "127.0.0.1".into(),
-            hook_port: 0,
-            api_port: 0,
-            db_path: dir.path().join("state.db"),
-        },
-        EngineOptions {
-            usage_poll_on_boot: Some(false),
-        },
-    )
-    .unwrap();
-    engine.ready().await.unwrap();
-    let service = Worktrees::new(dir.path().join("home"), cfg, Some(engine.client()));
+    let service = Worktrees::new(dir.path().join("home"), cfg);
     assert_eq!(info(&project).await["gitStatus"], "repo");
     assert_eq!(
         info(&dir.path().join("missing")).await["directory"],
@@ -147,7 +131,6 @@ async fn actual_allocation_reservation_setup_dependency_links_and_conservative_c
             })
     );
     assert!(WorktreeMaintenance::acquire_git_dir(&own).is_err());
-    assert_eq!(service.remove(&cwd).await.unwrap()["skipped"], true);
     let shared = WorktreeAdmission::acquire(cwd.to_str().unwrap()).unwrap();
     drop(created);
     assert!(WorktreeMaintenance::acquire_git_dir(&own).is_err());
@@ -155,78 +138,6 @@ async fn actual_allocation_reservation_setup_dependency_links_and_conservative_c
     let maintenance = WorktreeMaintenance::acquire_git_dir(&own).unwrap();
     assert!(WorktreeAdmission::acquire(cwd.to_str().unwrap()).is_err());
     drop(maintenance);
-    // A runtime in a nested cwd protects the entire linked checkout.
-    #[cfg(unix)]
-    let argv = json!(["/bin/sh", "-c", "exec sleep 120"]);
-    #[cfg(windows)]
-    let argv = json!(["cmd.exe", "/D", "/C", "ping -n 120 127.0.0.1 >nul"]);
-    engine.client().request(EngineCommand::Request{method:"POST".into(),path:"/sessions/spawn".into(),payload:Some(json!({"session_id":"fixture-worker","cwd":cwd.join("apps/deep/source"),"argv":argv}))}).await.unwrap();
-    assert_eq!(
-        service.remove(&cwd).await.unwrap()["error"],
-        "Worktree still has a live agent"
-    );
-    engine
-        .client()
-        .request(EngineCommand::Request {
-            method: "POST".into(),
-            path: "/sessions/fixture-worker/signal".into(),
-            payload: Some(json!({"signal":"SIGTERM"})),
-        })
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let rows = engine
-                .client()
-                .request(EngineCommand::Sessions)
-                .await
-                .unwrap();
-            if rows
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|r| r["mode"] == "stopped")
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    std::fs::write(cwd.join("uncommitted.txt"), "preserve").unwrap();
-    assert_eq!(service.remove(&cwd).await.unwrap()["skipped"], true);
-    assert!(cwd.exists());
-    std::fs::remove_file(cwd.join("uncommitted.txt")).unwrap();
-    let removed = service.remove(&cwd).await.unwrap();
-    let remaining = || {
-        std::fs::read_dir(&cwd).map(|entries| {
-            entries
-                .take(16)
-                .map(|entry| entry.map(|entry| entry.file_name()))
-                .collect::<Vec<_>>()
-        })
-    };
-    assert_eq!(
-        removed["ok"],
-        true,
-        "{removed}; remaining: {:?}",
-        remaining()
-    );
-    assert!(!cwd.exists(), "{removed}; remaining: {:?}", remaining());
-    assert_eq!(
-        std::fs::read(modules.join("dependency.js")).unwrap(),
-        b"fixture"
-    );
-    assert!(
-        !git(
-            &project,
-            &["rev-parse", "--verify", "refs/heads/wks/review-me"]
-        )
-        .is_empty()
-    );
-    assert_eq!(service.remove(&project).await.unwrap()["skipped"], true);
-    engine.shutdown().await.unwrap();
 }
 
 #[cfg(unix)]

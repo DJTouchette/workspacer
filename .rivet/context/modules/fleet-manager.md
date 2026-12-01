@@ -93,8 +93,9 @@ information independently of immediate delivery.
 by parent over 1.5 seconds. Delivery rechecks the live worker: a worker that
 resumed working or produced a different reply during asynchronous evidence
 capture must not report an obsolete finish. It derives stopped/failure state,
-validates structured result or terminal escalation, captures review evidence,
-and records the result in dispatch history.
+validates structured result or terminal escalation and records the result in
+dispatch history. (Review evidence capture went with the Electron review board;
+the wake grammar still renders a `reviewEvidenceId` an entry carries.)
 
 Completion and escalation batches are separate. A valid escalation is not a
 successful result, and malformed/missing result data does not waive the requested
@@ -155,11 +156,17 @@ must preserve parse/missing-result caveats.
 
 ## Manager lineage and restart recovery
 
-The private `manager-replacements.json` journal is now durable authority for
-eligible replacement lineage and delivery state. `ManagerReplacementService`
-coordinates preparation, successor creation, worker/task transfer, binding and
-activation through bounded host operations. Desktop and the headless Node
-companion share that service with different host adapters.
+The private `manager-replacements.json` journal is durable authority for manager
+lineage (launch metadata, worker parents, owner redirects, wake signatures).
+Starting a replacement was an Electron board feature and is gone with it: the
+Rust hub has no `ReplacementService` and no bus method that starts, binds or
+resolves a handoff. Because only that board could finish one, startup
+(`ReplacementState::settle_abandoned`, called from `services::install` once the
+task store is open) settles every operation an older build left open: where
+task ownership moved, or an interrupted transfer can still be completed, the
+successor owns the fleet; otherwise the handoff is cancelled and the source
+keeps it. Nothing is replayed; held messages stay in the journal. A transfer
+the task store refuses stays fenced and is retried next start.
 
 A host-owned handoff takes precedence over legacy standalone handoff files:
 ownership has already been transferred by the host protocol, so the successor

@@ -14,7 +14,6 @@ pub mod external_claudemon;
 pub mod files;
 pub mod filewatch;
 pub mod fleet_messages;
-pub mod fleet_review;
 pub mod git;
 pub mod harness_binaries;
 pub(crate) mod host_chores;
@@ -180,26 +179,24 @@ pub(crate) fn install_config(
             Ok(info)
         }
     });
-    if !options.has_handler("notifications.post") {
-        // No host claimed the notification, so it goes to every attached
-        // client as `notify.post` (the topic jobs already use). A client
-        // decides how to show it; with none attached it is only logged.
-        let notifier = handle.clone();
-        options = options.handler("notifications.post", move |_, params| {
-            let notifier = notifier.clone();
-            async move {
-                let event = notification_event(&params)?;
-                let data = event.data.clone().unwrap_or_default();
-                eprintln!(
-                    "hub: notification: {} — {}",
-                    data["title"].as_str().unwrap_or_default(),
-                    data["body"].as_str().unwrap_or_default()
-                );
-                notifier.publish(event)?;
-                Ok(serde_json::json!({"ok":true}))
-            }
-        });
-    }
+    // Unless a host claimed it first, a notification goes to every attached
+    // client as `notify.post` (the topic jobs already use). A client
+    // decides how to show it; with none attached it is only logged.
+    let notifier = handle.clone();
+    options = options.fallback_handler("notifications.post", move |_, params| {
+        let notifier = notifier.clone();
+        async move {
+            let event = notification_event(&params)?;
+            let data = event.data.clone().unwrap_or_default();
+            eprintln!(
+                "hub: notification: {} — {}",
+                data["title"].as_str().unwrap_or_default(),
+                data["body"].as_str().unwrap_or_default()
+            );
+            notifier.publish(event)?;
+            Ok(serde_json::json!({"ok":true}))
+        }
+    });
     options = library::install(options, directory.clone(), handle.clone());
     options = stores::install(options, directory.clone());
     options = profiles::install(options, directory.clone());
@@ -228,9 +225,6 @@ pub(crate) fn install_config(
         options = ui_assets::install(options, home.clone(), directory.clone());
         options = briefs::install(options, handle.clone());
     }
-    if let Some(home) = options.home_dir.clone() {
-        options = fleet_review::install(options, directory.clone(), home);
-    }
     options = worktrees::install(options, config.clone());
     let pull_requests = Arc::new(pull_requests::Service::new(
         config.clone(),
@@ -242,7 +236,6 @@ pub(crate) fn install_config(
     options = pull_requests::install(options, pull_requests);
     let replacements =
         manager_replacements::ReplacementState::open(directory.join("manager-replacements.json"))?;
-    replacements.recover_status()?;
     options.message_tracker = Some(manager_replacements::MessageTracker::new(
         replacements.clone(),
     ));
@@ -273,6 +266,11 @@ pub(crate) fn install_config(
     let tasks = Arc::new(task_store::TaskStore::open(
         directory.join("dispatch-history.json"),
     )?);
+    options
+        .replacements
+        .as_ref()
+        .unwrap()
+        .settle_abandoned(&tasks)?;
     let workflow = Arc::new(workflow_runtime::WorkflowRuntime::new(
         definitions,
         tasks,
@@ -328,7 +326,6 @@ pub(crate) fn install_config(
             async move { coordinator.fork_for(caller, params).await }
         });
     }
-    options = manager_requests::install(options, workflow.requests.clone());
     options.workflow_runtime = Some(workflow.clone());
     options = options.handler("fleetWorkflows.request", move |_, params| {
         let workflow = workflow.clone();

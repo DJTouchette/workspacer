@@ -16,8 +16,15 @@ last_reviewed: 2026-09-26
 
 ## New bus method
 
-1. Register it in each intended provider and dispatch switch.
-2. Declare intentional desktop/headless overlap; the router is single-owner.
+1. Register it in each intended provider and dispatch switch. In hub-rs,
+   `Options::handler` panics if the method already has a handler (both sites
+   named). Use `fallback_handler` for a default another owner may supply
+   first, and `replace_handler` only for a deliberate override, saying why.
+2. Add it to `services/hub-rs/assets/hub-vocabulary.json`, classify it in
+   `tests/fixtures/authorization-compositions.json` and regenerate the kernel
+   consts (`UPDATE_KERNEL_VOCABULARY=1 cargo test --test vocabulary` in
+   `crates/workspacer-kernel`); `headless_completeness` fails on a handler the
+   vocabulary lacks. The router is single-owner.
 3. Classify parameters in capspec and record composition reasoning for bytes
    that become code/config/argv/policy or state another guard consumes.
 4. Decide whether remote view, triage or provider credentials may call it.

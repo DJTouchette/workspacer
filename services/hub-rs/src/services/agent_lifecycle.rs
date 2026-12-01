@@ -427,25 +427,6 @@ impl Lifecycle {
             Ok(())
         })
     }
-    /// Persist child parentage after task ownership has committed. Only local
-    /// lifecycle records are stored here, including pending launch attribution.
-    pub async fn reparent_children(&self, from: &str, to: &str) -> Result<Vec<String>> {
-        if from.is_empty() || to.is_empty() || from == to {
-            bail!("invalid manager ownership transfer");
-        }
-        let _operation = self.operations.lock().await;
-        let mut changed = Vec::new();
-        self.update(|rows| {
-            for (id, row) in rows {
-                if id != to && row.metadata["parentSessionId"] == from {
-                    row.metadata["parentSessionId"] = json!(to);
-                    changed.push(id.clone());
-                }
-            }
-            Ok(())
-        })?;
-        Ok(changed)
-    }
     /// Manual adoption moves only current live rows and genuine pending launches.
     pub async fn reparent_current_children(
         &self,

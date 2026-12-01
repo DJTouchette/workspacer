@@ -118,13 +118,23 @@ impl Observer {
     }
 }
 pub(crate) fn install(
+    options: Options,
+    hub: Handle,
+    routes: Routes,
+) -> Result<(Options, Option<Observer>)> {
+    let (mut options, observer) = install_origin(options, hub, routes)?;
+    // A configured workers-only pairing answers this itself (Paired::install);
+    // without one the method still exists and says none is configured.
+    if !options.control_plane_only {
+        options=options.fallback_handler("fleet.dispatchTargets",|_,_|async{Ok(serde_json::json!({"targets":[],"linkedButNotEnabled":[],"note":"No workers-only pairing is configured."}))});
+    }
+    Ok((options, observer))
+}
+fn install_origin(
     mut options: Options,
     hub: Handle,
     routes: Routes,
 ) -> Result<(Options, Option<Observer>)> {
-    if !options.control_plane_only {
-        options=options.handler("fleet.dispatchTargets",|_,_|async{Ok(serde_json::json!({"targets":[],"linkedButNotEnabled":[],"note":"No workers-only pairing is configured."}))});
-    }
     let Some(directory) = options.config_dir.clone() else {
         return Ok((options, None));
     };

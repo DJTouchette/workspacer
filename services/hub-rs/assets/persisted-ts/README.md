@@ -16,14 +16,17 @@ has edited the artifacts to fit a Rust reader.
 - `fleet-review.json`: actual base/result Git commits in an isolated worktree,
   captured through `reviewAllocation` and `FleetReviewStore.capture`. The retained
   file diff is readable after the Git repository is removed. Optional readers
-  are absent until an authorized owner-adoption mutation.
+  are absent until an authorized owner-adoption mutation. The Rust hub no longer
+  reads it: review evidence capture was deleted with the Electron review board,
+  so this capture only keeps the TypeScript `--check` provenance whole.
 - `manager-replacements.json`: actual `rememberLaunch`, `rememberChild` and
   journal `edit` writes. It contains an activating committed operation with a
   sending delivery, retained launch/worker/completion metadata, and an optional
   pending child. Rust-only pendingSignatures is absent.
 
 The Rust owning test target is `services/hub-rs/tests/persisted_ts_imports.rs`.
-It reads these files through TaskStore, ReviewStore and ReplacementState, checks
+It reads the task-history and replacement files through TaskStore and
+ReplacementState, checks
 read-time byte preservation and authority controls, then rewrites/reopens through
 normal store APIs. It also checks the manifest/source provenance. The target is
 part of ordinary hub integration CI; adding the file is not a passing execution

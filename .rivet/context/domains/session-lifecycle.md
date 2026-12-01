@@ -271,8 +271,9 @@ there, to avoid offering a second launch of an already-running session.
 Manager metadata is not a claudemon session-row field. It is nevertheless durable
 for eligible launches through `managerReplacementState.ts` and its private
 `manager-replacements.json` journal. Recovery restores label, parentSessionId,
-isWakeTarget, provider/transport, settings and routing attribution, then
-reconciles replacement operations. Desktop overlays reject remote rows; the
+isWakeTarget, provider/transport, settings and routing attribution. The Rust hub
+no longer runs replacements; at startup it settles any operation an older build
+left open (`ReplacementState::settle_abandoned`) so no manager stays fenced. Desktop overlays reject remote rows; the
 headless companion uses the shared recovery service.
 
 The journal restores attribution, **not process liveness**. Live tombstone/orphan

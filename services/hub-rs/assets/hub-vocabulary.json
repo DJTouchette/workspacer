@@ -54,7 +54,6 @@
     "desktop.downloadProjectIcon",
     "desktop.fleetWorkflowRequest",
     "desktop.htmlCardReadDiff",
-    "desktop.managerRequestSend",
     "desktop.providerReadiness",
     "desktop.saveConfig",
     "federation.peers",
@@ -180,7 +179,22 @@
     "terminals.open",
     "terminals.shells",
     "ui.asset",
-    "usage.report"
+    "usage.report",
+    "claude.handoffSummaryBrief",
+    "federation.resumePeer",
+    "fs.compareWrite",
+    "pr.comment",
+    "pr.link",
+    "pr.reply",
+    "pr.resolve",
+    "pr.unlink",
+    "usage.refresh",
+    "pr.detect",
+    "pr.forBranch",
+    "pr.get",
+    "pr.providers",
+    "pr.session",
+    "pr.threads"
   ],
   "routes": [
     {

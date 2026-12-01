@@ -6,6 +6,7 @@ use workspacer_hub::{Options, backend::Backend, client::Client};
 
 #[tokio::test]
 async fn every_shipped_client_literal_has_a_registered_headless_provider() {
+    let _engine = ENGINE.lock().await;
     let brief_methods = declared_brief_methods();
     let calls = regex::Regex::new(
         r"(?s)(?:\bclient\s*\.\s*call|\bbusCall|\bcall)(?:<.*?>)?\(\s*'([a-z][\w.]*\.[\w.]+)'",
@@ -35,31 +36,7 @@ async fn every_shipped_client_literal_has_a_registered_headless_provider() {
     })
     .collect();
     let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("config");
-    let mut options = Options::default();
-    options.home_dir = Some(root.path().join("home"));
-    options.config_dir = Some(config.clone());
-    // These are the full standalone composition inputs set by cli/serve.rs,
-    // not additional method registrations invented by this fixture.
-    options.data_dir = Some(config.clone());
-    options.jobs_file = Some(config.join("jobs.json"));
-    options.scoped_tokens = Some(config.join("tokens.json"));
-    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
-    options.token = "headless-inventory-fixture".into();
-    let owner = Backend::start(
-        ServeConfig {
-            host: "127.0.0.1".into(),
-            hook_port: 0,
-            api_port: 0,
-            db_path: root.path().join("daemon.db"),
-        },
-        EngineOptions {
-            usage_poll_on_boot: Some(false),
-        },
-        options,
-    )
-    .await
-    .unwrap();
+    let owner = full_backend(&root).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let (health, provided) = loop {
         let health = owner.handle().health().await.unwrap();
@@ -116,6 +93,103 @@ async fn every_shipped_client_literal_has_a_registered_headless_provider() {
             "{client} calls unprovided capabilities: {missing:?}"
         );
     }
+}
+
+/// The full standalone composition: the inputs cli/serve.rs sets, not extra
+/// method registrations invented by a fixture. Every service installs.
+async fn full_backend(root: &tempfile::TempDir) -> Backend {
+    let config = root.path().join("config");
+    let mut options = Options::default();
+    options.home_dir = Some(root.path().join("home"));
+    options.config_dir = Some(config.clone());
+    options.data_dir = Some(config.clone());
+    options.jobs_file = Some(config.join("jobs.json"));
+    options.scoped_tokens = Some(config.join("tokens.json"));
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    options.token = "headless-inventory-fixture".into();
+    Backend::start(
+        ServeConfig {
+            host: "127.0.0.1".into(),
+            hook_port: 0,
+            api_port: 0,
+            db_path: root.path().join("daemon.db"),
+        },
+        EngineOptions {
+            usage_poll_on_boot: Some(false),
+        },
+        options,
+    )
+    .await
+    .unwrap()
+}
+
+/// One claudemon runtime per process: the full compositions take turns.
+static ENGINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Vocabulary methods no Rust owner registers in the standalone composition.
+/// `fleet.selectDispatchModel` exists only with a workers-only pairing
+/// (`Paired::install`). The other two were answered by the Electron main
+/// process; their MCP tools (`summarize_agent_status`, `list_dispatches`) now
+/// report the method unavailable. Shrink this list, never grow it.
+const UNOWNED: &[&str] = &[
+    "agents.summarizeStatus",
+    "fleet.dispatches",
+    "fleet.selectDispatchModel",
+];
+
+/// The production registration is the Published Language: building it
+/// proves no method has two owners (`Options::handler` panics on a duplicate,
+/// naming both sites), and the vocabulary and the handlers must agree.
+#[tokio::test]
+async fn production_registration_matches_the_vocabulary() {
+    let _engine = ENGINE.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let owner = full_backend(&root).await;
+    let handlers = owner.handle().registered_handlers().await.unwrap();
+    let health = owner.handle().health().await.unwrap();
+    owner.shutdown().await.unwrap();
+    assert!(handlers.len() >= 150, "registration unexpectedly sparse");
+    let provided: BTreeSet<String> = health["methodNames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap().to_owned())
+        .collect();
+    let vocabulary: BTreeSet<String> =
+        serde_json::from_str::<serde_json::Value>(include_str!("../assets/hub-vocabulary.json"))
+            .unwrap()["methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|method| method.as_str().unwrap().to_owned())
+            .collect();
+    let unhandled: Vec<_> = vocabulary
+        .iter()
+        .filter(|method| !provided.contains(*method) && !UNOWNED.contains(&method.as_str()))
+        .collect();
+    assert!(
+        unhandled.is_empty(),
+        "vocabulary methods without a handler: {unhandled:?}"
+    );
+    let stale: Vec<_> = UNOWNED
+        .iter()
+        .filter(|method| provided.contains(**method) || !vocabulary.contains(**method))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "UNOWNED entries now owned or gone: {stale:?}"
+    );
+    // Plugin methods arrive as socket providers, not host handlers; internal
+    // methods are hub-to-itself plumbing outside the Published Language.
+    let unlisted: Vec<_> = handlers
+        .iter()
+        .filter(|(method, _)| !method.starts_with("internal.") && !vocabulary.contains(*method))
+        .map(|(method, site)| format!("{method} (registered at {site})"))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "handlers missing from assets/hub-vocabulary.json: {unlisted:?}"
+    );
 }
 
 fn dropped_methods() -> BTreeSet<String> {

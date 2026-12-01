@@ -434,13 +434,7 @@ impl TaskStore {
             Ok(())
         })
     }
-    pub fn validated(
-        &self,
-        session: &str,
-        contract: &str,
-        evidence_id: Option<&str>,
-        outcome: Option<Value>,
-    ) -> Result<()> {
+    pub fn validated(&self, session: &str, contract: &str, outcome: Option<Value>) -> Result<()> {
         if !["absent", "valid", "invalid", "escalated"].contains(&contract) {
             bail!("invalid result contract state");
         }
@@ -461,9 +455,6 @@ impl TaskStore {
                     .find(|a| a["sessionId"] == session)
                 {
                     a["resultContract"] = contract.into();
-                    if let Some(id) = evidence_id {
-                        a["reviewEvidenceId"] = id.into();
-                    }
                     for step in task
                         .get_mut("workflow")
                         .and_then(|w| w.get_mut("steps"))

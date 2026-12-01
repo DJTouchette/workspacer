@@ -61,7 +61,7 @@ async fn local_handlers_replace_count_once_and_keep_identity_errors_and_publicat
     let publisher = handle.clone();
     let options = options(&root.path().join("tokens.json"))
         .handler("fixture.replace", |_, _| async { Ok(json!("first")) })
-        .handler("fixture.replace", |_, _| async { Ok(json!("second")) })
+        .replace_handler("fixture.replace", |_, _| async { Ok(json!("second")) })
         .handler("fixture.error", |_, _| async {
             anyhow::bail!("exact local failure")
         })

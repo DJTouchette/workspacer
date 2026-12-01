@@ -10,14 +10,13 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 pub type WorkflowPin = Arc<dyn Fn(&str, Option<&str>) -> Result<Value> + Send + Sync>;
 pub struct ManagerRequests {
     pub store: Arc<TaskStore>,
     owner: OwnerLookup,
     pin: WorkflowPin,
-    replacements: Mutex<Option<Arc<super::manager_replacements::ReplacementState>>>,
 }
 fn digest(content: &str) -> String {
     format!("{:x}", Sha256::digest(content.as_bytes()))
@@ -63,115 +62,13 @@ fn resolved_tasks(request: &Value, tasks: &[Value]) -> Vec<Value> {
 }
 impl ManagerRequests {
     pub fn new(store: Arc<TaskStore>, owner: OwnerLookup, pin: WorkflowPin) -> Self {
-        Self {
-            store,
-            owner,
-            pin,
-            replacements: Mutex::new(None),
-        }
-    }
-    pub fn set_replacements(&self, state: Arc<super::manager_replacements::ReplacementState>) {
-        *self.replacements.lock().unwrap() = Some(state);
-    }
-    pub fn host_target(&self, id: &str) -> Result<String> {
-        match self.replacements.lock().unwrap().as_ref() {
-            Some(state) => state.request_target(id),
-            None => Ok(id.into()),
-        }
-    }
-    pub fn host_request(&self, owner: &str, id: &str) -> Result<Value> {
-        self.request(&self.host_target(owner)?, id)
+        Self { store, owner, pin }
     }
     fn manager(&self, id: &str) -> Result<Value> {
         let owner = (self.owner)(id)
             .context("Manager request capture unavailable: local manager missing")?;
         task_store::manager(&owner)?;
         Ok(owner)
-    }
-    pub fn prepare(&self, owner_id: &str, content: &str, bootstrap: bool) -> Result<Value> {
-        self.manager(&self.host_target(owner_id)?)?;
-        bounded(&json!(content), 64 * 1024)?;
-        let id = uuid::Uuid::new_v4().to_string();
-        self.store.transaction(|state|{
-            let current=self.host_target(owner_id)?;let owner=self.manager(&current)?;
-            let mut request=json!({"requestId":id,"ownerSessionId":current,"sourceSessionId":owner_id,"sourceCwd":owner["cwd"],"createdAt":now(),"digest":digest(content),"delivery":"pending","attempts":[],"userContent":content,"revision":0});
-            if bootstrap{request["bootstrap"]=true.into();}state.requests.push(request);Ok(())
-        })?;
-        Ok(json!({"available":true,"requestId":id,"delivery":"pending"}))
-    }
-    pub fn begin_delivery(&self, owner: &str, id: &str) -> Result<Option<Value>> {
-        self.manager(&self.host_target(owner)?)?;
-        self.store.transaction(|state| {
-            let owner = self.host_target(owner)?;
-            self.manager(&owner)?;
-            let r = state
-                .requests
-                .iter_mut()
-                .find(|r| r["requestId"] == id && r["ownerSessionId"] == owner)
-                .context("Request unavailable")?;
-            if r["attempts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|a| matches!(text(&a["status"]), "pending" | "accepted" | "unknown"))
-                || r.get("userContent").is_none()
-                || r.get("intents").is_some()
-            {
-                return Ok(None);
-            }
-            if r["attempts"].as_array().unwrap().len() >= 8 {
-                bail!("Request delivery retry limit reached");
-            }
-            let delivery = uuid::Uuid::new_v4().to_string();
-            r["attempts"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"deliveryId":delivery,"status":"pending","at":now()}));
-            r["delivery"] = "unknown".into();
-            r["revision"] = (revision(r) + 1).into();
-            let mut out = json!({"deliveryId":delivery,"text":r["userContent"]});
-            if let Some(v) = r.get("bootstrap") {
-                out["bootstrap"] = v.clone();
-            }
-            Ok(Some(out))
-        })
-    }
-    pub fn finish_delivery(&self, id: &str, delivery: &str, status: &str) -> Result<()> {
-        if !["pending", "accepted", "rejected", "unknown"].contains(&status) {
-            bail!("Invalid delivery status");
-        }
-        self.store.transaction(|state| {
-            let r = state
-                .requests
-                .iter_mut()
-                .find(|r| r["requestId"] == id)
-                .context("Unknown request")?;
-            let attempt = r["attempts"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|a| a["deliveryId"] == delivery)
-                .context("Unknown request delivery attempt")?;
-            if matches!(text(&attempt["status"]), "accepted" | "rejected") {
-                return Ok(());
-            }
-            attempt["status"] = status.into();
-            r["delivery"] = status.into();
-            r["revision"] = (revision(r) + 1).into();
-            for task in &mut state.tasks {
-                for source in task
-                    .get_mut("sources")
-                    .and_then(Value::as_array_mut)
-                    .into_iter()
-                    .flatten()
-                {
-                    if source["requestId"] == id {
-                        source["delivery"] = status.into();
-                    }
-                }
-            }
-            Ok(())
-        })
     }
     pub fn request(&self, owner: &str, id: &str) -> Result<Value> {
         self.manager(owner)?;
@@ -507,24 +404,4 @@ fn validate_intents(value: &Value) -> Result<Vec<Value>> {
         }
     }
     Ok(intents.clone())
-}
-
-pub fn install(mut options: crate::Options, service: Arc<ManagerRequests>) -> crate::Options {
-    for method in [
-        "internal.beginDelivery",
-        "internal.finishDelivery",
-        "internal.requestReceipt",
-    ] {
-        let service = service.clone();
-        options=options.handler(method,move|caller,params|{let service=service.clone();async move{
-            if !caller.authenticated_host||!caller.trusted {bail!("{method} requires authenticated host authority");}
-            tokio::task::spawn_blocking(move||match method{
-                "internal.beginDelivery"=>Ok(service.begin_delivery(text(&params["sessionId"]),text(&params["requestId"]))?.unwrap_or(Value::Null)),
-                "internal.finishDelivery"=>{service.finish_delivery(text(&params["requestId"]),text(&params["deliveryId"]),text(&params["status"]))?;Ok(json!({"ok":true}))},
-                "internal.requestReceipt"=>{let request=service.host_request(text(&params["sessionId"]),text(&params["requestId"]))?;Ok(json!({"ok":matches!(text(&request["delivery"]),"accepted"|"pending"),"requestId":request["requestId"],"delivery":request["delivery"]}))},
-                _=>bail!("Unknown manager service method"),
-            }).await?
-        }});
-    }
-    options
 }

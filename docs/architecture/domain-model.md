@@ -28,7 +28,7 @@ complete list.
 | Problem | Evidence |
 |---|---|
 | **One concept, many names** | A session is `agents.*` in bus methods, `sessionId` in every param, the `agent.snapshot` event, and "worker" in fleet code. Provider-agnostic live controls sit under `claude.*` and are also used for Codex (`claude.setPermissionMode`, `claude.revert`, `claude.setEffort`). |
-| **One name, many concepts** | **queue:** session message queue (`sessions.queue*`) vs host work queue (`queue.*`). **worker:** a child session (`progress.rs`, `fleet_review.rs`) vs a remote machine (`nodes/`, `provider_relay/`) vs the native controller's reducer (`controller.rs:859`). **harness:** provider CLI (`harness_binaries.rs`) vs fake dev hub (`native/src/harness.rs`). **host:** the embedded backend owner (`native/src/host.rs`) vs a machine (`hosts.rs`). **window:** context window, usage window, `ConversationWindow`, UI window. **task:** plan step, background task, dispatch record (`TaskStore`), manager-request receipt. **engine:** claudemon, `LaunchEngine`, `keep_warm::Engine`. **Card / Receipt / Limits / Handoff:** each has 2–6 unrelated types. |
+| **One name, many concepts** | **queue:** session message queue (`sessions.queue*`) vs host work queue (`queue.*`). **worker:** a child session (`progress.rs`, `wakes.rs`) vs a remote machine (`nodes/`, `provider_relay/`) vs the native controller's reducer (`controller.rs:859`). **harness:** provider CLI (`harness_binaries.rs`) vs fake dev hub (`native/src/harness.rs`). **host:** the embedded backend owner (`native/src/host.rs`) vs a machine (`hosts.rs`). **window:** context window, usage window, `ConversationWindow`, UI window. **task:** plan step, background task, dispatch record (`TaskStore`), manager-request receipt. **engine:** claudemon, `LaunchEngine`, `keep_warm::Engine`. **Card / Receipt / Limits / Handoff:** each has 2–6 unrelated types. |
 | **Same method under two names** | `config.save` / `desktop.saveConfig`, `claude.profiles.*` / `desktop.claudeProfiles*`, `claude.listModels` / `providers.listModels`, `agents.list` / `sessions.snapshots`, `fleetWorkflows.request` / `desktop.fleetWorkflowRequest`. |
 | **`sessions.*` is a homonym** | `sessions.list/load/save/delete` (`hub-rs services/stores.rs:98`) manage saved *layout presets*, not sessions. Five modules register `sessions.*` methods. |
 | **`desktop.*` is a junk drawer** | 37 methods named after the Electron caller rather than a domain: pricing, profiles, worktrees, briefs, fleet review, manager requests, config, diagnostics. |
@@ -97,7 +97,7 @@ dedicated rename PRs listed in §7.
 | **Worker** | A Child session dispatched by a Fleet Manager. Only this. | worker for machines; the native controller's `Worker` struct |
 | **Dispatch** | A Fleet Manager handing work to a Worker; **Dispatch record** is its history. | `TaskStore`, `taskId` for this |
 | **Wake** | The Hub nudging a Fleet Manager when watched Workers change. | |
-| **Manager replacement** | Succession of a Fleet Manager role to a new Session. | handoff for this |
+| **Manager replacement** | Succession of a Fleet Manager role to a new Session. No longer started (dropped with Electron); its journal still records lineage. | handoff for this |
 | **Workflow** | A multi-agent recipe run by the Hub. | |
 | **Job** | A scheduled spec on the Hub; each execution is a **Run**. | `job` for in-flight futures (native `Worker.jobs`), `child_job::Job` (an OS job object, rename to `ProcessJob`) |
 | **Work item** / **Work queue** | Placeable work waiting on a Host (`queue.*`). | bare `queue`, `item` |
@@ -136,7 +136,7 @@ which is how the split is enforced at the Hub.
 | 2 | **Sessions** | live roster, Snapshots, live controls, Message queue, terminals, Pending-request decisions, open/seen/archive/kept sets | — | `sessions*`, `live_controls`, `live_streams`, `message_queue`, `terminals`, `snapshots`, `roster`, `agent_ops`, `session_open/seen/archive`, `kept_sessions`, `discovery`, `uploads`, `image_preview`, `external_claudemon` | `model::Session`, `controller::Action`, `session_controls`, `queue`, `terminal`, `child_agents`, `background_tasks`, `codex_extras`, `provider_status`, `elicitation`, `questions`, `history` | `sessions.*` (absorbs `agents.*` controls and provider-agnostic `claude.*`) |
 | 3 | **Conversation** (native-side read model) | timeline paging, rows, tool previews, diffs, plan, links | `session/conversation.rs`, `transcript.rs` | `live_streams` (feeds) | `model::{Item,Transcript,Row}`, `transcript`, `plan`, `diff`, `tool_preview`, `links`, `document`, `path_detect`, `reading`, `quotes`, `timing` | `sessions.conversation*` (read side of Sessions) |
 | 4 | **Launch** | Spawn plan, lifecycle until ready, Provider CLIs, model catalog, launch instructions, Handoff | `daemon/spawn.rs`, `harness_bin.rs` | `agent_spawn`, `spawn_plan`, `agent_lifecycle`, `session_facade`, `launch_instructions`, `harness_binaries`, `dispatch_templates`, `models` | `launch`, `controller::NewSession`, `handoff`, `harness_binaries`, model naming in `model.rs` | `launch.*` (`spawn`, `fork`, `handoff*`, `models`, `providers.*`) |
-| 5 | **Fleet** | Fleet Manager, Workers, Wakes, progress, thresholds, worker results, review, Dispatch records, Manager replacement, briefs, Workflows | — | `wakes`, `progress`, `thresholds`, `fleet_messages`, `worker_results`, `fleet_review`, `manager_replacements`, `manager_requests`, `task_store`, `briefs`, `workflows`, `workflow_runtime`, `workflow_artifacts`, `desktop_workflows` | `transcript::Fleet*`, fleet roster in `controller`, `navigation` lineage | `fleet.*`, `workflows.*`, `briefs.*` |
+| 5 | **Fleet** | Fleet Manager, Workers, Wakes, progress, thresholds, worker results, review, Dispatch records, Manager replacement, briefs, Workflows | — | `wakes`, `progress`, `thresholds`, `fleet_messages`, `worker_results`, `manager_replacements`, `manager_requests`, `task_store`, `briefs`, `workflows`, `workflow_runtime`, `workflow_artifacts`, `desktop_workflows` | `transcript::Fleet*`, fleet roster in `controller`, `navigation` lineage | `fleet.*`, `workflows.*`, `briefs.*` |
 | 6 | **Scheduling** | Jobs and Runs, Work queue, placement | — | `jobs`, `work_queue` (minus project links), `host_resources` | `jobs`, work-queue half of `hosts` | `jobs.*`, `workQueue.*` |
 | 7 | **Usage & Routing** | Usage windows, pricing, analytics, routing policy, limits, keep-warm | `session/usage*.rs`, `account_usage.rs`, `pricing.rs`, `prompt_cache.rs` | `routing`, `limits`, `usage_prefs`, `pricing`, `analytics`, `keep_warm`, `thresholds`? | `usage`, `model::{Limits,PromptCache,ContextUsage}` | `usage.*`, `routing.*`, `pricing.*`, `analytics.*` |
 | 8 | **Accounts** | Profiles, Accounts, login | — | `profiles`, `profile_accounts`, `account_setup` | (settings views) | `profiles.*` |
@@ -235,8 +235,10 @@ Each context exposes one `install(&mut Registrar)`. The `Registrar` is a thin
 wrapper over `Options::handler` and:
 
 - **rejects** a method outside the context's namespace list;
-- **panics** on duplicate registration. Today `Options::handler` silently
-  replaces a handler (`runtime.rs:251`).
+- **panics** on duplicate registration. Done (step 15): `Options::handler`
+  panics naming both sites; `fallback_handler` installs a default only if no
+  owner registered first, and `replace_handler` is the explicit override.
+  `headless_completeness` checks the production set against the vocabulary.
 - has no alias support, by design (see §5).
 
 Session rows move from `BTreeMap<String, Value>` to a typed `SessionSnapshot`.
@@ -305,7 +307,7 @@ Three exceptions, because the other side can run a different version:
 | `claude.listModels`, `providers.listModels/checkAll` | `launch.models`, `launch.providers` | collapses a duplicate |
 | `sessions.list/load/save/delete` (layout presets) + `layouts.*` | `layoutPresets.*` | MCP (`list_saved_sessions` → keep the tool name) |
 | `claude.profiles.*`, `desktop.claudeProfilesAdd/Update` | `profiles.*` | MCP, hub-internal |
-| `desktop.fleetWorkflowRequest`, `fleetWorkflows.request`, `desktop.managerRequestSend` | `workflows.request`, `fleet.managerRequestSend` | hub-internal, MCP |
+| `desktop.fleetWorkflowRequest`, `fleetWorkflows.request` | `workflows.request` | hub-internal, MCP |
 | `brief.*` | `briefs.*` | MCP, hub-internal |
 | `queue.*` | `workQueue.*` | native, hub-internal; `queue.submit` is hub-to-hub (exception) |
 | `projects.*` (links, in `work_queue.rs`) | `projectLinks.*` | native |
@@ -344,14 +346,18 @@ are thin handlers over services that other contexts still use:
 - `worktrees` (spawn, lifecycle, cleanup chores);
 - `manager_replacements` and `manager_requests` (fleet core: wakes,
   sessions, workflows, remote dispatch);
-- `fleet_review` (sessions, spawn, wakes);
+- `fleet_review` (sessions, spawn, wakes) — deleted whole after all;
 - `pricing` (analytics);
 - `profile_accounts` (account setup, live controls);
 - `provider_utilities` (titles, spawn plan);
 - `desktop_workflows` (workflow artifacts).
 
 For these, remove the handler and then any function that only the handler
-reached. Modules registered from `services/mod.rs` alone (`host_status`,
+reached. Done in the follow-up cascade: `fleet_review` went whole (nothing read
+the evidence it captured), `Worktrees::create`/`remove` went, the manager
+replacement service went (the journal stays for lineage, and startup settles
+handoffs an older build left open), and request capture went with
+`desktop.managerRequestSend`, which nothing could feed any more. Modules registered from `services/mod.rs` alone (`host_status`,
 `usage_prefs`, and `ui_assets` once `ui.fonts` and `desktop.installUiFont`
 go) are candidates for deleting whole; confirm with a reference check at
 deletion time. After this cleanup `desktop.*` is empty and the namespace

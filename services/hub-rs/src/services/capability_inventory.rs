@@ -99,7 +99,6 @@ mod tests {
         }
         let installed = report["installed"].as_array().unwrap();
         assert!(installed.contains(&json!("agents.spawn")));
-        assert!(installed.contains(&json!("desktop.managerRequestSend")));
         let empty =
             compare(&json!({"methodNames":[],"launchReady":false,"mcpReady":false})).unwrap();
         assert_eq!(empty["full"]["present"], 0);

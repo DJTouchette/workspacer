@@ -1,5 +1,5 @@
 //! Model-authored card targets stay within their owning project's selected file.
-use super::{files, fleet_review::selected_secret, paths};
+use super::{files, paths};
 use crate::Options;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -153,6 +153,97 @@ pub(crate) fn install(mut options: Options) -> Options {
         });
     }
     options
+}
+
+fn spelling(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.as_os_str().to_string_lossy();
+        return if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{unc}"))
+        } else {
+            PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+        };
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+fn folded_contains(target: &Path, root: &Path) -> bool {
+    let target = spelling(target);
+    let root = spelling(root);
+    paths::contained(
+        &PathBuf::from(target.to_string_lossy().to_ascii_lowercase()),
+        &PathBuf::from(root.to_string_lossy().to_ascii_lowercase()),
+    )
+}
+/// Legacy secret-path predicate for HTML-card selected-object reads.
+/// Ambient authenticated fs.* intentionally does not use it.
+pub(crate) fn selected_secret(target: &Path, config_dir: &Path, home: &Path) -> bool {
+    let Ok(target) = paths::canonicalize(target) else {
+        return true;
+    };
+    let parts: Vec<_> = target
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    let name = parts.last().map(String::as_str).unwrap_or("");
+    if matches!(
+        name,
+        ".bus-token"
+            | ".settings.json"
+            | ".mcp.json"
+            | ".claude.json"
+            | "opencode.json"
+            | "opencode.jsonc"
+            | ".gitconfig"
+    ) || parts
+        .iter()
+        .any(|part| matches!(part.as_str(), ".git" | ".opencode" | ".codex" | ".copilot"))
+        || parts.windows(2).any(|pair| {
+            (pair[0] == ".claude"
+                && matches!(
+                    pair[1].as_str(),
+                    "settings.json" | "settings.local.json" | "hooks"
+                ))
+                || (pair[0] == ".github" && pair[1] == "mcp.json")
+        })
+    {
+        return true;
+    }
+    let Ok(config) = paths::canonicalize(config_dir) else {
+        return true;
+    };
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    if paths::canonicalize(&xdg.join("git")).is_ok_and(|root| folded_contains(&target, &root)) {
+        return true;
+    }
+    let mut forbidden = vec![PathBuf::from(format!("{}-hub", config_dir.display()))];
+    #[cfg(target_os = "macos")]
+    forbidden.push(home.join("Library/Application Support/workspacer-hub"));
+    if let Ok(global) = paths::canonicalize(&home.join(".gitconfig")) {
+        if global == target {
+            return true;
+        }
+    }
+    if forbidden
+        .drain(..)
+        .any(|root| !paths::canonicalize(&root).is_ok_and(|root| !folded_contains(&target, &root)))
+    {
+        return true;
+    }
+    if !folded_contains(&target, &config) {
+        return false;
+    }
+    !["library", "sessions", "layouts"].iter().any(|name| {
+        paths::canonicalize(&config.join(name)).is_ok_and(|root| {
+            root != config && paths::contained(&root, &config) && paths::contained(&target, &root)
+        })
+    })
 }
 
 #[cfg(test)]

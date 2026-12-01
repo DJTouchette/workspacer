@@ -111,7 +111,6 @@ pub struct Options {
     pub(crate) workflow_runtime: Option<Arc<crate::services::workflow_runtime::WorkflowRuntime>>,
     pub(crate) replacements: Option<Arc<crate::services::manager_replacements::ReplacementState>>,
     pub(crate) worktrees: Option<Arc<crate::services::worktrees::Worktrees>>,
-    pub(crate) review_store: Option<Arc<crate::services::fleet_review::ReviewStore>>,
     /// Pull request providers and session links (see `services::pull_requests`).
     pub(crate) pull_requests: Option<Arc<crate::services::pull_requests::Service>>,
     pub(crate) paired_target: Option<crate::services::remote_dispatch::paired::Target>,
@@ -128,14 +127,14 @@ pub struct Options {
     pub(crate) message_tracker: Option<Arc<crate::services::manager_replacements::MessageTracker>>,
     pub(crate) wakes: Option<Arc<crate::services::wakes::Wakes>>,
     pub(crate) mcp_ready: Arc<AtomicBool>,
-    pub(crate) replacement_service:
-        Option<Arc<crate::services::manager_replacements::ReplacementService>>,
     pub engine: Option<claudemon::daemon::embedded::EmbeddedClient>,
     pub(crate) layout: Option<Arc<crate::services::layout::Layout>>,
     pub(crate) session_open: Option<Arc<crate::services::session_open::SessionOpen>>,
     pub call_timeout: Duration,
     pub event_buffer: usize,
     handlers: BTreeMap<String, Handler>,
+    /// Where each handler was registered, so a duplicate names both sites.
+    handler_sites: BTreeMap<String, &'static std::panic::Location<'static>>,
     plugins: BTreeMap<String, (String, Vec<String>)>,
 }
 
@@ -196,7 +195,6 @@ impl Default for Options {
             workflow_runtime: None,
             replacements: None,
             worktrees: None,
-            review_store: None,
             pull_requests: None,
             paired_target: None,
             paired_dispatch: None,
@@ -210,21 +208,26 @@ impl Default for Options {
             message_tracker: None,
             wakes: None,
             mcp_ready: Arc::new(AtomicBool::new(false)),
-            replacement_service: None,
             engine: None,
             layout: None,
             session_open: None,
             call_timeout: Duration::from_secs(30),
             event_buffer: 64,
             handlers: BTreeMap::new(),
+            handler_sites: BTreeMap::new(),
             plugins: BTreeMap::new(),
         }
     }
 }
 
 impl Options {
-    pub(crate) fn has_handler(&self, method: &str) -> bool {
-        self.handlers.contains_key(method)
+    /// Every registered method with the source location that registered it.
+    pub fn registered_methods(
+        &self,
+    ) -> impl Iterator<Item = (&str, &'static std::panic::Location<'static>)> {
+        self.handler_sites
+            .iter()
+            .map(|(method, site)| (method.as_str(), *site))
     }
     pub fn plugin_token(
         mut self,
@@ -248,13 +251,68 @@ impl Options {
     }
     /// Install a host-owned service before admission opens. Local methods cannot
     /// be claimed by a socket provider, and use the same dispatch for both hosts.
-    pub fn handler<F, Fut>(mut self, method: impl Into<String>, handler: F) -> Self
+    ///
+    /// Each method has exactly one owner: registering a method that already has
+    /// a handler panics, in every build, naming both registration sites. Use
+    /// [`Options::fallback_handler`] for a default another owner may supply
+    /// first, and [`Options::replace_handler`] for a deliberate override.
+    #[track_caller]
+    pub fn handler<F, Fut>(self, method: impl Into<String>, handler: F) -> Self
     where
         F: Fn(Caller, Value) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Value>> + Send + 'static,
     {
+        let method = method.into();
+        let site = std::panic::Location::caller();
+        if let Some(first) = self.handler_sites.get(&method) {
+            panic!("bus method {method} registered twice: first at {first}, again at {site}");
+        }
+        self.install_handler(method, site, handler)
+    }
+    /// Install `handler` only when no owner registered `method` already: a
+    /// default that a more specific owner (an embedding host, a configured
+    /// provider) may supply first. It never displaces an existing handler.
+    #[track_caller]
+    pub fn fallback_handler<F, Fut>(self, method: impl Into<String>, handler: F) -> Self
+    where
+        F: Fn(Caller, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value>> + Send + 'static,
+    {
+        let method = method.into();
+        if self.handlers.contains_key(&method) {
+            return self;
+        }
+        self.install_handler(method, std::panic::Location::caller(), handler)
+    }
+    /// Replace the handler an earlier owner registered for `method` on purpose.
+    /// Panics when nothing is registered: a replacement with nothing to
+    /// replace is a registration-order bug. Say at the call site why it wins.
+    #[track_caller]
+    pub fn replace_handler<F, Fut>(self, method: impl Into<String>, handler: F) -> Self
+    where
+        F: Fn(Caller, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value>> + Send + 'static,
+    {
+        let method = method.into();
+        let site = std::panic::Location::caller();
+        if !self.handlers.contains_key(&method) {
+            panic!("bus method {method} replaced at {site} but never registered");
+        }
+        self.install_handler(method, site, handler)
+    }
+    fn install_handler<F, Fut>(
+        mut self,
+        method: String,
+        site: &'static std::panic::Location<'static>,
+        handler: F,
+    ) -> Self
+    where
+        F: Fn(Caller, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value>> + Send + 'static,
+    {
+        self.handler_sites.insert(method.clone(), site);
         self.handlers
-            .insert(method.into(), Arc::new(move |c, p| Box::pin(handler(c, p))));
+            .insert(method, Arc::new(move |c, p| Box::pin(handler(c, p))));
         self
     }
 }
@@ -612,6 +670,13 @@ impl Handle {
     pub async fn health(&self) -> Result<Value> {
         let (reply, result) = oneshot::channel();
         self.submit(Command::Health(reply))?;
+        result.await.map_err(|_| anyhow!("hub stopped"))
+    }
+    /// The host-owned handler of every local method, keyed by method, with the
+    /// `file:line` that registered it. Socket providers are not included.
+    pub async fn registered_handlers(&self) -> Result<BTreeMap<String, String>> {
+        let (reply, result) = oneshot::channel();
+        self.submit(Command::RegisteredHandlers(reply))?;
         result.await.map_err(|_| anyhow!("hub stopped"))
     }
     /// Plugin lifecycle is host-owned; no bus frame can mint or revoke identity.
@@ -1255,6 +1320,7 @@ enum Command {
         oneshot::Sender<Result<Connection>>,
     ),
     Health(oneshot::Sender<Value>),
+    RegisteredHandlers(oneshot::Sender<BTreeMap<String, String>>),
     Frame(u64, Box<Frame>),
 }
 const REVALIDATE_EVERY: Duration = Duration::from_secs(5);
@@ -2283,17 +2349,6 @@ async fn run(
         );
     }
     options = crate::services::wakes::install(options);
-    if options.spawn_coordinator.is_some() && options.scoped_tokens.is_some() {
-        if let Some(wakes) = options.wakes.clone() {
-            let (configured, service) = crate::services::manager_replacements::native::install(
-                options,
-                wakes,
-                handle.clone(),
-            )?;
-            options = configured;
-            options.replacement_service = Some(service);
-        }
-    }
     if options.engine.is_some() {
         options = crate::services::workflow_artifacts::prepare(options, handle.clone());
     }
@@ -2320,9 +2375,11 @@ async fn run(
             streams.run(handle).await
         })
     });
-    if let Some(service) = &options.replacement_service {
-        if let Err(error) = service.initialize().await {
-            eprintln!("manager handoff recovery remains fenced for inspection: {error}");
+    // Completions a handoff journal recorded go to the manager that owns the
+    // fleet now (services::install settled every open handoff).
+    if let (Some(wakes), Some(state)) = (&options.wakes, &options.replacements) {
+        for operation in state.records() {
+            wakes.recover_handoff(&operation);
         }
     }
     let mut wake_task = options.wakes.clone().map(|wakes| {
@@ -2440,6 +2497,8 @@ async fn run(
     let (plugin_catalog_ready, plugin_catalog_wait) = watch::channel(false);
     if let Some(manager) = &plugin_manager {
         options = crate::plugins::handlers(options, manager.clone());
+        // plugins.tools is owned here, not by plugins::handlers: it waits for
+        // the boot catalog so an early caller never sees an empty tool list.
         let manager = manager.clone();
         options = options.handler("plugins.tools", move |_, _| {
             let manager = manager.clone();
@@ -2547,7 +2606,7 @@ async fn run(
         address,
         mcp_address,
     });
-    let mut result;
+    let result;
     let mut stopping = false;
     let mut plugin_stop: Option<tokio::task::JoinHandle<Result<()>>> = None;
     loop {
@@ -2734,6 +2793,9 @@ async fn run(
                     clients.sort_by_key(|client|client.connection_id);
                     let _=reply.send(clients);
                 }
+                Command::RegisteredHandlers(reply) => {
+                    let _ = reply.send(core.options.registered_methods().map(|(method, site)| (method.to_owned(), site.to_string())).collect());
+                }
                 Command::Health(reply) => {
                     let names: BTreeSet<_> = core.providers.keys().chain(core.options.handlers.keys()).cloned().collect();
                     let _ = reply.send(json!({"status":"ok", "subscribers":core.peers.len(), "methods":names.len(), "methodNames":names,"launchReady":core.launch_ready(),"mcpReady":core.options.mcp_ready.load(Ordering::Acquire)}));
@@ -2844,13 +2906,6 @@ async fn run(
     }
     core.jobs.abort_all();
     while core.jobs.join_next().await.is_some() {}
-    if let Some(service) = &core.options.replacement_service {
-        if let Err(error) = service.close().await {
-            if result.is_ok() {
-                result = Err(error);
-            }
-        }
-    }
     if let Some(wakes) = &core.options.wakes {
         wakes.close();
     }

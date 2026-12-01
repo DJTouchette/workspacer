@@ -14,12 +14,9 @@ use workspacer_hub::{
 
 /// Lifecycle methods an archive must never reach. Each is an inert stand-in
 /// that records the call, so "archive stopped or deleted it" fails loudly.
-const LIFECYCLE: &[&str] = &[
-    "agents.close",
-    "claude.signal",
-    "sessions.delete",
-    "claude.gate",
-];
+/// (`sessions.delete` is not here: it deletes a saved layout preset, and the
+/// layout store owns it.)
+const LIFECYCLE: &[&str] = &["agents.close", "claude.signal", "claude.gate"];
 
 fn options(dir: &std::path::Path, calls: &Arc<Mutex<Vec<String>>>) -> Options {
     let mut options = Options::default();

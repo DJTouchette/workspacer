@@ -167,7 +167,7 @@ impl Progress {
         }
         let message = message(&me, &note, params["needsDecision"] == true);
         if let Some(state) = &self.replacements {
-            if state.hold_message(&parent, &message, &[], None)? {
+            if state.hold_message(&parent, &message, &[])? {
                 return Ok(json!({"deliveredTo":parent}));
             }
         }
@@ -214,14 +214,9 @@ pub(super) fn engine_delivery(
     engine: claudemon::daemon::embedded::EmbeddedClient,
 ) -> Deliver {
     let tracker = options.message_tracker.clone();
-    let requests = options
-        .workflow_runtime
-        .as_ref()
-        .map(|workflow| workflow.requests.clone());
     let deliver: Deliver = Arc::new(move |id, text| {
         let engine = engine.clone();
         let tracker = tracker.clone();
-        let requests = requests.clone();
         Box::pin(async move {
             if let Some(tracker) = tracker {
                 let delivery = super::manager_replacements::messages::send_engine(
@@ -230,9 +225,6 @@ pub(super) fn engine_delivery(
                     &id,
                     &text,
                     &[],
-                    None,
-                    false,
-                    requests.as_deref(),
                 )
                 .await?;
                 return match delivery.outcome {

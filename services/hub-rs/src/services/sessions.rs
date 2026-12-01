@@ -34,11 +34,9 @@ struct Sessions {
     roster: super::roster::Sources,
     hub: Handle,
     lifecycle: Option<Arc<super::agent_lifecycle::Lifecycle>>,
-    review: Option<Arc<super::fleet_review::ReviewStore>>,
     history: Option<Arc<super::task_store::TaskStore>>,
     replacements: Option<Arc<super::manager_replacements::ReplacementState>>,
     message_tracker: Option<Arc<super::manager_replacements::MessageTracker>>,
-    requests: Option<Arc<super::manager_requests::ManagerRequests>>,
     wakes: Option<Arc<super::wakes::Wakes>>,
     workflow_artifacts: Option<Arc<super::workflow_artifacts::Service>>,
     /// Offers for the hub-owned automatic titler (see `titles`).
@@ -104,14 +102,9 @@ pub(crate) async fn install(
         roster: super::roster::Sources::from_options(&options),
         hub,
         lifecycle: options.launch_lifecycle.clone(),
-        review: options.review_store.clone(),
         replacements: options.replacements.clone(),
         message_tracker: options.message_tracker.clone(),
         wakes: options.wakes.clone(),
-        requests: options
-            .workflow_runtime
-            .as_ref()
-            .map(|workflow| workflow.requests.clone()),
         history: options
             .workflow_runtime
             .as_ref()
@@ -847,11 +840,6 @@ impl Sessions {
             let to = to.to_owned();
             tokio::task::spawn_blocking(move || history.adopt(&from, &to)).await??;
         }
-        if let Some(review) = self.review.clone() {
-            let from = from.to_owned();
-            let to = to.to_owned();
-            tokio::task::spawn_blocking(move || review.adopt_owner(&from, &to)).await??;
-        }
         let live: std::collections::BTreeSet<String> = self
             .rows
             .read()
@@ -1418,11 +1406,9 @@ mod projection_tests {
             roster: Default::default(),
             hub: hub.handle(),
             lifecycle: Some(lifecycle),
-            review: None,
             history: None,
             replacements: None,
             message_tracker: None,
-            requests: None,
             wakes: None,
             workflow_artifacts: None,
             titles: None,
@@ -1544,11 +1530,9 @@ mod projection_tests {
             roster: Default::default(),
             hub: hub.handle(),
             lifecycle: None,
-            review: None,
             history: None,
             replacements: None,
             message_tracker: None,
-            requests: None,
             wakes: None,
             workflow_artifacts: None,
             titles: None,
@@ -1639,11 +1623,9 @@ mod projection_tests {
             },
             hub: hub.handle(),
             lifecycle: None,
-            review: None,
             history: None,
             replacements: None,
             message_tracker: None,
-            requests: None,
             wakes: None,
             workflow_artifacts: None,
             titles: None,

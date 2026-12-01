@@ -161,11 +161,8 @@ pub fn install(
         disconnect,
     );
     for method in ["fleet.quiescence", "machine.power", "machine.stop"] {
-        if method != "machine.stop" && options.has_handler(method) {
-            continue;
-        }
         let watcher = watcher.clone();
-        options = options.handler(method, move |caller, params| {
+        let handler = move |caller: Caller, params: Value| {
             let watcher = watcher.clone();
             async move {
                 let now = chrono::Utc::now().timestamp_millis();
@@ -177,7 +174,14 @@ pub fn install(
                     watcher.power_info(&caller, now)
                 }
             }
-        });
+        };
+        // An embedding host (or a test) may answer the read-only reports
+        // itself; a manual stop always goes through this machine controller.
+        options = if method == "machine.stop" {
+            options.handler(method, handler)
+        } else {
+            options.fallback_handler(method, handler)
+        };
     }
     let running = watcher.clone();
     let task = tokio::spawn(async move { running.run(hub, Duration::from_secs(30)).await });

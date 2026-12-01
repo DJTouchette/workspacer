@@ -623,7 +623,8 @@ mod tests {
         let mut options = Options::default();
         options.scoped_tokens = Some(dir.path().join("tokens.json"));
         options.token = "owner".into();
-        let hub = crate::Hub::start(install(options, None, Default::default())).unwrap();
+        // Hub::start runs this module's install itself.
+        let hub = crate::Hub::start(options).unwrap();
         hub.ready().await.unwrap();
         let host = crate::client::Client::connect(&hub.handle()).await.unwrap();
         let record = host

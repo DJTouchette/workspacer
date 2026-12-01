@@ -73,8 +73,8 @@ Every launch also carries one instruction line naming the skills and their
 directory, which doubles as the fallback when a plugin does not load (managed
 policy, `--safe-mode`, an older CLI, a failed `extraRoots/set`). Nothing is
 written into the project or a harness discovery root, so managers never
-discover ordinary skills (or the reverse). Manager replacement passes
-`strict` and fails rather than come up without /checkpoint and /handoff. Pi
+discover ordinary skills (or the reverse). Strict mode (used by the dropped
+manager replacement) fails rather than come up without /checkpoint and /handoff. Pi
 gets nothing. Twins: `agentSkillPlugins.ts` and `launch_instructions.rs`
 (the latter reached through `session_facade::prepare`, after facade readiness).
 
@@ -96,8 +96,10 @@ proves both CLIs against a mock API.
 
 Child completion, blocker and meaningful-progress wakes route to the direct
 parent session. A regular parent does not masquerade as a Fleet Manager.
-Manager request capture/workflow lineage remains manager-specific; ordinary
-parent wakes are collaboration events and do not create manager inbox requests.
+Workflow lineage remains manager-specific; ordinary parent wakes are
+collaboration events and do not create manager inbox requests. (Nothing creates
+inbox requests any more: capture went with the Electron composer; the MCP inbox
+tools still serve stored ones.)
 
 ## Spawn invariants
 

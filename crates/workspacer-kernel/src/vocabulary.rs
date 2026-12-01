@@ -63,7 +63,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::DESKTOP_DOWNLOAD_PROJECT_ICON,
     methods::DESKTOP_FLEET_WORKFLOW_REQUEST,
     methods::DESKTOP_HTML_CARD_READ_DIFF,
-    methods::DESKTOP_MANAGER_REQUEST_SEND,
     methods::DESKTOP_PROVIDER_READINESS,
     methods::DESKTOP_SAVE_CONFIG,
     methods::FEDERATION_PEERS,
@@ -190,6 +189,21 @@ pub const ALL_METHODS: &[&str] = &[
     methods::TERMINALS_SHELLS,
     methods::UI_ASSET,
     methods::USAGE_REPORT,
+    methods::CLAUDE_HANDOFF_SUMMARY_BRIEF,
+    methods::FEDERATION_RESUME_PEER,
+    methods::FS_COMPARE_WRITE,
+    methods::PR_COMMENT,
+    methods::PR_LINK,
+    methods::PR_REPLY,
+    methods::PR_RESOLVE,
+    methods::PR_UNLINK,
+    methods::USAGE_REFRESH,
+    methods::PR_DETECT,
+    methods::PR_FOR_BRANCH,
+    methods::PR_GET,
+    methods::PR_PROVIDERS,
+    methods::PR_SESSION,
+    methods::PR_THREADS,
 ];
 
 /// Every event topic pattern, verbatim and in vocabulary order. A
@@ -350,8 +364,6 @@ pub mod methods {
     pub const DESKTOP_FLEET_WORKFLOW_REQUEST: &str = "desktop.fleetWorkflowRequest";
     /// `desktop.htmlCardReadDiff`
     pub const DESKTOP_HTML_CARD_READ_DIFF: &str = "desktop.htmlCardReadDiff";
-    /// `desktop.managerRequestSend`
-    pub const DESKTOP_MANAGER_REQUEST_SEND: &str = "desktop.managerRequestSend";
     /// `desktop.providerReadiness`
     pub const DESKTOP_PROVIDER_READINESS: &str = "desktop.providerReadiness";
     /// `desktop.saveConfig`
@@ -604,6 +616,36 @@ pub mod methods {
     pub const UI_ASSET: &str = "ui.asset";
     /// `usage.report`
     pub const USAGE_REPORT: &str = "usage.report";
+    /// `claude.handoffSummaryBrief`
+    pub const CLAUDE_HANDOFF_SUMMARY_BRIEF: &str = "claude.handoffSummaryBrief";
+    /// `federation.resumePeer`
+    pub const FEDERATION_RESUME_PEER: &str = "federation.resumePeer";
+    /// `fs.compareWrite`
+    pub const FS_COMPARE_WRITE: &str = "fs.compareWrite";
+    /// `pr.comment`
+    pub const PR_COMMENT: &str = "pr.comment";
+    /// `pr.link`
+    pub const PR_LINK: &str = "pr.link";
+    /// `pr.reply`
+    pub const PR_REPLY: &str = "pr.reply";
+    /// `pr.resolve`
+    pub const PR_RESOLVE: &str = "pr.resolve";
+    /// `pr.unlink`
+    pub const PR_UNLINK: &str = "pr.unlink";
+    /// `usage.refresh`
+    pub const USAGE_REFRESH: &str = "usage.refresh";
+    /// `pr.detect`
+    pub const PR_DETECT: &str = "pr.detect";
+    /// `pr.forBranch`
+    pub const PR_FOR_BRANCH: &str = "pr.forBranch";
+    /// `pr.get`
+    pub const PR_GET: &str = "pr.get";
+    /// `pr.providers`
+    pub const PR_PROVIDERS: &str = "pr.providers";
+    /// `pr.session`
+    pub const PR_SESSION: &str = "pr.session";
+    /// `pr.threads`
+    pub const PR_THREADS: &str = "pr.threads";
 }
 
 /// Event topic names. A wildcard topic `a.b.*` becomes `A_B_PREFIX`

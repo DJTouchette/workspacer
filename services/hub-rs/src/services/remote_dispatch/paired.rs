@@ -575,7 +575,7 @@ pub(crate) fn result_entry(
         } else {
             ("absent", None)
         };
-        workflow.tasks.validated(session, contract, None, outcome)?;
+        workflow.tasks.validated(session, contract, outcome)?;
     }
     let lifecycle = if update.kind == super::Kind::Blocked {
         "needs-decision"

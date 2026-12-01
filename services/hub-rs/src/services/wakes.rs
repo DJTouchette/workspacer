@@ -1,7 +1,7 @@
 //! Owned finish/block wake scheduling over the shared engine projection.
 use super::{
     fleet_messages,
-    manager_replacements::{ReplacementState, native::WakeControl},
+    manager_replacements::ReplacementState,
     task_store::{OwnerLookup, TaskStore},
     worker_results,
 };
@@ -80,7 +80,6 @@ pub struct Wakes {
     lookup: OwnerLookup,
     list: Inventory,
     capture: Capture,
-    review: Mutex<Option<Arc<super::fleet_review::ReviewStore>>>,
     delivery: Delivery,
     history: Option<Arc<TaskStore>>,
     replacements: Option<Arc<ReplacementState>>,
@@ -147,7 +146,6 @@ impl Wakes {
             lookup,
             list,
             capture,
-            review: Mutex::new(None),
             delivery,
             history,
             replacements,
@@ -155,9 +153,6 @@ impl Wakes {
             serial: Mutex::new(BTreeMap::new()),
             stop,
         })
-    }
-    pub fn set_review_store(&self, review: Arc<super::fleet_review::ReviewStore>) {
-        *self.review.lock().unwrap() = Some(review);
     }
     pub fn forget(&self, id: &str) {
         let mut state = self.state.lock().unwrap();
@@ -553,54 +548,6 @@ impl Wakes {
             if action.kind != "catch-up" && prior.as_deref() == Some(&signature) {
                 continue;
             }
-            let mut review_id = None;
-            let review = { self.review.lock().unwrap().clone() };
-            if !action.remote
-                && let Some(review) = review
-            {
-                match review
-                    .capture(
-                        &action.parent,
-                        &id,
-                        if ended(&current) {
-                            "session-ended"
-                        } else {
-                            "turn-ended"
-                        },
-                    )
-                    .await
-                {
-                    Ok(id) => review_id = id,
-                    Err(error) => eprintln!("finish review capture unavailable: {error}"),
-                }
-                // Git capture crosses an await: a resumed worker or ownership
-                // transfer must not emit an obsolete finish/validation receipt.
-                let Some(after) = (self.lookup)(&id) else {
-                    continue;
-                };
-                let target = self.target(text(&after, "parentSessionId"), &id)?;
-                if !idle(&after)
-                    || after["lastActivity"] != current["lastActivity"]
-                    || target != action.parent
-                {
-                    if idle(&after) && !target.is_empty() {
-                        schedule_for(
-                            &mut self.state.lock().unwrap(),
-                            &action.kind,
-                            &target,
-                            &id,
-                            0,
-                            chrono::Utc::now().timestamp_millis(),
-                            1500,
-                            false,
-                        );
-                    }
-                    continue;
-                }
-                if let Some(id) = &review_id {
-                    entry["reviewEvidenceId"] = json!(id);
-                }
-            }
             self.state.lock().unwrap().finishes.insert(
                 id.clone(),
                 json!({"reply":reply,"stopped":ended(&current),"parentSessionId":action.parent}),
@@ -614,10 +561,8 @@ impl Wakes {
                 && let Some(history) = self.history.clone()
             {
                 let session = id.clone();
-                tokio::task::spawn_blocking(move || {
-                    history.validated(&session, contract, review_id.as_deref(), outcome)
-                })
-                .await??;
+                tokio::task::spawn_blocking(move || history.validated(&session, contract, outcome))
+                    .await??;
             }
             let item = (entry, signature, reply);
             if contract == "escalated" {
@@ -812,61 +757,10 @@ impl Wakes {
         self.stop.send_replace(true);
     }
 }
-impl WakeControl for Wakes {
-    fn evidence(&self, parent: &str, workers: &[String]) -> Result<Value> {
-        let state = self.state.lock().unwrap();
-        let signatures: BTreeMap<_, _> = state
-            .signatures
-            .iter()
-            .filter(|(id, _)| workers.contains(id))
-            .map(|(id, value)| (id.clone(), value.clone()))
-            .collect();
-        let finishes: BTreeMap<_, _> = state
-            .finishes
-            .iter()
-            .filter(|(id, finish)| workers.contains(id) && finish["parentSessionId"] == parent)
-            .map(|(id, value)| (id.clone(), value.clone()))
-            .collect();
-        Ok(json!({"signatures":signatures,"finishes":finishes}))
-    }
-    fn flush(&self, parents: Vec<String>) -> BoxFuture<'_, Result<()>> {
-        Box::pin(async move {
-            for parent in parents {
-                let actions = {
-                    let mut state = self.state.lock().unwrap();
-                    let keys: Vec<_> = state
-                        .groups
-                        .keys()
-                        .filter(|(_, target, remote)| target == &parent && !remote)
-                        .cloned()
-                        .collect();
-                    keys.into_iter()
-                        .map(|(kind, parent, remote)| {
-                            let group = state
-                                .groups
-                                .remove(&(kind.clone(), parent.clone(), remote))
-                                .unwrap();
-                            Action {
-                                remote,
-                                kind,
-                                parent,
-                                workers: group.workers,
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                };
-                for action in actions {
-                    self.deliver_action(action).await?;
-                }
-                let serial = self.serial.lock().unwrap().get(&parent).cloned();
-                if let Some(serial) = serial {
-                    let _wait = serial.lock().await;
-                }
-            }
-            Ok(())
-        })
-    }
-    fn recover(&self, operation: &Value) -> Result<()> {
+impl Wakes {
+    /// Re-queue the completions a handoff journal recorded, addressed to
+    /// whichever manager owns the fleet now. Delivery dedups by signature.
+    pub(crate) fn recover_handoff(&self, operation: &Value) {
         let parent = if operation["committed"] == true {
             text(operation, "successorSessionId")
         } else {
@@ -908,7 +802,6 @@ impl WakeControl for Wakes {
                 0,
             );
         }
-        Ok(())
     }
 }
 fn final_turn(result: Result<Value>) -> (bool, String) {
@@ -995,12 +888,8 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
         })
     });
     let tracker = options.message_tracker.clone();
-    let requests = options
-        .workflow_runtime
-        .as_ref()
-        .map(|workflow| workflow.requests.clone());
     let delivery: Delivery = Arc::new(move |id, message, signatures| {
-        let (engine, tracker, requests) = (engine.clone(), tracker.clone(), requests.clone());
+        let (engine, tracker) = (engine.clone(), tracker.clone());
         Box::pin(async move {
             if let Some(tracker) = tracker {
                 let result = super::manager_replacements::messages::send_engine(
@@ -1009,9 +898,6 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
                     &id,
                     &message,
                     &signatures,
-                    None,
-                    false,
-                    requests.as_deref(),
                 )
                 .await?;
                 return match result.outcome {
@@ -1046,9 +932,6 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
             .map(|workflow| workflow.tasks.clone()),
         options.replacements.clone(),
     );
-    if let Some(review) = options.review_store.clone() {
-        wakes.set_review_store(review);
-    }
     Arc::get_mut(&mut wakes).unwrap().remote = options
         .remote_receiver
         .clone()
