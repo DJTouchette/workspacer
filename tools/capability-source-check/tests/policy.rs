@@ -219,11 +219,24 @@ fn dropped_methods_need_a_reason_no_surface_entry_and_no_handler() {
     assert!(p.check(&r, &s, &v).errors.is_empty());
     r.methods.insert("gone.method".into(), Bound::default());
     s.dropped_methods.insert("actor.m0".into(), json!({}));
+    s.dropped_methods.insert(
+        "merged.method".into(),
+        json!({"reason":"merged","mergedInto":"actor.m1"}),
+    );
+    s.dropped_methods.insert(
+        "misdirected.method".into(),
+        json!({"reason":"merged","mergedInto":"nowhere.m1"}),
+    );
     let errors = p.check(&r, &s, &v).errors;
+    assert!(
+        !errors.iter().any(|e| e.contains("merged.method")),
+        "{errors:?}"
+    );
     for expected in [
         "dropped method still has a handler gone.method",
         "dropped method lacks a reason actor.m0",
         "dropped method is still on the surface actor.m0",
+        "merged method's target is not on the surface misdirected.method",
     ] {
         assert!(
             errors.iter().any(|e| e == expected),

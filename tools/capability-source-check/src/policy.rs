@@ -219,6 +219,16 @@ impl Policy {
                 out.errors
                     .push(format!("dropped method still has a handler {method}"))
             }
+            // A method merged into another names the one that answers it now.
+            if let Some(into) = evidence.get("mergedInto")
+                && !into
+                    .as_str()
+                    .is_some_and(|into| methods.contains(&into.to_string()))
+            {
+                out.errors.push(format!(
+                    "merged method's target is not on the surface {method}"
+                ))
+            }
         }
         let mut targets = BTreeSet::new();
         for (old, new) in &surface.renamed_methods {

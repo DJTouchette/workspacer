@@ -84,7 +84,8 @@ and behavior tests remain necessary.
 The surface contract (`contracts/backend-capabilities.json`) records two kinds
 of intentional change. `droppedMethods` names original methods deleted with
 their feature: each needs a reason, no surface entry and no handler, and only
-then are its original bindings no longer required. `renamedMethods` maps an old
+then are its original bindings no longer required. A method merged into
+another says so with `mergedInto`, which must name a method on the surface. `renamedMethods` maps an old
 bus name to its new one (domain model, section 5a): the old name has no handler
 and no surface entry, the new one is on the surface, two old names never share
 one new name, and the policy decisions and original Go bindings recorded under
