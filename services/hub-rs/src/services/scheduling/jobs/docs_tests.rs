@@ -1,6 +1,6 @@
 //! Author-facing contract pins; examples run through the production validator.
 use super::*;
-const DOCS: &str = include_str!("../../../../../landing/docs.html");
+const DOCS: &str = include_str!("../../../../../../landing/docs.html");
 fn examples() -> Vec<Job> {
     let pattern = regex::Regex::new(r"(?s)<pre data-job-example><code>(.*?)</code></pre>").unwrap();
     let values: Vec<_> = pattern
@@ -42,7 +42,7 @@ fn documented_and_captured_authored_jobs_pass_the_actual_validator() {
 #[test]
 fn disabled_power_down_preset_matches_docs_except_explicit_safety_differences() {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../../contracts/job-preset-power-down.json"
+        "../../../../../../contracts/job-preset-power-down.json"
     ))
     .unwrap();
     let spec: Job = serde_json::from_value(fixture["spec"].clone()).unwrap();

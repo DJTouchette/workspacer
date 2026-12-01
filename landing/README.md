@@ -323,7 +323,7 @@ page is what goes stale.
 Two things are load-bearing:
 
 - **The jobs section is pinned by a test.**
-  `services/hub-rs/src/services/jobs/docs_tests.rs` reads this file, runs every
+  `services/hub-rs/src/services/scheduling/jobs/docs_tests.rs` reads this file, runs every
   `<pre data-job-example>` block through the real validator, and checks that
   the spec's field and kind names are still documented. After touching the
   section, run `cargo test --locked --lib docs_tests` in `services/hub-rs`.

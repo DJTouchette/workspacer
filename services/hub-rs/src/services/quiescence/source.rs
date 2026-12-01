@@ -5,8 +5,8 @@ use crate::{
     services::{
         agent_lifecycle::{Lifecycle, Phase},
         agent_spawn::SpawnCoordinator,
-        jobs,
         manager_replacements::ReplacementState,
+        scheduling::jobs,
         workflow_runtime::WorkflowRuntime,
     },
 };

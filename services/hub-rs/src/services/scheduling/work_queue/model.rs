@@ -1,7 +1,7 @@
 //! The queue's data model and its pure rules: parsing a submission, ordering,
 //! admission against slots and the resource gate, restart recovery and
 //! retention. Nothing here touches the bus, the clock or the disk.
-use super::super::host_resources::Thresholds;
+use crate::services::scheduling::host_resources::Thresholds;
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};

@@ -4,7 +4,9 @@ use std::time::Duration;
 use workspacer_hub::{
     Caller, Hub, Options,
     client::Client,
-    services::jobs::{Job, Service, Trigger, empty_output, fill_prompt, next_run, validate},
+    services::scheduling::jobs::{
+        Job, Service, Trigger, empty_output, fill_prompt, next_run, validate,
+    },
 };
 
 fn owner() -> Caller {

@@ -2,9 +2,9 @@
 title: "Hub Jobs: recurring/one-off tasks (spawn an agent, call a capability, run shell)"
 tags: [hub, rust, jobs, scheduler, automation, security-invariant, desktop]
 related_paths:
-  - "services/hub-rs/src/services/jobs.rs"
-  - "services/hub-rs/src/services/jobs/reference_tests.rs"
-  - "services/hub-rs/src/services/jobs/docs_tests.rs"
+  - "services/hub-rs/src/services/scheduling/jobs.rs"
+  - "services/hub-rs/src/services/scheduling/jobs/reference_tests.rs"
+  - "services/hub-rs/src/services/scheduling/jobs/docs_tests.rs"
   - "services/hub-rs/src/cli/admin.rs"
   - "services/hub-rs/src/mcp.rs"
   - "services/hub-rs/tests/jobs.rs"
@@ -21,7 +21,7 @@ last_reviewed: 2026-09-30
 ## Current Rust ownership
 
 The current scheduler/spec/history/execution owner is
-`services/hub-rs/src/services/jobs.rs` and its submodules. CLI jobs use
+`services/hub-rs/src/services/scheduling/jobs.rs` and its submodules. CLI jobs use
 `src/cli/admin.rs`; MCP is in `src/mcp.rs`. Run the Rust `--test jobs` target
 and the owning library tests. `services/hub-rs/JOBS_MIGRATION.md` records intentional differences
 and real restart/failure evidence. The policy descriptions below are retained;

@@ -78,11 +78,11 @@ pub struct Options {
     pub config_dir: Option<std::path::PathBuf>,
     pub home_dir: Option<std::path::PathBuf>,
     pub jobs_file: Option<std::path::PathBuf>,
-    pub(crate) jobs_service: Option<Arc<crate::services::jobs::Service>>,
+    pub(crate) jobs_service: Option<Arc<crate::services::scheduling::jobs::Service>>,
     /// The host work queue file. Defaults to `queue.json` next to `jobs_file`
     /// (else in `data_dir`); an empty path disables the queue.
     pub work_queue_file: Option<std::path::PathBuf>,
-    pub(crate) work_queue: Option<Arc<crate::services::work_queue::WorkQueue>>,
+    pub(crate) work_queue: Option<Arc<crate::services::scheduling::work_queue::WorkQueue>>,
     /// The shared config.yaml owner, when this hub installed one.
     pub(crate) shared_config: Option<Arc<crate::services::shell::config::Config>>,
     pub(crate) terminals: Option<Arc<crate::services::terminals::Terminals>>,
@@ -2416,9 +2416,10 @@ async fn run(
     options = configured;
     // The queue first: queued jobs submit through it.
     let (configured, mut work_queue_task) =
-        crate::services::work_queue::install(options, handle.clone())?;
+        crate::services::scheduling::work_queue::install(options, handle.clone())?;
     options = configured;
-    let (configured, mut jobs_task) = crate::services::jobs::install(options, handle.clone());
+    let (configured, mut jobs_task) =
+        crate::services::scheduling::jobs::install(options, handle.clone());
     options = configured;
     let (configured, mut nodes_owner) =
         crate::services::nodes::install(options, handle.clone()).await?;

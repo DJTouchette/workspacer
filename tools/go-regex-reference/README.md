@@ -8,10 +8,10 @@ reviewed; the output records `runtime.Version()` and `unicode.Version`.
 From the repository root:
 
 ```sh
-go run tools/go-regex-reference/main.go cases services/hub-rs/src/services/jobs/go_regex_cases.json > /tmp/job-regex-cases.json
+go run tools/go-regex-reference/main.go cases services/hub-rs/src/services/scheduling/jobs/go_regex_cases.json > /tmp/job-regex-cases.json
 go run tools/go-regex-reference/main.go names > /tmp/job-regex-names.json
-diff -u services/hub-rs/src/services/jobs/go_regex_cases.json /tmp/job-regex-cases.json
-diff -u services/hub-rs/src/services/jobs/go_regex_names.json /tmp/job-regex-names.json
+diff -u services/hub-rs/src/services/scheduling/jobs/go_regex_cases.json /tmp/job-regex-cases.json
+diff -u services/hub-rs/src/services/scheduling/jobs/go_regex_names.json /tmp/job-regex-names.json
 ```
 
 `cases` recomputes match results using Go's `regexp.Compile`/`MatchString` and

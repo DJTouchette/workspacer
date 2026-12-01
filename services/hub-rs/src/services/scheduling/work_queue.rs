@@ -34,7 +34,7 @@ mod spawn_watch;
 #[cfg(test)]
 mod tests;
 
-use super::host_resources::{self, Monitor};
+use crate::services::scheduling::host_resources::{self, Monitor};
 use crate::{
     Caller, Handle, Options, client::Client, federation::Routes, protocol::Event,
     services::remote_dispatch::Execution,

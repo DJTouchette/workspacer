@@ -162,7 +162,7 @@ pub fn validate(job: &Job) -> Result<()> {
     if !job.host.is_empty()
         && job.host != "local"
         && job.host != "any"
-        && !super::work_queue::peer_name_shaped(&job.host)
+        && !crate::services::scheduling::work_queue::peer_name_shaped(&job.host)
     {
         bail!("host must be \"\", \"local\", \"any\" or a federation peer name");
     }
@@ -464,7 +464,7 @@ pub struct Service {
     hub: Handle,
     state: Mutex<State>,
     queue: mpsc::UnboundedSender<Job>,
-    work_queue: Option<Arc<super::work_queue::WorkQueue>>,
+    work_queue: Option<Arc<crate::services::scheduling::work_queue::WorkQueue>>,
 }
 impl Service {
     pub fn open(path: PathBuf, hub: Handle) -> (Arc<Self>, mpsc::UnboundedReceiver<Job>) {
@@ -473,7 +473,7 @@ impl Service {
     pub(crate) fn open_with_queue(
         path: PathBuf,
         hub: Handle,
-        work_queue: Option<Arc<super::work_queue::WorkQueue>>,
+        work_queue: Option<Arc<crate::services::scheduling::work_queue::WorkQueue>>,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<Job>) {
         let history_path = path.with_file_name("jobs-history.json");
         let history = std::fs::read(&history_path)
@@ -612,7 +612,7 @@ impl Service {
     }
     /// Read the scheduler's owned timing state without triggering file writes or
     /// a bus authorization round trip. An unreadable first load is unknown.
-    pub fn schedule(&self) -> Result<Vec<super::quiescence::JobInfo>> {
+    pub fn schedule(&self) -> Result<Vec<crate::services::quiescence::JobInfo>> {
         let state = self.state.lock().unwrap();
         if state.hash.is_none() {
             match std::fs::metadata(&self.path) {
@@ -624,7 +624,7 @@ impl Service {
         let mut rows: Vec<_> = state
             .jobs
             .iter()
-            .map(|job| super::quiescence::JobInfo {
+            .map(|job| crate::services::quiescence::JobInfo {
                 id: job.id.clone(),
                 name: job.name.clone(),
                 action_kind: string(&job.action, "kind").into(),
@@ -634,7 +634,7 @@ impl Service {
             .collect();
         for id in &state.running {
             if !rows.iter().any(|row| &row.id == id) {
-                rows.push(super::quiescence::JobInfo {
+                rows.push(crate::services::quiescence::JobInfo {
                     id: id.clone(),
                     name: id.clone(),
                     action_kind: "unknown".into(),
@@ -977,7 +977,7 @@ trait Runner: Send + Sync {
 /// The production runner: the hub's own bus client plus the work queue.
 struct Live {
     client: Client,
-    queue: Option<Arc<super::work_queue::WorkQueue>>,
+    queue: Option<Arc<crate::services::scheduling::work_queue::WorkQueue>>,
 }
 impl Runner for Live {
     fn invoke<'a>(&'a self, method: &'a str, params: Value) -> BoxFuture<'a, Result<Value>> {
