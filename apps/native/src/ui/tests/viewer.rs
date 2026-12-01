@@ -1,5 +1,6 @@
 //! The file viewer, editor, review and agent terminal.
 use super::*;
+use crate::ui::workspace::file_viewer;
 
 #[gpui::test]
 fn file_viewer_contains_keys_over_a_nonempty_draft(cx: &mut TestAppContext) {
@@ -21,7 +22,8 @@ fn file_viewer_contains_keys_over_a_nonempty_draft(cx: &mut TestAppContext) {
         base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
     };
     let open = |path: &str, number: u64, loading: bool, error: Option<&str>| {
-        let wks_native::links::Link::File(target) = wks_native::links::classify("/repo", path)
+        let wks_native::conversation::links::Link::File(target) =
+            wks_native::conversation::links::classify("/repo", path)
         else {
             panic!("{path} is a file link");
         };
@@ -220,7 +222,7 @@ fn next_command(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Option<C
 
 fn preview_request(
     commands: &mut tokio::sync::mpsc::Receiver<Command>,
-) -> Option<(String, wks_native::links::FileTarget)> {
+) -> Option<(String, wks_native::conversation::links::FileTarget)> {
     match next_command(commands)? {
         Command::Request(wks_native::features::Request::FilePreview { session, target }) => {
             Some((session, target))
@@ -334,7 +336,7 @@ fn markdown_files_render_with_a_source_toggle_and_document_links(cx: &mut TestAp
     follow(&mut visual, "img/diagram.png");
     let (_, image) = preview_request(&mut commands).expect("image link reads the image");
     assert_eq!(image.path, "/repo/docs/img/diagram.png");
-    assert_eq!(image.kind, wks_native::links::FileKind::Image);
+    assert_eq!(image.kind, wks_native::conversation::links::FileKind::Image);
     // Same-document anchors scroll; they never re-read the file.
     let top = |visual: &mut VisualTestContext| {
         visual.update(|_, cx| pane.read(cx).document().unwrap().scroll_top(cx).0)
@@ -565,7 +567,7 @@ fn markdown_line_anchors_and_oversized_documents_open_as_source(cx: &mut TestApp
     visual.run_until_parked();
     visual.update(|_, cx| assert_eq!(pane.read(cx).mode(), file_viewer::Mode::Preview));
     // Too large to render on the UI thread: source, with the reason.
-    let big = "x".repeat(wks_native::links::MAX_RENDERED_MARKDOWN_BYTES + 1);
+    let big = "x".repeat(wks_native::conversation::links::MAX_RENDERED_MARKDOWN_BYTES + 1);
     preview_state(
         &workspace,
         &mut visual,
@@ -1923,7 +1925,7 @@ fn review_pulls_when_behind_and_discards_only_after_a_second_click(cx: &mut Test
 
 #[gpui::test]
 fn agent_terminal_takes_keys_and_follows_the_selected_agent(cx: &mut TestAppContext) {
-    use wks_native::terminal::{Command as T, Status, Terminal};
+    use wks_native::sessions::terminal::{Command as T, Status, Terminal};
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

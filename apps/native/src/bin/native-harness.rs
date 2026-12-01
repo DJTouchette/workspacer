@@ -2,8 +2,10 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::{hint::black_box, time::Instant};
-use wks_native::model::{
-    ConversationSnapshot, Delta, Item, MAX_ROWS, MAX_TRANSCRIPT_BYTES, Transcript,
+use wks_native::{
+    conversation::transcript::ConversationSnapshot, conversation::transcript::Delta,
+    conversation::transcript::Item, conversation::transcript::MAX_ROWS,
+    conversation::transcript::MAX_TRANSCRIPT_BYTES, conversation::transcript::Transcript,
 };
 
 #[derive(Parser)]
@@ -131,7 +133,7 @@ async fn main() -> Result<()> {
         Command::Probe { bus, token_file } => {
             use wks_native::{
                 bus::{Client, Config, Event},
-                model::Session,
+                sessions::session::Session,
             };
             let token = match token_file {
                 Some(path) => Some(std::fs::read_to_string(path)?.trim().to_owned()),
@@ -221,7 +223,7 @@ async fn main() -> Result<()> {
             );
             let rows: Vec<_> = (0..tools)
                 .map(|index| {
-                    let mut tool = wks_native::transcript::Tool::from_item(&Item {
+                    let mut tool = wks_native::conversation::presentation::Tool::from_item(&Item {
                         name: "Edit".into(),
                         input: json!({"file_path":format!("/fixture/file-{}.rs",index%20),
                         "old_string":"old source line\n".repeat(lines),
@@ -229,13 +231,14 @@ async fn main() -> Result<()> {
                         ..Default::default()
                     });
                     tool.complete = true;
-                    wks_native::model::Row {
+                    wks_native::conversation::transcript::Row {
                         tool: Some(tool),
                         ..Default::default()
                     }
                 })
                 .collect();
-            let run = || wks_native::transcript::turn_changes(black_box(rows.iter()));
+            let run =
+                || wks_native::conversation::presentation::turn_changes(black_box(rows.iter()));
             for _ in 0..5 {
                 black_box(run());
             }

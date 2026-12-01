@@ -53,7 +53,7 @@ pub fn offer(target: &Path) -> Option<bool> {
 /// Take the request Settings left for this launch, if any. It is removed
 /// first, so an import that cannot finish is not retried on every launch.
 pub fn take_request(target: &Path) -> bool {
-    let request = target.join(crate::data_dir::IMPORT_REQUEST_FILE);
+    let request = target.join(crate::shell::data_dir::IMPORT_REQUEST_FILE);
     request.is_file() && std::fs::remove_file(request).is_ok()
 }
 
@@ -644,7 +644,7 @@ mod tests {
         std::fs::create_dir_all(target.join("config")).unwrap();
         std::fs::write(target.join("config/config.yaml"), "native: true\n").unwrap();
         assert!(!take_request(&target));
-        std::fs::write(target.join(crate::data_dir::IMPORT_REQUEST_FILE), "").unwrap();
+        std::fs::write(target.join(crate::shell::data_dir::IMPORT_REQUEST_FILE), "").unwrap();
         assert!(take_request(&target));
         assert!(!take_request(&target), "a request is not repeated");
         let report = run(ElectronImport::Requested, &sources, &target)

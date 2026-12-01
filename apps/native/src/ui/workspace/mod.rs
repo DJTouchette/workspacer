@@ -1,0 +1,11 @@
+//! Workspace views: Projects, Project groups and links, pull requests, the
+//! file explorer, editor and change review.
+use super::*;
+
+pub(super) mod explorer;
+pub(super) mod file_viewer;
+pub(super) mod project_groups;
+pub(super) mod project_links;
+pub(super) mod projects;
+pub(super) mod pull_request;
+pub(super) mod review;

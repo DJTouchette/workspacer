@@ -66,7 +66,7 @@ fn log_answer(
             request: Request::TaskOutput {
                 session: "a".into(),
                 task: "sh1".into(),
-                source: wks_native::background_tasks::Source::Task,
+                source: wks_native::sessions::background_tasks::Source::Task,
                 offset,
             },
             loading: false,
@@ -92,7 +92,7 @@ fn the_chip_counts_running_tasks_and_hides_without_any(cx: &mut TestAppContext) 
     );
     assert!(visual.debug_bounds("title-tasks").is_some());
     let running = workspace.read_with(&visual, |this, _| {
-        wks_native::background_tasks::running(&this.view.sessions[0].tasks)
+        wks_native::sessions::background_tasks::running(&this.view.sessions[0].tasks)
     });
     assert_eq!(running, 2, "the finished build does not count");
 }
@@ -173,7 +173,7 @@ fn a_shell_log_reads_the_tail_then_follows_from_where_it_stopped(cx: &mut TestAp
 
 #[gpui::test]
 fn a_redirected_shell_follows_its_log_file_and_can_switch_back(cx: &mut TestAppContext) {
-    use wks_native::background_tasks::Source;
+    use wks_native::sessions::background_tasks::Source;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(gpui::size(px(1400.), px(800.)));
     let rows = serde_json::json!([
@@ -309,7 +309,7 @@ fn narrow_windows_show_the_panel_as_a_sheet(cx: &mut TestAppContext) {
 fn diagnosis_answer(
     workspace: &Entity<Workspace>,
     visual: &mut VisualTestContext,
-    subject: wks_native::diagnose::Subject,
+    subject: wks_native::shell::diagnose::Subject,
     value: serde_json::Value,
 ) {
     let mut view = (*workspace.read_with(visual, |this, _| this.view.clone())).clone();

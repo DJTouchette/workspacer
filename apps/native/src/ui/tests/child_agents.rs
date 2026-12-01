@@ -1,5 +1,6 @@
 //! Child agents: nesting under their parent, viewing, clearing and spawn receipts.
 use super::*;
+use crate::ui::sessions::sidebar;
 
 #[gpui::test]
 fn sidebar_nests_sessions_and_opens_native_child_from_another_parent(cx: &mut TestAppContext) {
@@ -336,10 +337,9 @@ fn clearing_a_finished_native_child_is_stable_until_it_works_again(cx: &mut Test
         "no stop, close, archive, delete or selection is sent"
     );
     let saved = Settings::load(&path).unwrap();
-    assert!(
-        saved.cleared_children["test"]
-            .contains_key(&wks_native::child_agents::clear_key_provider("a", "t1"))
-    );
+    assert!(saved.cleared_children["test"].contains_key(
+        &wks_native::sessions::child_agents::clear_key_provider("a", "t1")
+    ));
     assert!(saved.archived.is_empty());
     // Replays, focus changes and turn boundaries keep it cleared.
     for (selected, parent) in [

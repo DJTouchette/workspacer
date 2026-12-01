@@ -485,7 +485,8 @@ fn async_questions_answer_from_the_transcript_without_blocking_the_composer(
     let [Action::Send(text)] = &sent[..] else {
         panic!("{sent:?}")
     };
-    let replies = wks_native::questions::parse_reply(text).expect("Codex's reply envelope");
+    let replies =
+        wks_native::sessions::questions::parse_reply(text).expect("Codex's reply envelope");
     assert_eq!(
         replies
             .iter()
@@ -527,8 +528,10 @@ fn async_questions_answer_from_the_transcript_without_blocking_the_composer(
 fn a_reply_in_the_transcript_answers_its_card_and_reads_as_answers(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1200.), px(1000.)));
-    let reply =
-        wks_native::questions::reply_text("item-9", &[("Which database?".into(), "SQLite".into())]);
+    let reply = wks_native::sessions::questions::reply_text(
+        "item-9",
+        &[("Which database?".into(), "SQLite".into())],
+    );
     let view = async_view(vec![Item {
         kind: "user_message".into(),
         text: reply,
@@ -574,7 +577,10 @@ fn ctrl_enter_in_an_async_answer_sends_the_card_not_the_composer(cx: &mut TestAp
     let [Action::Send(text)] = &sent[..] else {
         panic!("{sent:?}")
     };
-    assert!(wks_native::questions::parse_reply(text).is_some(), "{text}");
+    assert!(
+        wks_native::sessions::questions::parse_reply(text).is_some(),
+        "{text}"
+    );
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value().as_ref(), "KEEP_DRAFT")
     });

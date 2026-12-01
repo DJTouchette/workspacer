@@ -1,5 +1,7 @@
 //! Chat rendering: Markdown, links, selection, tool cards, timestamps and wakes.
 use super::*;
+use crate::ui::fleet::fleet_card;
+use crate::ui::workspace::file_viewer;
 
 /// Clicks `selector` 20px in, at `y` from its top (centered when `None`),
 /// until `done`; a selector a debounced parse has not drawn yet is waited for.
@@ -343,7 +345,7 @@ fn hovering_a_path_names_it_and_right_click_offers_a_menu(cx: &mut TestAppContex
             this.links
                 .hovered
                 .as_ref()
-                .and_then(|(_, link)| wks_native::links::describe(link))
+                .and_then(|(_, link)| wks_native::conversation::links::describe(link))
         })
     };
     // Hover: the status names the resolved location.
@@ -468,7 +470,7 @@ fn commit_hashes_open_changes_and_references_open_the_linked_repository(cx: &mut
                 let session = &mut Arc::make_mut(&mut view.sessions)[0];
                 session.cwd = "/fixture/repo".into();
                 session.pull_request = linked.then(|| {
-                    wks_native::pull_requests::Link::parse(&serde_json::json!({
+                    wks_native::workspace::pull_requests::Link::parse(&serde_json::json!({
                         "url": "https://github.com/o/r/pull/3",
                         "provider": "github",
                         "repo": "o/r",
@@ -745,7 +747,10 @@ fn chat_links_route_web_refused_and_image_targets(cx: &mut TestAppContext) {
         panic!("image click must request a native preview");
     };
     assert_eq!(target.path, "/fixture/repo/out/shot.png");
-    assert_eq!(target.kind, wks_native::links::FileKind::Image);
+    assert_eq!(
+        target.kind,
+        wks_native::conversation::links::FileKind::Image
+    );
     let png = {
         use base64::Engine;
         let mut bytes = std::io::Cursor::new(Vec::new());
@@ -937,7 +942,10 @@ fn html_card_links_route_from_raw_fence_through_sanitizer(cx: &mut TestAppContex
         panic!("an HTML image must request a native preview");
     };
     assert_eq!(target.path, "/fixture/repo/out/shot.png");
-    assert_eq!(target.kind, wks_native::links::FileKind::Image);
+    assert_eq!(
+        target.kind,
+        wks_native::conversation::links::FileKind::Image
+    );
     // Refused schemes and remote images were dropped by the sanitizer:
     // nothing opens, nothing is requested, and no router refusal ran.
     for card in ["html-card-live:a:3-0", "html-card-live:a:4-0"] {
@@ -1396,7 +1404,7 @@ fn fleet_wakes_render_as_named_worker_cards_not_user_bubbles(cx: &mut TestAppCon
             this.update_view(Arc::new(fleet_wake_view(BLOCKED_WAKE, true)), window, cx);
             this.composer
                 .update(cx, |input, cx| input.set_value("My draft", window, cx));
-            let fleet = wks_native::transcript::fleet(BLOCKED_WAKE).unwrap();
+            let fleet = wks_native::conversation::presentation::fleet(BLOCKED_WAKE).unwrap();
             // Named for the worker, not "You", and never its raw UUID.
             assert_eq!(this.fleet_title(&fleet), "Native editor · terminal · Git");
         })
@@ -1417,7 +1425,7 @@ fn fleet_wakes_render_as_named_worker_cards_not_user_bubbles(cx: &mut TestAppCon
     assert!(card.size.height <= px(140.), "card {:?}", card.size);
     // Approval vs resolved follows the live session.
     let status = |this: &Workspace| {
-        let fleet = wks_native::transcript::fleet(BLOCKED_WAKE).unwrap();
+        let fleet = wks_native::conversation::presentation::fleet(BLOCKED_WAKE).unwrap();
         let live = this.view.sessions.iter().find(|s| s.id == "worker-1");
         fleet_card::entry_status(fleet.kind, &fleet.entries[0], live, this.palette()).0
     };
@@ -1478,7 +1486,7 @@ fn multi_worker_wakes_share_a_title_and_guard_foreign_sessions(cx: &mut TestAppC
                 ..Default::default()
             });
             this.update_view(Arc::new(view), window, cx);
-            let fleet = wks_native::transcript::fleet(wake).unwrap();
+            let fleet = wks_native::conversation::presentation::fleet(wake).unwrap();
             assert_eq!(this.fleet_title(&fleet), "2 sessions");
         })
     });

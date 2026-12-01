@@ -1,0 +1,14 @@
+//! Sessions: the live roster's read model, live controls, the per-session
+//! Message queue, terminals, Pending requests, background tasks and history.
+pub mod background_tasks;
+pub mod child_agents;
+pub mod codex_extras;
+pub mod elicitation;
+pub mod history;
+pub mod message_queue;
+pub mod provider_status;
+pub mod questions;
+pub mod session;
+pub mod session_controls;
+pub mod slash_commands;
+pub mod terminal;

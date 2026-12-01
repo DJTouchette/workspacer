@@ -397,7 +397,7 @@ local-data directory: `%LOCALAPPDATA%\Workspacer Native` on Windows,
 `~/.local/share/Workspacer Native` on Linux (`$XDG_DATA_HOME` if set).
 
 Preview builds called it `Workspacer Native Rust Preview`. The first launch of
-a current build renames that folder (`src/data_dir.rs`):
+a current build renames that folder (`src/shell/data_dir.rs`):
 
 - If only the preview folder exists, it is renamed with its contents.
 - If the new folder exists but is an empty directory, it is removed and the
@@ -415,7 +415,7 @@ the rename (`RustOptions::settings_scope` in `src/embedded/rust_local.rs`).
 
 ### One running copy
 
-One app runs per data folder (`src/instance.rs`). Starting it again brings the
+One app runs per data folder (`src/shell/instance.rs`). Starting it again brings the
 first window forward and exits, instead of failing on the session database's
 lock. The running copy listens on a loopback port and records it with a random
 token in `instance.json` in the data folder; the only thing a second launch can
@@ -539,7 +539,7 @@ Transcript rendering is described below.
   Skill, subagent and workflow calls have specialized labels and use reported
   inventory/status when the connected backend supplies it.
 - User messages preserve literal text. Assistant messages retain Markdown/code.
-  Chat links route through one classifier (`src/links.rs`): `http`/`https` open
+  Chat links route through one classifier (`src/conversation/links.rs`): `http`/`https` open
   the system browser; any other scheme is refused with a visible notice. File
   links (Markdown, HTML cards, tool file targets, image thumbnails) resolve
   relative paths against the session's cwd, keep `:line[:col]`, `:a-b` and
@@ -565,7 +565,7 @@ Transcript rendering is described below.
   `./run.sh`) and whole inline code spans (`` `package.json` ``) are links too,
   opening in the file viewer like a written link: Markdown rendered, images
   shown, everything else as source, at the `:line` when one is given. The
-  detector (`src/path_detect.rs`, a port of desktop `lib/filePathDetect.ts`)
+  detector (`src/conversation/path_detect.rs`, a port of desktop `lib/filePathDetect.ts`)
   is lexical and conservative: prose needs a separator and a file-like name,
   and URLs, domains, globs, flags and directories never link. Relative paths
   resolve against the session's working directory on click.
@@ -584,7 +584,7 @@ Transcript rendering is described below.
   that exist on this computer Open in default app and Show in folder; web
   and reference links offer Copy link, commits Copy hash. Esc, clicking away
   or switching sessions closes the menu.
-- The file viewer (`src/ui/file_viewer.rs`) is one pane per window shown
+- The file viewer (`src/ui/workspace/file_viewer.rs`) is one pane per window shown
   three ways, identically for source, images and Markdown and in its
   loading/error states. When the window leaves the conversation at least
   400 px beside it, the viewer slides in from the right as a docked panel and
@@ -874,7 +874,7 @@ be expanded, and attachment controls share the composer action row.
   match, and it composes with the **All sessions / Archived** toggle. ↑/↓ (or
   `j`/`k`, `g g`/`G` in Vim mode) move a highlight and Enter opens it; `Esc`
   clears the search, then leaves the page. The logic lives in
-  `src/history.rs`. Open reads an existing conversation; Resume opens a launch
+  `src/sessions/history.rs`. Open reads an existing conversation; Resume opens a launch
   form with its identity, known model/context, and Ask permissions. Creation is
   explicit. Claude and Codex resumes are supported.
   **Session…** renames, archives/restores, and offers a confirmed **End session**;
@@ -1183,7 +1183,7 @@ be expanded, and attachment controls share the composer action row.
   one. On Windows **Install and
   restart** downloads the native installer and verifies its size and, when
   GitHub's API supplies one, its SHA-256 digest. Unsaved editor changes are saved or discarded first. A hidden
-  Windows PowerShell helper (`src/update_helper.ps1`, parameters from a JSON
+  Windows PowerShell helper (`src/shell/update_helper.ps1`, parameters from a JSON
   plan, never from script text) must report that it is waiting before the app
   quits; otherwise the app stays open and says why. It is started with
   `CREATE_NO_WINDOW` and must leave the app's job object; if Windows refuses
@@ -1219,7 +1219,7 @@ New-session fields and long approval details remain scrollable.
 
 Every non-chat screen (Settings, Projects, New Session, Changes, Session details,
 Provider setup, Change model, Session history, Jobs) is built from the same pieces in
-`src/ui/chrome.rs`: `page_view` (scrolling body, caption-safe top inset and a
+`src/ui/kit/chrome.rs`: `page_view` (scrolling body, caption-safe top inset and a
 window drag strip where the app draws its own caption), `page_header` (back
 action, overline, title and description, trailing actions on the title row),
 `card`, `notice_line` with a `Tone` (loading, success, warning, error and info
@@ -1380,54 +1380,64 @@ composer's Enter binding taking precedence over the send shortcut.
 
 ## Code map
 
+The library and `src/ui/` share one layout by bounded context (see
+`docs/architecture/domain-model.md` §4): `sessions/`, `conversation/`, `launch/`,
+`fleet/`, `usage/`, `workspace/`, `topology/` and `shell/`, plus `embedded/` and
+`dev/` in the library and `kit/` (shared widgets and design tokens) in the UI.
+`bus.rs`, `backend.rs`, `controller.rs` and `features.rs` stay at the top for
+now; the Work queue still lives in `src/topology/hosts.rs`.
+
 | File | Responsibility |
 | --- | --- |
 | `src/bus.rs` | Socket ownership, authentication, subscriptions, deadlines, reconnects |
-| `src/model.rs` | Session projection and bounded, sequence-aware transcript reducer |
+| `src/sessions/session.rs` | Session projection: the sidebar and control fields of a hub row |
+| `src/conversation/transcript.rs` | Bounded, sequence-aware transcript reducer (`Item`, `Delta`, `Row`, `Transcript`) |
+| `src/launch/model_catalog.rs` | Model naming and the versions Claude's aliases resolve to |
+| `src/usage/` | Account usage windows (`accounts.rs`), a session's usage windows, prompt cache and context reading |
 | `src/controller.rs` | Selection, RPC lifecycle, snapshot/event reconciliation, UI mailbox |
 | `src/ui.rs` | Workspace state, keyboard dispatch, view updates and page routing |
-| `src/ui/conversation.rs` | Conversation page: transcript, floating header, dock (approval, questions, composer) |
-| `src/ui/features.rs` | Secondary pages: session details, setup, model |
-| `src/history.rs` | Session history grouped by project (worktrees to their repository), ordering and search |
-| `src/ui/recent.rs` | Session history page: search field, folding groups, Show more, keyboard cursor |
-| `src/ui/questions.rs` | Pending question sets: picker, answers and submission |
-| `src/queue.rs` | A session's hub-owned message queue from its row, and the `sessions.queue*` calls |
-| `src/ui/queue.rs` | Queue panel above the composer: edit, reorder, remove, send now, paused and may-have-been-sent |
-| `src/questions.rs` | Codex async questions and their reply envelope |
-| `src/ui/async_questions.rs` | Async question cards in the transcript and replies read as answers |
-| `src/session_controls.rs` | Card ids and stale-card refusals, Always allow options, compaction labels, rewind previews |
-| `src/elicitation.rs` | Recognises MCP elicitations (form consent, links) on the question card |
-| `src/codex_extras.rs` | Codex goal, Windows sandbox, review targets and goal changes |
-| `src/provider_status.rs` | Delivery receipts, MCP servers, running hooks, fast mode, interrupt receipts |
-| `src/ui/session_tools.rs` | Thinking rows, per-message rewind/undo/fork, Session page context/Codex/MCP cards, title status chips |
-| `src/plan.rs` | The agent's task list (TodoWrite, Task tools, Codex plans) and which plan is current |
-| `src/ui/plan.rs` | Task list pinned under the title and its transcript markers |
-| `src/ui/attachments.rs` | Draft attachments: picking, pasting, uploads and thumbnails |
-| `src/ui/archive.rs` | Archive and restore, shared through the hub |
-| `src/jobs.rs` | Hub jobs as the Jobs view reads them, and the owner's approve/pause payloads |
-| `src/ui/jobs.rs` | Jobs screen: review, approve, pause, run and remove (agents author jobs) |
-| `src/hosts.rs` | Host work queue model (`docs/host-work-queue.md`): `host.resources`, `queue.list`/`targets`/`config` replies and `host.resources`/`queue.changed` events folded into a live overlay; unknown metrics render as "—", never 0; older hubs read as unsupported |
-| `src/ui/hosts.rs` | Hosts screen (`g o`, sidebar): a card per host (this hub, then peers) with pressure meters, memory/disk, slots, gate and reasons, and its queue with Cancel on queued items; the owner's Limits editor; the New Agent host picker's targets |
-| `src/project_groups.rs` | Projects as named groups of folders (`projectGroups.list`): membership by longest folder (worktrees and workers resolve to their repository's project), editor drafts |
-| `src/ui/project_groups.rs` | Project cards and editor on Projects, the `group:<id>` sidebar filter and its helpers, pending counts |
+| `src/ui/conversation/mod.rs` | Conversation page: transcript, floating header, dock (approval, questions, composer) |
+| `src/ui/shell/features.rs` | Secondary pages: session details, setup, model |
+| `src/sessions/history.rs` | Session history grouped by project (worktrees to their repository), ordering and search |
+| `src/ui/sessions/history.rs` | Session history page: search field, folding groups, Show more, keyboard cursor |
+| `src/ui/sessions/questions.rs` | Pending question sets: picker, answers and submission |
+| `src/sessions/message_queue.rs` | A session's hub-owned message queue from its row, and the `sessions.queue*` calls |
+| `src/ui/sessions/message_queue.rs` | Queue panel above the composer: edit, reorder, remove, send now, paused and may-have-been-sent |
+| `src/sessions/questions.rs` | Codex async questions and their reply envelope |
+| `src/ui/sessions/async_questions.rs` | Async question cards in the transcript and replies read as answers |
+| `src/sessions/session_controls.rs` | Card ids and stale-card refusals, Always allow options, compaction labels, rewind previews |
+| `src/sessions/elicitation.rs` | Recognises MCP elicitations (form consent, links) on the question card |
+| `src/sessions/codex_extras.rs` | Codex goal, Windows sandbox, review targets and goal changes |
+| `src/sessions/provider_status.rs` | Delivery receipts, MCP servers, running hooks, fast mode, interrupt receipts |
+| `src/ui/sessions/session_tools.rs` | Thinking rows, per-message rewind/undo/fork, Session page context/Codex/MCP cards, title status chips |
+| `src/conversation/plan.rs` | The agent's task list (TodoWrite, Task tools, Codex plans) and which plan is current |
+| `src/ui/conversation/plan.rs` | Task list pinned under the title and its transcript markers |
+| `src/ui/sessions/attachments.rs` | Draft attachments: picking, pasting, uploads and thumbnails |
+| `src/ui/sessions/archive.rs` | Archive and restore, shared through the hub |
+| `src/fleet/jobs.rs` | Hub jobs as the Jobs view reads them, and the owner's approve/pause payloads |
+| `src/ui/fleet/jobs.rs` | Jobs screen: review, approve, pause, run and remove (agents author jobs) |
+| `src/topology/hosts.rs` | Host work queue model (`docs/host-work-queue.md`): `host.resources`, `queue.list`/`targets`/`config` replies and `host.resources`/`queue.changed` events folded into a live overlay; unknown metrics render as "—", never 0; older hubs read as unsupported |
+| `src/ui/topology/hosts.rs` | Hosts screen (`g o`, sidebar): a card per host (this hub, then peers) with pressure meters, memory/disk, slots, gate and reasons, and its queue with Cancel on queued items; the owner's Limits editor; the New Agent host picker's targets |
+| `src/workspace/project_groups.rs` | Projects as named groups of folders (`projectGroups.list`): membership by longest folder (worktrees and workers resolve to their repository's project), editor drafts |
+| `src/ui/workspace/project_groups.rs` | Project cards and editor on Projects, the `group:<id>` sidebar filter and its helpers, pending counts |
 | `src/ui/tests.rs`, `src/ui/tests/` | Workspace UI tests, one file per area, with shared fixtures |
-| `src/ui/navigation.rs` | Projects view, shared navigation and focus handling |
-| `src/links.rs` | Chat link classification, path/line resolution, preview bounds and errors |
-| `src/ui/file_viewer.rs` | Link routing and the file editor / image / Markdown viewer (docked, sheet, popped-out window), saves and unsaved-edit guards |
-| `src/ui/explorer.rs` | Lazy, cached file tree shared by the editor and the review |
-| `src/ui/review.rs` | Git-style Changes review with the file explorer on the right |
-| `src/diff.rs` | Unified diff parsing into numbered rows |
-| `src/terminal.rs` | Per-agent shell protocol: output feed, key encoding, emulator, remembered shells |
-| `src/ui/terminal.rs` | Terminal panel and popped-out terminal window |
-| `src/background_tasks.rs` | A session's background tasks and the bounded, follow-able task log |
-| `src/ui/tasks.rs` | Background-task chip, task list and live log panel |
-| `src/ui/settings.rs` | Categorized, searchable settings |
-| `src/ui/default_shell.rs` | Settings → Workspace default terminal shell (hub's `terminal.shell`) |
-| `src/remote.rs` | Tailscale sharing and pairing state, phone links, QR modules |
-| `src/ui/remote.rs` | Settings → Remote panel |
-| `src/navigation.rs` | Project grouping and persistent native preferences |
-| `src/usage.rs` | Account usage windows from `usage.report` |
-| `src/ui/usage.rs` | Sidebar usage strip, hover card and detail modal |
+| `src/ui/shell/navigation.rs` | Projects view, shared navigation and focus handling |
+| `src/conversation/links.rs` | Chat link classification, path/line resolution, preview bounds and errors |
+| `src/ui/workspace/file_viewer.rs` | Link routing and the file editor / image / Markdown viewer (docked, sheet, popped-out window), saves and unsaved-edit guards |
+| `src/ui/workspace/explorer.rs` | Lazy, cached file tree shared by the editor and the review |
+| `src/ui/workspace/review.rs` | Git-style Changes review with the file explorer on the right |
+| `src/conversation/diff.rs` | Unified diff parsing into numbered rows |
+| `src/sessions/terminal.rs` | Per-agent shell protocol: output feed, key encoding, emulator, remembered shells |
+| `src/ui/sessions/terminal.rs` | Terminal panel and popped-out terminal window |
+| `src/sessions/background_tasks.rs` | A session's background tasks and the bounded, follow-able task log |
+| `src/ui/sessions/background_tasks.rs` | Background-task chip, task list and live log panel |
+| `src/ui/shell/settings.rs` | Categorized, searchable settings |
+| `src/ui/sessions/default_shell.rs` | Settings → Workspace default terminal shell (hub's `terminal.shell`) |
+| `src/topology/remote.rs` | Tailscale sharing and pairing state, phone links, QR modules |
+| `src/ui/topology/remote.rs` | Settings → Remote panel |
+| `src/shell/navigation.rs` | Project grouping and persistent native preferences |
+| `src/usage/accounts.rs` | Account usage windows from `usage.report` |
+| `src/ui/usage/mod.rs` | Sidebar usage strip, hover card and detail modal |
 | `src/dev/fixture_hub.rs`, `src/dev/fixture_hub/catalog.rs` | Isolated protocol fixture hub (also `--demo`) and its feature-page catalog |
 | `src/dev/live.rs` | Explicit disposable live-provider exercise |
 | `src/bin/native-harness.rs` | Repeatable fixture and benchmark commands |

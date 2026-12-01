@@ -654,7 +654,7 @@ fn response_actions_preserve_drafts_and_validate_worker_ownership(cx: &mut TestA
                 .update(cx, |input, cx| input.set_value("My draft", window, cx));
             this.card_action(
                 "a",
-                &wks_native::transcript::CardAction::FillComposer {
+                &wks_native::conversation::presentation::CardAction::FillComposer {
                     label: "Continue".into(),
                     text: "Proposed follow-up".into(),
                 },
@@ -667,7 +667,7 @@ fn response_actions_preserve_drafts_and_validate_worker_ownership(cx: &mut TestA
             );
             this.card_action(
                 "a",
-                &wks_native::transcript::CardAction::OpenWorker {
+                &wks_native::conversation::presentation::CardAction::OpenWorker {
                     label: "Unrelated".into(),
                     session_id: "b".into(),
                 },
@@ -923,7 +923,7 @@ fn a_spent_usage_window_offers_the_other_agent_or_waiting(cx: &mut TestAppContex
         });
         visual.run_until_parked();
     };
-    let reset = wks_native::timing::now_ms() / 1000 + 2 * 3600 + 600;
+    let reset = wks_native::conversation::timing::now_ms() / 1000 + 2 * 3600 + 600;
     show(
         &mut visual,
         serde_json::json!({"fiveHourPct": 100.0, "fiveHourResetsAt": reset}),
@@ -1065,7 +1065,7 @@ fn stream_sessions_send_small_images_as_images_and_refuse_to_queue_them(cx: &mut
 /// it for that draft, and once an argument is typed Tab queues again.
 #[gpui::test]
 fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppContext) {
-    use wks_native::model::SlashCommand;
+    use wks_native::sessions::slash_commands::SlashCommand;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let command = |name: &str, insert: &str| SlashCommand {
         name: name.into(),
@@ -1129,7 +1129,7 @@ fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppCo
     assert!(
         matches!(
             &queued[..],
-            [Action::Queue(wks_native::queue::Op::Add(text))] if text == "$review-pr now"
+            [Action::Queue(wks_native::sessions::message_queue::Op::Add(text))] if text == "$review-pr now"
         ),
         "{queued:?}"
     );
@@ -1171,7 +1171,7 @@ fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppCo
 /// A session with more `/` entries than the menu shows at once: built-ins,
 /// two skills and two MCP servers' prompts, listed last by the catalog.
 fn slash_catalog_view() -> View {
-    use wks_native::model::SlashCommand;
+    use wks_native::sessions::slash_commands::SlashCommand;
     let entry = |name: &str, kind: &str, description: &str| SlashCommand {
         name: name.into(),
         insert: format!("/{name}"),
@@ -1298,7 +1298,7 @@ fn slash_menu_scrolls_to_the_highlight_and_jumps_to_mcp_prompts(cx: &mut TestApp
 /// A session's `/` catalog: `commands` built-ins, then two prompts from
 /// the `demo` MCP server.
 fn slash_view_with_mcp_after(commands: usize) -> View {
-    use wks_native::model::SlashCommand;
+    use wks_native::sessions::slash_commands::SlashCommand;
     let entry = |name: String| SlashCommand {
         insert: format!("/{name}"),
         name,
@@ -1320,7 +1320,7 @@ fn slash_view_with_mcp_after(commands: usize) -> View {
 /// does the height the list actually has (not just the eight-row cap).
 #[gpui::test]
 fn slash_jump_links_follow_what_the_first_screen_shows(cx: &mut TestAppContext) {
-    use super::super::slash::SlashLayout;
+    use super::super::sessions::slash::SlashLayout;
     // Six built-ins push the demo prompt's row (under its label) just past
     // eight rows' height; five leave it whole on screen.
     let (workspace, mut visual, _commands, _updates) = fixture(cx);

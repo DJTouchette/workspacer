@@ -5,8 +5,8 @@ related_paths:
   - "services/hub-rs/src/server.rs"
   - "services/hub-rs/src/server/policy.rs"
   - "services/hub-rs/assets/web/**"
-  - "apps/native/src/remote.rs"
-  - "apps/native/src/ui/remote.rs"
+  - "apps/native/src/topology/remote.rs"
+  - "apps/native/src/ui/topology/remote.rs"
   - "apps/native/src/embedded/rust_local.rs"
   - "services/hub-rs/assets/web/m-next/**"
   - "services/hub-rs/src/server/web.rs"
@@ -145,8 +145,8 @@ table; `web::m_next` serves it with ETags (fonts immutable) and a strict CSP on
 theme before paint).
 
 Generated, drift-checked in `make check-hub-rust-assets`:
-- `tokens.css` + `js/themes.js` from `apps/native/src/appearance.rs` (palettes)
-  and `apps/native/src/ui/syntax.rs` (code colours) by
+- `tokens.css` + `js/themes.js` from `apps/native/src/shell/appearance.rs` (palettes)
+  and `apps/native/src/ui/kit/syntax.rs` (code colours) by
   `scripts/gen-mobile-tokens.py`; `scripts/test-gen-mobile-tokens.py` proves the
   check fails when a native colour changes.
 - the asset table and the service worker's precache list/cache name (a content

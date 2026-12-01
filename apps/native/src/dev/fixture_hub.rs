@@ -642,7 +642,7 @@ impl Fixture {
 
     fn contents(&self, path: &str) -> String {
         self.written.get(path).cloned().unwrap_or_else(|| {
-            if crate::links::markdown(path) {
+            if crate::conversation::links::markdown(path) {
                 FIXTURE_DOCUMENT.into()
             } else {
                 FIXTURE_SOURCE.into()
@@ -1426,7 +1426,7 @@ fn preview_image() -> Value {
 /// Exercise the same WebSocket/controller boundary without a GUI or provider.
 /// UI intent receipt is not permission to start an invisible terminal/agent.
 pub async fn ui_intent_probe() -> Result<Value> {
-    use crate::{bus::Config, controller::Controller, ui_requests::Intent};
+    use crate::{bus::Config, controller::Controller, shell::ui_requests::Intent};
     use std::time::Duration;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let config = Config::new(format!("ws://{}/bus", listener.local_addr()?), None)?;

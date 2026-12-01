@@ -1,5 +1,6 @@
 //! Starting an agent: the new-agent form, models, effort, access and resume.
 use super::*;
+use crate::ui::sessions::titles;
 
 /// Open one of the composer's menus and click a row in it.
 fn pick(visual: &mut gpui::VisualTestContext, menu: &'static str, option: &'static str) {
@@ -1561,7 +1562,7 @@ fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mu
 #[gpui::test]
 fn fresh_forms_drop_resumed_context_and_stale_folder_checks(cx: &mut TestAppContext) {
     use wks_native::features::{Request, RequestState};
-    use wks_native::projects::Inspection;
+    use wks_native::workspace::projects::Inspection;
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -1997,7 +1998,7 @@ fn model_rows_name_the_model_and_keep_the_raw_id() {
     assert_eq!(items[0].title().as_ref(), "Provider default");
     // The title is what search matches: the name, then the muted detail.
     assert_eq!(row("opus").title().as_ref(), "Opus 4.6 opus");
-    let sonnet = wks_native::model::model_display_name("claude-sonnet-4-6");
+    let sonnet = wks_native::launch::model_catalog::model_display_name("claude-sonnet-4-6");
     assert_eq!(launch::model_name(&models[1]), sonnet);
     // Its own pretty name: the ID is not repeated beside it, and search by
     // the raw ID still finds it.
@@ -2008,7 +2009,7 @@ fn model_rows_name_the_model_and_keep_the_raw_id() {
     let special = launch::model_name(&models[2]);
     assert_eq!(
         special,
-        wks_native::model::model_display_name("account-special")
+        wks_native::launch::model_catalog::model_display_name("account-special")
     );
     if special.eq_ignore_ascii_case("account-special") {
         assert_eq!(row("account-special").title().as_ref(), special);

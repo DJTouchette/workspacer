@@ -1,0 +1,13 @@
+//! App shell views: settings, theme editor, updates, diagnostics, hub
+//! settings, navigation, secondary views, bus commands and tall windows.
+use super::*;
+
+pub(super) mod bus_commands;
+pub(super) mod diagnose;
+pub(super) mod features;
+pub(super) mod hub_settings;
+pub(super) mod navigation;
+pub(super) mod portrait;
+pub(super) mod settings;
+pub(super) mod theme_editor;
+pub(super) mod updater;

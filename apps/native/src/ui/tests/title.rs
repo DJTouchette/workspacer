@@ -509,7 +509,7 @@ fn title_island_springs_into_notices_and_lets_go(cx: &mut TestAppContext) {
 /// them never rewraps or moves a notice row.
 #[gpui::test]
 fn title_actions_show_only_on_hover_focus_or_tap(cx: &mut TestAppContext) {
-    use wks_native::terminal::Command as T;
+    use wks_native::sessions::terminal::Command as T;
     const ACTIONS: [&str; 6] = [
         "open-changes",
         "open-editor",
@@ -1207,7 +1207,7 @@ fn title_model_chip_switches_model_and_effort_without_substitution(cx: &mut Test
 /// click with no reveal first, and narrow windows keep them in the capsule.
 #[gpui::test]
 fn wide_windows_float_the_tools_at_the_chats_right_edge(cx: &mut TestAppContext) {
-    use wks_native::terminal::Command as T;
+    use wks_native::sessions::terminal::Command as T;
     const ACTIONS: [&str; 7] = [
         "open-changes",
         "open-editor",

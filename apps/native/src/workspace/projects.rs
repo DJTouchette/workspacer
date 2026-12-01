@@ -1,0 +1,1371 @@
+//! Projects as the connected hub knows them.
+//!
+//! The canonical registry is the hub's shared `config.yaml` `projects` map,
+//! the same one the desktop sidebar, Spawn dialog and Settings → Projects use
+//! (`apps/desktop/src/renderer/src/lib/projectRegistry.ts`). It is keyed by a
+//! normalized directory and carries identity (`label`, `color`, `icon`) plus
+//! `favourite` (pinned) and `lastOpened` (epoch ms). Older configs still list
+//! pins and recency in `directories.favourites` / `directories.recent`; those
+//! are read, never written, exactly as the desktop does.
+//!
+//! Two other sources are folded in without becoming stores of their own:
+//! directories the live fleet is working in, and this device's older
+//! hub-scoped bookmarks (`native-settings.json`), which predate shared
+//! projects and stay visible so nothing a user saved disappears.
+//!
+//! `projects` is replaced WHOLESALE by `config.save` (see
+//! `services/hub-rs/src/services/config.rs` merge_patch), so every write is
+//! built from a fresh `config.get` and checked against what the hub returns:
+//! a save that could not take the config lock returns the old config rather
+//! than an error, and must not be reported as saved. Within this process the
+//! fresh-read → save → readback round is serialized per hub (see
+//! `Backend::project_write`); another process writing the same config between
+//! our read and save is the shared, pre-existing config read/save race.
+use anyhow::{Result, bail, ensure};
+use serde_json::{Map, Value, json};
+
+use crate::{launch::absolute_directory, sessions::session::Session};
+
+/// The key a directory has in `config.projects`: forward slashes, no trailing
+/// separator. Mirrors the desktop's `projectKey`, except that a filesystem
+/// root stays a root instead of collapsing to an empty key.
+pub fn project_key(cwd: &str) -> String {
+    let key = cwd.trim().replace('\\', "/");
+    let trimmed = key.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return if key.is_empty() { key } else { "/".into() };
+    }
+    // `C:/` is a root; `C:` alone is a drive-relative path, not the same place.
+    if trimmed.len() == 2 && trimmed.ends_with(':') && key.len() > 2 {
+        return format!("{trimmed}/");
+    }
+    trimmed.to_owned()
+}
+
+/// Drive-letter and UNC paths name a case-insensitive filesystem. POSIX-shaped
+/// paths may be case-sensitive (Linux) and are only ever matched exactly.
+fn windows_shaped(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with("//")
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+}
+
+/// Whether two directory spellings name the same project.
+pub fn same_dir(a: &str, b: &str) -> bool {
+    let (a, b) = (project_key(a), project_key(b));
+    a == b || (windows_shaped(&a) && a.eq_ignore_ascii_case(&b))
+}
+
+/// Prefer the canonical key, otherwise an equivalent imported spelling.
+/// This never renames keys or merges potentially conflicting metadata.
+pub fn resolve_key(map: &Map<String, Value>, cwd: &str) -> String {
+    let key = project_key(cwd);
+    if map.contains_key(&key) {
+        return key;
+    }
+    map.keys()
+        .find(|existing| same_dir(existing, &key))
+        .cloned()
+        .unwrap_or(key)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// An entry (or legacy pin/recent) in the hub's shared registry.
+    Hub,
+    /// Only in this device's older native bookmarks for this hub.
+    Device,
+    /// Only known because sessions on the hub run there.
+    Sessions,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KnownProject {
+    pub path: String,
+    pub label: Option<String>,
+    /// `#rrggbb` from the registry, when the user picked one.
+    pub color: Option<u32>,
+    /// An emoji or one or two letters from the registry.
+    pub icon: Option<String>,
+    /// The icon URL the user gave (provenance; desktop's `favicon`).
+    pub favicon: Option<String>,
+    /// The downloaded icon under the hub's `<configDir>/project-icons/`
+    /// (desktop's `iconFile`); read through `ui.asset`. Wins over `icon`.
+    pub icon_file: Option<String>,
+    pub favourite: bool,
+    /// Epoch ms; legacy `recent` order maps onto negative ranks below it.
+    pub last_opened: Option<i64>,
+    pub sessions: usize,
+    pub live_sessions: usize,
+    pub source: Source,
+    /// Only known because sessions run there, and the folder is an isolated
+    /// worktree checkout rather than a project. Listed only on a search.
+    pub worktree: bool,
+    /// Carries configuration beyond pin/recency (label, scripts, workflow…),
+    /// so this client never deletes it.
+    pub configured: bool,
+    /// Which hosted git service the project's pull requests live on.
+    pub git: GitSettings,
+}
+
+/// A project's `git` settings in the hub's registry: the pull request
+/// provider (`github`, `azure-devops`; empty = decided from the remote) and
+/// the remote to read (empty = `origin`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitSettings {
+    pub provider: String,
+    pub remote: String,
+}
+
+impl GitSettings {
+    pub const PROVIDERS: [(&'static str, &'static str); 3] = [
+        ("", "Automatic"),
+        ("github", "GitHub"),
+        ("azure-devops", "Azure DevOps"),
+    ];
+
+    fn parse(value: &Value) -> Self {
+        let text = |key: &str| value[key].as_str().map(str::trim).unwrap_or("").to_owned();
+        Self {
+            provider: Some(text("provider"))
+                .filter(|p| Self::PROVIDERS.iter().any(|(id, _)| id == p))
+                .unwrap_or_default(),
+            remote: text("remote"),
+        }
+    }
+
+    pub fn normalized(&self) -> Result<Self> {
+        let out = Self {
+            provider: self.provider.trim().to_owned(),
+            remote: self.remote.trim().to_owned(),
+        };
+        ensure!(
+            Self::PROVIDERS.iter().any(|(id, _)| *id == out.provider),
+            "Choose GitHub, Azure DevOps or Automatic"
+        );
+        ensure!(
+            out.remote.len() <= 100
+                && out
+                    .remote
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)),
+            "A remote is a name such as origin or upstream"
+        );
+        Ok(out)
+    }
+
+    fn apply(&self, entry: &mut serde_json::Map<String, Value>) {
+        let mut git = entry
+            .get("git")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for (key, value) in [("provider", &self.provider), ("remote", &self.remote)] {
+            if value.is_empty() {
+                git.remove(key);
+            } else {
+                git.insert(key.into(), json!(value));
+            }
+        }
+        if git.is_empty() {
+            entry.remove("git");
+        } else {
+            entry.insert("git".into(), Value::Object(git));
+        }
+    }
+}
+
+impl KnownProject {
+    pub fn title(&self) -> &str {
+        self.label
+            .as_deref()
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or_else(|| basename(&self.path))
+    }
+
+    /// The mark drawn for the project: the configured icon, else initials.
+    /// An emoji may be several code points (ZWJ sequences, flags), so a short
+    /// icon is kept whole; only a longer string is cut to two characters.
+    pub fn mark(&self) -> String {
+        if let Some(icon) = self
+            .icon
+            .as_deref()
+            .map(str::trim)
+            .filter(|i| !i.is_empty())
+        {
+            return if icon.chars().count() <= MAX_ICON_CHARS {
+                icon.to_owned()
+            } else {
+                icon.chars().take(2).collect()
+            };
+        }
+        initials(self.title())
+    }
+
+    /// The registry's identity for this project, as an editable baseline.
+    pub fn identity(&self) -> Identity {
+        Identity {
+            label: self.label.clone().unwrap_or_default(),
+            icon: self.icon.clone().unwrap_or_default().trim().to_owned(),
+            favicon: self.favicon.clone().unwrap_or_default(),
+            icon_file: self.icon_file.clone().unwrap_or_default(),
+        }
+    }
+
+    /// Only an entry that holds nothing but a pin/recency stamp, or a device
+    /// bookmark, may be forgotten here; anything else belongs to Settings.
+    pub fn removable(&self) -> bool {
+        self.source == Source::Device || (self.source == Source::Hub && !self.configured)
+    }
+
+    /// Whether a list filtered by `query` shows this row: worktree folders
+    /// stay out of the way until a search asks for them.
+    pub fn listed(&self, query: &str) -> bool {
+        if query.trim().is_empty() {
+            !self.worktree
+        } else {
+            self.matches(query)
+        }
+    }
+
+    pub fn matches(&self, query: &str) -> bool {
+        let haystack = format!("{} {}", self.title(), self.path).to_lowercase();
+        query
+            .split_whitespace()
+            .all(|term| haystack.contains(&term.to_lowercase()))
+    }
+}
+
+/// The registry's display name for a directory (first non-empty `label`
+/// among its aliases, as [`list`] reads it), without building the whole list.
+pub fn registry_label(registry: &Value, dir: &str) -> Option<String> {
+    registry["projects"]
+        .as_object()?
+        .iter()
+        .filter(|(key, _)| same_dir(key, dir))
+        .find_map(|(_, entry)| {
+            entry["label"]
+                .as_str()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+pub fn basename(path: &str) -> &str {
+    path.rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(path)
+}
+
+/// Up to two letters: the first of the first two words, or the first two
+/// characters of a single word. `workspacer` → `WO`, `my-app` → `MA`.
+pub fn initials(title: &str) -> String {
+    let words: Vec<&str> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let letters: String = match words.as_slice() {
+        [] => "?".into(),
+        [one] => one.chars().take(2).collect(),
+        [a, b, ..] => a.chars().take(1).chain(b.chars().take(1)).collect(),
+    };
+    letters.to_uppercase()
+}
+
+/// A stable hue in degrees for a path, so an uncoloured project keeps the
+/// same tint everywhere it is drawn.
+pub fn hue(path: &str) -> f32 {
+    let hash = project_key(path)
+        .bytes()
+        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    (hash % 360) as f32
+}
+
+fn parse_color(value: &Value) -> Option<u32> {
+    let hex = value.as_str()?.trim().strip_prefix('#')?;
+    match hex.len() {
+        6 => u32::from_str_radix(hex, 16).ok(),
+        3 => {
+            let v = u32::from_str_radix(hex, 16).ok()?;
+            let (r, g, b) = ((v >> 8) & 0xf, (v >> 4) & 0xf, v & 0xf);
+            Some((r * 17) << 16 | (g * 17) << 8 | (b * 17))
+        }
+        _ => None,
+    }
+}
+
+/// Fields whose presence means the entry is only a pin/recency record.
+const IDENTITY_ONLY: [&str; 2] = ["favourite", "lastOpened"];
+
+/// The slice of `config.get` the client keeps: the registry, its legacy
+/// arrays, and which directories have scripts/widgets configured. Plugin
+/// settings and every other section stay on the hub.
+pub fn registry(config: &Value) -> Value {
+    let configured: Vec<Value> = ["scripts", "widgets"]
+        .iter()
+        .filter_map(|k| config[*k].as_object())
+        .flat_map(|m| m.keys().map(|k| json!(project_key(k))))
+        .collect();
+    json!({
+        "projects": config["projects"].as_object().cloned().unwrap_or_default(),
+        "favourites": config["directories"]["favourites"].as_array().cloned().unwrap_or_default(),
+        "recent": config["directories"]["recent"].as_array().cloned().unwrap_or_default(),
+        "configured": configured,
+        "worktreeRoot": config["agents"]["worktreeRoot"].as_str().map(str::trim).unwrap_or(""),
+    })
+}
+
+/// The hub's default worktree root (`~/.workspacer/worktrees`), as a path
+/// segment, so it is recognised even when the config names another root.
+const DEFAULT_WORKTREES: &str = "/.workspacer/worktrees/";
+
+/// Whether `path` is a checkout inside the hub's worktree root (the
+/// configured `agents.worktreeRoot`, or the default one).
+pub fn in_worktree_root(path: &str, root: &str) -> bool {
+    let key = project_key(path);
+    let root = project_key(root);
+    (!root.is_empty()
+        && key.len() > root.len() + 1
+        && key.as_bytes()[root.len()] == b'/'
+        && same_dir(&key[..root.len()], &root))
+        || key.contains(DEFAULT_WORKTREES)
+}
+
+/// Where Claude Code's own `--worktree` checkouts live inside a repository.
+const CLAUDE_WORKTREES: &str = "/.claude/worktrees/";
+
+/// The repository a worktree checkout was made from, as far as its path says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorktreeRepo {
+    /// Claude Code's `<repo>/.claude/worktrees/<name>`: the repository's own
+    /// directory is the path's prefix.
+    Dir(String),
+    /// The hub's `<worktreeRoot>/<repo name>/<slug>`: only the repository's
+    /// directory NAME survives; `dir` is that name's folder under the root.
+    Named { name: String, dir: String },
+}
+
+/// The repository behind a worktree checkout path, or `None` for a path
+/// that is not one.
+pub fn worktree_repo(path: &str, root: &str) -> Option<WorktreeRepo> {
+    let key = project_key(path);
+    if let Some(at) = key.find(CLAUDE_WORKTREES)
+        && at > 0
+        && key.len() > at + CLAUDE_WORKTREES.len()
+    {
+        return Some(WorktreeRepo::Dir(key[..at].to_owned()));
+    }
+    let root = project_key(root);
+    let start = if !root.is_empty()
+        && key.len() > root.len() + 1
+        && key.as_bytes()[root.len()] == b'/'
+        && same_dir(&key[..root.len()], &root)
+    {
+        root.len() + 1
+    } else {
+        key.find(DEFAULT_WORKTREES)? + DEFAULT_WORKTREES.len()
+    };
+    let name = key[start..].split('/').next().filter(|n| !n.is_empty())?;
+    Some(WorktreeRepo::Named {
+        name: name.to_owned(),
+        dir: format!("{}{name}", &key[..start]),
+    })
+}
+
+fn upsert(rows: &mut Vec<KnownProject>, path: &str, source: Source) -> usize {
+    if let Some(ix) = rows.iter().position(|row| same_dir(&row.path, path)) {
+        return ix;
+    }
+    rows.push(KnownProject {
+        path: project_key(path),
+        label: None,
+        color: None,
+        icon: None,
+        favicon: None,
+        icon_file: None,
+        favourite: false,
+        last_opened: None,
+        sessions: 0,
+        live_sessions: 0,
+        source,
+        worktree: false,
+        configured: false,
+        git: GitSettings::default(),
+    });
+    rows.len() - 1
+}
+
+fn strings(value: &Value) -> impl Iterator<Item = &str> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// Every project this client can offer: pinned first, then the rest of the
+/// registry and device bookmarks (most recently opened first), then
+/// directories only the fleet knows, then worktree checkouts. A session in a
+/// worktree counts toward the project its nearest non-worktree ancestor runs
+/// in, so workers do not each become a project of their own.
+pub fn list(
+    registry: Option<&Value>,
+    sessions: &[Session],
+    device: &[String],
+) -> Vec<KnownProject> {
+    let mut rows: Vec<KnownProject> = Vec::new();
+    if let Some(registry) = registry {
+        let projects = registry["projects"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let legacy_favourites: Vec<String> =
+            strings(&registry["favourites"]).map(project_key).collect();
+        let configured: Vec<String> = strings(&registry["configured"]).map(project_key).collect();
+        for (key, entry) in &projects {
+            if project_key(key).is_empty() {
+                continue;
+            }
+            let ix = upsert(&mut rows, key, Source::Hub);
+            let row = &mut rows[ix];
+            row.label = row.label.clone().or_else(|| {
+                entry["label"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(Into::into)
+            });
+            row.color = row.color.or_else(|| parse_color(&entry["color"]));
+            row.icon = row
+                .icon
+                .clone()
+                .or_else(|| entry["icon"].as_str().map(Into::into));
+            let text = |field: &str| {
+                entry[field]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+            };
+            row.favicon = row.favicon.clone().or_else(|| text("favicon"));
+            row.icon_file = row.icon_file.clone().or_else(|| text("iconFile"));
+            row.favourite |= entry["favourite"]
+                .as_bool()
+                .unwrap_or_else(|| legacy_favourites.iter().any(|f| same_dir(f, key)));
+            row.last_opened = row
+                .last_opened
+                .max(entry["lastOpened"].as_f64().map(|ms| ms as i64));
+            if row.git == GitSettings::default() {
+                row.git = GitSettings::parse(&entry["git"]);
+            }
+            row.configured |= entry
+                .as_object()
+                .is_none_or(|m| m.keys().any(|k| !IDENTITY_ONLY.contains(&k.as_str())))
+                || configured.iter().any(|c| same_dir(c, key));
+        }
+        for path in &legacy_favourites {
+            let ix = upsert(&mut rows, path, Source::Hub);
+            if !projects.keys().any(|k| same_dir(k, path)) {
+                rows[ix].favourite = true;
+            }
+        }
+        for (rank, path) in strings(&registry["recent"]).enumerate() {
+            let ix = upsert(&mut rows, path, Source::Hub);
+            if rows[ix].last_opened.is_none() {
+                rows[ix].last_opened = Some(-(rank as i64) - 1);
+            }
+        }
+        for path in &configured {
+            let ix = upsert(&mut rows, path, Source::Hub);
+            rows[ix].configured = true;
+        }
+    }
+    for path in device.iter().filter(|p| !p.trim().is_empty()) {
+        upsert(&mut rows, path, Source::Device);
+    }
+    let worktree_root = registry
+        .and_then(|r| r["worktreeRoot"].as_str())
+        .unwrap_or("");
+    let in_worktree = |cwd: &str| in_worktree_root(cwd, worktree_root);
+    for (at, session) in sessions.iter().enumerate() {
+        if session.cwd.is_empty() {
+            continue;
+        }
+        let home = if in_worktree(&session.cwd) {
+            crate::shell::navigation::ancestors(sessions, at)
+                .into_iter()
+                .map(|a| sessions[a].cwd.as_str())
+                .find(|cwd| !cwd.is_empty() && !in_worktree(cwd))
+                .unwrap_or(&session.cwd)
+        } else {
+            &session.cwd
+        };
+        let ix = upsert(&mut rows, home, Source::Sessions);
+        if rows[ix].source == Source::Sessions && in_worktree(home) {
+            rows[ix].worktree = true;
+        }
+        rows[ix].sessions += 1;
+        if !session.stopped() {
+            rows[ix].live_sessions += 1;
+        }
+    }
+    // Saved projects (registry or bookmark) outrank folders only sessions know.
+    let tier = |row: &KnownProject| match row.source {
+        Source::Hub | Source::Device => 0,
+        Source::Sessions if !row.worktree => 1,
+        Source::Sessions => 2,
+    };
+    rows.sort_by(|a, b| {
+        b.favourite
+            .cmp(&a.favourite)
+            .then(tier(a).cmp(&tier(b)))
+            .then(
+                b.last_opened
+                    .unwrap_or(i64::MIN)
+                    .cmp(&a.last_opened.unwrap_or(i64::MIN)),
+            )
+            .then(b.live_sessions.cmp(&a.live_sessions))
+            .then(b.sessions.cmp(&a.sessions))
+            .then_with(|| a.title().to_lowercase().cmp(&b.title().to_lowercase()))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    rows
+}
+
+/// An emoji is often several code points; this bounds what an icon holds.
+pub const MAX_ICON_CHARS: usize = 8;
+pub const MAX_LABEL_CHARS: usize = 80;
+
+/// A project's display identity, in the registry's own fields (the desktop's
+/// `ProjectIdentity`): `label`, `icon` (emoji or letters), `favicon` (the URL
+/// given) and `iconFile` (the hub's downloaded copy). Empty means unset; an
+/// unset field is removed from the entry rather than stored as `""`, so an
+/// entry left with only a pin stays forgettable. `color` and every other
+/// field are preserved untouched.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Identity {
+    pub label: String,
+    pub icon: String,
+    pub favicon: String,
+    pub icon_file: String,
+}
+
+impl Identity {
+    const FIELDS: [&'static str; 4] = ["label", "icon", "favicon", "iconFile"];
+
+    fn values(&self) -> [&str; 4] {
+        [&self.label, &self.icon, &self.favicon, &self.icon_file]
+    }
+
+    fn apply(&self, object: &mut serde_json::Map<String, Value>) {
+        for (field, value) in Self::FIELDS.iter().zip(self.values()) {
+            if value.is_empty() {
+                object.remove(*field);
+            } else {
+                object.insert((*field).into(), json!(value));
+            }
+        }
+    }
+
+    fn held(&self, entry: &Value) -> bool {
+        Self::FIELDS
+            .iter()
+            .zip(self.values())
+            .all(|(field, value)| entry[*field].as_str().unwrap_or("") == value)
+    }
+
+    /// Trimmed and checked; the error is the user's to fix.
+    pub fn normalized(&self) -> Result<Self> {
+        let out = Self {
+            label: self.label.trim().to_owned(),
+            icon: self.icon.trim().to_owned(),
+            favicon: self.favicon.trim().to_owned(),
+            icon_file: self.icon_file.trim().to_owned(),
+        };
+        ensure!(
+            out.label.chars().count() <= MAX_LABEL_CHARS,
+            "Use a name of at most {MAX_LABEL_CHARS} characters"
+        );
+        ensure!(
+            out.icon.chars().count() <= MAX_ICON_CHARS && !out.icon.contains(char::is_whitespace),
+            "Use an emoji or one or two letters for the icon"
+        );
+        ensure!(
+            out.favicon.is_empty()
+                || ((out.favicon.starts_with("https://") || out.favicon.starts_with("http://"))
+                    && out.favicon.len() <= 2048
+                    && !out.favicon.contains(char::is_whitespace)),
+            "The icon URL must be an http(s) address"
+        );
+        ensure!(
+            out.icon_file.is_empty()
+                || (out.icon_file.len() <= 64
+                    && out
+                        .icon_file
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'.')),
+            "The hub returned an unusable icon file name"
+        );
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Patch {
+    /// Pin (`true`) or unpin. Writes an explicit boolean so a legacy pin can
+    /// be undone without rewriting the legacy array.
+    Pin(bool),
+    /// Record that the project was just used, at this epoch ms.
+    Touch(i64),
+    /// Forget a pin/recency-only entry. Refused for configured projects.
+    Remove,
+    /// Set the project's name and icon on every alias of the directory.
+    Identity(Identity),
+    /// Set the project's git settings on every alias of the directory.
+    Git(GitSettings),
+    /// Name, icon and git settings in one save.
+    Settings(Identity, GitSettings),
+}
+
+/// The `config.save` patch for one project change, built against the hub's
+/// current config. Returns the WHOLE `projects` map because the hub replaces
+/// it wholesale.
+pub fn patch(config: &Value, dir: &str, change: &Patch) -> Result<Value> {
+    ensure!(
+        absolute_directory(dir),
+        "Enter an absolute project directory on the hub's machine"
+    );
+    let mut projects = config["projects"].as_object().cloned().unwrap_or_default();
+    let key = resolve_key(&projects, dir);
+    let mut partial = json!({});
+    match change {
+        Patch::Pin(_)
+        | Patch::Touch(_)
+        | Patch::Identity(_)
+        | Patch::Git(_)
+        | Patch::Settings(..) => {
+            // Keep every imported alias and its metadata; update only the
+            // identity field on all aliases so list/readback cannot disagree.
+            let mut keys: Vec<String> = projects
+                .keys()
+                .filter(|k| same_dir(k, dir))
+                .cloned()
+                .collect();
+            if keys.is_empty() {
+                keys.push(key.clone());
+            }
+            let latest = keys
+                .iter()
+                .filter_map(|k| {
+                    projects
+                        .get(k)
+                        .and_then(|e| e["lastOpened"].as_f64())
+                        .map(|ms| ms as i64)
+                })
+                .max();
+            for key in keys {
+                let entry = projects.entry(key).or_insert_with(|| json!({}));
+                ensure!(
+                    entry.is_object(),
+                    "The hub's entry for this project is not editable"
+                );
+                match change {
+                    Patch::Pin(pinned) => entry["favourite"] = json!(pinned),
+                    Patch::Touch(now) => {
+                        entry["lastOpened"] = json!(latest.unwrap_or(*now).max(*now))
+                    }
+                    Patch::Identity(identity) => {
+                        identity.apply(entry.as_object_mut().expect("checked above"))
+                    }
+                    Patch::Git(git) => git.apply(entry.as_object_mut().expect("checked above")),
+                    Patch::Settings(identity, git) => {
+                        let object = entry.as_object_mut().expect("checked above");
+                        identity.apply(object);
+                        git.apply(object);
+                    }
+                    Patch::Remove => unreachable!(),
+                }
+            }
+        }
+        Patch::Remove => {
+            let registry = registry(config);
+            let configured = strings(&registry["configured"]).any(|c| same_dir(c, dir));
+            let protected = projects
+                .iter()
+                .filter(|(k, _)| same_dir(k, dir))
+                .any(|(_, entry)| {
+                    entry
+                        .as_object()
+                        .is_none_or(|m| m.keys().any(|k| !IDENTITY_ONLY.contains(&k.as_str())))
+                });
+            if configured || protected {
+                bail!(
+                    "This project has settings on the hub; manage it in Workspacer Settings → Projects"
+                );
+            }
+            projects.retain(|k, _| !same_dir(k, dir));
+            // A forgotten directory would otherwise reappear from the legacy
+            // arrays, which are the one thing a removal must still rewrite.
+            for list in ["recent", "favourites"] {
+                if let Some(paths) = config["directories"][list].as_array() {
+                    let kept: Vec<Value> = paths
+                        .iter()
+                        .filter(|p| p.as_str().is_none_or(|p| !same_dir(p, &key)))
+                        .cloned()
+                        .collect();
+                    if kept.len() != paths.len() {
+                        partial["directories"][list] = Value::Array(kept);
+                    }
+                }
+            }
+        }
+    }
+    partial["projects"] = Value::Object(projects);
+    Ok(partial)
+}
+
+/// Whether the config the hub returned actually holds the change. The hub
+/// answers a save it skipped (lock held, write failed) with the unchanged
+/// config, so success is read back rather than assumed.
+pub fn verify(saved: &Value, dir: &str, change: &Patch) -> Result<()> {
+    let projects = saved["projects"].as_object().cloned().unwrap_or_default();
+    let entries: Vec<&Value> = projects
+        .iter()
+        .filter(|(k, _)| same_dir(k, dir))
+        .map(|(_, v)| v)
+        .collect();
+    let held = match change {
+        Patch::Pin(pinned) => {
+            !entries.is_empty()
+                && entries
+                    .iter()
+                    .all(|e| e["favourite"].as_bool() == Some(*pinned))
+        }
+        Patch::Touch(now) => {
+            !entries.is_empty()
+                && entries
+                    .iter()
+                    .all(|e| e["lastOpened"].as_f64().is_some_and(|at| at >= *now as f64))
+        }
+        Patch::Identity(identity) => {
+            !entries.is_empty() && entries.iter().all(|e| identity.held(e))
+        }
+        Patch::Git(git) => {
+            !entries.is_empty()
+                && entries
+                    .iter()
+                    .all(|e| GitSettings::parse(&e["git"]) == *git)
+        }
+        Patch::Settings(identity, git) => {
+            !entries.is_empty()
+                && entries
+                    .iter()
+                    .all(|e| identity.held(e) && GitSettings::parse(&e["git"]) == *git)
+        }
+        // Every normalized map alias and legacy trace must be absent.
+        Patch::Remove => {
+            entries.is_empty()
+                && ["favourites", "recent"]
+                    .iter()
+                    .all(|list| strings(&saved["directories"][*list]).all(|p| !same_dir(p, dir)))
+        }
+    };
+    ensure!(
+        held,
+        "The hub did not save this change. Its config may be locked by another writer; try again."
+    );
+    Ok(())
+}
+
+/// What the hub reported about a directory before launch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inspection {
+    Missing(String),
+    Repository {
+        branch: Option<String>,
+        changes: usize,
+    },
+    NotRepository,
+    /// The folder exists but git could not be read (git missing, permissions).
+    GitUnknown(String),
+}
+
+pub fn parse_inspection(value: &Value) -> Option<Inspection> {
+    if value["exists"] == false {
+        return Some(Inspection::Missing(
+            value["error"]
+                .as_str()
+                .unwrap_or("Folder not found")
+                .to_owned(),
+        ));
+    }
+    if value["exists"] != true {
+        return None;
+    }
+    if let Some(git) = value.get("git").filter(|g| g.is_object()) {
+        return Some(Inspection::Repository {
+            branch: git["branch"].as_str().map(Into::into),
+            changes: git["changes"].as_u64().unwrap_or(0) as usize,
+        });
+    }
+    let error = value["gitError"].as_str().unwrap_or_default();
+    Some(if error.contains("not inside a git work tree") {
+        Inspection::NotRepository
+    } else {
+        Inspection::GitUnknown(error.to_owned())
+    })
+}
+
+/// One directory listing from the hub, for browsing a remote filesystem.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listing {
+    pub path: String,
+    pub parent: String,
+    pub home: String,
+    pub dirs: Vec<String>,
+}
+
+pub fn parse_listing(value: &Value) -> Option<Listing> {
+    let text = |k: &str| value[k].as_str().unwrap_or_default().to_owned();
+    let path = text("path");
+    (!path.is_empty()).then(|| Listing {
+        parent: text("parent"),
+        home: text("home"),
+        dirs: strings(&value["dirs"]).take(2000).map(Into::into).collect(),
+        path,
+    })
+}
+
+/// A child directory of a listing, joined with the hub's own separator.
+pub fn child(parent: &str, name: &str) -> String {
+    let sep = if parent.contains('\\') && !parent.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    if parent.ends_with(['/', '\\']) {
+        format!("{parent}{name}")
+    } else {
+        format!("{parent}{sep}{name}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str, cwd: &str, stopped: bool) -> Session {
+        let mut s = Session {
+            id: id.into(),
+            cwd: cwd.into(),
+            ..Default::default()
+        };
+        if stopped {
+            s.state = "stopped".into();
+        }
+        s
+    }
+
+    #[test]
+    fn keys_match_the_desktop_registry_and_keep_roots() {
+        assert_eq!(project_key("/work/app/"), "/work/app");
+        assert_eq!(project_key("C:\\Work\\App\\"), "C:/Work/App");
+        assert_eq!(project_key("/"), "/");
+        assert_eq!(project_key("C:\\"), "C:/");
+        assert_eq!(project_key(""), "");
+        assert!(same_dir("C:\\Work\\App", "c:/work/app"));
+        assert!(
+            !same_dir("/work/App", "/work/app"),
+            "POSIX case is significant"
+        );
+        let map: Map<String, Value> =
+            serde_json::from_value(json!({"C:/Work/App": {"label":"App"}})).unwrap();
+        assert_eq!(resolve_key(&map, "c:\\work\\app"), "C:/Work/App");
+        assert_eq!(resolve_key(&map, "/work/app"), "/work/app");
+    }
+
+    #[test]
+    fn list_unions_registry_legacy_device_and_fleet_in_a_useful_order() {
+        let config = json!({
+            "projects": {
+                "/work/api": {"lastOpened": 2000, "label": "API", "color": "#336699"},
+                "/work/web": {"lastOpened": 3000},
+                "/work/old": {"favourite": false},
+                "/work/pinned": {"favourite": true, "lastOpened": 10}
+            },
+            "directories": {"favourites": ["/work/old", "/work/legacy-pin/"], "recent": ["/work/recent-a", "/work/recent-b"]},
+            "scripts": {"/work/web": {"build": "make"}},
+            "plugins": {"secret-looking": "stays on the hub"}
+        });
+        let registry = registry(&config);
+        assert!(registry.get("plugins").is_none());
+        let rows = list(
+            Some(&registry),
+            &[
+                session("a", "/work/web", false),
+                session("b", "/fleet/only", false),
+                session("c", "/work/web", true),
+            ],
+            &["/device/bookmark".into(), "/work/api".into()],
+        );
+        let order: Vec<&str> = rows.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "/work/pinned",
+                "/work/legacy-pin",
+                "/work/web",
+                "/work/api",
+                "/work/recent-a",
+                "/work/recent-b",
+                // Saved but never opened: alphabetical by title.
+                "/device/bookmark",
+                "/work/old",
+                // Known only to the fleet: after every saved project.
+                "/fleet/only",
+            ]
+        );
+        let web = &rows[2];
+        assert_eq!((web.sessions, web.live_sessions), (2, 1));
+        assert!(web.configured, "scripts make a project configured");
+        assert!(!web.removable());
+        let api = &rows[3];
+        assert_eq!(api.title(), "API");
+        assert_eq!(api.color, Some(0x336699));
+        assert_eq!(
+            api.source,
+            Source::Hub,
+            "device duplicate folds into the hub entry"
+        );
+        assert!(api.configured, "a label is configuration");
+        assert!(!rows[7].favourite, "explicit false shadows a legacy pin");
+        assert!(rows[7].removable());
+        assert_eq!(rows[6].source, Source::Device);
+        assert_eq!(rows[8].source, Source::Sessions);
+        assert!(!rows[8].removable());
+        assert!(
+            rows.iter()
+                .find(|r| r.path == "/work/api")
+                .unwrap()
+                .matches("api work")
+        );
+        assert!(!rows[0].matches("api"));
+    }
+
+    #[test]
+    fn list_without_a_registry_still_offers_device_and_fleet_projects() {
+        let rows = list(
+            None,
+            &[session("a", "/fleet/x", false)],
+            &["/device/y".into()],
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].path, "/device/y",
+            "a saved bookmark outranks a folder only the fleet knows"
+        );
+    }
+
+    #[test]
+    fn worktree_sessions_count_toward_their_project_and_list_last() {
+        let child = |id: &str, cwd: &str, parent: &str| Session {
+            parent_session_id: parent.into(),
+            ..session(id, cwd, false)
+        };
+        let trees = "/home/u/.workspacer/worktrees/app";
+        let rows = list(
+            Some(&registry(
+                &json!({"projects": {"/work/app": {"lastOpened": 1}}}),
+            )),
+            &[
+                session("lead", "/work/app", false),
+                child("w1", &format!("{trees}/feat-a"), "lead"),
+                // A worker of a worker still lands on the lead's project.
+                child("w2", &format!("{trees}/feat-b"), "w1"),
+                // No non-worktree ancestor: its own row, flagged.
+                session("solo", &format!("{trees}/loose"), false),
+                session("fleet", "/fleet/live", false),
+            ],
+            &[],
+        );
+        let order: Vec<&str> = rows.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(
+            order,
+            ["/work/app", "/fleet/live", &format!("{trees}/loose")]
+        );
+        assert_eq!((rows[0].sessions, rows[0].live_sessions), (3, 3));
+        assert!(!rows[0].worktree && !rows[1].worktree && rows[2].worktree);
+        assert!(!rows[2].listed(""), "worktrees wait for a search");
+        assert!(rows[2].listed("loose") && rows[1].listed(""));
+
+        // A configured root is recognised as well as the default one.
+        let custom = registry(&json!({"agents": {"worktreeRoot": "/trees/"}}));
+        let rows = list(Some(&custom), &[session("t", "/trees/app/x", false)], &[]);
+        assert!(rows[0].worktree);
+        assert!(!in_worktree_root("/trees", "/trees"));
+        assert!(!in_worktree_root("/treesx/a", "/trees"));
+    }
+
+    #[test]
+    fn patches_send_the_whole_map_and_preserve_other_projects() {
+        let config = json!({"projects": {
+            "/keep": {"label": "Keep", "workflowId": "wf"},
+            "C:/Work/App": {"lastOpened": 1}
+        }});
+        let pin = patch(&config, "c:\\work\\app", &Patch::Pin(true)).unwrap();
+        assert_eq!(pin["projects"]["/keep"]["workflowId"], "wf");
+        assert_eq!(
+            pin["projects"]["C:/Work/App"],
+            json!({"lastOpened": 1, "favourite": true})
+        );
+        assert!(pin.get("directories").is_none());
+        let touch = patch(&config, "/new/project/", &Patch::Touch(42)).unwrap();
+        assert_eq!(touch["projects"]["/new/project"]["lastOpened"], 42);
+        assert!(patch(&config, "relative", &Patch::Pin(true)).is_err());
+        assert!(
+            patch(&config, "/keep", &Patch::Remove).is_err(),
+            "configured entries stay"
+        );
+    }
+
+    #[test]
+    fn remove_forgets_identity_only_entries_and_their_legacy_traces() {
+        let config = json!({
+            "projects": {"/gone": {"favourite": true, "lastOpened": 5}, "/other": {}},
+            "directories": {"recent": ["/gone/", "/other"], "favourites": ["/x"]},
+            "widgets": {"/boarded": {}}
+        });
+        let removed = patch(&config, "/gone", &Patch::Remove).unwrap();
+        assert!(removed["projects"].get("/gone").is_none());
+        assert!(removed["projects"].get("/other").is_some());
+        assert_eq!(removed["directories"]["recent"], json!(["/other"]));
+        assert!(
+            removed["directories"].get("favourites").is_none(),
+            "untouched arrays are not rewritten"
+        );
+        assert!(patch(&config, "/boarded", &Patch::Remove).is_err());
+    }
+
+    #[test]
+    fn verify_refuses_a_save_the_hub_silently_skipped() {
+        let before = json!({"projects": {}});
+        let change = Patch::Pin(true);
+        assert!(verify(&before, "/a", &change).is_err());
+        let after = json!({"projects": {"/a": {"favourite": true}}});
+        assert!(verify(&after, "/a/", &change).is_ok());
+        assert!(verify(&after, "/a", &Patch::Remove).is_err());
+        assert!(verify(&before, "/a", &Patch::Remove).is_ok());
+        // A legacy trace (any spelling) still lists the project: not removed.
+        for list in ["favourites", "recent"] {
+            let legacy = json!({"projects": {}, "directories": {list: ["/a/"]}});
+            assert!(verify(&legacy, "/a", &Patch::Remove).is_err(), "{list}");
+        }
+        assert!(
+            verify(
+                &json!({"projects":{"/a":{"lastOpened":7.0}}}),
+                "/a",
+                &Patch::Touch(7)
+            )
+            .is_ok()
+        );
+    }
+
+    /// The hub answers a save it skipped with the unchanged config. A
+    /// legacy-only project has no map entry even then, so absence from the
+    /// map alone is no proof; the project must be gone from what it lists.
+    #[test]
+    fn legacy_only_removal_is_verified_against_every_legacy_trace() {
+        let config = json!({
+            "projects": {"/keep": {"label": "Keep", "favourite": true}},
+            "directories": {"favourites": ["/legacy", "/keep"], "recent": ["/legacy/", "/other"]},
+            "plugins": {"x": 1}
+        });
+        let listed = |c: &Value| {
+            list(Some(&registry(c)), &[], &[])
+                .iter()
+                .any(|p| p.path == "/legacy")
+        };
+        assert!(listed(&config));
+        let partial = patch(&config, "/legacy", &Patch::Remove).unwrap();
+        assert_eq!(partial["directories"]["favourites"], json!(["/keep"]));
+        assert_eq!(partial["directories"]["recent"], json!(["/other"]));
+        assert_eq!(partial["projects"]["/keep"], config["projects"]["/keep"]);
+
+        // Skipped save: the hub returns the config it already had.
+        let refused = verify(&config, "/legacy", &Patch::Remove).unwrap_err();
+        assert!(refused.to_string().contains("did not save"), "{refused}");
+
+        // Applied save, as the hub's merge_patch would leave it.
+        let mut saved = config.clone();
+        saved["projects"] = partial["projects"].clone();
+        saved["directories"] = partial["directories"].clone();
+        assert!(verify(&saved, "/legacy", &Patch::Remove).is_ok());
+        assert!(!listed(&saved));
+        assert_eq!(saved["projects"]["/keep"]["label"], "Keep");
+        assert_eq!(saved["plugins"], config["plugins"]);
+
+        // A half-applied save (map written, a legacy array not) is refused too.
+        let mut partial_save = saved.clone();
+        partial_save["directories"]["recent"] = json!(["/legacy"]);
+        assert!(verify(&partial_save, "/legacy", &Patch::Remove).is_err());
+
+        // Configured metadata is never forgotten from here, legacy or not.
+        let protected = json!({
+            "projects": {},
+            "directories": {"favourites": ["/scripted"]},
+            "scripts": {"/scripted": {"build": "make"}}
+        });
+        assert!(patch(&protected, "/scripted", &Patch::Remove).is_err());
+    }
+
+    #[test]
+    fn imported_aliases_remove_every_trace_and_verify_skipped_saves() {
+        for (path, aliases) in [
+            ("/a", vec!["/a", "/a/", "/a//"]),
+            (
+                "c:/work/app",
+                vec!["C:\\Work\\App\\", "c:/work/app/", "C:/WORK/App"],
+            ),
+            (
+                "//host/share/app",
+                vec!["\\\\HOST\\share\\app\\", "//host/share/app/"],
+            ),
+        ] {
+            let mut config = json!({"projects":{"/keep":{"label":"Keep"}},
+                "directories":{"recent":aliases,"favourites":aliases}});
+            for alias in &aliases {
+                config["projects"][*alias] = json!({"lastOpened":5});
+            }
+            assert!(verify(&config, path, &Patch::Remove).is_err());
+            let removed = patch(&config, path, &Patch::Remove).unwrap();
+            assert_eq!(removed["projects"], json!({"/keep":{"label":"Keep"}}));
+            assert!(verify(&removed, path, &Patch::Remove).is_ok());
+            let mut half = removed.clone();
+            half["projects"][aliases[0]] = json!({});
+            assert!(verify(&half, path, &Patch::Remove).is_err());
+        }
+    }
+
+    /// Renaming a project and giving it an icon writes the desktop's own
+    /// fields on every alias, keeps colour/workflow/pins, removes cleared
+    /// fields instead of storing "", and is verified on readback.
+    #[test]
+    fn identity_edits_write_registry_fields_on_every_alias() {
+        let config = json!({"projects": {
+            "/a":{"label":"Old","color":"#336699","favourite":true},
+            "/a/":{"workflowId":"wf","iconFile":"stale.png","favicon":"https://old.example/x.png"},
+            "/b":{"label":"Other"}
+        }});
+        let identity = Identity {
+            label: "  App  ".into(),
+            icon: "🦀".into(),
+            favicon: "https://example.com/favicon.ico".into(),
+            icon_file: "0123456789abcdef0123456789abcdef.png".into(),
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(identity.label, "App");
+        let change = Patch::Identity(identity.clone());
+        assert!(verify(&config, "/a", &change).is_err(), "not saved yet");
+        let saved = patch(&config, "/a", &change).unwrap();
+        for alias in ["/a", "/a/"] {
+            let entry = &saved["projects"][alias];
+            assert_eq!(entry["label"], "App");
+            assert_eq!(entry["icon"], "🦀");
+            assert_eq!(entry["favicon"], "https://example.com/favicon.ico");
+            assert_eq!(entry["iconFile"], "0123456789abcdef0123456789abcdef.png");
+        }
+        assert_eq!(saved["projects"]["/a"]["color"], "#336699");
+        assert_eq!(saved["projects"]["/a"]["favourite"], true);
+        assert_eq!(saved["projects"]["/a/"]["workflowId"], "wf");
+        assert_eq!(saved["projects"]["/b"], json!({"label":"Other"}));
+        assert!(verify(&saved, "/a", &change).is_ok());
+        let rows = list(Some(&registry(&saved)), &[], &[]);
+        let app = rows.iter().find(|r| r.path == "/a").unwrap();
+        assert_eq!((app.title(), app.mark().as_str()), ("App", "🦀"));
+        assert_eq!(app.identity(), identity);
+        // A ZWJ emoji stays whole; a long string is cut to two characters.
+        let family = KnownProject {
+            icon: Some("👩‍💻".into()),
+            ..app.clone()
+        };
+        assert_eq!(family.mark(), "👩‍💻");
+        // Reset removes the fields; colour and the pin remain, and an entry
+        // left with only a pin is forgettable again.
+        let reset = Patch::Identity(Identity::default());
+        let cleared = patch(&saved, "/a", &reset).unwrap();
+        assert_eq!(
+            cleared["projects"]["/a"],
+            json!({"color":"#336699","favourite":true})
+        );
+        assert_eq!(cleared["projects"]["/a/"], json!({"workflowId":"wf"}));
+        assert!(verify(&cleared, "/a", &reset).is_ok());
+        assert!(verify(&saved, "/a", &reset).is_err());
+        let rows = list(Some(&registry(&cleared)), &[], &[]);
+        let app = rows.iter().find(|r| r.path == "/a").unwrap();
+        assert_eq!((app.title(), app.mark().as_str()), ("a", "A"));
+        // A skipped save (the hub answered with the old config) is an error.
+        assert!(verify(&config, "/a", &change).is_err());
+        for bad in [
+            Identity {
+                label: "x".repeat(81),
+                ..Default::default()
+            },
+            Identity {
+                icon: "too long icon".into(),
+                ..Default::default()
+            },
+            Identity {
+                favicon: "file:///etc/passwd".into(),
+                ..Default::default()
+            },
+            Identity {
+                icon_file: "../x.png".into(),
+                ..Default::default()
+            },
+        ] {
+            assert!(bad.normalized().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn git_settings_write_every_alias_keep_unknown_fields_and_clear_back_to_automatic() {
+        let config = json!({"projects": {
+            "/a":{"label":"App","git":{"provider":"github","futureField":1}},
+            "/a/":{"workflowId":"wf"},
+        }});
+        let rows = list(Some(&registry(&config)), &[], &[]);
+        assert_eq!(rows[0].git.provider, "github");
+        let git = GitSettings {
+            provider: "azure-devops".into(),
+            remote: " upstream ".into(),
+        }
+        .normalized()
+        .unwrap();
+        let change = Patch::Git(git.clone());
+        let saved = patch(&config, "/a", &change).unwrap();
+        assert_eq!(
+            saved["projects"]["/a"]["git"],
+            json!({"provider":"azure-devops","remote":"upstream","futureField":1})
+        );
+        assert_eq!(saved["projects"]["/a/"]["git"]["remote"], "upstream");
+        assert_eq!(saved["projects"]["/a/"]["workflowId"], "wf");
+        assert_eq!(saved["projects"]["/a"]["label"], "App");
+        assert!(verify(&saved, "/a", &change).is_ok());
+        assert!(verify(&config, "/a", &change).is_err());
+        // Automatic with no remote removes what this client owns.
+        let auto = Patch::Git(GitSettings::default());
+        let cleared = patch(&saved, "/a", &auto).unwrap();
+        assert_eq!(cleared["projects"]["/a"]["git"], json!({"futureField":1}));
+        assert!(cleared["projects"]["/a/"].get("git").is_none());
+        // Both at once.
+        let both = Patch::Settings(
+            Identity {
+                label: "Renamed".into(),
+                ..Default::default()
+            },
+            git.clone(),
+        );
+        let saved = patch(&config, "/a", &both).unwrap();
+        assert!(verify(&saved, "/a", &both).is_ok());
+        assert_eq!(saved["projects"]["/a"]["label"], "Renamed");
+        for bad in [
+            GitSettings {
+                provider: "gitlab".into(),
+                ..Default::default()
+            },
+            GitSettings {
+                remote: "origin; rm -rf".into(),
+                ..Default::default()
+            },
+        ] {
+            assert!(bad.normalized().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn alias_identity_updates_preserve_conflicting_metadata_and_protection() {
+        let config = json!({"projects": {
+            "/a":{"label":"Canonical","lastOpened":100},
+            "/a/":{"label":"Imported","workflowId":"wf","lastOpened":200},
+            "/a//":{"favourite":true}
+        }});
+        let rows = list(Some(&registry(&config)), &[], &[]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title(), "Canonical");
+        assert!(rows[0].configured && !rows[0].removable());
+        assert_eq!(rows[0].last_opened, Some(200));
+        assert!(patch(&config, "/a", &Patch::Remove).is_err());
+        let unpin = patch(&config, "/a", &Patch::Pin(false)).unwrap();
+        assert!(verify(&unpin, "/a", &Patch::Pin(false)).is_ok());
+        assert!(!list(Some(&registry(&unpin)), &[], &[])[0].favourite);
+        let touch = patch(&unpin, "/a", &Patch::Touch(50)).unwrap();
+        assert!(verify(&touch, "/a", &Patch::Touch(50)).is_ok());
+        for alias in ["/a", "/a/", "/a//"] {
+            assert_eq!(touch["projects"][alias]["lastOpened"], 200);
+        }
+        assert_eq!(touch["projects"]["/a"]["label"], "Canonical");
+        assert_eq!(touch["projects"]["/a/"]["label"], "Imported");
+        assert_eq!(touch["projects"]["/a/"]["workflowId"], "wf");
+        let float_stamp = json!({"projects":{"/a/":{"lastOpened":900.0}}});
+        let touched = patch(&float_stamp, "/a", &Patch::Touch(700)).unwrap();
+        assert_eq!(touched["projects"]["/a/"]["lastOpened"], 900);
+        for field in ["scripts", "widgets"] {
+            let protected = json!({"projects":{"/a/":{}},field:{"/a//":{}}});
+            assert!(patch(&protected, "/a", &Patch::Remove).is_err());
+        }
+        assert!(
+            patch(
+                &json!({"projects":{"/a":{},"/a/":null}}),
+                "/a",
+                &Patch::Remove
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn inspection_distinguishes_missing_plain_and_repository_folders() {
+        assert_eq!(parse_inspection(&json!(null)), None);
+        assert_eq!(
+            parse_inspection(&json!({"exists": false, "error": "No such file"})),
+            Some(Inspection::Missing("No such file".into()))
+        );
+        assert_eq!(
+            parse_inspection(&json!({"exists": true, "git": {"branch": "main", "changes": 2}})),
+            Some(Inspection::Repository {
+                branch: Some("main".into()),
+                changes: 2
+            })
+        );
+        assert_eq!(
+            parse_inspection(
+                &json!({"exists": true, "gitError": "cwd is not inside a git work tree"})
+            ),
+            Some(Inspection::NotRepository)
+        );
+        assert!(matches!(
+            parse_inspection(&json!({"exists": true, "gitError": "git: not found"})),
+            Some(Inspection::GitUnknown(_))
+        ));
+    }
+
+    #[test]
+    fn identity_marks_and_listing_paths() {
+        assert_eq!(initials("workspacer"), "WO");
+        assert_eq!(initials("my-app"), "MA");
+        assert_eq!(initials("…"), "?");
+        assert_eq!(hue("/a/b"), hue("/a/b/"));
+        let listing = parse_listing(
+            &json!({"path":"/home/me","parent":"/home","home":"/home/me","dirs":["a","",7]}),
+        )
+        .unwrap();
+        assert_eq!(listing.dirs, ["a"]);
+        assert_eq!(child("/", "etc"), "/etc");
+        assert_eq!(child("/home/me", "src"), "/home/me/src");
+        assert_eq!(child("C:\\Users", "me"), "C:\\Users\\me");
+        assert!(parse_listing(&json!({})).is_none());
+    }
+}

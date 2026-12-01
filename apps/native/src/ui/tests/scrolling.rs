@@ -262,7 +262,7 @@ fn scrolling_to_the_end_hides_jump_and_resumes_following(cx: &mut TestAppContext
         workspace.update(cx, |this, cx| {
             let mut next = (*this.view).clone();
             next.transcript.delta(
-                wks_native::model::Delta {
+                wks_native::conversation::transcript::Delta {
                     seq: 41,
                     items: vec![Item {
                         kind: "assistant_text".into(),
@@ -401,7 +401,7 @@ fn switching_back_lands_on_the_latest_message(cx: &mut TestAppContext) {
             loading.loading = true;
             this.update_view(Arc::new(loading), window, cx);
             a.transcript.delta(
-                wks_native::model::Delta {
+                wks_native::conversation::transcript::Delta {
                     seq: 51,
                     items: vec![Item {
                         kind: "assistant_text".into(),

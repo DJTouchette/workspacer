@@ -8,7 +8,7 @@ use wks_native::{
     controller::{Command, Controller, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
     features::Request,
-    terminal::{self, Status},
+    sessions::terminal::{self, Status},
 };
 
 async fn until(

@@ -1,0 +1,1400 @@
+//! The selected Session's bounded Conversation: items as the hub sends them,
+//! live deltas, and the budgeted rows on screen (`Transcript`).
+use std::{collections::VecDeque, sync::Arc};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const MAX_ROWS: usize = 2_000;
+pub const MAX_TRANSCRIPT_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_ROW_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Item {
+    #[serde(default, alias = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub input: Value,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub output: String,
+    #[serde(default)]
+    pub tool_use_id: String,
+    #[serde(default)]
+    pub is_error: bool,
+    #[serde(default)]
+    pub steps: Value,
+    #[serde(default, alias = "updatedAt")]
+    pub timestamp: Option<String>,
+    #[serde(default)]
+    pub args: Option<String>,
+    /// Non-blocking questions on an `assistant_text` item (Codex's async
+    /// user input); see [`crate::sessions::questions`].
+    #[serde(default)]
+    pub questions: Vec<Value>,
+    #[serde(default, rename = "async")]
+    pub is_async: bool,
+    /// A driver notice on an `assistant_text` item: the daemon speaking, not
+    /// the agent.
+    #[serde(default)]
+    pub notice: bool,
+    /// The provider's id for the item (Codex's question item, which a reply
+    /// names).
+    #[serde(default)]
+    pub item_id: String,
+    /// A `user_message`'s provider-facing id: what a rewind or fork names.
+    /// Absent when unknown, and on messages steered into a running turn.
+    #[serde(default)]
+    pub uuid: String,
+    /// A `compaction` item's trigger (`manual` / `auto`) and token counts.
+    #[serde(default)]
+    pub trigger: Option<String>,
+    #[serde(default)]
+    pub pre_tokens: Option<u64>,
+    #[serde(default)]
+    pub post_tokens: Option<u64>,
+}
+
+impl Item {
+    pub fn display(self) -> Option<(&'static str, String)> {
+        Some(match self.kind.as_str() {
+            "user_message" => ("You", self.text),
+            // The model's shown reasoning: its own role, never merged into
+            // the reply, and folded by `item_id` as it streams.
+            "reasoning" => ("Thinking", self.text),
+            "compaction" => (
+                "Compaction",
+                crate::sessions::session_controls::compaction_label(
+                    self.trigger.as_deref(),
+                    self.pre_tokens,
+                    self.post_tokens,
+                ),
+            ),
+            // Their own roles, so streamed assistant text never merges into
+            // them (or them into it).
+            "assistant_text" if self.notice => ("Notice", self.text),
+            "assistant_text" if self.is_async || !self.questions.is_empty() => {
+                ("Questions", self.text)
+            }
+            "assistant_text" => ("Assistant", self.text),
+            "tool_use" => ("Tool", format!("{}\n{}", self.name, self.input)),
+            "tool_result" => (
+                if self.is_error {
+                    "Tool error"
+                } else {
+                    "Tool result"
+                },
+                self.content,
+            ),
+            "slash_command" => ("Command", {
+                let args = self.args.unwrap_or_default();
+                match args.trim() {
+                    "" => format!("/{}", self.name),
+                    args => format!("/{} {args}", self.name),
+                }
+            }),
+            "command_output" => (
+                if self.is_error {
+                    "Command error"
+                } else {
+                    "Command output"
+                },
+                self.output,
+            ),
+            "plan" => (
+                "Plan",
+                serde_json::to_string_pretty(&self.steps).unwrap_or_default(),
+            ),
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ConversationSnapshot {
+    pub seq: u64,
+    #[serde(default)]
+    pub first_seq: u64,
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Delta {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub reset: bool,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Row {
+    pub key: u64,
+    pub role: String,
+    pub text: String,
+    pub truncated: bool,
+    pub timestamp: Option<String>,
+    pub timestamp_ms: Option<i64>,
+    pub tool: Option<crate::conversation::presentation::Tool>,
+    pub result_id: String,
+    /// A `Questions` row's questions, and the provider item they belong to.
+    pub questions: Vec<crate::sessions::questions::AsyncQuestion>,
+    /// A `Questions` row's provider item, or the `Thinking` block it folds.
+    pub item_id: String,
+    /// A `You` row's provider uuid (see [`Item::uuid`]); empty when unknown.
+    pub uuid: String,
+}
+
+impl Row {
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.role == other.role
+            && self.text == other.text
+            && self.truncated == other.truncated
+            && self.timestamp == other.timestamp
+            && self.timestamp_ms == other.timestamp_ms
+            && self.tool == other.tool
+            && self.result_id == other.result_id
+            && self.questions == other.questions
+            && self.item_id == other.item_id
+            && self.uuid == other.uuid
+    }
+
+    pub fn copy_text(&self) -> String {
+        self.tool
+            .as_ref()
+            .map(|t| format!("{}\n{}\n{}", t.name, t.input, t.output))
+            .unwrap_or_else(|| self.text.clone())
+    }
+
+    fn identity(&self) -> String {
+        // A thinking block grows as it streams: its item is its identity.
+        if self.role == "Thinking" && !self.item_id.is_empty() {
+            return format!("Thinking:{}", self.item_id);
+        }
+        let identity = self
+            .tool
+            .as_ref()
+            .map(|t| t.id.clone())
+            .filter(|id| !id.is_empty())
+            .or_else(|| self.timestamp.clone())
+            .unwrap_or_else(|| crate::conversation::presentation::head(&self.text, 64));
+        format!("{}:{identity}", self.role)
+    }
+    pub fn bytes(&self) -> usize {
+        self.text.len()
+            + self.timestamp.as_ref().map_or(0, String::len)
+            + self.result_id.len()
+            + self
+                .tool
+                .as_ref()
+                .map_or(0, crate::conversation::presentation::Tool::bytes)
+            + self.item_id.len()
+            + self.uuid.len()
+            + self
+                .questions
+                .iter()
+                .map(|q| q.title.len() + q.options.iter().map(String::len).sum::<usize>())
+                .sum::<usize>()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fold {
+    Changed,
+    Unchanged,
+    Gap,
+}
+
+/// Hold a delta that arrived while a conversation read is in flight, folding
+/// it into the previous held delta when the two are contiguous. Stream
+/// transports send one delta per token chunk, so counting them would overflow
+/// any small buffer within a single read and force a resync that the next
+/// burst overflows again. Returns how many deltas are held.
+pub fn buffer_delta(buffer: &mut Vec<Delta>, delta: Delta) -> usize {
+    if let Some(last) = buffer.last_mut()
+        && !last.reset
+        && !last.ready
+        && !delta.reset
+        && !delta.ready
+        && delta.seq.checked_sub(delta.items.len() as u64) == Some(last.seq)
+    {
+        last.seq = delta.seq;
+        last.items.extend(delta.items);
+    } else {
+        buffer.push(delta);
+    }
+    buffer.len()
+}
+
+/// Sequence numbers count raw events, not coalesced rows. Only a full snapshot
+/// or a contiguous delta may advance the cursor. This type has no UI/runtime.
+#[derive(Clone, Debug, Default)]
+pub struct Transcript {
+    pub rows: VecDeque<Arc<Row>>,
+    pub seq: Option<u64>,
+    pub bytes: usize,
+    pub omitted: bool,
+    /// The daemon retains older items than this window; page back for them.
+    pub has_older: bool,
+    /// The client's row/byte budget dropped rows from the front.
+    trimmed: bool,
+    /// The items the rows were folded from, and the daemon's sequence for the
+    /// first of them: held only while older pages can still be fetched, so one
+    /// lands by folding it together with these (see [`Self::prepend_page`]).
+    raw: Vec<Item>,
+    window_first_seq: Option<u64>,
+    pub revision: u64,
+    next_key: u64,
+    history: bool,
+}
+
+impl Transcript {
+    pub(crate) fn append_history(&mut self, item: Item) {
+        self.history = true;
+        self.push(item, false);
+    }
+
+    pub fn snapshot(&mut self, snapshot: ConversationSnapshot) {
+        self.snapshot_for_transport(snapshot, false);
+    }
+
+    /// Apply the same fragment folding on initial reads, resyncs and live updates.
+    pub fn snapshot_for_transport(&mut self, snapshot: ConversationSnapshot, streaming: bool) {
+        let previous_order = self.rows.clone();
+        let mut previous = std::collections::HashMap::<String, VecDeque<Arc<Row>>>::new();
+        for row in self.rows.drain(..) {
+            previous.entry(row.identity()).or_default().push_back(row);
+        }
+        self.bytes = 0;
+        self.omitted = snapshot.first_seq > 1;
+        self.trimmed = false;
+        self.has_older = false;
+        self.raw = Vec::new();
+        self.window_first_seq = None;
+        for item in snapshot.items {
+            self.push(item, streaming);
+        }
+        for (ix, row) in self.rows.iter_mut().enumerate() {
+            let old = previous
+                .get_mut(&row.identity())
+                .and_then(VecDeque::pop_front)
+                .or_else(|| {
+                    // A timestamp-free streamed reply may grow on reseed. Keep
+                    // its key only when it remains at the same position and the
+                    // old row has not already been reused by an exact match.
+                    let old = previous_order.get(ix)?;
+                    if row.role != old.role
+                        || row.tool.is_some()
+                        || old.tool.is_some()
+                        || !row.text.starts_with(&old.text)
+                    {
+                        return None;
+                    }
+                    let candidates = previous.get_mut(&old.identity())?;
+                    if candidates.front()?.key != old.key {
+                        return None;
+                    }
+                    candidates.pop_front()
+                });
+            if let Some(old) = old {
+                Arc::make_mut(row).key = old.key;
+                if **row == *old {
+                    *row = old;
+                }
+            }
+        }
+        self.seq = Some(snapshot.seq);
+        self.revision += 1;
+    }
+
+    /// A limited read: `window_first_seq` is the daemon's sequence for the
+    /// first returned item (absent from daemons without paging, whose reads
+    /// are complete). Older retained items exist while it exceeds `first_seq`;
+    /// paging stops at the client budget, past which History owns the rest.
+    pub fn snapshot_page(
+        &mut self,
+        snapshot: ConversationSnapshot,
+        window_first_seq: Option<u64>,
+        streaming: bool,
+    ) {
+        let first_seq = snapshot.first_seq.max(1);
+        let window_first_seq = window_first_seq.filter(|w| *w > first_seq);
+        // Only a window with older items behind it is worth holding.
+        let raw = window_first_seq.map(|_| snapshot.items.clone());
+        self.snapshot_for_transport(snapshot, streaming);
+        self.hold_window(raw, window_first_seq);
+    }
+
+    fn hold_window(&mut self, raw: Option<Vec<Item>>, window_first_seq: Option<u64>) {
+        self.has_older = !self.trimmed && window_first_seq.is_some();
+        if self.has_older {
+            self.raw = raw.unwrap_or_default();
+            self.window_first_seq = window_first_seq;
+        } else {
+            self.raw = Vec::new();
+            self.window_first_seq = None;
+        }
+    }
+
+    /// The sequence to page back from (`beforeSeq`): the first item of the
+    /// held window. `None` when there is nothing older, or the window is no
+    /// longer held whole; the caller then re-reads a larger window instead.
+    pub fn page_cursor(&self) -> Option<u64> {
+        self.window_first_seq
+            .filter(|_| self.has_older && !self.trimmed && !self.raw.is_empty())
+    }
+
+    /// The page of items just older than the held window (a `beforeSeq`
+    /// read) lands in front of it. The page and the held items are folded
+    /// together from scratch, exactly as one wider read would be: a tool call
+    /// on one side of the seam still takes its result from the other, and
+    /// rows already on screen keep their keys. The live cursor (`seq`) is
+    /// untouched; the page's own `seq` describes the log, not what this
+    /// transcript has applied. False when the page no longer joins the
+    /// window (it was re-read or trimmed while the page was in flight).
+    pub fn prepend_page(
+        &mut self,
+        page: ConversationSnapshot,
+        before: u64,
+        window_first_seq: Option<u64>,
+        streaming: bool,
+    ) -> bool {
+        if self.page_cursor() != Some(before) {
+            return false;
+        }
+        let Some(page_first) = window_first_seq.filter(|_| !page.items.is_empty()) else {
+            // Nothing precedes the window after all.
+            self.hold_window(None, None);
+            self.revision += 1;
+            return true;
+        };
+        let seq = self.seq;
+        let first_seq = page.first_seq.max(1);
+        let mut items = page.items;
+        items.append(&mut self.raw);
+        let raw = items.clone();
+        self.snapshot_for_transport(
+            ConversationSnapshot {
+                seq: seq.unwrap_or(page.seq),
+                first_seq: page.first_seq,
+                items,
+            },
+            streaming,
+        );
+        self.seq = seq;
+        // The page starts at `page_first`, so that is where the rows start.
+        self.omitted = page_first > 1 || self.trimmed;
+        self.hold_window(Some(raw), Some(page_first).filter(|w| *w > first_seq));
+        true
+    }
+
+    pub fn delta(&mut self, delta: Delta, streaming: bool) -> Fold {
+        if delta.ready {
+            return Fold::Unchanged;
+        }
+        if delta.reset {
+            self.snapshot_for_transport(
+                ConversationSnapshot {
+                    seq: delta.seq,
+                    first_seq: 0,
+                    items: delta.items,
+                },
+                streaming,
+            );
+            return Fold::Changed;
+        }
+        let Some(seq) = self.seq else {
+            return Fold::Gap;
+        };
+        if delta.seq <= seq {
+            return Fold::Unchanged;
+        }
+        // Each item carries one sequence number, so a delta that straddles the
+        // cursor (a snapshot read mid-batch) applies only its unseen tail.
+        let Some(first) = delta.seq.checked_sub(delta.items.len() as u64) else {
+            return Fold::Gap;
+        };
+        if first > seq {
+            return Fold::Gap;
+        }
+        let holding = self.window_first_seq.is_some();
+        for item in delta.items.into_iter().skip((seq - first) as usize) {
+            if holding {
+                self.raw.push(item.clone());
+            }
+            self.push(item, streaming);
+        }
+        // Rows fell off the front: the held window is no longer whole, and a
+        // long-lived live session must not hold its items forever.
+        if holding && self.trimmed {
+            self.raw = Vec::new();
+            self.window_first_seq = None;
+        }
+        self.seq = Some(delta.seq);
+        self.revision += 1;
+        Fold::Changed
+    }
+
+    fn push(&mut self, item: Item, streaming: bool) {
+        let timestamp_ms = item
+            .timestamp
+            .as_deref()
+            .and_then(crate::conversation::timing::parse_timestamp);
+        let timestamp = item
+            .timestamp
+            .clone()
+            .map(|s| crate::conversation::presentation::head(&s, 128));
+        let result_id = if item.tool_use_id.len() <= 512 {
+            item.tool_use_id.clone()
+        } else {
+            String::new()
+        };
+        if item.kind == "tool_result"
+            && !result_id.is_empty()
+            && let Some(row) = self
+                .rows
+                .iter_mut()
+                .rev()
+                .find(|r| r.tool.as_ref().is_some_and(|t| t.id == result_id))
+        {
+            self.bytes -= row.bytes();
+            let row = Arc::make_mut(row);
+            let tool = row.tool.as_mut().unwrap();
+            tool.output = item.content;
+            if !self.history {
+                row.truncated |= truncate(&mut tool.output, MAX_ROW_BYTES / 2);
+            }
+            tool.is_error = item.is_error;
+            tool.complete = true;
+            tool.completed_at_ms = timestamp_ms.or(tool.completed_at_ms);
+            self.bytes += row.bytes();
+            self.enforce_bounds();
+            return;
+        }
+        let tool = (item.kind == "tool_use").then(|| {
+            let mut tool = crate::conversation::presentation::Tool::from_item(&item);
+            if self.history {
+                tool.input = serde_json::to_string(&item.input).unwrap_or_default();
+                tool.clipped = false;
+            }
+            tool
+        });
+        // An empty failed result still communicates a failure, including when
+        // the matching call was outside the retained conversation window.
+        let empty_error = item.is_error
+            && ((item.kind == "tool_result" && item.content.is_empty())
+                || (item.kind == "command_output" && item.output.is_empty()));
+        let questions = crate::sessions::questions::parse(&item.questions);
+        let item_id = crate::conversation::presentation::head(&item.item_id, 256);
+        let uuid = if item.kind == "user_message"
+            && crate::sessions::session_controls::usable_uuid(&item.uuid)
+        {
+            item.uuid.clone()
+        } else {
+            String::new()
+        };
+        let Some((role, text)) = item.display() else {
+            return;
+        };
+        let (questions, item_id) = match role {
+            "Questions" => (questions, item_id),
+            "Thinking" => (Vec::new(), item_id),
+            _ => (Vec::new(), String::new()),
+        };
+        // Reasoning streams as fragments of one item: each appends to the
+        // block it belongs to, wherever the reply has got to meanwhile.
+        if role == "Thinking"
+            && !item_id.is_empty()
+            && let Some(row) = self
+                .rows
+                .iter_mut()
+                .rev()
+                .take(16)
+                .find(|r| r.role == "Thinking" && r.item_id == item_id)
+        {
+            self.bytes -= row.bytes();
+            let row = Arc::make_mut(row);
+            row.text.push_str(&text);
+            if !self.history {
+                row.truncated |= truncate(&mut row.text, MAX_ROW_BYTES);
+            }
+            row.timestamp_ms = row.timestamp_ms.or(timestamp_ms);
+            row.timestamp = row.timestamp.take().or(timestamp);
+            self.bytes += row.bytes();
+            self.enforce_bounds();
+            return;
+        }
+        // Stream sends are echoed without a timestamp, then the provider's
+        // transcript tailer delivers the same turn with its real timestamp.
+        // Merge that acknowledgement in place, including full snapshots.
+        // Fresh timestamp-less sends and distinct timestamps remain separate.
+        if matches!(role, "You" | "Assistant")
+            && timestamp.is_some()
+            && let Some(row) = self
+                .rows
+                .iter_mut()
+                .rev()
+                .take(5)
+                .take_while(|r| role != "Assistant" || r.role != "You")
+                .find(|r| {
+                    r.role == role
+                        && r.text == text
+                        && (r.timestamp.is_none() || r.timestamp == timestamp)
+                })
+        {
+            self.bytes -= row.bytes();
+            let row = Arc::make_mut(row);
+            row.timestamp = timestamp;
+            row.timestamp_ms = timestamp_ms;
+            if row.uuid.is_empty() {
+                row.uuid = uuid;
+            }
+            self.bytes += row.bytes();
+            self.enforce_bounds();
+            return;
+        }
+        let text = if empty_error {
+            "Failed without output".into()
+        } else {
+            text
+        };
+        if text.is_empty() && tool.is_none() && questions.is_empty() {
+            return;
+        }
+        // Only stream transports coalesce fragments; PTY transcript blocks are
+        // already complete. Accumulated provider chunks replace their prefix.
+        if streaming
+            && role == "Assistant"
+            && let Some(last) = self.rows.back_mut().filter(|r| r.role == role)
+        {
+            self.bytes -= last.bytes();
+            let last = Arc::make_mut(last);
+            last.timestamp_ms = last.timestamp_ms.or(timestamp_ms);
+            last.timestamp = last.timestamp.take().or(timestamp.clone());
+            if text.starts_with(&last.text) && !last.truncated {
+                last.text = text;
+            } else {
+                last.text.push_str(&text);
+            }
+            last.truncated |= truncate(&mut last.text, MAX_ROW_BYTES);
+            self.bytes += last.bytes();
+        } else {
+            let mut text = text;
+            let truncated = !self.history && truncate(&mut text, MAX_ROW_BYTES);
+            let row = Row {
+                key: self.next_key,
+                role: role.into(),
+                text: if let Some(t) = &tool {
+                    t.name.clone()
+                } else {
+                    text
+                },
+                truncated: truncated || tool.as_ref().is_some_and(|t| t.clipped),
+                timestamp,
+                timestamp_ms,
+                tool,
+                result_id,
+                questions,
+                item_id,
+                uuid,
+            };
+            self.bytes += row.bytes();
+            self.rows.push_back(Arc::new(row));
+            self.next_key += 1;
+        }
+        self.enforce_bounds();
+    }
+
+    fn enforce_bounds(&mut self) {
+        if self.history {
+            return;
+        }
+        while self.rows.len() > MAX_ROWS || self.bytes > MAX_TRANSCRIPT_BYTES {
+            self.bytes -= self
+                .rows
+                .pop_front()
+                .expect("over budget implies a row")
+                .bytes();
+            self.omitted = true;
+            self.trimmed = true;
+        }
+    }
+}
+
+/// Preserve a UTF-8 boundary and the newest content. The UI labels clipping.
+fn truncate(text: &mut String, limit: usize) -> bool {
+    if text.len() <= limit {
+        return false;
+    }
+    let mut start = text.len() - limit;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    // drain() would leave the original (possibly multi-megabyte) capacity
+    // allocated behind a short string, defeating the retained-text budget.
+    *text = text[start..].to_owned();
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn timestamped_provider_echoes_converge_in_snapshots_and_live_deltas() {
+        let user = Item {
+            kind: "user_message".into(),
+            text: "Try spawning an agent".into(),
+            ..Default::default()
+        };
+        let assistant = assistant("Which task should it work on?");
+        let stamp = |mut item: Item| {
+            item.timestamp = Some("2026-09-30T22:03:27Z".into());
+            item
+        };
+        let mut transcript = Transcript::default();
+        transcript.snapshot(ConversationSnapshot {
+            seq: 4,
+            first_seq: 1,
+            items: vec![
+                user.clone(),
+                stamp(user.clone()),
+                assistant.clone(),
+                stamp(assistant.clone()),
+            ],
+        });
+        assert_eq!(transcript.rows.len(), 2);
+        assert!(transcript.rows.iter().all(|r| r.timestamp_ms.is_some()));
+        assert_eq!(
+            transcript.bytes,
+            transcript.rows.iter().map(|r| r.bytes()).sum::<usize>()
+        );
+        // Sequence cursors still count raw events, even when echoes share a row.
+        assert_eq!(
+            transcript.delta(
+                Delta {
+                    seq: 5,
+                    items: vec![stamp(assistant)],
+                    ..Default::default()
+                },
+                true
+            ),
+            Fold::Changed
+        );
+        assert_eq!(transcript.rows.len(), 2);
+        assert_eq!(transcript.seq, Some(5));
+        let mut repeated = stamp(user.clone());
+        repeated.timestamp = Some("2026-09-30T22:04:27Z".into());
+        transcript.delta(
+            Delta {
+                seq: 6,
+                items: vec![repeated],
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(
+            transcript.rows.len(),
+            3,
+            "a genuine repeat with a new timestamp survives"
+        );
+        transcript.delta(
+            Delta {
+                seq: 8,
+                items: vec![user.clone(), user],
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(transcript.rows.len(), 5, "two fresh sends remain distinct");
+    }
+
+    /// An older page lands by cursor: folded with the held window, so a tool
+    /// call on the page takes its result from the window, live deltas keep
+    /// their cursor, and rows on screen keep their keys.
+    #[test]
+    fn an_older_page_folds_across_the_seam_and_keeps_the_live_cursor() {
+        let items =
+            |value: serde_json::Value| -> Vec<Item> { serde_json::from_value(value).unwrap() };
+        let mut transcript = Transcript::default();
+        // The log holds 6 items; the window is its newest two (seq 5..6): a
+        // result whose call is on the page before, and the reply after it.
+        transcript.snapshot_page(
+            ConversationSnapshot {
+                seq: 6,
+                first_seq: 1,
+                items: items(serde_json::json!([
+                    {"kind":"tool_result","tool_use_id":"t1","content":"3 files"},
+                    {"kind":"assistant_text","text":"Three files changed."}
+                ])),
+            },
+            Some(5),
+            false,
+        );
+        assert!(transcript.has_older);
+        assert_eq!(transcript.page_cursor(), Some(5));
+        assert!(
+            transcript.rows.iter().all(|r| r.tool.is_none()),
+            "the call is not in the window, so there is no tool row yet"
+        );
+        let reply_key = transcript.rows.back().unwrap().key;
+        // A live delta arrives before the page does.
+        assert_eq!(
+            transcript.delta(
+                Delta {
+                    seq: 7,
+                    items: vec![Item {
+                        kind: "user_message".into(),
+                        text: "Thanks".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                false
+            ),
+            Fold::Changed
+        );
+        // A page for some other window is refused and changes nothing.
+        let before = transcript.rows.len();
+        assert!(!transcript.prepend_page(
+            ConversationSnapshot {
+                seq: 7,
+                first_seq: 1,
+                items: items(serde_json::json!([{"kind":"user_message","text":"stale"}])),
+            },
+            4,
+            Some(3),
+            false,
+        ));
+        assert_eq!(transcript.rows.len(), before);
+        // The page before seq 5: items 3..4 (the question and the tool call).
+        assert!(transcript.prepend_page(
+            ConversationSnapshot {
+                seq: 9,
+                first_seq: 1,
+                items: items(serde_json::json!([
+                    {"kind":"user_message","text":"What changed?"},
+                    {"kind":"tool_use","id":"t1","name":"Bash","input":{"command":"git status"}}
+                ])),
+            },
+            5,
+            Some(3),
+            false,
+        ));
+        let texts: Vec<&str> = transcript.rows.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts.first(), Some(&"What changed?"));
+        assert_eq!(texts.last(), Some(&"Thanks"));
+        let tool = transcript
+            .rows
+            .iter()
+            .find_map(|r| r.tool.as_ref())
+            .expect("the call arrived with the page");
+        assert!(tool.complete, "and took its result from the window held");
+        assert_eq!(tool.output, "3 files");
+        assert_eq!(
+            transcript
+                .rows
+                .iter()
+                .find(|r| r.text == "Three files changed.")
+                .unwrap()
+                .key,
+            reply_key,
+            "rows already on screen keep their keys"
+        );
+        // The page's own seq (9) is the log's, not what was applied here.
+        assert_eq!(transcript.seq, Some(7));
+        assert_eq!(transcript.delta(delta(8, "next"), false), Fold::Changed);
+        assert!(transcript.has_older && transcript.omitted);
+        assert_eq!(transcript.page_cursor(), Some(3));
+        // The last page reaches the first retained item: nothing is older.
+        assert!(transcript.prepend_page(
+            ConversationSnapshot {
+                seq: 9,
+                first_seq: 1,
+                items: items(serde_json::json!([
+                    {"kind":"user_message","text":"first"},
+                    {"kind":"assistant_text","text":"second"}
+                ])),
+            },
+            3,
+            Some(1),
+            false,
+        ));
+        assert!(!transcript.has_older && !transcript.omitted);
+        assert_eq!(transcript.page_cursor(), None);
+        assert_eq!(transcript.rows.front().unwrap().text, "first");
+        assert_eq!(
+            transcript.bytes,
+            transcript.rows.iter().map(|r| r.bytes()).sum::<usize>()
+        );
+    }
+
+    fn assistant(text: &str) -> Item {
+        Item {
+            kind: "assistant_text".into(),
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+
+    fn delta(seq: u64, text: &str) -> Delta {
+        Delta {
+            seq,
+            items: vec![assistant(text)],
+            ..Default::default()
+        }
+    }
+
+    /// Codex's async questions and driver notices arrive as `assistant_text`
+    /// but are rows of their own: streamed text never merges into them, nor
+    /// they into it, from a delta or a full snapshot.
+    #[test]
+    fn async_questions_and_notices_never_merge_with_streamed_text() {
+        let items: Vec<Item> = serde_json::from_value(serde_json::json!([
+            {"kind":"assistant_text","text":"Looking."},
+            {"kind":"assistant_text","text":"Which DB?\n1. Postgres","questions":[{"title":"Which DB?","options":["Postgres"]}],"async":true,"item_id":"q-1"},
+            {"kind":"assistant_text","text":" More"},
+            {"kind":"assistant_text","text":"An MCP server asked for input","notice":true},
+            {"kind":"assistant_text","text":" and more"}
+        ]))
+        .unwrap();
+        let mut live = Transcript::default();
+        live.snapshot_for_transport(
+            ConversationSnapshot {
+                seq: 0,
+                first_seq: 1,
+                items: Vec::new(),
+            },
+            true,
+        );
+        for (n, item) in items.iter().cloned().enumerate() {
+            live.delta(
+                Delta {
+                    seq: n as u64 + 1,
+                    items: vec![item],
+                    ..Default::default()
+                },
+                true,
+            );
+        }
+        let mut read = Transcript::default();
+        read.snapshot_for_transport(
+            ConversationSnapshot {
+                seq: 5,
+                first_seq: 1,
+                items,
+            },
+            true,
+        );
+        for transcript in [live, read] {
+            let rows = transcript
+                .rows
+                .iter()
+                .map(|r| (r.role.as_str(), r.text.as_str()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                rows,
+                [
+                    ("Assistant", "Looking."),
+                    ("Questions", "Which DB?\n1. Postgres"),
+                    ("Assistant", " More"),
+                    ("Notice", "An MCP server asked for input"),
+                    ("Assistant", " and more"),
+                ]
+            );
+            let questions = &transcript.rows[1];
+            assert_eq!(questions.item_id, "q-1");
+            assert_eq!(questions.questions[0].options, ["Postgres"]);
+        }
+    }
+
+    #[test]
+    fn token_deltas_held_during_a_read_fold_into_one() {
+        let mut held = Vec::new();
+        for seq in 1..=500 {
+            assert_eq!(buffer_delta(&mut held, delta(seq, "x")), 1);
+        }
+        assert_eq!(held[0].seq, 500);
+        assert_eq!(held[0].items.len(), 500);
+        // A gap or a reset starts a new held delta rather than corrupting the run.
+        assert_eq!(buffer_delta(&mut held, delta(502, "y")), 2);
+        let reset = Delta {
+            reset: true,
+            ..delta(1, "z")
+        };
+        assert_eq!(buffer_delta(&mut held, reset), 3);
+        assert_eq!(buffer_delta(&mut held, delta(2, "w")), 4);
+    }
+
+    #[test]
+    fn held_deltas_straddling_a_snapshot_apply_only_their_unseen_tail() {
+        let mut held = Vec::new();
+        for (seq, text) in [(3, "c"), (4, "d"), (5, "e")] {
+            buffer_delta(&mut held, delta(seq, text));
+        }
+        let mut t = Transcript::default();
+        // The read landed after seq 4 was produced but before seq 5.
+        t.snapshot_for_transport(
+            ConversationSnapshot {
+                seq: 4,
+                first_seq: 1,
+                items: vec![
+                    assistant("a"),
+                    assistant("b"),
+                    assistant("c"),
+                    assistant("d"),
+                ],
+            },
+            true,
+        );
+        let key = t.rows[0].key;
+        assert_eq!(t.delta(held.remove(0), true), Fold::Changed);
+        assert_eq!(t.rows.len(), 1);
+        assert_eq!(t.rows[0].text, "abcde");
+        assert_eq!(t.rows[0].key, key);
+        assert_eq!(t.seq, Some(5));
+        // A delta starting past the cursor is still a gap.
+        assert_eq!(t.delta(delta(7, "g"), true), Fold::Gap);
+    }
+
+    #[test]
+    fn stream_snapshot_and_reset_preserve_markdown_across_fragments() {
+        let parts = vec![
+            assistant("Both scouts are running:\n- **Workspacer"),
+            assistant(" child:** WS feature scout\n- **Native subagent:** native_scout"),
+        ];
+        let mut t = Transcript::default();
+        t.snapshot_for_transport(
+            ConversationSnapshot {
+                seq: 2,
+                first_seq: 1,
+                items: parts.clone(),
+            },
+            true,
+        );
+        assert_eq!(t.rows.len(), 1);
+        assert_eq!(
+            t.rows[0].text,
+            "Both scouts are running:\n- **Workspacer child:** WS feature scout\n- **Native subagent:** native_scout"
+        );
+        let key = t.rows[0].key;
+        t.delta(
+            Delta {
+                seq: 2,
+                reset: true,
+                items: parts.clone(),
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(t.rows.len(), 1);
+        assert_eq!(t.rows[0].key, key);
+        t.snapshot(ConversationSnapshot {
+            seq: 2,
+            first_seq: 1,
+            items: parts,
+        });
+        assert_eq!(t.rows.len(), 2, "PTY blocks remain separate");
+    }
+
+    #[test]
+    fn coalesced_snapshot_sequence_is_not_row_count() {
+        let mut t = Transcript::default();
+        t.snapshot(ConversationSnapshot {
+            seq: 100,
+            first_seq: 1,
+            items: vec![assistant("hello")],
+        });
+        assert_eq!(t.delta(delta(101, " world"), true), Fold::Changed);
+        assert_eq!(t.rows[0].text, "hello world");
+        assert_eq!(t.delta(delta(101, " world"), true), Fold::Unchanged);
+        assert_eq!(t.delta(delta(103, "lost"), true), Fold::Gap);
+        assert_eq!(t.seq, Some(101));
+    }
+
+    #[test]
+    fn reset_can_move_sequence_backwards_and_accumulated_chunks_replace() {
+        let mut t = Transcript::default();
+        t.delta(
+            Delta {
+                seq: 40,
+                reset: true,
+                items: vec![assistant("old")],
+                ..Default::default()
+            },
+            true,
+        );
+        t.delta(
+            Delta {
+                seq: 1,
+                reset: true,
+                items: vec![assistant("new")],
+                ..Default::default()
+            },
+            true,
+        );
+        t.delta(delta(2, "new text"), true);
+        assert_eq!(t.rows.len(), 1);
+        assert_eq!(t.rows[0].text, "new text");
+    }
+
+    #[test]
+    fn bounded_history_preserves_utf8_and_published_rows() {
+        let mut t = Transcript::default();
+        t.snapshot(ConversationSnapshot {
+            seq: 1,
+            first_seq: 1,
+            items: vec![assistant("hello")],
+        });
+        let before = t.clone();
+        t.delta(delta(2, " world"), true);
+        assert_eq!(before.rows[0].text, "hello");
+        for _ in 0..3_000 {
+            t.push(assistant(&"🦀".repeat(20_000)), false);
+        }
+        assert!(t.rows.len() <= MAX_ROWS);
+        assert!(t.bytes <= MAX_TRANSCRIPT_BYTES);
+        assert!(
+            t.rows
+                .iter()
+                .all(|r| r.text.len() <= MAX_ROW_BYTES && r.truncated)
+        );
+        assert!(t.omitted);
+        assert!(t.rows.iter().all(|r| r.text.capacity() <= MAX_ROW_BYTES));
+    }
+
+    #[test]
+    fn tools_pair_by_id_preserve_empty_errors_and_survive_refresh() {
+        let items = vec![
+            Item {
+                kind: "tool_use".into(),
+                id: "a".into(),
+                name: "Read".into(),
+                input: json!({"file_path":"a.rs"}),
+                ..Default::default()
+            },
+            Item {
+                kind: "tool_use".into(),
+                id: "b".into(),
+                name: "Edit".into(),
+                input: json!({"file_path":"b.rs","old_string":"a","new_string":"b"}),
+                ..Default::default()
+            },
+            Item {
+                kind: "tool_result".into(),
+                tool_use_id: "b".into(),
+                content: "".into(),
+                is_error: true,
+                ..Default::default()
+            },
+            Item {
+                kind: "tool_result".into(),
+                tool_use_id: "a".into(),
+                content: "1 code".into(),
+                ..Default::default()
+            },
+        ];
+        let mut t = Transcript::default();
+        t.snapshot(ConversationSnapshot {
+            seq: 4,
+            first_seq: 1,
+            items: items.clone(),
+        });
+        assert_eq!(t.rows.len(), 2);
+        assert_eq!(t.rows[0].tool.as_ref().unwrap().output, "1 code");
+        assert!(t.rows[1].tool.as_ref().unwrap().is_error);
+        assert!(t.rows[1].tool.as_ref().unwrap().complete);
+        let before = t.rows[0].clone();
+        t.snapshot(ConversationSnapshot {
+            seq: 4,
+            first_seq: 1,
+            items,
+        });
+        assert!(Arc::ptr_eq(&before, &t.rows[0]));
+        assert_eq!(t.bytes, t.rows.iter().map(|r| r.bytes()).sum::<usize>());
+        assert_eq!(
+            t.delta(
+                Delta {
+                    seq: 5,
+                    items: vec![Item {
+                        kind: "tool_result".into(),
+                        tool_use_id: "evicted".into(),
+                        content: "Still visible".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                true
+            ),
+            Fold::Changed
+        );
+        assert_eq!(t.rows.back().unwrap().text, "Still visible");
+    }
+
+    #[test]
+    fn failed_results_outside_the_window_and_command_stderr_stay_visible() {
+        let mut transcript = Transcript::default();
+        transcript.snapshot(ConversationSnapshot {
+            seq: 3,
+            first_seq: 10,
+            items: vec![
+                Item {
+                    kind: "tool_result".into(),
+                    tool_use_id: "missing".into(),
+                    is_error: true,
+                    ..Default::default()
+                },
+                Item {
+                    kind: "command_output".into(),
+                    output: "permission denied".into(),
+                    is_error: true,
+                    ..Default::default()
+                },
+                Item {
+                    kind: "command_output".into(),
+                    is_error: true,
+                    ..Default::default()
+                },
+            ],
+        });
+        assert_eq!(transcript.rows.len(), 3);
+        assert_eq!(transcript.rows[0].role, "Tool error");
+        assert_eq!(transcript.rows[0].text, "Failed without output");
+        assert_eq!(transcript.rows[1].role, "Command error");
+        assert_eq!(transcript.rows[1].text, "permission denied");
+        assert_eq!(transcript.rows[2].text, "Failed without output");
+    }
+
+    #[test]
+    fn structured_payloads_obey_the_transcript_budget() {
+        let mut t = Transcript::default();
+        for n in 0..100 {
+            t.push(
+                Item {
+                    kind: "tool_use".into(),
+                    id: n.to_string(),
+                    name: "Write".into(),
+                    input: json!({"content":"x".repeat(100000)}),
+                    ..Default::default()
+                },
+                false,
+            );
+            t.push(
+                Item {
+                    kind: "tool_result".into(),
+                    tool_use_id: n.to_string(),
+                    content: "y".repeat(100000),
+                    ..Default::default()
+                },
+                false,
+            );
+        }
+        assert!(t.bytes <= MAX_TRANSCRIPT_BYTES);
+        assert!(t.omitted);
+        assert!(t.rows.iter().all(|r| r.truncated));
+        assert_eq!(t.bytes, t.rows.iter().map(|r| r.bytes()).sum::<usize>());
+    }
+
+    #[test]
+    fn message_times_keep_stream_start_and_join_tool_completion() {
+        let start = "2026-09-27T12:00:00Z";
+        let end = "2026-09-27T12:00:07Z";
+        let mut t = Transcript::default();
+        t.snapshot(ConversationSnapshot {
+            seq: 1,
+            first_seq: 1,
+            items: vec![Item {
+                kind: "assistant_text".into(),
+                text: "Hello".into(),
+                timestamp: Some(start.into()),
+                ..Default::default()
+            }],
+        });
+        t.delta(
+            Delta {
+                seq: 2,
+                items: vec![Item {
+                    kind: "assistant_text".into(),
+                    text: " world".into(),
+                    timestamp: Some(end.into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(
+            t.rows[0].timestamp_ms,
+            crate::conversation::timing::parse_timestamp(start)
+        );
+        t.push(
+            Item {
+                kind: "tool_use".into(),
+                id: "t1".into(),
+                name: "Read".into(),
+                timestamp: Some(start.into()),
+                ..Default::default()
+            },
+            false,
+        );
+        t.push(
+            Item {
+                kind: "tool_result".into(),
+                tool_use_id: "t1".into(),
+                content: "result".into(),
+                timestamp: Some(end.into()),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(
+            t.rows[1].timestamp_ms,
+            crate::conversation::timing::parse_timestamp(start)
+        );
+        assert_eq!(
+            t.rows[1].tool.as_ref().unwrap().completed_at_ms,
+            crate::conversation::timing::parse_timestamp(end)
+        );
+        let missing: Item =
+            serde_json::from_value(json!({"kind":"user_message","text":"legacy"})).unwrap();
+        assert!(missing.timestamp.is_none());
+    }
+
+    #[test]
+    fn reseeding_history_preserves_unchanged_rows_and_streaming_identity() {
+        let mut t = Transcript::default();
+        t.snapshot(ConversationSnapshot {
+            seq: 2,
+            first_seq: 1,
+            items: vec![assistant("First"), assistant("Second")],
+        });
+        let before = t.clone();
+        t.snapshot(ConversationSnapshot {
+            seq: 3,
+            first_seq: 1,
+            items: vec![assistant("First"), assistant("Second grows")],
+        });
+        assert!(Arc::ptr_eq(&t.rows[0], &before.rows[0]));
+        assert!(!Arc::ptr_eq(&t.rows[1], &before.rows[1]));
+        assert_eq!(t.rows[1].key, before.rows[1].key);
+        assert_eq!(before.rows[1].text, "Second");
+    }
+
+    #[test]
+    fn reasoning_fragments_fold_by_item_and_never_into_the_reply() {
+        let thinking = |id: &str, text: &str| {
+            serde_json::from_value::<Item>(json!({"kind":"reasoning","item_id":id,"text":text}))
+                .unwrap()
+        };
+        let mut t = Transcript::default();
+        t.snapshot_for_transport(
+            ConversationSnapshot {
+                seq: 1,
+                first_seq: 1,
+                items: vec![thinking("m1:0", "Reading the ")],
+            },
+            true,
+        );
+        for (seq, item) in [
+            (2, thinking("m1:0", "parser first.")),
+            (3, assistant("Here is the fix.")),
+            (4, thinking("m1:0", " Then the tests.")),
+            (5, assistant(" Done.")),
+        ] {
+            t.delta(
+                Delta {
+                    seq,
+                    items: vec![item],
+                    ..Default::default()
+                },
+                true,
+            );
+        }
+        let roles: Vec<_> = t.rows.iter().map(|r| r.role.as_str()).collect();
+        assert_eq!(roles, ["Thinking", "Assistant"]);
+        assert_eq!(t.rows[0].text, "Reading the parser first. Then the tests.");
+        assert_eq!(t.rows[1].text, "Here is the fix. Done.");
+        assert_eq!(t.bytes, t.rows.iter().map(|r| r.bytes()).sum::<usize>());
+        // A reseed keeps the growing block's key.
+        let key = t.rows[0].key;
+        t.snapshot_for_transport(
+            ConversationSnapshot {
+                seq: 6,
+                first_seq: 1,
+                items: vec![thinking(
+                    "m1:0",
+                    "Reading the parser first. Then the tests. More",
+                )],
+            },
+            true,
+        );
+        assert_eq!(t.rows[0].key, key);
+        // Another block is its own row.
+        t.delta(
+            Delta {
+                seq: 7,
+                items: vec![thinking("m2:0", "Second thought")],
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(t.rows.len(), 2);
+    }
+
+    #[test]
+    fn compaction_dividers_and_user_uuids_come_through() {
+        let items: Vec<Item> = serde_json::from_value(json!([
+            {"kind":"user_message","text":"first","uuid":"6f1c2e1a-0b5e-4bd8-9f7e-2d6a8a1b9c3d"},
+            {"kind":"compaction","trigger":"auto","pre_tokens":25000,"post_tokens":2800},
+            {"kind":"user_message","text":"steered"},
+            {"kind":"user_message","text":"bad id","uuid":"not a uuid"}
+        ]))
+        .unwrap();
+        let mut t = Transcript::default();
+        t.snapshot(ConversationSnapshot {
+            seq: 4,
+            first_seq: 1,
+            items,
+        });
+        assert_eq!(t.rows[0].uuid, "6f1c2e1a-0b5e-4bd8-9f7e-2d6a8a1b9c3d");
+        assert_eq!(t.rows[1].role, "Compaction");
+        assert_eq!(
+            t.rows[1].text,
+            "Context compacted (auto) · 25k → 2.8k tokens"
+        );
+        assert_eq!(t.rows[2].uuid, "");
+        assert_eq!(t.rows[3].uuid, "");
+        // The transcript tailer's timestamped echo carries the uuid in.
+        let echo = Item {
+            kind: "user_message".into(),
+            text: "steered".into(),
+            uuid: "u-2".into(),
+            timestamp: Some("2026-10-14T10:00:00Z".into()),
+            ..Default::default()
+        };
+        t.delta(
+            Delta {
+                seq: 5,
+                items: vec![echo],
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(t.rows.len(), 4);
+        assert_eq!(t.rows[2].uuid, "u-2");
+    }
+}

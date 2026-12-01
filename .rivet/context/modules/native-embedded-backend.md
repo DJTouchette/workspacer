@@ -23,8 +23,8 @@ Existing-hub and demo modes remain independent from local embedding. Explicit
 feature is required). The default directory is `Workspacer Native` in the
 platform local-data directory; a folder left by a preview build
 (`Workspacer Native Rust Preview`) is renamed to it on first launch when that
-is safe (`apps/native/src/data_dir.rs`), and one app runs per data folder
-(`apps/native/src/instance.rs`). An override directory owns its own config, hub data and
+is safe (`apps/native/src/shell/data_dir.rs`), and one app runs per data folder
+(`apps/native/src/shell/instance.rs`). An override directory owns its own config, hub data and
 SQLite file. Old service-bundle/database overrides and custom hub/MCP ports are
 refused. Bare GUI startup still attaches to an existing hub.
 

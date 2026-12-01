@@ -89,7 +89,7 @@ connected hub's own sessions; a federated peer's sessions are not shown there.
 
 **Backend startup ordering:** `Backend::initialize` waits for the engine, then starts the hub, then (when an MCP listener is configured) waits for the facade catalog, then starts host chores. The native window opens before the backend is ready and shows startup and owned-service failures in the UI; local readiness has a 90-second budget.
 
-**Second launch:** one native app runs per data folder. A second launch asks the first for its window and exits (`apps/native/src/instance.rs`) rather than contending for the session database lease.
+**Second launch:** one native app runs per data folder. A second launch asks the first for its window and exits (`apps/native/src/shell/instance.rs`) rather than contending for the session database lease.
 
 **Message queue versus pending actions:** `/message` accepts live-session
 messages immediately or queues them until ready, including while responding or

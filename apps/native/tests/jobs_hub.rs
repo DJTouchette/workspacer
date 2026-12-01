@@ -7,7 +7,7 @@ use wks_native::{
     controller::{Command, Controller, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
     features::{JobAction, Request, RequestState},
-    jobs,
+    fleet::jobs,
 };
 
 async fn run(controller: &Controller, request: Request) -> RequestState {

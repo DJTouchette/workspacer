@@ -83,7 +83,7 @@ behavioral claims. Neither checker establishes semantic accuracy by itself.
 ## Runtime cost (machine load, not change risk)
 
 The native app embeds the hub and claudemon, so their background loops share
-the GUI process. `logs/perf.jsonl` (see `apps/native/src/perf.rs`) samples app
+the GUI process. `logs/perf.jsonl` (see `apps/native/src/shell/perf.rs`) samples app
 CPU by thread, the agents it spawned, system load, renders/s, controller steps
 and hub-call latency; check it before guessing.
 

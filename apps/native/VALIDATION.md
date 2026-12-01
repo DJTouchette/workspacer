@@ -98,7 +98,7 @@ not launched from a desktop launcher.
 and every Rust-hub suite; `hosts_hub` now requires `queue.targets` and project
 links instead of tolerating a hub without them). `cargo clippy --locked
 --all-targets --features ui-tests -- -D warnings`: clean. `cargo fmt --check`
-reports three files this change does not touch (`ui/quotes.rs`, `ui/sidebar.rs`,
+reports three files this change does not touch (`ui/conversation/quotes.rs`, `ui/sessions/sidebar.rs`,
 `ui/tests/quoting.rs`) with this toolchain's rustfmt; they were left as they are.
 
 ## Session history nests children under their parent (2026-11-10)
@@ -946,7 +946,7 @@ when `Settings.merge_turn_tools` is on (cap 48 rows; 12 when off). Nord
 `ContextUsage` on `Session` merges `statusLine`/`usage`/`resolvedContextWindow`
 (camelCase hub and snake_case claudemon spellings) and `reading()` twins TUI
 `derive_stats` (2% drift tolerance, waiting state). `chrome::context_meter`
-renders it in the composer toolbar. Settings moved to `src/ui/settings.rs`:
+renders it in the composer toolbar. Settings moved to `src/ui/shell/settings.rs`:
 entries are data (section, title, description, keywords, control), so the rail,
 category view and search all filter one list. Sidebar child rows fit the 64px
 `uniform_list` slot and use the shared `chrome::brand_badge`.
@@ -1070,7 +1070,7 @@ reproduced. No Windows/macOS GPU, real-caption or screen-reader checks.
 Source and harness evidence establish a cancellation path in the original
 `cd7a5028` integration, not just missing geometry:
 
-- The original `Workspace::shell` in `src/ui/navigation.rs` used `track_focus`.
+- The original `Workspace::shell` in `src/ui/shell/navigation.rs` used `track_focus`.
   Pinned GPUI 0.2.2 `src/elements/div.rs:2024-2036` installs an automatic
   mouse-down focus listener that calls `window.prevent_default()`.
 - GPUI `src/platform/windows/events.rs:974-982` dispatches the nonclient
@@ -1460,7 +1460,7 @@ retain it before deleting this integration worktree.
 
 ## New Agent footer panel (#22, 2026-10-05)
 
-Cause: `render_new_session` (`src/ui/launch.rs`) drew the sticky footer as a
+Cause: `render_new_session` (`src/ui/launch/mod.rs`) drew the sticky footer as a
 full-bleed strip in `p.base` with only a top hairline. The shell paints the page
 in `p.chat`, so the footer was a differently colored, square band flush with the
 window's bottom and right edges, under rounded `p.surface` cards and beside the
@@ -1509,7 +1509,7 @@ It never learned whether the helper ran:
 - The failure notice went to `extras.notice`, which the About card never
   renders. The quit also bypassed the unsaved-editor guard.
 
-The fix in `src/updates.rs`, `src/update_helper.ps1` and `src/ui/updater.rs`:
+The fix in `src/shell/updates.rs`, `src/shell/update_helper.ps1` and `src/ui/shell/updater.rs`:
 
 - The script is constant text. A JSON plan supplies every value through
   `WKS_UPDATE_PLAN`.
@@ -1606,7 +1606,7 @@ The portable PowerShell parser and raw logs are confined to this worktree under
 
 ## Question picker card (#24, 2026-10-05)
 
-Cause: `render_questions` (`src/ui/features.rs`) drew pending AskUserQuestion
+Cause: `render_questions` (`src/ui/shell/features.rs`) drew pending AskUserQuestion
 sets as loose content in the composer dock: no surface, the question in the
 warning color, options as wrapped chips with no number/checkbox or chosen
 mark, no question count, and the whole set (Send included) inside a 240px

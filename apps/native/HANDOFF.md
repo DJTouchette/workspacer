@@ -9,14 +9,14 @@ work is on `main` (6eb3707b → 826da7ba); per-change evidence is in
 
 | Area | Commit | Where it lives |
 |---|---|---|
-| Desktop-parity Markdown: bright bold/italic over dimmer `prose` body, accent mono inline code, accent bullets, underlined h1/h2, bordered code blocks with a language header | 6eb3707b | `src/ui/markdown.rs` (`ProseColors`), vendored `src/text/{style,node,inline}.rs` |
-| Syntax colors follow the theme: GitHub Dark/Light Default (desktop's shiki themes), Nord palette under Nord | 6eb3707b | `src/ui/syntax.rs`, set in `configure_theme` |
+| Desktop-parity Markdown: bright bold/italic over dimmer `prose` body, accent mono inline code, accent bullets, underlined h1/h2, bordered code blocks with a language header | 6eb3707b | `src/ui/kit/markdown.rs` (`ProseColors`), vendored `src/text/{style,node,inline}.rs` |
+| Syntax colors follow the theme: GitHub Dark/Light Default (desktop's shiki themes), Nord palette under Nord | 6eb3707b | `src/ui/kit/syntax.rs`, set in `configure_theme` |
 | Real bold: GPUI renders variable fonts at the default weight only, so static Inter Medium/SemiBold/Bold + JetBrains Mono Bold are embedded | 6eb3707b | `assets/fonts/`, `scripts/prepare-fonts.sh` (needs `FONT_PYTHON` with fonttools) |
-| Work cards: every run of adjacent regular tool calls is one card (summary header + one-line steps, click a step for details) modeled on desktop `WorkCard.tsx` | 319429ad | `src/ui/work.rs`, `tool_preview::summarize_work`/`group_span` |
-| Quiet right-aligned timestamps (disabled tone) | 319429ad | `timestamp_footer` in `src/ui/transcript.rs` |
-| Chat always lands on the latest message (reading-position memory removed in **both** clients; desktop reverts db0dc488) | 9548c7f0, cfd263f8 | `land_on_latest` in `src/ui/transcript.rs` |
-| Floating content-sized title pill over a fade; inset rounded sidebar/rail on a chat-colored shell; tighter message spacing (copy button moved to the timestamp line) | fe37c08b | `render_title_bar` in `src/ui/chrome.rs`, `src/ui/sidebar.rs` |
-| Brand model badges (Claude clay / OpenAI marks from desktop `agentLogos.tsx`) with product names ("Opus 5.5"); rounded padded inline code; one animated loader (composer line) | 826da7ba | `chrome::model_badge`, `model_display_name` + `Session::display_model`/`runtime_model` in `src/model.rs`, `assets/icons/brand/`, `ui::Assets` |
+| Work cards: every run of adjacent regular tool calls is one card (summary header + one-line steps, click a step for details) modeled on desktop `WorkCard.tsx` | 319429ad | `src/ui/conversation/work.rs`, `tool_preview::summarize_work`/`group_span` |
+| Quiet right-aligned timestamps (disabled tone) | 319429ad | `timestamp_footer` in `src/ui/conversation/transcript.rs` |
+| Chat always lands on the latest message (reading-position memory removed in **both** clients; desktop reverts db0dc488) | 9548c7f0, cfd263f8 | `land_on_latest` in `src/ui/conversation/transcript.rs` |
+| Floating content-sized title pill over a fade; inset rounded sidebar/rail on a chat-colored shell; tighter message spacing (copy button moved to the timestamp line) | fe37c08b | `render_title_bar` in `src/ui/kit/chrome.rs`, `src/ui/sessions/sidebar.rs` |
+| Brand model badges (Claude clay / OpenAI marks from desktop `agentLogos.tsx`) with product names ("Opus 5.5"); rounded padded inline code; one animated loader (composer line) | 826da7ba | `chrome::model_badge`, `model_display_name` + `Session::display_model`/`runtime_model` (`model_display_name` now in `src/launch/model_catalog.rs`, `Session` in `src/sessions/session.rs`), `assets/icons/brand/`, `ui::Assets` |
 
 ## Things that are not obvious
 

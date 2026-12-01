@@ -1,7 +1,7 @@
 //! The Embedded Backend: lifetime owner for the backend native runs itself
 //! (the hub plus session engine with `--local`, the fixture hub with `--demo`)
 //! or the connection to a remote hub. GPUI never enters this Tokio runtime.
-//! Not to be confused with [`crate::hosts`] (machines that run sessions).
+//! Not to be confused with [`crate::topology::hosts`] (machines that run sessions).
 use crate::{
     backend::Backend,
     bus::Config,

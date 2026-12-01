@@ -1,5 +1,5 @@
 //! Small, typed requests for the native workspace's secondary views.
-use crate::{backend::Backend, model::Session};
+use crate::{backend::Backend, sessions::session::Session};
 use anyhow::{Result, bail, ensure};
 use base64::Engine;
 use serde_json::{Value, json};
@@ -145,7 +145,7 @@ pub enum Request {
     /// Read-only view of a chat-linked file on the session's machine.
     FilePreview {
         session: String,
-        target: crate::links::FileTarget,
+        target: crate::conversation::links::FileTarget,
     },
     /// Write an edited file back on the session's machine. Unless `force`,
     /// the hub's current contents must still equal `base` (what the editor
@@ -242,7 +242,7 @@ pub enum Request {
         session: String,
         task: String,
         /// The task file, or the file its command redirects into.
-        source: crate::background_tasks::Source,
+        source: crate::sessions::background_tasks::Source,
         offset: Option<u64>,
     },
     /// Stop one background task through the CLI's own `stop_task` request
@@ -252,8 +252,8 @@ pub enum Request {
         task: String,
     },
     /// Ask the hub's diagnose harness to explain an error on screen
-    /// (`desktop.diagnose`, see `crate::diagnose`).
-    Diagnose(crate::diagnose::Subject),
+    /// (`desktop.diagnose`, see `crate::shell::diagnose`).
+    Diagnose(crate::shell::diagnose::Subject),
     Upload {
         session: String,
         source: AttachmentSource,
@@ -267,14 +267,14 @@ pub enum Request {
     Remote,
     /// An owner change to sharing; answers with the refreshed `Remote` state.
     /// Its own key, so a refresh never cancels a half-applied change.
-    RemoteAction(crate::remote::Action),
+    RemoteAction(crate::topology::remote::Action),
     /// The hub's shared project registry (`config.projects` and its legacy
-    /// arrays); see [`crate::projects`].
+    /// arrays); see [`crate::workspace::projects`].
     Projects,
     /// A user-initiated pin/unpin/forget, verified against the hub's reply.
     SaveProject {
         path: String,
-        change: crate::projects::Patch,
+        change: crate::workspace::projects::Patch,
     },
     /// Record a launch's project as recently used. Its own key, so it never
     /// supersedes a user's save.
@@ -827,10 +827,13 @@ impl Request {
         match self {
             Self::FilePreview { target, .. } => {
                 let fail = |e: anyhow::Error| {
-                    anyhow::anyhow!(crate::links::read_error(target, &e.to_string()))
+                    anyhow::anyhow!(crate::conversation::links::read_error(
+                        target,
+                        &e.to_string()
+                    ))
                 };
                 match target.kind {
-                    crate::links::FileKind::Text => {
+                    crate::conversation::links::FileKind::Text => {
                         let value = backend
                             .call("fs.read", json!({"path":target.path}))
                             .await
@@ -838,10 +841,10 @@ impl Request {
                         let contents = value["contents"]
                             .as_str()
                             .ok_or_else(|| anyhow::anyhow!("The hub returned no file contents."))?;
-                        crate::links::check_text(contents)?;
+                        crate::conversation::links::check_text(contents)?;
                         Ok(value)
                     }
-                    crate::links::FileKind::Image => {
+                    crate::conversation::links::FileKind::Image => {
                         let value = backend
                             .call("fs.readImage", json!({"path":target.path}))
                             .await
@@ -894,7 +897,7 @@ impl Request {
             }
             Self::DocumentImages { paths } => {
                 let mut pictures = serde_json::Map::new();
-                for path in paths.iter().take(crate::document::MAX_IMAGES) {
+                for path in paths.iter().take(crate::conversation::document::MAX_IMAGES) {
                     let picture = backend.call("fs.readImage", json!({"path":path})).await;
                     let picture = match picture {
                         Ok(value) => tokio::task::spawn_blocking(move || document_picture(value))
@@ -1028,7 +1031,7 @@ impl Request {
                     }
                 };
                 ensure!(
-                    crate::project_links::parse_links(&links).is_some(),
+                    crate::workspace::project_links::parse_links(&links).is_some(),
                     "The hub saved the link but did not list the links."
                 );
                 Ok(links)
@@ -1036,7 +1039,7 @@ impl Request {
             Self::QueueSubmit(params) => {
                 let submitted = backend.queue_submit(params.clone()).await?;
                 ensure!(
-                    crate::hosts::parse_submitted(&submitted).is_some(),
+                    crate::topology::hosts::parse_submitted(&submitted).is_some(),
                     "The hub accepted the work but did not say where it landed."
                 );
                 Ok(submitted)
@@ -1047,7 +1050,7 @@ impl Request {
                 preview,
             } => {
                 ensure!(
-                    crate::session_controls::usable_uuid(message),
+                    crate::sessions::session_controls::usable_uuid(message),
                     "This message cannot be named to Claude."
                 );
                 backend
@@ -1061,7 +1064,7 @@ impl Request {
                 let mut params = json!({"sessionId":session});
                 if let Some(at) = at {
                     ensure!(
-                        crate::session_controls::usable_uuid(at),
+                        crate::sessions::session_controls::usable_uuid(at),
                         "This message cannot be named to the agent."
                     );
                     params["atMessageId"] = json!(at);
@@ -1185,7 +1188,12 @@ impl Request {
             }
             Self::SaveProject { path, change } => save_project(backend, path, change).await,
             Self::TouchProject { path, at } => {
-                save_project(backend, path, &crate::projects::Patch::Touch(*at)).await
+                save_project(
+                    backend,
+                    path,
+                    &crate::workspace::projects::Patch::Touch(*at),
+                )
+                .await
             }
             Self::InspectProject { path } => inspect_project(backend, path).await,
             Self::BrowseFolders { path } => backend.call("fs.listDir", json!({"path":path})).await,
@@ -1286,7 +1294,7 @@ impl Request {
                             )
                             .await?;
                         ensure!(
-                            crate::terminal::configured_shell(&saved) == *shell,
+                            crate::sessions::terminal::configured_shell(&saved) == *shell,
                             "The hub did not save the setting (its config may be busy); try again"
                         );
                         saved
@@ -1294,7 +1302,7 @@ impl Request {
                     None => backend.call("config.get", json!({})).await?,
                 };
                 let listed = backend.call("terminals.shells", json!({})).await;
-                Ok(crate::terminal::shell_settings(&config, listed))
+                Ok(crate::sessions::terminal::shell_settings(&config, listed))
             }
             Self::ProviderClis { set } => {
                 use crate::launch::provider_cli as bins;
@@ -1360,8 +1368,8 @@ impl Request {
                 }
                 Ok(Value::Object(icons))
             }
-            Self::Remote => crate::remote::state(backend).await,
-            Self::RemoteAction(action) => crate::remote::apply(backend, action).await,
+            Self::Remote => crate::topology::remote::state(backend).await,
+            Self::RemoteAction(action) => crate::topology::remote::apply(backend, action).await,
             Self::Changes { cwd } => backend.call("git.status", json!({"cwd":cwd})).await,
             Self::Diff {
                 cwd,
@@ -1435,9 +1443,10 @@ impl Request {
                         && value["agent_id"].as_str().is_none_or(|id| id == agent),
                     "Child transcript belongs to another session"
                 );
-                let snapshot: crate::model::ConversationSnapshot = serde_json::from_value(value)?;
+                let snapshot: crate::conversation::transcript::ConversationSnapshot =
+                    serde_json::from_value(value)?;
                 let first_seq = snapshot.first_seq;
-                let mut transcript = crate::model::Transcript::default();
+                let mut transcript = crate::conversation::transcript::Transcript::default();
                 transcript.snapshot(snapshot);
                 let rows: Vec<_> = transcript.rows.iter().map(AsRef::as_ref).collect();
                 Ok(json!({"rows":rows,"first_seq":first_seq,
@@ -1450,11 +1459,11 @@ impl Request {
                 offset,
             } => {
                 let mut params = json!({"sessionId":session,"taskId":task,
-                    "maxBytes":crate::background_tasks::READ_BYTES});
+                    "maxBytes":crate::sessions::background_tasks::READ_BYTES});
                 if let Some(offset) = offset {
                     params["offset"] = json!(offset);
                 }
-                if *source == crate::background_tasks::Source::Redirect {
+                if *source == crate::sessions::background_tasks::Source::Redirect {
                     params["source"] = json!("redirect");
                 }
                 let value = backend.call("sessions.taskOutput", params).await?;
@@ -1544,9 +1553,9 @@ impl Request {
                 );
                 Ok(json!({"name":name,"path":path}))
             }
-            Self::Updates => crate::updates::check(&installed_version()).await,
+            Self::Updates => crate::shell::updates::check(&installed_version()).await,
             Self::DownloadUpdate { asset } => {
-                let path = crate::updates::download(asset).await?;
+                let path = crate::shell::updates::download(asset).await?;
                 Ok(json!({"installer": path, "version": asset["version"]}))
             }
         }
@@ -1557,7 +1566,7 @@ impl Request {
 /// holding the hub transaction guard, before another read/write can begin.
 fn project_snapshot(config: &Value, revision: &mut u64) -> Value {
     *revision += 1;
-    let mut snapshot = crate::projects::registry(config);
+    let mut snapshot = crate::workspace::projects::registry(config);
     snapshot["revision"] = json!(*revision);
     snapshot
 }
@@ -1570,7 +1579,7 @@ fn project_snapshot(config: &Value, revision: &mut u64) -> Value {
 async fn save_project(
     backend: &Backend,
     path: &str,
-    change: &crate::projects::Patch,
+    change: &crate::workspace::projects::Patch,
 ) -> Result<Value> {
     // A new icon URL is fetched by the hub (desktop.downloadProjectIcon:
     // http(s) only, image types only, 2 MiB, content-addressed) BEFORE the
@@ -1578,7 +1587,7 @@ async fn save_project(
     // failed download saves nothing rather than a half-applied identity.
     let resolved;
     let change = match change {
-        crate::projects::Patch::Identity(identity) => {
+        crate::workspace::projects::Patch::Identity(identity) => {
             let mut identity = identity.normalized()?;
             if !identity.favicon.is_empty() && identity.icon_file.is_empty() {
                 let stored = backend
@@ -1599,16 +1608,16 @@ async fn save_project(
                     .to_owned();
                 identity = identity.normalized()?;
             }
-            resolved = crate::projects::Patch::Identity(identity);
+            resolved = crate::workspace::projects::Patch::Identity(identity);
             &resolved
         }
         other => other,
     };
     let mut revision = backend.project_write().await;
     let current = backend.call("config.get", json!({})).await?;
-    let partial = crate::projects::patch(&current, path, change)?;
+    let partial = crate::workspace::projects::patch(&current, path, change)?;
     let saved = backend.call("config.save", partial).await?;
-    crate::projects::verify(&saved, path, change)?;
+    crate::workspace::projects::verify(&saved, path, change)?;
     Ok(project_snapshot(&saved, &mut revision))
 }
 
@@ -1622,10 +1631,10 @@ async fn save_file(
     force: bool,
 ) -> Result<Value> {
     ensure!(
-        contents.len() <= crate::links::MAX_EDITABLE_BYTES,
+        contents.len() <= crate::conversation::links::MAX_EDITABLE_BYTES,
         "This file is {}; the editor saves files up to {}.",
-        crate::links::size(contents.len() as u64),
-        crate::links::size(crate::links::MAX_EDITABLE_BYTES as u64)
+        crate::conversation::links::size(contents.len() as u64),
+        crate::conversation::links::size(crate::conversation::links::MAX_EDITABLE_BYTES as u64)
     );
     let saved = backend
         .call(
@@ -1677,7 +1686,7 @@ fn full_image(value: Value) -> Result<Value> {
     let size = value["size"].as_u64();
     let image = decode_preview(&value)?;
     let (width, height) = (image.width(), image.height());
-    let side = crate::links::MAX_IMAGE_SIDE;
+    let side = crate::conversation::links::MAX_IMAGE_SIDE;
     let image = if width > side || height > side {
         image.resize(side, side, image::imageops::FilterType::Triangle)
     } else {
@@ -1737,13 +1746,13 @@ fn project_icon(value: &Value) -> Result<Value> {
     Ok(json!({"png":base64::engine::general_purpose::STANDARD.encode(png.into_inner())}))
 }
 
-/// A document's picture as a PNG at most [`crate::document::MAX_IMAGE_WIDTH`]
+/// A document's picture as a PNG at most [`crate::conversation::document::MAX_IMAGE_WIDTH`]
 /// wide (and four times that tall), never enlarged.
 fn document_picture(value: Value) -> Result<Value> {
     let image = decode_preview(&value)?;
     let (wide, tall) = (
-        crate::document::MAX_IMAGE_WIDTH,
-        crate::document::MAX_IMAGE_WIDTH * 4,
+        crate::conversation::document::MAX_IMAGE_WIDTH,
+        crate::conversation::document::MAX_IMAGE_WIDTH * 4,
     );
     let image = if image.width() > wide || image.height() > tall {
         image.thumbnail(wide, tall)
@@ -1917,19 +1926,20 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
 
 /// Chunk long messages before display, so pagination never loses their beginning.
 fn history_document(value: Value) -> Result<Value> {
-    let snapshot: crate::model::ConversationSnapshot = serde_json::from_value(value)?;
+    let snapshot: crate::conversation::transcript::ConversationSnapshot =
+        serde_json::from_value(value)?;
     let first_seq = snapshot.first_seq;
-    let mut transcript = crate::model::Transcript::default();
+    let mut transcript = crate::conversation::transcript::Transcript::default();
     for item in snapshot.items {
         transcript.append_history(item);
     }
     let mut rows = Vec::new();
     for row in &transcript.rows {
-        if row.tool.is_none() && row.text.len() > crate::model::MAX_ROW_BYTES {
+        if row.tool.is_none() && row.text.len() > crate::conversation::transcript::MAX_ROW_BYTES {
             let mut offset = 0;
             let mut part = 1;
             while offset < row.text.len() {
-                let chunk = crate::transcript::head(&row.text[offset..], 32768);
+                let chunk = crate::conversation::presentation::head(&row.text[offset..], 32768);
                 offset += chunk.len();
                 rows.push(json!({"role":row.role,"text":chunk,"part":part,"continued":true,"timestamp":row.timestamp}));
                 part += 1;
@@ -2110,7 +2120,7 @@ mod tests {
     fn remote_requests_keep_reads_and_changes_apart() {
         assert_eq!(Request::Remote.key(), "remote");
         assert_eq!(
-            Request::RemoteAction(crate::remote::Action::Serve(true)).key(),
+            Request::RemoteAction(crate::topology::remote::Action::Serve(true)).key(),
             "remote-action"
         );
     }
@@ -2173,7 +2183,7 @@ mod tests {
         .unwrap();
         assert_eq!(history["rows"].as_array().unwrap().len(), 1);
         assert_eq!(history["rows"][0]["tool"]["output"], output);
-        let tool: crate::transcript::Tool =
+        let tool: crate::conversation::presentation::Tool =
             serde_json::from_value(history["rows"][0]["tool"].clone()).unwrap();
         assert_eq!(tool.value()["command"], input);
         assert!(!tool.clipped);

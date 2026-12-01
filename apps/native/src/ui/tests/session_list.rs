@@ -241,7 +241,10 @@ fn sidebar_collapse_preserves_draft_filter_and_search_focus(cx: &mut TestAppCont
     // conversation, rather than expanding the sidebar into the chat's width.
     workspace.read_with(&visual, |this, cx| {
         assert!(this.sidebar_collapsed);
-        assert_eq!(this.layout.peek, Some(crate::ui::portrait::Peek::Pinned));
+        assert_eq!(
+            this.layout.peek,
+            Some(crate::ui::shell::portrait::Peek::Pinned)
+        );
         assert_eq!(this.search.read(cx).value().as_str(), "Alpha");
         assert_eq!(this.composer.read(cx).value().as_str(), "Keep this draft");
     });

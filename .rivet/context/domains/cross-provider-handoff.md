@@ -17,9 +17,9 @@ related_paths:
   - "services/hub-rs/src/services/live_controls/summary.rs"
   - "services/hub-rs/src/services/provider_utilities/completion.rs"
   - "services/hub-rs/src/services/live_controls.rs"
-  - "apps/native/src/handoff.rs"
+  - "apps/native/src/launch/handoff.rs"
   - "apps/native/src/controller.rs"
-  - "apps/native/src/ui/handoff.rs"
+  - "apps/native/src/ui/launch/handoff.rs"
   - "apps/native/src/dev/fixture_hub.rs"
   - "apps/desktop/src/renderer/src/components/claude/HandoffDialog.tsx"
   - "services/claudemon/src/session/handoff.rs"
@@ -146,7 +146,7 @@ successor (`handoff::targets` = [other, same], `extras.handoff_fresh`) and
 opens when the selection lands (`extras.summary_pending`). The page toggles
 between the two successors; Summary is the default brief for stopped sources
 and fresh starts, Agent stays the default for live cross-provider handoffs and
-is refused for ended agents. The source is never resumed or archived. `apps/native/src/handoff.rs`
+is refused for ended agents. The source is never resumed or archived. `apps/native/src/launch/handoff.rs`
 holds the rules: Fleet Manager rows (`isWakeTarget`/`isFleetManager`, projected
 as `Session.wake_target`) are refused with a pointer to manager replacement;
 access carries the source's `livePermissionMode`/`settings.permissionMode`
@@ -168,8 +168,8 @@ leads with `Handoff ready:` (green via `notice_tone`) or `Handoff ready with a
 fallback brief:` (deliberately a warning). The source is never signalled, but
 the agent tier does submit one instruction turn to it, so copy says the source
 "stays available with its history", never "unchanged". Native lists local-hub rows only, so the brief path and the
-successor are on the same host. Tests: `src/handoff.rs` units,
-`src/ui/handoff.rs` UI, and `tests/protocol.rs` `handoff_*` against a fake bus.
+successor are on the same host. Tests: `src/launch/handoff.rs` units,
+`src/ui/launch/handoff.rs` UI, and `tests/protocol.rs` `handoff_*` against a fake bus.
 `native-harness serve --rich-transcript` answers both brief methods with a
 fixture path (its spawn is fake), so the whole flow can be captured in a private
 Xvfb: demo-0000 (Claude) shows the Codex-missing state, demo-0001 (Codex) the

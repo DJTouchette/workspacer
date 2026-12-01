@@ -40,7 +40,11 @@ impl Render for HoverControls {
                     workspace
                         .file_button(
                             "file",
-                            wks_native::links::tool_file("/repo", "src/main.rs", None),
+                            wks_native::conversation::links::tool_file(
+                                "/repo",
+                                "src/main.rs",
+                                None,
+                            ),
                             "src/main.rs",
                             cx,
                         )
@@ -315,7 +319,10 @@ fn keyboard_controls_skip_disabled_actions_and_keep_their_geometry(cx: &mut Test
     }));
     workspace.read_with(&visual, |this, cx| {
         assert!(this.sidebar_collapsed);
-        assert_eq!(this.layout.peek, Some(crate::ui::portrait::Peek::Pinned));
+        assert_eq!(
+            this.layout.peek,
+            Some(crate::ui::shell::portrait::Peek::Pinned)
+        );
         assert!(!this.new_session);
         assert_eq!(this.composer.read(cx).value().as_str(), "Keyboard draft");
     });
