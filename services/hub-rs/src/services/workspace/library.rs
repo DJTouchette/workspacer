@@ -1,7 +1,7 @@
 //! Markdown/YAML library storage. Derived files stay in semantic library roots;
 //! public results mask MCP credentials, while launch resolution reads originals.
 use crate::services::{
-    dispatch_templates,
+    launch::dispatch_templates,
     platform::atomic_json,
     platform::paths,
     shell::config::{ConfigLock, atomic_bytes},

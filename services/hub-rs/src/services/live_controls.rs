@@ -2,7 +2,7 @@
 mod confirmation;
 mod handoff;
 pub(crate) mod summary;
-use super::agent_lifecycle::Lifecycle;
+use crate::services::launch::agent_lifecycle::Lifecycle;
 use crate::{Handle, Options, protocol::Event};
 use anyhow::{Result, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};

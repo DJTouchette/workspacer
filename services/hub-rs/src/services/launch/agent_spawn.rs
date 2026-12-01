@@ -3,13 +3,13 @@
 //! plugin launch callbacks remain explicit admission adapters, not fallbacks.
 use crate::services::{
     accounts::profiles::Profiles,
-    agent_lifecycle::Lifecycle,
-    dispatch_templates,
     fleet::task_store,
     fleet::workflow_runtime::{Admission, WorkflowRuntime},
+    launch::agent_lifecycle::Lifecycle,
+    launch::dispatch_templates,
+    launch::spawn_plan::{self, Plan},
     platform::paths,
     shell::config::Config,
-    spawn_plan::{self, Plan},
     usage::routing::RoutingService,
     workspace::library::Library,
     workspace::worktrees::{Reservation, Worktrees},
@@ -399,7 +399,7 @@ impl SpawnCoordinator {
             if row["hub"].as_str().is_some_and(|hub| !hub.is_empty()) {
                 return false;
             }
-            let row = super::snapshots::with_host_metadata(
+            let row = crate::services::snapshots::with_host_metadata(
                 row,
                 Some(self.lifecycle.as_ref()),
                 replacements.as_deref(),
@@ -503,8 +503,8 @@ impl SpawnCoordinator {
                     }
                     if !matches!(
                         record.phase,
-                        super::agent_lifecycle::Phase::Stopped
-                            | super::agent_lifecycle::Phase::Failed
+                        crate::services::launch::agent_lifecycle::Phase::Stopped
+                            | crate::services::launch::agent_lifecycle::Phase::Failed
                     ) {
                         return Ok(());
                     }

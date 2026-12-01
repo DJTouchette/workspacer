@@ -146,7 +146,7 @@
   "files": {
     "services/hub/cmd/brain/agent_collaboration_skills.go": {
       "replacement": [
-        "services/hub-rs/src/services/launch_instructions.rs",
+        "services/hub-rs/src/services/launch/launch_instructions.rs",
         "services/hub-rs/assets/launch-instructions.json",
         "scripts/generate-rust-launch-assets.py"
       ],
@@ -172,7 +172,7 @@
     },
     "services/hub/cmd/brain/agent_collaboration_skills_generated.go": {
       "replacement": [
-        "services/hub-rs/src/services/launch_instructions.rs",
+        "services/hub-rs/src/services/launch/launch_instructions.rs",
         "services/hub-rs/assets/launch-instructions.json",
         "scripts/generate-rust-launch-assets.py"
       ],
@@ -197,7 +197,7 @@
     },
     "services/hub/cmd/brain/agent_collaboration_skills_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/launch_instructions.rs",
+        "services/hub-rs/src/services/launch/launch_instructions.rs",
         "services/hub-rs/assets/launch-instructions.json",
         "scripts/generate-rust-launch-assets.py"
       ],
@@ -224,7 +224,7 @@
       "replacement": [
         "services/hub-rs/src/services/live_controls.rs",
         "services/hub-rs/src/services/live_controls/confirmation.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/live_controls/handoff.rs"
       ],
       "review": {
@@ -251,7 +251,7 @@
       "replacement": [
         "services/hub-rs/src/services/live_controls.rs",
         "services/hub-rs/src/services/live_controls/confirmation.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/live_controls/handoff.rs"
       ],
       "review": {
@@ -280,7 +280,7 @@
         "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/hub-rs/src/services/agent_ops.rs",
         "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/fleet/manager_replacements.rs"
       ],
       "review": {
@@ -789,7 +789,7 @@
     "services/hub/cmd/brain/config.go": {
       "replacement": [
         "services/hub-rs/src/services/shell/config.rs",
-        "services/hub-rs/src/services/models.rs"
+        "services/hub-rs/src/services/launch/models.rs"
       ],
       "review": {
         "behaviors": [
@@ -903,7 +903,7 @@
     "services/hub/cmd/brain/config_test.go": {
       "replacement": [
         "services/hub-rs/src/services/shell/config.rs",
-        "services/hub-rs/src/services/models.rs"
+        "services/hub-rs/src/services/launch/models.rs"
       ],
       "review": {
         "behaviors": [
@@ -1270,8 +1270,8 @@
     "services/hub/cmd/brain/desktophost.go": {
       "replacement": [
         "services/hub-rs/src/backend.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/fleet/wakes.rs",
         "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
         "services/hub-rs/src/plugins/launch.rs"
@@ -1290,8 +1290,8 @@
     },
     "services/hub/cmd/brain/desktophost_integration_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/plugins/launch.rs"
       ],
       "review": "Reviewed original template/execution-cwd/schema, result/evidence/history, forged-owner-before-daemon, and private integration callback assertions. Real Git coordinator fixture checks rendered execution cwd, schema instructions and task reservation; fleet_review/worker_results check captured committed evidence, validation and cleanup survival. New forged_task_owner_is_rejected_before_any_engine_or_worktree_admission asserts zero engine plans/messages/launch records/worktree and unchanged existing task. Plugin launch tests check typed owner permit/context-only callback, final args/env patch, revoked reply and delayed cancellation. Agent_spawn14 PASS; tests compose actual Rust owners with a fake external engine, replacing rather than reproducing Go/Node transport.",
@@ -1462,7 +1462,7 @@
     },
     "services/hub/cmd/brain/dispatchparams.go": {
       "replacement": [
-        "services/hub-rs/src/services/dispatch_templates.rs",
+        "services/hub-rs/src/services/launch/dispatch_templates.rs",
         "services/hub-rs/src/services/workspace/library.rs"
       ],
       "review": {
@@ -1487,7 +1487,7 @@
     },
     "services/hub/cmd/brain/dispatchparams_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/dispatch_templates.rs",
+        "services/hub-rs/src/services/launch/dispatch_templates.rs",
         "services/hub-rs/src/services/workspace/library.rs"
       ],
       "review": {
@@ -1556,7 +1556,7 @@
     "services/hub/cmd/brain/enrich.go": {
       "replacement": [
         "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/live_controls.rs"
       ],
@@ -1583,7 +1583,7 @@
     "services/hub/cmd/brain/enrich_test.go": {
       "replacement": [
         "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/live_controls.rs"
       ],
@@ -1681,8 +1681,8 @@
     },
     "services/hub/cmd/brain/exactmodel_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/snapshots.rs"
       ],
       "review": {
@@ -1722,10 +1722,10 @@
     },
     "services/hub/cmd/brain/facade.go": {
       "replacement": [
-        "services/hub-rs/src/services/session_facade.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/launch_instructions.rs",
-        "services/hub-rs/src/services/spawn_plan.rs"
+        "services/hub-rs/src/services/launch/session_facade.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/launch_instructions.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs"
       ],
       "review": {
         "behaviors": [
@@ -1755,10 +1755,10 @@
     },
     "services/hub/cmd/brain/facade_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/session_facade.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/launch_instructions.rs",
-        "services/hub-rs/src/services/spawn_plan.rs"
+        "services/hub-rs/src/services/launch/session_facade.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/launch_instructions.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs"
       ],
       "review": {
         "behaviors": [
@@ -2010,8 +2010,8 @@
     },
     "services/hub/cmd/brain/fleetpermissions.go": {
       "replacement": [
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/spawn_plan.rs"
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs"
       ],
       "review": {
         "behaviors": [
@@ -2030,8 +2030,8 @@
     },
     "services/hub/cmd/brain/fleetpermissions_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/spawn_plan.rs"
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs"
       ],
       "review": {
         "behaviors": [
@@ -2322,8 +2322,8 @@
     "services/hub/cmd/brain/handlers.go": {
       "replacement": [
         "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/workspace/files.rs",
@@ -2366,8 +2366,8 @@
     "services/hub/cmd/brain/handlers_test.go": {
       "replacement": [
         "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/workspace/files.rs",
@@ -2559,8 +2559,8 @@
     "services/hub/cmd/brain/launchintegration.go": {
       "replacement": [
         "services/hub-rs/src/plugins/launch.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/agent_spawn.rs"
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs"
       ],
       "review": {
         "behaviors": [
@@ -2583,8 +2583,8 @@
     },
     "services/hub/cmd/brain/launchtruth_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/snapshots.rs"
       ],
       "review": {
@@ -2765,7 +2765,7 @@
       "replacement": [
         "services/hub-rs/src/services/live_controls.rs",
         "services/hub-rs/src/services/live_controls/confirmation.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "review": {
         "behaviors": [
@@ -2792,7 +2792,7 @@
       "replacement": [
         "services/hub-rs/src/services/live_controls.rs",
         "services/hub-rs/src/services/live_controls/confirmation.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "review": {
         "behaviors": [
@@ -2909,7 +2909,7 @@
     },
     "services/hub/cmd/brain/models.go": {
       "replacement": [
-        "services/hub-rs/src/services/models.rs",
+        "services/hub-rs/src/services/launch/models.rs",
         "services/hub-rs/src/model_selection.rs"
       ],
       "review": {
@@ -2930,7 +2930,7 @@
     },
     "services/hub/cmd/brain/models_contract_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/models.rs"
+        "services/hub-rs/src/services/launch/models.rs"
       ],
       "review": {
         "behaviors": [
@@ -3033,8 +3033,8 @@
     "services/hub/cmd/brain/parity_test.go": {
       "replacement": [
         "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/workspace/files.rs",
@@ -3145,7 +3145,7 @@
     },
     "services/hub/cmd/brain/permissionmode.go": {
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/live_controls.rs"
       ],
       "review": {
@@ -3167,7 +3167,7 @@
     "services/hub/cmd/brain/permissionmode_test.go": {
       "reason": "Architectural retirement of a test-only Go classifier/twin with no reachable brain call path. Active narrow config bypass behavior is preserved and tested in Rust; no dummy runtime helper is added for the old test shape.",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/live_controls.rs",
         "apps/desktop/src/main/lib/permissionBypass.ts"
       ],
@@ -3187,7 +3187,7 @@
     },
     "services/hub/cmd/brain/profilegrant_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/accounts/profiles.rs"
       ],
       "review": {
@@ -3211,9 +3211,9 @@
     "services/hub/cmd/brain/profiles.go": {
       "replacement": [
         "services/hub-rs/src/services/accounts/profiles.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/models.rs",
-        "services/hub-rs/src/services/session_facade.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/models.rs",
+        "services/hub-rs/src/services/launch/session_facade.rs",
         "services/hub-rs/src/cli/identity.rs"
       ],
       "review": {
@@ -3262,9 +3262,9 @@
     "services/hub/cmd/brain/profiles_test.go": {
       "replacement": [
         "services/hub-rs/src/services/accounts/profiles.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/models.rs",
-        "services/hub-rs/src/services/session_facade.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/models.rs",
+        "services/hub-rs/src/services/launch/session_facade.rs",
         "services/hub-rs/src/cli/identity.rs"
       ],
       "review": {
@@ -3319,8 +3319,8 @@
     },
     "services/hub/cmd/brain/providers.go": {
       "replacement": [
-        "services/hub-rs/src/services/models.rs",
-        "services/hub-rs/src/services/spawn_plan.rs"
+        "services/hub-rs/src/services/launch/models.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs"
       ],
       "review": {
         "behaviors": [
@@ -3336,15 +3336,15 @@
       "sha256": "7536cb97ba1edfa17cdf4d7f0b4d01d0b9282cec6af81406b1b8c039e97b78b8",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/models.rs",
+        "services/hub-rs/src/services/launch/models.rs",
         "services/hub-rs/tests/models.rs",
         "services/hub-rs/tests/spawn_plan.rs"
       ]
     },
     "services/hub/cmd/brain/providers_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/models.rs",
-        "services/hub-rs/src/services/spawn_plan.rs"
+        "services/hub-rs/src/services/launch/models.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs"
       ],
       "review": {
         "behaviors": [
@@ -3357,7 +3357,7 @@
       "sha256": "932f2e9501e1d04334a212467591e48edcc020d3ea4b3b50e549c48a9ca86de7",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/models.rs",
+        "services/hub-rs/src/services/launch/models.rs",
         "services/hub-rs/tests/models.rs",
         "services/hub-rs/tests/spawn_plan.rs"
       ]
@@ -3515,8 +3515,8 @@
     },
     "services/hub/cmd/brain/routingwire_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/snapshots.rs"
       ],
       "review": {
@@ -3681,9 +3681,9 @@
     "services/hub/cmd/brain/spawn_browse_test.go": {
       "reason": "Empty retained Go test file (package main only). There is no executable responsibility or regression to port; current launch path admission is tested by the Rust coordinator.",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "review": {
         "behaviors": [
@@ -3700,9 +3700,9 @@
     "services/hub/cmd/brain/spawn_bypass_test.go": {
       "reason": "Comment-only test shell for retired grant-policy regressions; no executable Go tests remain. Rust tests retain the current authenticated provenance and host-only boundaries instead of manufacturing the removed policy.",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "review": {
         "behaviors": [
@@ -3720,9 +3720,9 @@
     },
     "services/hub/cmd/brain/spawn_context_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "review": {
         "behaviors": [
@@ -3740,9 +3740,9 @@
     },
     "services/hub/cmd/brain/spawn_firstmessage_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "review": {
         "behaviors": [
@@ -3761,9 +3761,9 @@
     },
     "services/hub/cmd/brain/spawn_manager_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "review": {
         "behaviors": [
@@ -3783,9 +3783,9 @@
     },
     "services/hub/cmd/brain/spawn_roleprovider_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "review": {
         "behaviors": [
@@ -3805,9 +3805,9 @@
     },
     "services/hub/cmd/brain/spawn_skipdefault_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "review": {
         "behaviors": [
@@ -3825,9 +3825,9 @@
     },
     "services/hub/cmd/brain/spawn_transport_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "review": {
         "behaviors": [
@@ -3851,7 +3851,7 @@
         "services/hub-rs/src/auth.rs",
         "contracts/spawn-parameter-keys.json",
         "services/hub-rs/src/services/terminals.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs"
       ],
@@ -3885,7 +3885,7 @@
         "services/hub-rs/src/auth.rs",
         "contracts/spawn-parameter-keys.json",
         "services/hub-rs/src/services/terminals.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs"
       ],
@@ -3987,7 +3987,7 @@
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/live_streams.rs",
         "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/agent_ops.rs"
       ],
       "review": {
@@ -4018,7 +4018,7 @@
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/live_streams.rs",
         "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/agent_ops.rs"
       ],
       "review": {
@@ -4231,7 +4231,7 @@
         "services/hub-rs/src/auth.rs",
         "contracts/spawn-parameter-keys.json",
         "services/hub-rs/src/services/terminals.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs"
       ],
@@ -4354,7 +4354,7 @@
       "replacement": [
         "services/claudemon/src/session/windows.rs",
         "services/hub-rs/src/model_selection.rs",
-        "services/hub-rs/src/services/models.rs"
+        "services/hub-rs/src/services/launch/models.rs"
       ],
       "review": {
         "behaviors": [
@@ -4381,7 +4381,7 @@
       "replacement": [
         "services/claudemon/src/session/windows.rs",
         "services/hub-rs/src/model_selection.rs",
-        "services/hub-rs/src/services/models.rs"
+        "services/hub-rs/src/services/launch/models.rs"
       ],
       "review": {
         "behaviors": [
@@ -4407,7 +4407,7 @@
     "services/hub/cmd/brain/workerescalation.go": {
       "replacement": [
         "services/hub-rs/src/services/fleet/worker_results.rs",
-        "services/hub-rs/src/services/session_facade.rs",
+        "services/hub-rs/src/services/launch/session_facade.rs",
         "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "review": {
@@ -4432,7 +4432,7 @@
     "services/hub/cmd/brain/workerescalation_test.go": {
       "replacement": [
         "services/hub-rs/src/services/fleet/worker_results.rs",
-        "services/hub-rs/src/services/session_facade.rs",
+        "services/hub-rs/src/services/launch/session_facade.rs",
         "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "review": {
@@ -4504,7 +4504,7 @@
     },
     "services/hub/cmd/brain/yologrant_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/accounts/profiles.rs"
       ],
       "review": {
@@ -4603,7 +4603,7 @@
       "replacement": [
         "services/hub-rs/src/plugins/launch.rs",
         "services/hub-rs/src/plugins/launch/codex.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "review": {
@@ -5086,7 +5086,7 @@
         "services/hub-rs/src/services/usage/routing.rs",
         "services/hub-rs/src/services/usage/routing/audit.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/origin.rs"
       ],
       "review": {
@@ -7047,7 +7047,7 @@
         "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/plugins/http.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/paired.rs"
       ],
@@ -7920,7 +7920,7 @@
         "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/plugins/http.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/paired.rs"
       ],

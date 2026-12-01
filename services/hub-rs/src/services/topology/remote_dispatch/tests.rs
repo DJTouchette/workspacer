@@ -46,7 +46,9 @@ fn legacy_journals_are_discriminated_without_overwriting_each_other() {
     assert!(legacy.exists());
 }
 
-use crate::{Caller, Handle, Hub, Options, protocol::Event, services::agent_lifecycle::Operation};
+use crate::{
+    Caller, Handle, Hub, Options, protocol::Event, services::launch::agent_lifecycle::Operation,
+};
 use serde_json::Value;
 use std::sync::{
     Arc, Mutex,

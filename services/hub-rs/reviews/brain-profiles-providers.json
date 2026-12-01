@@ -5,9 +5,9 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/accounts/profiles.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/models.rs",
-        "services/hub-rs/src/services/session_facade.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/models.rs",
+        "services/hub-rs/src/services/launch/session_facade.rs",
         "services/hub-rs/src/cli/identity.rs"
       ],
       "tests": [
@@ -38,9 +38,9 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/accounts/profiles.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/models.rs",
-        "services/hub-rs/src/services/session_facade.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/models.rs",
+        "services/hub-rs/src/services/launch/session_facade.rs",
         "services/hub-rs/src/cli/identity.rs"
       ],
       "tests": [
@@ -86,11 +86,11 @@
       "sha256": "7536cb97ba1edfa17cdf4d7f0b4d01d0b9282cec6af81406b1b8c039e97b78b8",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/models.rs",
-        "services/hub-rs/src/services/spawn_plan.rs"
+        "services/hub-rs/src/services/launch/models.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/models.rs",
+        "services/hub-rs/src/services/launch/models.rs",
         "services/hub-rs/tests/models.rs",
         "services/hub-rs/tests/spawn_plan.rs"
       ],
@@ -110,11 +110,11 @@
       "sha256": "932f2e9501e1d04334a212467591e48edcc020d3ea4b3b50e549c48a9ca86de7",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/models.rs",
-        "services/hub-rs/src/services/spawn_plan.rs"
+        "services/hub-rs/src/services/launch/models.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/models.rs",
+        "services/hub-rs/src/services/launch/models.rs",
         "services/hub-rs/tests/models.rs",
         "services/hub-rs/tests/spawn_plan.rs"
       ],
@@ -131,7 +131,7 @@
       "sha256": "3ec148fd723b859491026adfb9c08f427d00f7a3c49347111eac093dba817077",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/models.rs",
+        "services/hub-rs/src/services/launch/models.rs",
         "services/hub-rs/src/model_selection.rs"
       ],
       "tests": [
@@ -152,7 +152,7 @@
       "sha256": "9e3bdafdcfabef88527abc1440e00d918d2f97d00767c12f36ade698f256d60c",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/models.rs"
+        "services/hub-rs/src/services/launch/models.rs"
       ],
       "tests": [
         "services/hub-rs/tests/models.rs"

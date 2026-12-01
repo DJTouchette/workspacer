@@ -46,7 +46,7 @@ pub async fn run(
 /// (`claudemon::harness_bin`: override with `~/` expanded,
 /// `WKS_<PROVIDER>_BIN`, `PATH`), when it exists.
 pub fn binary(provider: &str, config: &Value) -> Option<PathBuf> {
-    tools::on_path(&crate::services::models::resolve_spawn_binary(
+    tools::on_path(&crate::services::launch::models::resolve_spawn_binary(
         provider, config,
     ))
 }

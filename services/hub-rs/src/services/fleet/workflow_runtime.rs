@@ -1,9 +1,9 @@
 //! Manager-owned workflow interpretation and durable dispatch reservation.
 use crate::services::{
-    dispatch_templates,
     fleet::manager_requests::ManagerRequests,
     fleet::task_store::{self, History, OwnerLookup, TaskStore},
     fleet::workflows::WorkflowStore,
+    launch::dispatch_templates,
 };
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};

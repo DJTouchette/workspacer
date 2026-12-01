@@ -124,7 +124,7 @@ impl Engine for OwnedEngine {
 /// The launcher argv handed to the engine, resolved the way session spawns
 /// resolve their binary: the client resolves, the daemon runs.
 fn argv_for(provider: &str, config: &Value) -> Vec<String> {
-    vec![crate::services::models::resolve_spawn_binary(
+    vec![crate::services::launch::models::resolve_spawn_binary(
         provider, config,
     )]
 }

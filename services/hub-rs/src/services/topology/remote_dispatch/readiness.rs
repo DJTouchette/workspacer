@@ -4,7 +4,7 @@ use super::{Capabilities, Directory, Execution, PROTOCOL, Provider, RemoteAdmiss
 use crate::{
     Caller,
     services::{
-        agent_lifecycle::Operation, models, platform::paths, shell::config::Config,
+        launch::agent_lifecycle::Operation, launch::models, platform::paths, shell::config::Config,
         workspace::files::GIT_NO_EXEC,
     },
 };

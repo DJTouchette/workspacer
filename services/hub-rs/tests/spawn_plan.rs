@@ -1,6 +1,6 @@
 use serde_json::json;
 use workspacer_hub::services::{
-    accounts::profiles::Profile, shell::config::defaults, spawn_plan::resolve,
+    accounts::profiles::Profile, launch::spawn_plan::resolve, shell::config::defaults,
 };
 #[test]
 fn legacy_claude_argv_flags_keep_pins_order_and_resume_exclusivity() {
@@ -228,14 +228,14 @@ fn malformed_launch_fields_never_turn_into_provider_defaults() {
 #[test]
 fn worker_contracts_are_additive_and_invalid_result_schema_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
-    let planned=workspacer_hub::services::spawn_plan::resolve(&serde_json::json!({"provider":"codex","cwd":dir.path(),"parentSessionId":"manager","taskId":"task","workflowStepId":"implement","resultSchema":{"type":"object"},"message":"do the task"}),&serde_json::json!({}),None,dir.path(),"worker",false).unwrap();
+    let planned=workspacer_hub::services::launch::spawn_plan::resolve(&serde_json::json!({"provider":"codex","cwd":dir.path(),"parentSessionId":"manager","taskId":"task","workflowStepId":"implement","resultSchema":{"type":"object"},"message":"do the task"}),&serde_json::json!({}),None,dir.path(),"worker",false).unwrap();
     let instructions = planned.request["instructions"].as_str().unwrap();
     assert!(instructions.contains("wks-result"));
     assert!(instructions.contains("wks-escalation"));
     assert_eq!(planned.request["first_message"], "do the task");
     assert_eq!(planned.metadata["taskId"], "task");
     assert!(
-        workspacer_hub::services::spawn_plan::resolve(
+        workspacer_hub::services::launch::spawn_plan::resolve(
             &serde_json::json!({"cwd":dir.path(),"resultSchema":[]}),
             &serde_json::json!({}),
             None,

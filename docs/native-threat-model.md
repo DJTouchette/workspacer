@@ -84,7 +84,7 @@ When the app attaches to an existing hub instead of owning one
 then a bearer token from the `Authorization` header or the `t` query parameter,
 resolved to an identity. Sessions the app launches are given the facade URL and
 a bearer in their MCP configuration
-(`services/hub-rs/src/services/session_facade.rs`). Request bodies are capped
+(`services/hub-rs/src/services/launch/session_facade.rs`). Request bodies are capped
 at 64 MiB. A prompt-injected agent holds a valid MCP credential by design; what
 it can do with it is bounded by the tool catalog and its scope, not by this
 gate.

@@ -5,7 +5,8 @@ use crate::{
     client::Client,
     federation::Routes,
     services::{
-        agent_lifecycle::Operation, fleet::progress::Deliver, fleet::task_store::OwnerLookup,
+        fleet::progress::Deliver, fleet::task_store::OwnerLookup,
+        launch::agent_lifecycle::Operation,
     },
 };
 use anyhow::Result;

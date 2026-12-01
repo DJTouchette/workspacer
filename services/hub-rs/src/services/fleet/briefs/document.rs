@@ -9,7 +9,7 @@ pub fn re(pattern: &str) -> Regex {
         .expect("static brief pattern")
 }
 pub fn trim(s: &str) -> &str {
-    crate::services::dispatch_templates::trim_js(s)
+    crate::services::launch::dispatch_templates::trim_js(s)
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

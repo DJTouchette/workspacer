@@ -2,7 +2,9 @@ use super::{
     Capabilities, Journal, Kind, Lease, PROTOCOL, RemoteOrigin, Update, WorkerRecord, now,
     owned_worktree, sanitize_entry, valid_id,
 };
-use crate::{Caller, Handle, Options, protocol::Event, services::agent_lifecycle::Operation};
+use crate::{
+    Caller, Handle, Options, protocol::Event, services::launch::agent_lifecycle::Operation,
+};
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};

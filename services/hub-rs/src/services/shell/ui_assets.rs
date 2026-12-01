@@ -45,7 +45,7 @@ pub fn family(name: &str) -> String {
     let display = regex::Regex::new(r"[-_.]+")
         .unwrap()
         .replace_all(&style, " ");
-    let display = crate::services::dispatch_templates::trim_js(&display);
+    let display = crate::services::launch::dispatch_templates::trim_js(&display);
     if display.is_empty() {
         name.into()
     } else {

@@ -5,8 +5,8 @@ use super::manifest::Manifest;
 use crate::{
     Handle, LaunchPermit,
     services::{
-        agent_lifecycle::{LaunchPreparation, Operation},
-        spawn_plan::Plan,
+        launch::agent_lifecycle::{LaunchPreparation, Operation},
+        launch::spawn_plan::Plan,
     },
 };
 use anyhow::{Result, anyhow, bail};

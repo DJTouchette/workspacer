@@ -166,7 +166,7 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/shell/config.rs",
-        "services/hub-rs/src/services/models.rs"
+        "services/hub-rs/src/services/launch/models.rs"
       ],
       "tests": [
         "services/hub-rs/tests/config.rs",
@@ -190,7 +190,7 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/shell/config.rs",
-        "services/hub-rs/src/services/models.rs"
+        "services/hub-rs/src/services/launch/models.rs"
       ],
       "tests": [
         "services/hub-rs/tests/config.rs",

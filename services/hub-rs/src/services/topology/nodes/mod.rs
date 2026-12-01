@@ -4,7 +4,9 @@ pub mod cloud;
 mod exposure;
 mod model;
 mod supervisor;
-use crate::{Caller, Handle, Options, client::Client, services::agent_lifecycle::Operation};
+use crate::{
+    Caller, Handle, Options, client::Client, services::launch::agent_lifecycle::Operation,
+};
 use anyhow::{Result, bail};
 pub use model::{CloudConfig, ExitRecord, Node, State, Timings, View, load, valid_id};
 use serde_json::json;

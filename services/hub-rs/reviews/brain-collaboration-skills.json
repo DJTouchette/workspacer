@@ -4,7 +4,7 @@
       "sha256": "24b12841450d4649e94cfbb032565722257b1ad9a597951e23b3e07713b221e5",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/launch_instructions.rs",
+        "services/hub-rs/src/services/launch/launch_instructions.rs",
         "services/hub-rs/assets/launch-instructions.json",
         "scripts/generate-rust-launch-assets.py"
       ],
@@ -30,7 +30,7 @@
       "sha256": "2c57a9bad93ccba14ae5744e831fcfca76f892ed59f2465c1f3dcd3105841b24",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/launch_instructions.rs",
+        "services/hub-rs/src/services/launch/launch_instructions.rs",
         "services/hub-rs/assets/launch-instructions.json",
         "scripts/generate-rust-launch-assets.py"
       ],
@@ -55,7 +55,7 @@
       "sha256": "eadecb2fd7a169bb1d87dc439b22aefdd2dda5914f002e7ba2ac52f6be5596b3",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/launch_instructions.rs",
+        "services/hub-rs/src/services/launch/launch_instructions.rs",
         "services/hub-rs/assets/launch-instructions.json",
         "scripts/generate-rust-launch-assets.py"
       ],

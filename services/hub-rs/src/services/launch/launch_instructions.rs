@@ -34,7 +34,7 @@ struct Assets {
 fn assets() -> &'static Assets {
     static ASSETS: OnceLock<Assets> = OnceLock::new();
     ASSETS.get_or_init(|| {
-        serde_json::from_str(include_str!("../../assets/launch-instructions.json"))
+        serde_json::from_str(include_str!("../../../assets/launch-instructions.json"))
             .expect("generated launch assets")
     })
 }

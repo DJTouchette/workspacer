@@ -213,7 +213,7 @@ async fn revoked_owner_reply_cannot_apply_patch_and_claude_never_probes_codex() 
 }
 #[tokio::test]
 async fn canceled_preparation_after_slow_hook_never_attempts_engine_and_revokes_credentials() {
-    use crate::services::agent_lifecycle::{LaunchEngine, Lifecycle, Phase};
+    use crate::services::launch::agent_lifecycle::{LaunchEngine, Lifecycle, Phase};
     struct Engine(AtomicUsize);
     impl LaunchEngine for Engine {
         fn sessions(&self) -> Operation<'_, Value> {

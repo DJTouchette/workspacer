@@ -15,7 +15,7 @@
         "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/plugins/http.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/paired.rs"
       ],
@@ -99,7 +99,7 @@
         "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/plugins/http.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/paired.rs"
       ],

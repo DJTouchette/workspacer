@@ -5,8 +5,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use workspacer_hub::services::{
-    agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation, Phase},
-    spawn_plan,
+    launch::agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation, Phase},
+    launch::spawn_plan,
 };
 
 #[derive(Default)]

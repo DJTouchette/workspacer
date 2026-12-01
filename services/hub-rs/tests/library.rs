@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 #[path = "support/sweepguard.rs"]
 mod sweepguard;
 use workspacer_hub::services::{
-    dispatch_templates,
+    launch::dispatch_templates,
     workspace::library::{Library, parse, slug},
 };
 
@@ -121,7 +121,7 @@ fn template_parameter_shared_contract_and_strict_rendering() {
     ))
     .unwrap();
     assert!(
-        corpus["owners"]["services/hub-rs/src/services/dispatch_templates.rs"]
+        corpus["owners"]["services/hub-rs/src/services/launch/dispatch_templates.rs"]
             .as_str()
             .is_some_and(|owner| !owner.is_empty())
     );

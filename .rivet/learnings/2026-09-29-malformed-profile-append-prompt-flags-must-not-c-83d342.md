@@ -2,7 +2,7 @@
 title: Malformed profile append prompt flags must not consume host arguments
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/session_facade.rs
+  - services/hub-rs/src/services/launch/session_facade.rs
 promoted: false
 ---
 

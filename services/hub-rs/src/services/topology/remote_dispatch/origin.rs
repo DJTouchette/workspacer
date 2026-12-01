@@ -2,7 +2,7 @@ use super::{
     Capabilities, Journal, OriginRecord, PROTOCOL, Update, dispatch_id, now, sanitize_entry,
     valid_id,
 };
-use crate::{Caller, Handle, protocol::Event, services::agent_lifecycle::Operation};
+use crate::{Caller, Handle, protocol::Event, services::launch::agent_lifecycle::Operation};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};

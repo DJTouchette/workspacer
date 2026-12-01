@@ -6,7 +6,7 @@ mod text;
 pub(crate) mod tools;
 use crate::{
     Options,
-    services::{agent_lifecycle::Operation, shell::config::Config},
+    services::{launch::agent_lifecycle::Operation, shell::config::Config},
 };
 use anyhow::Result;
 use claudemon::daemon::embedded::EmbeddedClient;

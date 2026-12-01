@@ -33,7 +33,7 @@ struct Sessions {
     /// Roster membership inputs (open set, layout curation, shells).
     roster: super::roster::Sources,
     hub: Handle,
-    lifecycle: Option<Arc<super::agent_lifecycle::Lifecycle>>,
+    lifecycle: Option<Arc<crate::services::launch::agent_lifecycle::Lifecycle>>,
     history: Option<Arc<crate::services::fleet::task_store::TaskStore>>,
     replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
     message_tracker: Option<Arc<crate::services::fleet::manager_replacements::MessageTracker>>,
@@ -727,8 +727,8 @@ impl Sessions {
                 l.record(id).is_some_and(|r| {
                     matches!(
                         r.phase,
-                        super::agent_lifecycle::Phase::Preparing
-                            | super::agent_lifecycle::Phase::Running
+                        crate::services::launch::agent_lifecycle::Phase::Preparing
+                            | crate::services::launch::agent_lifecycle::Phase::Running
                     )
                 })
             })
@@ -856,7 +856,8 @@ impl Sessions {
             .filter(|(id, r)| {
                 id != to
                     && r.metadata["parentSessionId"] == from
-                    && (live.contains(id) || r.phase == super::agent_lifecycle::Phase::Preparing)
+                    && (live.contains(id)
+                        || r.phase == crate::services::launch::agent_lifecycle::Phase::Preparing)
             })
             .map(|(id, _)| id)
             .collect();
@@ -1338,19 +1339,19 @@ mod signal_tests {
 mod projection_tests {
     use super::*;
     struct NoPreparation;
-    impl super::super::agent_lifecycle::LaunchPreparation for NoPreparation {
+    impl crate::services::launch::agent_lifecycle::LaunchPreparation for NoPreparation {
         fn prepare<'a>(
             &'a self,
-            _: &'a mut super::super::spawn_plan::Plan,
+            _: &'a mut crate::services::launch::spawn_plan::Plan,
             _: &'a str,
-        ) -> super::super::agent_lifecycle::Operation<'a, ()> {
+        ) -> crate::services::launch::agent_lifecycle::Operation<'a, ()> {
             Box::pin(async { bail!("test does not launch providers") })
         }
         fn revoke<'a>(
             &'a self,
             _: &'a str,
             _: &'a str,
-        ) -> super::super::agent_lifecycle::Operation<'a, ()> {
+        ) -> crate::services::launch::agent_lifecycle::Operation<'a, ()> {
             Box::pin(async { Ok(()) })
         }
     }
@@ -1391,7 +1392,7 @@ mod projection_tests {
                 "revocationPending":false, "receipt":null
             }}))?,
         )?;
-        let lifecycle = super::super::agent_lifecycle::Lifecycle::open(
+        let lifecycle = crate::services::launch::agent_lifecycle::Lifecycle::open(
             journal,
             Arc::new(client.clone()),
             Arc::new(NoPreparation),

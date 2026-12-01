@@ -4,7 +4,7 @@
       "status": "ported",
       "sha256": "6925459db14c3e8664fa73956c6d063efd8807c7ea95f43d9476011e53b88e52",
       "replacement": [
-        "services/hub-rs/src/services/dispatch_templates.rs",
+        "services/hub-rs/src/services/launch/dispatch_templates.rs",
         "services/hub-rs/src/services/workspace/library.rs"
       ],
       "tests": [
@@ -29,7 +29,7 @@
       "status": "ported",
       "sha256": "acc3f116f2a9cbcd9aae6f191557aec08ed1f25624a16a58a524151898cb7dcd",
       "replacement": [
-        "services/hub-rs/src/services/dispatch_templates.rs",
+        "services/hub-rs/src/services/launch/dispatch_templates.rs",
         "services/hub-rs/src/services/workspace/library.rs"
       ],
       "tests": [

@@ -3,9 +3,9 @@ use std::sync::Arc;
 use workspacer_hub::{
     auth,
     services::{
-        agent_lifecycle::LaunchPreparation,
-        session_facade::{SessionFacade, compose_instructions},
-        spawn_plan,
+        launch::agent_lifecycle::LaunchPreparation,
+        launch::session_facade::{SessionFacade, compose_instructions},
+        launch::spawn_plan,
     },
 };
 
@@ -24,7 +24,7 @@ async fn verified_facade_injects_generation_bound_credentials_and_revokes_only_i
     let facade = SessionFacade {
         endpoint: Some(format!("http://{address}/mcp").parse().unwrap()),
         expected_hub: "in-process".into(),
-        readiness: workspacer_hub::services::session_facade::Readiness::Legacy,
+        readiness: workspacer_hub::services::launch::session_facade::Readiness::Legacy,
         tokens: dir.path().join("tokens.json"),
         directory: dir.path().join("mcp"),
         home: dir.path().join("unused-home"),
@@ -165,7 +165,7 @@ async fn mismatched_listener_cannot_mint_a_credential() {
     let facade = SessionFacade {
         endpoint: Some(format!("http://{address}/mcp").parse().unwrap()),
         expected_hub: "in-process".into(),
-        readiness: workspacer_hub::services::session_facade::Readiness::Legacy,
+        readiness: workspacer_hub::services::launch::session_facade::Readiness::Legacy,
         tokens: dir.path().join("tokens.json"),
         directory: dir.path().join("mcp"),
         home: dir.path().join("unused-home"),
@@ -258,7 +258,9 @@ fn malformed_profile_prompt_pins_cannot_consume_host_flags() {
 
 #[tokio::test]
 async fn deliberately_disabled_facade_keeps_selected_servers_and_contracts_without_credentials() {
-    use workspacer_hub::services::{session_facade::Readiness, workspace::library::Library};
+    use workspacer_hub::services::{
+        launch::session_facade::Readiness, workspace::library::Library,
+    };
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
     std::fs::create_dir(&project).unwrap();
@@ -447,7 +449,7 @@ async fn exact_health_status_and_identity_are_rechecked_before_mint_and_recover_
                 .unwrap(),
         ),
         expected_hub: "expected-hub".into(),
-        readiness: workspacer_hub::services::session_facade::Readiness::Legacy,
+        readiness: workspacer_hub::services::launch::session_facade::Readiness::Legacy,
         tokens: root.path().join("tokens.json"),
         directory: root.path().join("mcp"),
         home: root.path().join("unused-home"),
@@ -532,7 +534,7 @@ async fn exact_health_status_and_identity_are_rechecked_before_mint_and_recover_
 #[tokio::test]
 async fn failed_launch_and_retrying_end_cleanup_use_real_generation_credentials() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use workspacer_hub::services::agent_lifecycle::{LaunchEngine, Lifecycle, Operation};
+    use workspacer_hub::services::launch::agent_lifecycle::{LaunchEngine, Lifecycle, Operation};
     struct Engine {
         fail: AtomicBool,
         tokens: std::path::PathBuf,
@@ -572,7 +574,7 @@ async fn failed_launch_and_retrying_end_cleanup_use_real_generation_credentials(
         let facade = Arc::new(SessionFacade {
             endpoint: Some(format!("http://{address}/mcp").parse().unwrap()),
             expected_hub: "in-process".into(),
-            readiness: workspacer_hub::services::session_facade::Readiness::Legacy,
+            readiness: workspacer_hub::services::launch::session_facade::Readiness::Legacy,
             tokens: tokens.clone(),
             directory: dir.path().join("mcp"),
             home: dir.path().join("unused-home"),
@@ -642,7 +644,9 @@ async fn worker_escalation_survives_facade_preparation_and_profile_prompt_forms(
         expected
     );
     let mut checked = 0;
-    use workspacer_hub::services::{accounts::profiles::Profile, session_facade::Readiness};
+    use workspacer_hub::services::{
+        accounts::profiles::Profile, launch::session_facade::Readiness,
+    };
     let dir = tempfile::tempdir().unwrap();
     let facade = SessionFacade {
         endpoint: None,
@@ -708,7 +712,7 @@ async fn ignore_external_mcp_makes_every_claude_launch_strict() {
     let facade = SessionFacade {
         endpoint: None,
         expected_hub: "in-process".into(),
-        readiness: workspacer_hub::services::session_facade::Readiness::Disabled,
+        readiness: workspacer_hub::services::launch::session_facade::Readiness::Disabled,
         tokens: dir.path().join("tokens.json"),
         directory: dir.path().join("mcp"),
         home: dir.path().join("unused-home"),

@@ -3,7 +3,7 @@ title: Remote workers require receiver-issued identity without local lineage cla
 date: 2026-09-28
 suggested_doc: hub-federation
 related_paths:
-  - services/hub-rs/src/services/agent_spawn.rs
+  - services/hub-rs/src/services/launch/agent_spawn.rs
   - services/hub-rs/src/services/topology/remote_dispatch/receiver.rs
 promoted: false
 ---

@@ -159,7 +159,7 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/fleet/worker_results.rs",
-        "services/hub-rs/src/services/session_facade.rs",
+        "services/hub-rs/src/services/launch/session_facade.rs",
         "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "tests": [
@@ -184,7 +184,7 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/fleet/worker_results.rs",
-        "services/hub-rs/src/services/session_facade.rs",
+        "services/hub-rs/src/services/launch/session_facade.rs",
         "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "tests": [
@@ -210,7 +210,7 @@
       "replacement": [
         "services/hub-rs/src/services/live_controls.rs",
         "services/hub-rs/src/services/live_controls/confirmation.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
         "services/hub-rs/src/services/live_controls.rs",
@@ -237,7 +237,7 @@
       "replacement": [
         "services/hub-rs/src/services/live_controls.rs",
         "services/hub-rs/src/services/live_controls/confirmation.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
         "services/hub-rs/src/services/live_controls.rs",
@@ -264,7 +264,7 @@
       "replacement": [
         "services/hub-rs/src/services/live_controls.rs",
         "services/hub-rs/src/services/live_controls/confirmation.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/live_controls/handoff.rs"
       ],
       "tests": [
@@ -291,7 +291,7 @@
       "replacement": [
         "services/hub-rs/src/services/live_controls.rs",
         "services/hub-rs/src/services/live_controls/confirmation.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/live_controls/handoff.rs"
       ],
       "tests": [
@@ -316,7 +316,7 @@
       "sha256": "a23a239299096189f11f908d4baf824c651215b26805653d3893f17b601f7c47",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/live_controls.rs"
       ],
       "tests": [
@@ -337,7 +337,7 @@
       "sha256": "3f89c1c8b0c4e2b407bc01e7fb5ea1a3f783728b3714ba5c52c355ef756d50f2",
       "status": "retired",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/live_controls.rs",
         "apps/desktop/src/main/lib/permissionBypass.ts"
       ],

@@ -1,7 +1,7 @@
 //! Source and destination routing are independent gates over a real peer socket.
 use super::*;
 use crate::services::{
-    agent_lifecycle::Operation,
+    launch::agent_lifecycle::Operation,
     topology::remote_dispatch::{Delivery, OriginRecord, Update},
 };
 struct UnownedDelivery;

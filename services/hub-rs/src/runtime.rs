@@ -105,7 +105,7 @@ pub struct Options {
     pub nodes_file: Option<std::path::PathBuf>,
     pub nodes_keep_failed_wakes_running: bool,
     pub plugin_examples_dir: Option<std::path::PathBuf>,
-    pub(crate) launch_lifecycle: Option<Arc<crate::services::agent_lifecycle::Lifecycle>>,
+    pub(crate) launch_lifecycle: Option<Arc<crate::services::launch::agent_lifecycle::Lifecycle>>,
     pub(crate) routing: Option<Arc<crate::services::usage::routing::RoutingService>>,
     pub(crate) session_snapshots: Arc<std::sync::RwLock<BTreeMap<String, Value>>>,
     pub(crate) confirmed_controls: Arc<crate::services::live_controls::ConfirmedControls>,
@@ -126,7 +126,8 @@ pub struct Options {
     pub(crate) remote_dispatch_execution:
         Option<Arc<dyn crate::services::topology::remote_dispatch::Execution>>,
     pub(crate) remote_receiver: Option<Arc<crate::services::topology::remote_dispatch::Receiver>>,
-    pub(crate) spawn_coordinator: Option<Arc<crate::services::agent_spawn::SpawnCoordinator>>,
+    pub(crate) spawn_coordinator:
+        Option<Arc<crate::services::launch::agent_spawn::SpawnCoordinator>>,
     pub(crate) launch_preparation: Option<Arc<crate::plugins::launch::Preparation>>,
     pub(crate) message_tracker:
         Option<Arc<crate::services::fleet::manager_replacements::MessageTracker>>,
@@ -2267,11 +2268,11 @@ async fn run(
             options.home_dir.as_ref(),
             options.scoped_tokens.as_ref(),
         ) {
-            let facade = crate::services::session_facade::SessionFacade {
+            let facade = crate::services::launch::session_facade::SessionFacade {
                 readiness: if mcp_address.is_some() {
-                    crate::services::session_facade::Readiness::OwnedRust(handle.clone())
+                    crate::services::launch::session_facade::Readiness::OwnedRust(handle.clone())
                 } else {
-                    crate::services::session_facade::Readiness::Disabled
+                    crate::services::launch::session_facade::Readiness::Disabled
                 },
                 endpoint: mcp_address
                     .map(|address| {
@@ -2287,11 +2288,12 @@ async fn run(
             let preparation =
                 crate::plugins::launch::Preparation::new(Arc::new(facade), handle.clone());
             options.launch_preparation = Some(preparation.clone());
-            options.launch_lifecycle = Some(crate::services::agent_lifecycle::Lifecycle::open(
-                data.join("agent-launches.json"),
-                Arc::new(engine),
-                preparation,
-            )?);
+            options.launch_lifecycle =
+                Some(crate::services::launch::agent_lifecycle::Lifecycle::open(
+                    data.join("agent-launches.json"),
+                    Arc::new(engine),
+                    preparation,
+                )?);
         }
     }
     if options.routing.is_none() {

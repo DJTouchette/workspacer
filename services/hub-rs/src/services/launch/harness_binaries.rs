@@ -2,7 +2,7 @@
 //!
 //! The hub applies the override itself to every launch it plans (sessions,
 //! keep-warm, one-shot completions, `providers.checkAll`; see
-//! [`super::models`]). The engine also starts harness processes of its own,
+//! [`crate::services::launch::models`]). The engine also starts harness processes of its own,
 //! outside any launch the hub planned: the model-picker probe behind
 //! `providers.listModels` (and the routing sampler that reuses it) and the
 //! Claude account-usage probe. Those resolve the launcher inside claudemon,

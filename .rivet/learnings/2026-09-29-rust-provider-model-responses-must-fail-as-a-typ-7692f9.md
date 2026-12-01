@@ -2,7 +2,7 @@
 title: Rust provider model responses must fail as a typed batch
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/models.rs
+  - services/hub-rs/src/services/launch/models.rs
 promoted: false
 ---
 

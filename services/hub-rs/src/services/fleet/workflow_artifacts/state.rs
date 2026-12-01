@@ -144,7 +144,7 @@ impl Tail {
             .split(|b| *b == b'\n')
             .filter(|line| line.len() <= TAIL_LINE)
             .map(|line| String::from_utf8_lossy(line).into_owned())
-            .filter(|line| !crate::services::dispatch_templates::trim_js(line).is_empty())
+            .filter(|line| !crate::services::launch::dispatch_templates::trim_js(line).is_empty())
             .collect()
     }
 }

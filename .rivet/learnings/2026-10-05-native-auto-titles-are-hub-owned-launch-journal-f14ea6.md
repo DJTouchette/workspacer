@@ -5,8 +5,8 @@ confidence: high
 suggested_doc: session-lifecycle
 related_paths:
   - services/hub-rs/src/services/sessions/titles.rs
-  - services/hub-rs/src/services/agent_lifecycle.rs
-  - services/hub-rs/src/services/spawn_plan.rs
+  - services/hub-rs/src/services/launch/agent_lifecycle.rs
+  - services/hub-rs/src/services/launch/spawn_plan.rs
   - apps/native/src/controller.rs
 promoted: false
 ---

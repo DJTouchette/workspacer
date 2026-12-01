@@ -9,13 +9,13 @@ use std::{
     },
 };
 use workspacer_hub::services::{
-    agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation},
-    agent_spawn::SpawnCoordinator,
     fleet::task_store::TaskStore,
     fleet::workflow_runtime::WorkflowRuntime,
     fleet::workflows::WorkflowStore,
+    launch::agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation},
+    launch::agent_spawn::SpawnCoordinator,
+    launch::spawn_plan::Plan,
     shell::config::Config,
-    spawn_plan::Plan,
     usage::routing::RoutingService,
     workspace::worktrees::Worktrees,
 };

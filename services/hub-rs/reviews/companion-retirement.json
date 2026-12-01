@@ -22,8 +22,8 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/backend.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/host_status.rs",
         "services/hub-rs/src/services/fleet/wakes.rs",
         "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
@@ -45,8 +45,8 @@
       "sha256": "cdd378f6fb478f414c7cf27980b8591cbe2720276ea3e81b2f841eb074c84c48",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/fleet_review.rs",
         "services/hub-rs/src/plugins/launch.rs"
       ],

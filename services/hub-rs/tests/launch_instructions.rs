@@ -1,4 +1,4 @@
-use workspacer_hub::services::launch_instructions::{
+use workspacer_hub::services::launch::launch_instructions::{
     MANAGER_PLUGIN, ORDINARY_PLUGIN, bundle_root, launch, manager_doctrine, materialize,
     prepare_skills, skill_version,
 };

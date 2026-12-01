@@ -5,7 +5,7 @@ confidence: high
 related_paths:
   - services/hub-rs/src/services/usage/routing/audit.rs
   - services/hub-rs/src/runtime.rs
-  - services/hub-rs/src/services/agent_spawn.rs
+  - services/hub-rs/src/services/launch/agent_spawn.rs
   - services/hub-rs/ROUTING_ADMISSION_AUDIT.md
 promoted: false
 ---

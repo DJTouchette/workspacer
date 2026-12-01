@@ -20,10 +20,10 @@ use workspacer_hub::{
     Caller, Hub, Options,
     auth::{self, Record},
     services::{
-        agent_lifecycle::Operation,
         fleet::progress::Progress,
         fleet::wakes::Wakes,
-        spawn_plan,
+        launch::agent_lifecycle::Operation,
+        launch::spawn_plan,
         topology::remote_dispatch::{
             Capabilities, Directory, Execution, Provider, Receiver, RemoteAdmission,
         },

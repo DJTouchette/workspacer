@@ -7,7 +7,7 @@ pub struct Watcher {
     profiles: Arc<crate::services::accounts::profiles::Profiles>,
     home: PathBuf,
     cancelled: tokio::sync::watch::Sender<bool>,
-    lifecycle: Option<Arc<crate::services::agent_lifecycle::Lifecycle>>,
+    lifecycle: Option<Arc<crate::services::launch::agent_lifecycle::Lifecycle>>,
     replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
 }
 impl Watcher {

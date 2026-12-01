@@ -2,9 +2,9 @@
 //! readiness is verified for every launch; a migration-only listener is refused.
 use crate::auth;
 use crate::services::{
-    agent_lifecycle::{LaunchPreparation, Operation},
+    launch::agent_lifecycle::{LaunchPreparation, Operation},
+    launch::spawn_plan::Plan,
     platform::atomic_json,
-    spawn_plan::Plan,
 };
 use anyhow::{Result, bail};
 use base64::Engine;
@@ -170,7 +170,7 @@ impl LaunchPreparation for SessionFacade {
             // The role's skills ride the same readiness gate as the facade
             // they drive: Claude gets `--plugin-dir`, Codex `skill_roots`.
             let (mut instructions, skills) = if enabled {
-                let launch = super::launch_instructions::launch(
+                let launch = crate::services::launch::launch_instructions::launch(
                     &plan.session_id,
                     &plan.provider,
                     std::path::Path::new(

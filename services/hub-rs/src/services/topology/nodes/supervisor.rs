@@ -2,7 +2,7 @@ use super::{
     cloud::{self, Cloud},
     model::*,
 };
-use crate::services::agent_lifecycle::Operation;
+use crate::services::launch::agent_lifecycle::Operation;
 use anyhow::{Result, anyhow, bail};
 use std::{
     collections::BTreeMap,

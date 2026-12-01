@@ -2,7 +2,9 @@
 //! and never retried automatically. Tests inject the transport; no live sends.
 mod crypto;
 mod watch;
-use crate::{Caller, Handle, Options, client::Client, services::agent_lifecycle::Operation};
+use crate::{
+    Caller, Handle, Options, client::Client, services::launch::agent_lifecycle::Operation,
+};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

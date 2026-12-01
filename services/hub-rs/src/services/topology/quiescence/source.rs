@@ -3,10 +3,10 @@ use crate::{
     Handle,
     federation::Routes,
     services::{
-        agent_lifecycle::{Lifecycle, Phase},
-        agent_spawn::SpawnCoordinator,
         fleet::manager_replacements::ReplacementState,
         fleet::workflow_runtime::WorkflowRuntime,
+        launch::agent_lifecycle::{Lifecycle, Phase},
+        launch::agent_spawn::SpawnCoordinator,
         scheduling::jobs,
     },
 };

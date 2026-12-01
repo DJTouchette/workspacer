@@ -3,7 +3,8 @@
 mod state;
 mod telemetry;
 use crate::services::{
-    agent_lifecycle::Lifecycle, fleet::desktop_workflows::Artifacts, usage::pricing::Pricing,
+    fleet::desktop_workflows::Artifacts, launch::agent_lifecycle::Lifecycle,
+    usage::pricing::Pricing,
 };
 use crate::{Handle, Options};
 use anyhow::Result;

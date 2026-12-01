@@ -5,10 +5,10 @@ use crate::{
     Caller, Handle, Options,
     federation::{Peer, Routes},
     services::{
-        agent_lifecycle::Operation,
-        dispatch_templates,
         fleet::task_store,
         fleet::workflow_runtime::{Admission, WorkflowRuntime},
+        launch::agent_lifecycle::Operation,
+        launch::dispatch_templates,
         platform::paths,
         workspace::library::Library,
     },

@@ -1,33 +1,29 @@
 //! Host-owned services, shared by embedded and standalone runtimes.
+pub mod launch;
+/// Kept at the old path for the native app (`check_all`,
+/// `resolve_spawn_binary`).
+pub use launch::models;
 pub mod fleet;
 pub mod topology;
 /// Kept at the old path for the native app (`PowerProvider`).
 pub use topology::machine_power;
 pub mod accounts;
-pub mod agent_lifecycle;
 pub mod agent_ops;
-pub mod agent_spawn;
 pub mod discovery;
-pub mod dispatch_templates;
 pub mod external_claudemon;
-pub mod harness_binaries;
 pub mod image_preview;
 pub mod kept_sessions;
-pub mod launch_instructions;
 pub mod live_controls;
 pub mod message_queue;
-pub mod models;
 pub mod platform;
 pub mod roster;
 pub mod scheduling;
 pub mod session_archive;
-pub mod session_facade;
 pub mod session_open;
 pub mod session_seen;
 pub mod sessions;
 pub mod shell;
 pub mod snapshots;
-pub mod spawn_plan;
 pub mod terminals;
 pub mod uploads;
 pub mod usage;
@@ -231,7 +227,7 @@ pub(crate) fn install_config(
         options.worktrees.clone(),
         options.routing.clone(),
     ) {
-        let coordinator = agent_spawn::SpawnCoordinator::new(
+        let coordinator = launch::agent_spawn::SpawnCoordinator::new(
             directory.clone(),
             home,
             config.clone(),
@@ -283,9 +279,9 @@ pub(crate) fn install_config(
             .await?
         }
     });
-    options = models::install(options, config.clone());
+    options = launch::models::install(options, config.clone());
     if let Some(engine) = &options.engine {
-        harness_binaries::share_with_engine(engine, config.clone());
+        launch::harness_binaries::share_with_engine(engine, config.clone());
     }
     for method in [
         "config.get",

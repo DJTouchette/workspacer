@@ -6,7 +6,7 @@
       "replacement": [
         "services/claudemon/src/session/windows.rs",
         "services/hub-rs/src/model_selection.rs",
-        "services/hub-rs/src/services/models.rs"
+        "services/hub-rs/src/services/launch/models.rs"
       ],
       "tests": [
         "services/claudemon/src/session/windows.rs",
@@ -33,7 +33,7 @@
       "replacement": [
         "services/claudemon/src/session/windows.rs",
         "services/hub-rs/src/model_selection.rs",
-        "services/hub-rs/src/services/models.rs"
+        "services/hub-rs/src/services/launch/models.rs"
       ],
       "tests": [
         "services/claudemon/src/session/windows.rs",

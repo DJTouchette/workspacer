@@ -378,7 +378,7 @@ pub fn live(snapshot: &Value) -> bool {
 // `super::roster`; `live` above is process liveness only.
 pub(crate) fn with_host_metadata(
     mut row: serde_json::Value,
-    lifecycle: Option<&super::agent_lifecycle::Lifecycle>,
+    lifecycle: Option<&crate::services::launch::agent_lifecycle::Lifecycle>,
     replacements: Option<&crate::services::fleet::manager_replacements::ReplacementState>,
 ) -> serde_json::Value {
     if let Some(lifecycle) = lifecycle {
@@ -412,9 +412,9 @@ pub(crate) fn with_host_metadata(
 mod confirmed_control_tests {
     use super::*;
     use crate::services::{
-        agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation},
         fleet::manager_replacements::ReplacementState,
-        spawn_plan::Plan,
+        launch::agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation},
+        launch::spawn_plan::Plan,
     };
     use std::sync::Arc;
     struct NoProcess;

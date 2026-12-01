@@ -62,7 +62,7 @@ fn keys(value: &Value, allowed: &[&str]) -> Result<()> {
 fn bounded_text(value: &Value, max: usize, empty: bool) -> Result<()> {
     if !value.as_str().is_some_and(|s| {
         s.encode_utf16().count() <= max
-            && (empty || !crate::services::dispatch_templates::trim_js(s).is_empty())
+            && (empty || !crate::services::launch::dispatch_templates::trim_js(s).is_empty())
     }) {
         bail!(
             "Expected {} text, at most {max} characters",

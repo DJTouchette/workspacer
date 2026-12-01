@@ -4,7 +4,7 @@
 use crate::model_selection::{context_for_new_spawn, manager_preferences, normalize_model_input};
 use crate::services::{
     accounts::profiles::{Profile, environment},
-    models::resolve_spawn_binary,
+    launch::models::resolve_spawn_binary,
     platform::paths,
 };
 use anyhow::{Result, anyhow, bail};
@@ -503,7 +503,7 @@ pub fn resolve(
                 json!("--append-system-prompt"),
                 json!(contracts.join("\n\n")),
             ]);
-            super::session_facade::compose_instructions(argv)?;
+            crate::services::launch::session_facade::compose_instructions(argv)?;
         }
     }
     for key in ["taskId", "stage", "workflowStepId", "afterDispatchId"] {
