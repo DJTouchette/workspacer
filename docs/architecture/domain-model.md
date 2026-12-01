@@ -32,7 +32,7 @@ complete list.
 | **Same method under two names** | `config.save` / `desktop.saveConfig`, `claude.profiles.*` / `desktop.claudeProfiles*`, `claude.listModels` / `providers.listModels`, `agents.list` / `sessions.snapshots`, `fleetWorkflows.request` / `desktop.fleetWorkflowRequest`. |
 | **`sessions.*` is a homonym** | `sessions.list/load/save/delete` (`hub-rs services/shell/stores.rs:98`) manage saved *layout presets*, not sessions. Five modules register `sessions.*` methods. |
 | **`desktop.*` is a junk drawer** | 37 methods named after the Electron caller rather than a domain: pricing, profiles, worktrees, briefs, fleet review, manager requests, config, diagnostics. |
-| **No types for identity** | No `SessionId`/`HostName`/`ProfileId`. Hub-rs has about 171 `["sessionId"]` index sites. Session rows are `BTreeMap<String, Value>` (`runtime.rs:109`). Native `Session` has `state`, `provider` and `transport` as `String`. |
+| **No types for identity** | No `SessionId`/`HostName`/`ProfileId`. Hub-rs had about 171 `["sessionId"]` index sites (34 left, §6). Session rows are `BTreeMap<String, Value>` (`runtime.rs:109`). Native `Session` has `state`, `provider` and `transport` as `String`. |
 | **Domain types double as wire types** | claudemon `SessionState` is the state machine, the SQLite row and the published snapshot, kept apart only by serde attributes. Hub-rs reads it back as untyped JSON (`agent_lifecycle.rs:523`). No schema exists for the snapshot. |
 | **No provider port** | claudemon has no provider trait. Dispatch is by string match (`daemon/spawn.rs:1119-1290`). `api.rs` has 87 provider literals and `spawn.rs` 102 (both counts include tests). Drivers mutate state through `SessionStore::update_state(FnOnce)` from about 6 modules. |
 | **God objects in native** | `controller::View` holds every context's state. `Worker::complete` is a single match of about 700 lines. `features::Request` has about 75 variants and about 64 raw `backend.call("…")` strings. `model.rs` mixes the sessions, transcript, model catalog and composer contexts. |
@@ -591,11 +591,24 @@ small PRs that keep tests green.
     `SnapshotEnricher`s in `Services::build`, in that order.
     `Services::local_lookup` (owner lookups for wakes, progress, thresholds,
     the workflow runtime, remote dispatch, HTML cards) applies the same list.
-  - Remaining cross-context edges: Launch and Fleet still use each other
-    (the spawn coordinator admits through Fleet's workflow runtime, dispatch
-    records and replacement state; workflow artifacts read the launch
-    lifecycle; Fleet borrows `launch::dispatch_templates::trim_js`), and
-    Sessions still uses Launch's lifecycle directly.
+  - Launch no longer depends on Fleet; Fleet depends on Launch (it
+    orchestrates Workers by launching them). The spawn coordinator reaches
+    Fleet through ports Launch owns in `launch::fleet_hooks`:
+    `DispatchAdmission` (owner rows, workflow step claims as a
+    `WorkflowClaim`, the Dispatch record a tracked spawn leaves, the
+    live-manager check) and `LaunchLineage` (the manager replacement journal:
+    resume and lineage admission, remembered children and manager launches,
+    and its snapshot enrichment in the lineage walk). Fleet implements them
+    in `fleet::hooks` (`WorkflowRuntime`, and `SpawnLineage` over the
+    `ReplacementState`), and `Services::build` injects them. The result and
+    escalation contracts a launch carries in its instructions moved to
+    `launch::result_contracts`; `fleet::worker_results` re-exports them and
+    keeps reading the replies. `services/layering.rs` fails if a Launch
+    source names a Fleet module again (it also catches `super::fleet` from a
+    context's `mod.rs`). Fleet's own uses of Launch stay: workflow artifacts
+    read the launch lifecycle, and Fleet uses `launch::dispatch_templates`.
+  - Remaining cross-context edge: Sessions still uses Launch's lifecycle
+    directly.
 - **String-`match` services** (`fn call(&self, method, params)` in sessions,
   stores, work_queue, jobs, terminals, remote_admin) become one typed
   handler per method, with `serde` params structs. This is where most of
@@ -641,6 +654,35 @@ small PRs that keep tests green.
   and manual admissions) and the task store's freshness map are keyed by
   `SessionId`. Still keyed by method name: `analytics.summary/recent`
   (the method selects the store query).
+
+  *Status (raw `["sessionId"]` reads):* the hub's production code (comments
+  and `#[cfg(test)]` items excluded) went from 107 `["sessionId"]` index
+  sites to 34. Session-row reads go through `SessionRow::id_wire` (the
+  engine's `session_id`, else the Hub's `sessionId`, which
+  `snapshots::compat` stamps alike) or `id_str`, with `is_remote`, `ended`,
+  `status` and `cwd` beside them; Fleet's owner rows through
+  `task_store::{owner_id, owner_label}` and the replacement journal's
+  metadata rows through `SessionRow` too. `sessionSeen.mark` and
+  `sessionArchive.set` are `Registrar::typed` handlers (`session_seen::Mark`,
+  `session_archive::Set`), the MCP pull request tools parse a `Target`, the
+  legacy kept list a `KeptRow`, and every reader of a `launch.spawn` answer
+  (jobs, the work queue, MCP `spawn_agent`, remote dispatch) reads a
+  `launch::receipt::SpawnReceipt`. What remains is deliberate:
+  - Fleet's persisted documents (24): dispatch-record attempts and workflow
+    steps in `task_store` (and its `admission`, `remote`), `workflow_runtime`,
+    `manager_requests`, `wakes`, remote dispatch's attempt lookups, and the
+    replacement journal's load validation. Their `sessionId` is a field of a
+    stored record whose file format is the contract; typing them is a typed
+    store, not a parameter struct.
+  - Writes that build a document from an id the code already holds, and one
+    check of a peer's document (8): `snapshots::compat` itself, the spawn
+    coordinator's tracking input, replacement metadata and lineage-walk row,
+    paired dispatch's input and entry, the booked remote receipt's local
+    `sessionId`, and remote dispatch's update validation against the
+    record's typed `session_id`.
+  - Passthrough (2): MCP `gate_agent` forwards the caller's `sessionId` to
+    `sessions.snapshot` on the routed peer unchanged; `mcp/ui.rs` lists the
+    argument name a tool requires (not an index).
 
 ### Engine
 
