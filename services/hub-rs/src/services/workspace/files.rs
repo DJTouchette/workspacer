@@ -1,6 +1,8 @@
 use crate::Registrar;
+use crate::runtime::params::{parse, present};
 use crate::services::platform::paths;
 use anyhow::{Result, anyhow, bail};
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -19,93 +21,62 @@ pub(crate) fn install(registrar: &mut Registrar, home: PathBuf) {
     )
 }
 fn install_with_git(registrar: &mut Registrar, home: PathBuf, git: GitCommand) {
-    for method in [
-        "fs.listDir",
-        "fs.listEntries",
-        "fs.read",
-        "fs.readImage",
-        "fs.write",
-        "fs.compareWrite",
-        "app.getCwd",
-    ] {
-        let home = home.clone();
-        let git = git.clone();
-        registrar.handler(method, move |_, params| {
-            let home = home.clone();
-            let git = git.clone();
-            async move {
-                if method == "fs.listEntries" {
-                    let include_ignored = include_ignored(&params)?;
-                    let mark_tracked = mark_tracked(&params)?;
-                    let listing = tokio::task::spawn_blocking(move || {
-                        let path = paths::canonicalize(Path::new(path_parameter(&params)?))?;
-                        DirectoryListing::read(path)
-                    })
-                    .await??;
-                    // The command future stays in the owned handler: cancelling
-                    // it drops the process-group/job guard before hub teardown.
-                    let (ignored, tracked) = tokio::join!(
-                        async {
-                            if include_ignored {
-                                BTreeSet::new()
-                            } else {
-                                git_ignored_async(&listing.path, &listing.names, git.clone()).await
-                            }
-                        },
-                        async {
-                            if mark_tracked {
-                                git_tracked_cached(&listing.path, git.clone()).await
-                            } else {
-                                None
-                            }
-                        }
-                    );
-                    return tokio::task::spawn_blocking(move || {
-                        listing.finish(&ignored, include_ignored, tracked.as_deref())
-                    })
-                    .await?;
-                }
-                tokio::task::spawn_blocking(move || call(method, params, &home)).await?
-            }
-        });
-    }
+    blocking(registrar, "fs.read", read_file);
+    blocking(registrar, "fs.readImage", read_image);
+    blocking(registrar, "fs.write", |p| write_file(p, false));
+    blocking(registrar, "fs.compareWrite", |p| write_file(p, true));
+    blocking(registrar, "fs.listDir", move |p| list_dir(p, &home));
+    route(registrar, "fs.listEntries", move |p| {
+        list_entries(p, git.clone())
+    });
+    registrar.typed("app.getCwd", |_, _: NoParams| async { current_dir() });
 }
+/// Register one `fs.*` method: the parameters must be an object (or null),
+/// then they parse into `P`.
+fn route<P, F, Fut>(registrar: &mut Registrar, method: &'static str, handler: F)
+where
+    P: DeserializeOwned + Send + 'static,
+    F: Fn(P) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value>> + Send + 'static,
+{
+    registrar.handler(method, move |_, params: Value| {
+        let call = object(&params)
+            .and_then(|()| parse::<P>(params))
+            .map(&handler);
+        async move { call?.await }
+    });
+}
+/// [`route`] for a method that does its file work off the async runtime.
+fn blocking<P, F>(registrar: &mut Registrar, method: &'static str, handler: F)
+where
+    P: DeserializeOwned + Send + 'static,
+    F: Fn(P) -> Result<Value> + Send + Sync + 'static,
+{
+    let handler = Arc::new(handler);
+    route(registrar, method, move |params: P| {
+        let handler = handler.clone();
+        async move { tokio::task::spawn_blocking(move || handler(params)).await? }
+    });
+}
+/// In-process dispatch by bus method name (tests). The bus registers each
+/// typed handler directly (see [`install`]); `fs.listEntries` here asks git
+/// synchronously.
 pub fn call(method: &str, params: Value, home: &Path) -> Result<Value> {
     if method == "app.getCwd" {
-        return Ok(json!(std::env::current_dir()?));
+        return current_dir();
     }
-    let requested = path_parameter(&params)?;
-    let requested = if method == "fs.listDir"
-        && requested
-            .trim_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c'])
-            .is_empty()
-    {
-        home
-    } else {
-        Path::new(requested)
-    };
-    let path = paths::canonicalize(requested)?;
+    object(&params)?;
     match method {
-        "fs.read" => read(&path),
-        "fs.readImage" => crate::services::sessions::image_preview::read(&path),
-        "fs.write" | "fs.compareWrite" => write(&path, &params, method == "fs.compareWrite"),
-        "fs.listDir" => {
-            let mut dirs = Vec::new();
-            for entry in std::fs::read_dir(&path)? {
-                let entry = entry?;
-                if entry.file_type()?.is_dir()
-                    && !entry.file_name().to_string_lossy().starts_with('.')
-                {
-                    dirs.push(entry.file_name().to_string_lossy().into_owned());
-                }
-            }
-            dirs.sort();
-            Ok(json!({"path":path,"parent":path.parent().unwrap_or(&path),"home":home,"dirs":dirs}))
-        }
+        "fs.read" => read_file(parse(params)?),
+        "fs.readImage" => read_image(parse(params)?),
+        "fs.write" => write_file(parse(params)?, false),
+        "fs.compareWrite" => write_file(parse(params)?, true),
+        "fs.listDir" => list_dir(parse(params)?, home),
         "fs.listEntries" => {
-            let include_ignored = include_ignored(&params)?;
-            let mark_tracked = mark_tracked(&params)?;
-            let listing = DirectoryListing::read(path)?;
+            let params: Listing = parse(params)?;
+            let include_ignored = flag(&params.include_ignored, "includeIgnored")?;
+            let mark_tracked = flag(&params.mark_tracked, "markTracked")?;
+            let listing = DirectoryListing::read(canonical(&params.path)?)?;
             let ignored = if include_ignored {
                 BTreeSet::new()
             } else {
@@ -121,22 +92,128 @@ pub fn call(method: &str, params: Value, home: &Path) -> Result<Value> {
         _ => bail!("unknown filesystem method"),
     }
 }
+/// No parameters (anything sent is ignored).
+#[derive(Deserialize)]
+struct NoParams {}
+/// `{ path }`: `fs.read`, `fs.readImage`, `fs.listDir`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Target {
+    /// Text, checked by [`requested`].
+    path: Value,
+}
+/// `fs.listEntries { path, includeIgnored?, markTracked? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Listing {
+    path: Value,
+    /// A boolean, checked by [`flag`].
+    include_ignored: Value,
+    /// A boolean, checked by [`flag`].
+    mark_tracked: Value,
+}
+/// `fs.write { path, contents }` and
+/// `fs.compareWrite { path, contents, expected, force? }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct WriteFile {
+    path: Value,
+    contents: Value,
+    expected: Value,
+    #[serde(deserialize_with = "present")]
+    force: Option<Value>,
+}
+/// `app.getCwd`: the hub's working directory.
+fn current_dir() -> Result<Value> {
+    Ok(json!(std::env::current_dir()?))
+}
+/// The requested path, canonical.
+fn canonical(path: &Value) -> Result<PathBuf> {
+    paths::canonicalize(Path::new(requested(path)?))
+}
+/// `fs.read`.
+fn read_file(params: Target) -> Result<Value> {
+    read(&canonical(&params.path)?)
+}
+/// `fs.readImage`.
+fn read_image(params: Target) -> Result<Value> {
+    crate::services::sessions::image_preview::read(&canonical(&params.path)?)
+}
+/// `fs.write` (or, `guarded`, `fs.compareWrite`).
+fn write_file(params: WriteFile, guarded: bool) -> Result<Value> {
+    write(&canonical(&params.path)?, &params, guarded)
+}
+/// `fs.listDir`: the folders in a directory (the home directory when the
+/// path is blank).
+fn list_dir(params: Target, home: &Path) -> Result<Value> {
+    let requested = requested(&params.path)?;
+    let path = paths::canonicalize(
+        if requested
+            .trim_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c'])
+            .is_empty()
+        {
+            home
+        } else {
+            Path::new(requested)
+        },
+    )?;
+    let mut dirs = Vec::new();
+    for entry in std::fs::read_dir(&path)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && !entry.file_name().to_string_lossy().starts_with('.') {
+            dirs.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    dirs.sort();
+    Ok(json!({"path":path,"parent":path.parent().unwrap_or(&path),"home":home,"dirs":dirs}))
+}
+/// `fs.listEntries`: a directory's entries, marked by what git ignores and
+/// (when asked) tracks.
+async fn list_entries(params: Listing, git: GitCommand) -> Result<Value> {
+    let include_ignored = flag(&params.include_ignored, "includeIgnored")?;
+    let mark_tracked = flag(&params.mark_tracked, "markTracked")?;
+    let listing =
+        tokio::task::spawn_blocking(move || DirectoryListing::read(canonical(&params.path)?))
+            .await??;
+    // The command future stays in the owned handler: cancelling
+    // it drops the process-group/job guard before hub teardown.
+    let (ignored, tracked) = tokio::join!(
+        async {
+            if include_ignored {
+                BTreeSet::new()
+            } else {
+                git_ignored_async(&listing.path, &listing.names, git.clone()).await
+            }
+        },
+        async {
+            if mark_tracked {
+                git_tracked_cached(&listing.path, git.clone()).await
+            } else {
+                None
+            }
+        }
+    );
+    tokio::task::spawn_blocking(move || {
+        listing.finish(&ignored, include_ignored, tracked.as_deref())
+    })
+    .await?
+}
 /// Serialize cooperating writers across clients AND hub processes, on the
 /// opened inode (also covers symlink/hardlink aliases). Never truncate before
 /// acquiring the lock and checking the expected contents. External programs
 /// that ignore advisory locks can still race this operation.
-fn write(path: &Path, params: &Value, guarded: bool) -> Result<Value> {
-    let text = match params.get("contents") {
-        None | Some(Value::Null) if !guarded => "",
-        Some(Value::String(text)) => text,
+fn write(path: &Path, params: &WriteFile, guarded: bool) -> Result<Value> {
+    let text = match &params.contents {
+        Value::Null if !guarded => "",
+        Value::String(text) => text,
         _ => bail!("contents must be text"),
     };
     let (expected, force) = if guarded {
         let expected = params
-            .get("expected")
-            .and_then(Value::as_str)
+            .expected
+            .as_str()
             .ok_or_else(|| anyhow!("expected must be text"))?;
-        let force = match params.get("force") {
+        let force = match &params.force {
             None => false,
             Some(Value::Bool(force)) => *force,
             _ => bail!("force must be a boolean"),
@@ -218,30 +295,29 @@ fn write(path: &Path, params: &Value, guarded: bool) -> Result<Value> {
     })
 }
 
-/// `fs.listEntries` hides git-ignored entries unless asked; `.git` is
-/// always omitted.
-fn include_ignored(params: &Value) -> Result<bool> {
-    flag(params, "includeIgnored")
-}
-/// `fs.listEntries` says which entries git tracks (a tracked file, or a
-/// folder holding one) only when asked: it costs a `git ls-files`.
-fn mark_tracked(params: &Value) -> Result<bool> {
-    flag(params, "markTracked")
-}
-fn flag(params: &Value, name: &str) -> Result<bool> {
-    match params.get(name) {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(value)) => Ok(*value),
+/// A boolean flag: absent or `null` is `false`. `fs.listEntries` hides
+/// git-ignored entries unless asked (`includeIgnored`; `.git` is always
+/// omitted), and says which entries git tracks (a tracked file, or a folder
+/// holding one) only when asked (`markTracked`): it costs a `git ls-files`.
+fn flag(value: &Value, name: &str) -> Result<bool> {
+    match value {
+        Value::Null => Ok(false),
+        Value::Bool(value) => Ok(*value),
         _ => bail!("{name} must be a boolean"),
     }
 }
-fn path_parameter(params: &Value) -> Result<&str> {
+/// Filesystem parameters are an object (or null).
+fn object(params: &Value) -> Result<()> {
     if !params.is_object() && !params.is_null() {
         bail!("filesystem parameters must be a JSON object");
     }
-    match params.get("path") {
-        None | Some(Value::Null) => Ok(""),
-        Some(Value::String(path)) => Ok(path),
+    Ok(())
+}
+/// The `path` parameter: absent or `null` reads as `""`.
+fn requested(path: &Value) -> Result<&str> {
+    match path {
+        Value::Null => Ok(""),
+        Value::String(path) => Ok(path),
         _ => bail!("path must be text"),
     }
 }
