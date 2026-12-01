@@ -84,10 +84,12 @@ forged by a JSON grant. The plugin gets minimal context, not the host's credenti
 bearing environment. Generation-scoped lifecycle cleanup retains failed
 revocations for retry.
 
-The old private `replacement.*` callbacks map to the typed
-`manager_replacements::NativeHost` and durable `ReplacementService`. The journal
-owns uncertain delivery, task-before-worker transfer, held messages and actual
-viewer acknowledgement. Do not recreate the callback strings as public RPCs.
+The old private `replacement.*` callbacks and the Rust `ReplacementService` /
+`NativeHost` that replaced them are gone: manager replacement was an Electron
+board feature and was dropped with it. The journal remains for lineage, fences
+and held messages, and `ReplacementState::settle_abandoned` closes any handoff
+an older build left open at startup. Do not recreate the callback strings as
+public RPCs.
 Caller cancellation or lost acknowledgement is not proof a mutation was rolled
 back and is not authorization to replay it. The spawn coordinator retains
 accepted work beyond its caller, and actual engine observations fence teardown.
@@ -117,7 +119,7 @@ From the repository root, `make check-hub-rust-assets` checks portable generator
 and retained assets, and `make test-hub-rust` exercises the shared backend.
 
 Relevant actual tests include launch lifecycle/spawn, plugin preparation,
-manager replacement, workflow/task ownership, fleet review, legacy preservation,
+manager lineage settlement, workflow/task ownership, legacy preservation,
 and headless capability completeness. Browser dispatch fixtures use the actual
 Rust broker with explicit test-support setup; mocked service tests alone do not
 prove process ownership. Electron packaged, native installer and platform gate
