@@ -81,10 +81,10 @@
     "projectGroups.list",
     "projectGroups.remove",
     "projectGroups.save",
-    "projects.linkMatrix",
-    "projects.links",
-    "projects.removeLink",
-    "projects.setLink",
+    "projectLinks.matrix",
+    "projectLinks.list",
+    "projectLinks.remove",
+    "projectLinks.set",
     "push.key",
     "push.list",
     "push.revoke",
@@ -1003,8 +1003,8 @@
       "queue.list",
       "queue.config",
       "queue.targets",
-      "projects.links",
-      "projects.linkMatrix"
+      "projectLinks.list",
+      "projectLinks.matrix"
     ],
     "view": [
       "ui.asset",
@@ -1037,8 +1037,8 @@
       "queue.list",
       "queue.config",
       "queue.targets",
-      "projects.links",
-      "projects.linkMatrix"
+      "projectLinks.list",
+      "projectLinks.matrix"
     ]
   },
   "spawnKeys": [
@@ -1266,10 +1266,10 @@
       "Publisher": ""
     },
     {
-      "Pattern": "projects.linksChanged",
+      "Pattern": "projectLinks.changed",
       "Disposition": "guarded-by-capability",
-      "Method": "projects.links",
-      "Reason": "the owner's whole saved project-link table ({links:[{localPath, peer, peerPath, createdAt}]}) exactly as projects.links returns it, published after projects.setLink or projects.removeLink changes it. It discloses what projects.links discloses, so only a caller that may already read the links receives it. Only the hub publishes it (the topic has no provider publisher), so a forged event cannot make a client show or act on a link the owner never saved. It is not in the federation forward list: links belong to the origin hub",
+      "Method": "projectLinks.list",
+      "Reason": "the owner's whole saved project-link table ({links:[{localPath, peer, peerPath, createdAt}]}) exactly as projectLinks.list returns it, published after projectLinks.set or projectLinks.remove changes it. It discloses what projectLinks.list discloses, so only a caller that may already read the links receives it. Only the hub publishes it (the topic has no provider publisher), so a forged event cannot make a client show or act on a link the owner never saved. It is not in the federation forward list: links belong to the origin hub",
       "Publisher": ""
     },
     {

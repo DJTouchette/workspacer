@@ -32,7 +32,7 @@ change it first. This note is the map for changing the code.
   (`host.resources`, `queue.list|submit|cancel|config|setConfig|targets`).
   `install` registers one handler per method (kernel `methods::` consts):
   host-aware ones (`queue.submit`, `queue.cancel`, `queue.targets`,
-  `queue.list {includePeers}`, `projects.linkMatrix`) run async, the rest
+  `queue.list {includePeers}`, `projectLinks.matrix`) run async, the rest
   run blocking off the async workers.
 - `model.rs`: pure rules — submit parsing, priority-then-FIFO order, per-kind
   slot admission (`plan`), restart recovery, retention, listing order.
@@ -109,9 +109,9 @@ and each peer `Candidate::link`; `placement::target` resolves and reports
 named peer or a job). If a named peer's choices cannot be read, the link or
 the cwd as given is forwarded (the peer re-checks). Local items never
 translate; `submit_local` clears `originCwd` for a non-federated caller.
-RPCs `projects.links|linkMatrix` (reads, view/triage tiers) and
-`projects.setLink|removeLink` (owner) are dispatched by the queue;
-`projects.linksChanged` is published only on change and not forwarded.
+RPCs `projectLinks.list|matrix` (reads, view/triage tiers) and
+`projectLinks.set|remove` (owner) run on the queue's link store, registered by Workspace;
+`projectLinks.changed` is published only on change and not forwarded.
 
 ## Jobs
 

@@ -503,7 +503,7 @@ impl WorkQueue {
         placement::evaluate(request, &candidates)
     }
 
-    /// This host's projects for `projects.linkMatrix`: its directory
+    /// This host's projects for `projectLinks.matrix`: its directory
     /// choices (configured projects and live local session cwds, with name
     /// and origin), plus every local path a saved link names.
     async fn local_projects(&self) -> Vec<Directory> {
@@ -553,7 +553,7 @@ impl WorkQueue {
         projects
     }
 
-    /// `projects.linkMatrix`: every local project against every configured
+    /// `projectLinks.matrix`: every local project against every configured
     /// peer, each peer's choices read concurrently within its budget. A
     /// federated caller sees no peers (work is never routed a second hop).
     pub async fn link_matrix(self: &Arc<Self>, caller: &Caller) -> Value {

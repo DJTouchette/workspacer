@@ -303,17 +303,17 @@ absolute in any OS's form (`/x`, `C:\x`, `\\server\x`). At most 1000 links.
 
 | Method | Auth | Params → Result |
 |---|---|---|
-| `projects.links` | authenticated | `{}` → `{ "links": [...] }` |
-| `projects.linkMatrix` | authenticated | `{}` → `{ "projects": [ { "path", "name", "remote", "peers": [ { "peer", "connected", "resolved": { "path", "via" } \| null, "suggestions": [ { "path", "why" } ], "choices": [ {directory…} ] } ] } ] }` for every local project (configured projects plus live local cwds) against every configured peer. The 10 s per-peer budget applies; an unreachable peer has `connected: false` and an empty `choices`. |
-| `projects.setLink` | owner | `{ "localPath", "peer", "peerPath" }` → `{ "links": [...] }`. `peerPath` must be absolute; it is not required to be among the peer's current choices (the peer may be offline). |
-| `projects.removeLink` | owner | `{ "localPath", "peer" }` → `{ "links": [...] }` |
+| `projectLinks.list` | authenticated | `{}` → `{ "links": [...] }` |
+| `projectLinks.matrix` | authenticated | `{}` → `{ "projects": [ { "path", "name", "remote", "peers": [ { "peer", "connected", "resolved": { "path", "via" } \| null, "suggestions": [ { "path", "why" } ], "choices": [ {directory…} ] } ] } ] }` for every local project (configured projects plus live local cwds) against every configured peer. The 10 s per-peer budget applies; an unreachable peer has `connected: false` and an empty `choices`. |
+| `projectLinks.set` | owner | `{ "localPath", "peer", "peerPath" }` → `{ "links": [...] }`. `peerPath` must be absolute; it is not required to be among the peer's current choices (the peer may be offline). |
+| `projectLinks.remove` | owner | `{ "localPath", "peer" }` → `{ "links": [...] }` |
 
-Event `projects.linksChanged`: `{ "links": [...] }`, published only when a
+Event `projectLinks.changed`: `{ "links": [...] }`, published only when a
 call changed something (saving the same `peerPath` again, or removing a link
 that is not there, succeeds without an event). It is not forwarded over
 federation.
 
-`projects.linkMatrix` details: the local projects also include every
+`projectLinks.matrix` details: the local projects also include every
 `localPath` a saved link names (with `"source": "link"`), so a link to a
 folder that is no longer configured or live stays visible and removable.
 Each peer row also carries `link` (the saved `peerPath` or `null`) and, when

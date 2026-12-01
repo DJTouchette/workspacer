@@ -438,7 +438,7 @@ pub struct Catalog {
     peer_queues: BTreeMap<String, Vec<Value>>,
     limits: Value,
     queue_seq: u64,
-    /// Saved project links (`projects.setLink`), as `project-links.json`.
+    /// Saved project links (`projectLinks.set`), as `project-links.json`.
     links: Vec<Value>,
 }
 
@@ -533,10 +533,10 @@ impl Catalog {
             methods::QUEUE_SET_CONFIG => self.queue_set_config(params),
             methods::QUEUE_SUBMIT => self.queue_submit(params),
             methods::QUEUE_CANCEL => self.queue_cancel(params),
-            methods::PROJECTS_LINKS => Ok(json!({"links": self.links})),
-            methods::PROJECTS_LINK_MATRIX => Ok(self.link_matrix()),
-            methods::PROJECTS_SET_LINK => self.set_link(params),
-            methods::PROJECTS_REMOVE_LINK => self.remove_link(params),
+            methods::PROJECT_LINKS_LIST => Ok(json!({"links": self.links})),
+            methods::PROJECT_LINKS_MATRIX => Ok(self.link_matrix()),
+            methods::PROJECT_LINKS_SET => self.set_link(params),
+            methods::PROJECT_LINKS_REMOVE => self.remove_link(params),
             methods::SESSIONS_HISTORY => self.history(params, live),
             methods::SESSIONS_FORGET => self.forget(params, live),
             _ => return None,
@@ -742,7 +742,7 @@ impl Catalog {
             text(params, "peerPath"),
         );
         if local.is_empty() || peer.is_empty() {
-            return Err("projects.setLink needs localPath and peer".into());
+            return Err("projectLinks.set needs localPath and peer".into());
         }
         if !peer_path.starts_with('/') {
             return Err("peerPath must be absolute".into());
@@ -1718,8 +1718,8 @@ mod tests {
         assert!(ambiguous.iter().all(|s| s.why == "remote"));
 
         let matrix = |call: &mut dyn FnMut(&str, Value) -> Value| {
-            Snapshot::parse(&json!({"matrix": call("projects.linkMatrix", json!({})),
-                "links": call("projects.links", json!({}))}))
+            Snapshot::parse(&json!({"matrix": call("projectLinks.matrix", json!({})),
+                "links": call("projectLinks.list", json!({}))}))
         };
         let snapshot = matrix(&mut call);
         let m = snapshot.matrix.as_ref().unwrap();
@@ -1752,12 +1752,12 @@ mod tests {
 
         // Accept the suggestion; then a named-peer submit translates the cwd.
         let refused = call(
-            "projects.setLink",
+            "projectLinks.set",
             json!({"localPath": WORKSPACER, "peer": PEER_MAC, "peerPath": "relative"}),
         );
         assert_eq!(refused["ok"], false);
         let saved = call(
-            "projects.setLink",
+            "projectLinks.set",
             json!({"localPath": WORKSPACER, "peer": PEER_MAC,
             "peerPath": "/Users/dev/code/workspacer"}),
         );
@@ -1790,7 +1790,7 @@ mod tests {
                 .contains("has no match on gpu-box")
         );
         let removed = call(
-            "projects.removeLink",
+            "projectLinks.remove",
             json!({"localPath": WORKSPACER, "peer": PEER_MAC}),
         );
         assert_eq!(

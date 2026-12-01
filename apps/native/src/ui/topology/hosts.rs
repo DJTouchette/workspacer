@@ -38,7 +38,7 @@ impl Workspace {
         self.command(Command::WatchHosts(true), cx);
         self.request(TopologyRequest::Hosts, cx);
         // Project links are not polled: the matrix asks every peer, and
-        // `projects.linksChanged` re-reads it.
+        // `projectLinks.changed` re-reads it.
         self.command(
             Command::Request(ContextRequest::Workspace(WorkspaceRequest::ProjectLinks)),
             cx,

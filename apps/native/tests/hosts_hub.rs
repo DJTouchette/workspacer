@@ -130,9 +130,9 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
     let links = read.workspace.links.value.as_deref().cloned().unwrap();
     assert!(!links.unsupported(), "{links:?}");
     {
-        let matrix = links.matrix.clone().expect("projects.linkMatrix");
+        let matrix = links.matrix.clone().expect("projectLinks.matrix");
         assert!(matrix.peers().is_empty(), "no peers configured: {links:?}");
-        assert_eq!(links.links.clone().expect("projects.links"), vec![]);
+        assert_eq!(links.links.clone().expect("projectLinks.list"), vec![]);
         // The owner links a project to a peer that is not even configured
         // (it may be offline), then removes it.
         let set = run(

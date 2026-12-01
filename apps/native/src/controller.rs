@@ -807,7 +807,7 @@ impl ControllerLoop {
                 }
                 // Saved project links changed on this hub (a forwarded peer's
                 // links are about its own projects): re-read the matrix.
-                if topic == events::PROJECTS_LINKS_CHANGED {
+                if topic == events::PROJECT_LINKS_CHANGED {
                     if self.hosts_watch && hub.as_deref().is_none_or(str::is_empty) {
                         self.request(WorkspaceRequest::ProjectLinks);
                     }

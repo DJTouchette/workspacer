@@ -479,7 +479,6 @@ fn saved_boot_documents_report_exact_removed_fields_and_keep_usable_records() {
         {"id":"clean","model":"sonnet","escalationScrubbed":["stale"]}, false, null
     ]);
     {
-        let kind = "sessions";
         let saved = stores
             .call(
                 "layoutPresets.save",

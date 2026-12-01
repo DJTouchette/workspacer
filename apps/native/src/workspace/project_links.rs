@@ -182,8 +182,8 @@ pub struct Link {
     pub created_at: Option<i64>,
 }
 
-/// `projects.links`, `projects.setLink`, `projects.removeLink` replies and
-/// the `projects.linksChanged` event: `{links: [...]}`. `None` when there
+/// `projectLinks.list`, `projectLinks.set`, `projectLinks.remove` replies and
+/// the `projectLinks.changed` event: `{links: [...]}`. `None` when there
 /// is no `links` array.
 pub fn parse_links(value: &Value) -> Option<Vec<Link>> {
     Some(
@@ -224,7 +224,7 @@ pub struct PeerCell {
     pub choices: Vec<Directory>,
 }
 
-/// One local project's row of `projects.linkMatrix`.
+/// One local project's row of `projectLinks.matrix`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Project {
     pub path: String,
@@ -348,7 +348,7 @@ impl CellView {
     }
 }
 
-/// `projects.linkMatrix` and `projects.links`, read together: each part is
+/// `projectLinks.matrix` and `projectLinks.list`, read together: each part is
 /// the method's result or `{"error": "..."}`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
@@ -508,8 +508,8 @@ mod tests {
     #[test]
     fn older_hubs_and_failed_parts() {
         let old = Snapshot::parse(&json!({
-            "matrix": {"error": "no provider for projects.linkMatrix"},
-            "links": {"error": "no provider for projects.links"}
+            "matrix": {"error": "no provider for projectLinks.matrix"},
+            "links": {"error": "no provider for projectLinks.list"}
         }));
         assert!(old.unsupported());
         assert!(old.saved().is_empty());

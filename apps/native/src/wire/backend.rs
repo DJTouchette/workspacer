@@ -218,13 +218,13 @@ impl Backend {
     }
     // ---- project links (docs/host-work-queue.md, "Project links") -------
 
-    /// The saved links (`projects.links`).
+    /// The saved links (`projectLinks.list`).
     pub async fn project_links(&self) -> Result<Value> {
-        self.call(methods::PROJECTS_LINKS, json!({})).await
+        self.call(methods::PROJECT_LINKS_LIST, json!({})).await
     }
-    /// Every local project against every peer (`projects.linkMatrix`).
+    /// Every local project against every peer (`projectLinks.matrix`).
     pub async fn project_link_matrix(&self) -> Result<Value> {
-        self.call(methods::PROJECTS_LINK_MATRIX, json!({})).await
+        self.call(methods::PROJECT_LINKS_MATRIX, json!({})).await
     }
     /// Use `peer_path` on `peer` for `local_path` (owner only).
     pub async fn project_set_link(
@@ -234,7 +234,7 @@ impl Backend {
         peer_path: &str,
     ) -> Result<Value> {
         self.call(
-            methods::PROJECTS_SET_LINK,
+            methods::PROJECT_LINKS_SET,
             json!({"localPath": local_path, "peer": peer, "peerPath": peer_path}),
         )
         .await
@@ -242,7 +242,7 @@ impl Backend {
     /// Forget the link for (`local_path`, `peer`) (owner only).
     pub async fn project_remove_link(&self, local_path: &str, peer: &str) -> Result<Value> {
         self.call(
-            methods::PROJECTS_REMOVE_LINK,
+            methods::PROJECT_LINKS_REMOVE,
             json!({"localPath": local_path, "peer": peer}),
         )
         .await

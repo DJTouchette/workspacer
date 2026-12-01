@@ -9,8 +9,8 @@ use crate::wire::backend::Backend;
 use crate::wire::images::{document_picture, full_image, project_icon};
 use crate::workspace::state::{ProjectTouchReceipt, WorkspaceState};
 
-/// The owner's project-link writes (`projects.setLink` /
-/// `projects.removeLink`), each answered with the hub's `{links}`.
+/// The owner's project-link writes (`projectLinks.set` /
+/// `projectLinks.remove`), each answered with the hub's `{links}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkAction {
     /// Use `peer_path` on `peer` for the local folder `local_path`.
@@ -155,8 +155,8 @@ pub enum Request {
         id: String,
         revision: u64,
     },
-    /// Every local project against every peer (`projects.linkMatrix`) and
-    /// the saved links (`projects.links`), read together; see
+    /// Every local project against every peer (`projectLinks.matrix`) and
+    /// the saved links (`projectLinks.list`), read together; see
     /// `project_links::Snapshot`.
     ProjectLinks,
     /// Save or remove a project link, answered with `{links}`. Never

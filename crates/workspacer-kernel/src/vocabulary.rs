@@ -90,10 +90,10 @@ pub const ALL_METHODS: &[&str] = &[
     methods::PROJECT_GROUPS_LIST,
     methods::PROJECT_GROUPS_REMOVE,
     methods::PROJECT_GROUPS_SAVE,
-    methods::PROJECTS_LINK_MATRIX,
-    methods::PROJECTS_LINKS,
-    methods::PROJECTS_REMOVE_LINK,
-    methods::PROJECTS_SET_LINK,
+    methods::PROJECT_LINKS_MATRIX,
+    methods::PROJECT_LINKS_LIST,
+    methods::PROJECT_LINKS_REMOVE,
+    methods::PROJECT_LINKS_SET,
     methods::PUSH_KEY,
     methods::PUSH_LIST,
     methods::PUSH_REVOKE,
@@ -226,7 +226,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "plugin.settings.changed",
     "plugin.unloaded",
     "projectGroups.changed",
-    "projects.linksChanged",
+    "projectLinks.changed",
     "pty.bytes.*",
     "pty.desync",
     "pty.exit",
@@ -410,14 +410,14 @@ pub mod methods {
     pub const PROJECT_GROUPS_REMOVE: &str = "projectGroups.remove";
     /// `projectGroups.save`
     pub const PROJECT_GROUPS_SAVE: &str = "projectGroups.save";
-    /// `projects.linkMatrix`
-    pub const PROJECTS_LINK_MATRIX: &str = "projects.linkMatrix";
-    /// `projects.links`
-    pub const PROJECTS_LINKS: &str = "projects.links";
-    /// `projects.removeLink`
-    pub const PROJECTS_REMOVE_LINK: &str = "projects.removeLink";
-    /// `projects.setLink`
-    pub const PROJECTS_SET_LINK: &str = "projects.setLink";
+    /// `projectLinks.matrix`
+    pub const PROJECT_LINKS_MATRIX: &str = "projectLinks.matrix";
+    /// `projectLinks.list`
+    pub const PROJECT_LINKS_LIST: &str = "projectLinks.list";
+    /// `projectLinks.remove`
+    pub const PROJECT_LINKS_REMOVE: &str = "projectLinks.remove";
+    /// `projectLinks.set`
+    pub const PROJECT_LINKS_SET: &str = "projectLinks.set";
     /// `push.key`
     pub const PUSH_KEY: &str = "push.key";
     /// `push.list`
@@ -677,8 +677,8 @@ pub mod events {
     pub const PLUGIN_UNLOADED: &str = "plugin.unloaded";
     /// `projectGroups.changed`
     pub const PROJECT_GROUPS_CHANGED: &str = "projectGroups.changed";
-    /// `projects.linksChanged`
-    pub const PROJECTS_LINKS_CHANGED: &str = "projects.linksChanged";
+    /// `projectLinks.changed`
+    pub const PROJECT_LINKS_CHANGED: &str = "projectLinks.changed";
     /// `pty.bytes.*`
     pub const PTY_BYTES_PREFIX: &str = "pty.bytes.";
     /// `pty.desync`

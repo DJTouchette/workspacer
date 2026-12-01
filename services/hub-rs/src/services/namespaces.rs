@@ -138,11 +138,6 @@ pub const EXCEPTIONS: &[(&str, Context)] = &[
     ("pr.link", Sessions),
     ("pr.session", Sessions),
     ("pr.unlink", Sessions),
-    // Project links live in the work queue (target `projectLinks.*`).
-    ("projects.linkMatrix", Scheduling),
-    ("projects.links", Scheduling),
-    ("projects.removeLink", Scheduling),
-    ("projects.setLink", Scheduling),
     // The work queue's admission gate reads host resources.
     ("host.resources", Scheduling),
     // `desktop.*` (no owner; section 8: no `desktop.*` namespace).
