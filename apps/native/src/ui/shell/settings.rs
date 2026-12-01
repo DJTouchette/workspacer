@@ -199,7 +199,7 @@ impl Entry {
 
 impl Workspace {
     /// Pill-group choice used for small enumerations (text size, agent).
-    pub(in crate::ui) fn segmented<T: Copy + PartialEq + 'static>(
+    pub(in crate::ui) fn segmented<T: Clone + PartialEq + 'static>(
         &self,
         id: &'static str,
         options: Vec<(T, String)>,
@@ -212,7 +212,7 @@ impl Workspace {
 
     /// `segmented` that can be disabled as a whole (while a request runs).
     /// Every option shares one height and centers its label.
-    pub(in crate::ui) fn segmented_enabled<T: Copy + PartialEq + 'static>(
+    pub(in crate::ui) fn segmented_enabled<T: Clone + PartialEq + 'static>(
         &self,
         id: &'static str,
         options: Vec<(T, String)>,
@@ -257,7 +257,7 @@ impl Workspace {
                         d.cursor_pointer()
                             .hover(move |s| s.text_color(rgb(p.text)))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                on_pick(this, value, window, cx)
+                                on_pick(this, value.clone(), window, cx)
                             }))
                     })
             }))
@@ -1129,8 +1129,8 @@ impl Workspace {
             return;
         }
         self.settings_agents_tab = tab;
-        if let Some(provider) = tab.provider() {
-            self.extras.title_harness = provider.id();
+        if tab.provider().is_some() {
+            self.extras.title_harness = tab.id().to_owned();
             self.sync_title_picker(window, cx);
             self.load_title_models(false, cx);
         } else {
@@ -1142,12 +1142,12 @@ impl Workspace {
 
     fn render_access_control(
         &self,
-        provider: &'static str,
+        provider: Provider,
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let selected = self.settings.default_access(provider);
+        let selected = self.settings.default_access(&provider);
         div()
             .flex()
             .flex_col()
@@ -1155,7 +1155,7 @@ impl Workspace {
             .child(
                 self.segmented(
                     id,
-                    Permission::choices(provider)
+                    Permission::choices(&provider)
                         .iter()
                         .copied()
                         .map(|access| (access, access.label().to_owned()))
@@ -1163,8 +1163,10 @@ impl Workspace {
                     selected,
                     move |this, access, _, cx| {
                         match provider {
-                            "claude" => this.settings.default_claude_access = access,
-                            "antigravity" => this.settings.default_antigravity_access = access,
+                            Provider::Claude => this.settings.default_claude_access = access,
+                            Provider::Antigravity => {
+                                this.settings.default_antigravity_access = access
+                            }
                             _ => this.settings.default_codex_access = access,
                         }
                         this.save_settings(cx);
@@ -1199,7 +1201,7 @@ impl Workspace {
                     (Provider::Codex, "Codex".into()),
                     (Provider::Antigravity, "Antigravity".into()),
                 ],
-                self.settings.default_provider,
+                self.settings.default_provider.clone(),
                 |this, provider, _, cx| {
                     this.settings.default_provider = provider;
                     this.save_settings(cx);
@@ -1286,6 +1288,7 @@ impl Workspace {
                 "antigravity-update",
                 "Where the `agy` CLI is installed, if auto-detection misses it. Every Antigravity session the hub starts uses it. (Hub setting)",
             ),
+            _ => return Vec::new(),
         };
         vec![
             Entry::new(
@@ -1319,19 +1322,19 @@ impl Workspace {
         let mut entries = vec![self.default_agent_entry(cx)];
         for (provider, title, description, id) in [
             (
-                "claude",
+                Provider::Claude,
                 "Claude access mode",
                 "Default permission mode for new Claude sessions. Override per session.",
                 "claude-access",
             ),
             (
-                "codex",
+                Provider::Codex,
                 "Codex access mode",
                 "Default permission mode for new Codex sessions. Override per session.",
                 "codex-access",
             ),
             (
-                "antigravity",
+                Provider::Antigravity,
                 "Antigravity access mode",
                 "Default permission mode for new Antigravity sessions. Override per session.",
                 "antigravity-access",
@@ -1439,9 +1442,10 @@ impl Workspace {
                 .border_color(rgb(p.border))
                 .children(AgentsTab::ALL.into_iter().enumerate().map(|(ix, tab)| {
                     let active = self.settings_agents_tab == tab;
-                    let is_default = tab.provider() == Some(self.settings.default_provider);
+                    let is_default =
+                        tab.provider().as_ref() == Some(&self.settings.default_provider);
                     let icon = match tab.provider() {
-                        Some(provider) => chrome::provider_glyph(provider.id(), icon_size::LG, p),
+                        Some(provider) => chrome::provider_glyph(&provider, icon_size::LG, p),
                         None => Icon::new(IconName::Settings2)
                             .size(px(icon_size::MD))
                             .text_color(rgb(if active { p.accent } else { p.muted }))
@@ -1494,7 +1498,7 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let is_default = self.settings.default_provider == provider;
-        let id = provider.id();
+        let id = tab.id();
         chrome::card(p)
             .debug_selector(move || format!("agents-harness-header-{id}"))
             .px_4()
@@ -1510,7 +1514,7 @@ impl Workspace {
                     .items_center()
                     .gap_3()
                     .min_w_0()
-                    .child(chrome::provider_mark(id, 36., p))
+                    .child(chrome::provider_mark(&provider, 36., p))
                     .child(
                         div()
                             .min_w_0()
@@ -1560,7 +1564,7 @@ impl Workspace {
                 )
                 .debug_selector(move || format!("set-default-{id}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.settings.default_provider = provider;
+                    this.settings.default_provider = provider.clone();
                     this.save_settings(cx);
                     cx.notify();
                 }))
@@ -1660,7 +1664,7 @@ impl Workspace {
                     AgentsTab::General => unreachable!(),
                 };
                 body = body
-                    .child(self.render_harness_header(tab, provider, cx))
+                    .child(self.render_harness_header(tab, provider.clone(), cx))
                     .child(self.settings_group(
                         "SESSIONS",
                         None,
@@ -1672,7 +1676,7 @@ impl Workspace {
                                 access_desc,
                                 "permission approval access bypass full yolo ask auto plan",
                                 Layout::Block,
-                                self.render_access_control(provider.id(), access_id, cx),
+                                self.render_access_control(provider.clone(), access_id, cx),
                             ),
                             Entry::new(
                                 S::Providers,
@@ -1681,7 +1685,7 @@ impl Workspace {
                                 title_desc,
                                 "title name automatic provider model haiku mini cheap",
                                 Layout::Block,
-                                self.render_harness_title_model(provider.id()),
+                                self.render_harness_title_model(tab.id()),
                             ),
                         ],
                     ))

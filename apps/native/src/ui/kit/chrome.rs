@@ -5,7 +5,7 @@ use super::*;
 use crate::ui::usage::cache;
 use gpui::AnyElement;
 use gpui_component::tooltip::Tooltip;
-use wks_native::kernel::methods;
+use wks_native::kernel::{Provider, methods};
 
 /// GPUI 0.2.2 replaces the entire text refinement in interaction styles.
 /// Seed it from the base style so a color change preserves size, weight and font.
@@ -79,12 +79,12 @@ pub(in crate::ui) const CLAUDE_CLAY: u32 = 0xD97757;
 /// Provider mark and brand color, following desktop `agentLogos.tsx`: Claude
 /// keeps its clay; the OpenAI mark (Codex) takes the text color.
 pub(in crate::ui) fn model_badge(session: &Session, p: Palette, size: f32) -> Div {
-    brand_badge(session.provider.as_str(), session.display_model(), p, size)
+    brand_badge(&session.provider, session.display_model(), p, size)
 }
 
 /// A provider's brand mark on a rounded tile, for choosing or describing an
 /// agent (New Agent, Agent setup). Same marks and colors as [`brand_badge`].
-pub(in crate::ui) fn provider_mark(provider: &str, size: f32, p: Palette) -> Div {
+pub(in crate::ui) fn provider_mark(provider: &Provider, size: f32, p: Palette) -> Div {
     div()
         .size(px(size))
         .flex_shrink_0()
@@ -99,19 +99,19 @@ pub(in crate::ui) fn provider_mark(provider: &str, size: f32, p: Palette) -> Div
 /// A provider's brand mark asset and color, when it has one (an unknown
 /// provider draws the generic bot icon in the accent color).
 pub(in crate::ui) fn provider_glyph_source(
-    provider: &str,
+    provider: &Provider,
     p: Palette,
 ) -> Option<(&'static str, u32)> {
     match provider {
-        "claude" => Some(("brand/claude.svg", CLAUDE_CLAY)),
-        "codex" => Some(("brand/openai.svg", p.text)),
-        "antigravity" => Some(("brand/antigravity.svg", p.accent)),
+        Provider::Claude => Some(("brand/claude.svg", CLAUDE_CLAY)),
+        Provider::Codex => Some(("brand/openai.svg", p.text)),
+        Provider::Antigravity => Some(("brand/antigravity.svg", p.accent)),
         _ => None,
     }
 }
 
 /// A provider's bare brand mark, `size` square, in its brand color.
-pub(in crate::ui) fn provider_glyph(provider: &str, size: f32, p: Palette) -> AnyElement {
+pub(in crate::ui) fn provider_glyph(provider: &Provider, size: f32, p: Palette) -> AnyElement {
     let source = provider_glyph_source(provider, p);
     let (mark, color) = (
         source.map(|(path, _)| path),
@@ -131,23 +131,16 @@ pub(in crate::ui) fn provider_glyph(provider: &str, size: f32, p: Palette) -> An
 }
 
 /// The badge for any provider and display name (sessions and child agents).
-pub(in crate::ui) fn brand_badge(provider: &str, name: String, p: Palette, size: f32) -> Div {
-    let (mark, color) = match provider {
-        "claude" => (Some("brand/claude.svg"), CLAUDE_CLAY),
-        "codex" => (Some("brand/openai.svg"), p.text),
-        "antigravity" => (Some("brand/antigravity.svg"), p.accent),
-        _ => (None, p.accent),
-    };
-    let name = if name.is_empty() {
-        match provider {
-            "claude" => "Claude".to_owned(),
-            "codex" => "Codex".to_owned(),
-            "antigravity" => "Antigravity".to_owned(),
-            "" => "Agent".to_owned(),
-            other => other.to_owned(),
-        }
-    } else {
-        name
+pub(in crate::ui) fn brand_badge(provider: &Provider, name: String, p: Palette, size: f32) -> Div {
+    let source = provider_glyph_source(provider, p);
+    let (mark, color) = (
+        source.map(|(path, _)| path),
+        source.map_or(p.accent, |(_, c)| c),
+    );
+    let name = match provider.label() {
+        _ if !name.is_empty() => name,
+        "" => "Agent".to_owned(),
+        label => label.to_owned(),
     };
     div()
         .flex()
@@ -573,11 +566,9 @@ impl Workspace {
             let can_compact = self.view.connected
                 && !self.view.busy
                 && self.view.may_call(methods::CLAUDE_COMPACT)
-                && self.selected_session().is_some_and(|s| {
-                    !s.stopped()
-                        && !s.compacting
-                        && matches!(s.provider_id(), "claude" | "codex" | "antigravity")
-                });
+                && self
+                    .selected_session()
+                    .is_some_and(|s| !s.stopped() && !s.compacting && s.provider.launchable());
             let action = can_compact.then(|| {
                 self.quiet_button("context-compact", "Compact now", IconName::Minimize, true)
                     .debug_selector(|| "context-compact".into())
@@ -1056,7 +1047,7 @@ impl Workspace {
                     .then(|| wks_native::launch::effort_label(&session.effort));
                 // Only a mode that differs from asking is worth the room.
                 let access = wks_native::launch::Permission::from_wire(
-                    session.provider_id(),
+                    &session.provider,
                     session.access_mode(),
                 )
                 .filter(|mode| *mode != wks_native::launch::Permission::Ask);
@@ -1245,9 +1236,9 @@ impl Workspace {
     /// Shown for Claude and Codex sessions; a Fleet Manager's page explains
     /// why ordinary handoff is not offered.
     fn handoff_action(&self, floating: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let label = match self.selected_session().map(|s| s.provider.as_str()) {
-            Some("codex" | "antigravity") => "Continue with Claude…",
-            Some("claude" | "") => "Continue with Codex…",
+        let label = match self.selected_session().map(|s| &s.provider) {
+            Some(Provider::Codex | Provider::Antigravity) => "Continue with Claude…",
+            Some(Provider::Claude) => "Continue with Codex…",
             _ => "Continue with another provider…",
         };
         let enabled = self.supported_session() && self.view.connected && !self.demo;

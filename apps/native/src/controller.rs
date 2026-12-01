@@ -1,6 +1,6 @@
 //! A single background reducer owns network state. The UI receives coalesced,
 //! immutable views; it never parses JSON or waits for I/O during rendering.
-use crate::kernel::{AgentId, PendingRequestId, SessionId, events, methods};
+use crate::kernel::{AgentId, PendingRequestId, Provider, SessionId, events, methods};
 use anyhow::{Result, anyhow};
 use futures_util::{
     StreamExt,
@@ -20,7 +20,7 @@ use crate::{
     conversation::transcript::Delta,
     conversation::transcript::Fold,
     conversation::transcript::Transcript,
-    launch::{Catalog, CatalogKey, Permission, absolute_directory, parse_models},
+    launch::{Catalog, CatalogKey, LaunchProvider, Permission, absolute_directory, parse_models},
     sessions::session::Session,
     wire::backend::Backend,
     wire::bus::{Config, Event},
@@ -288,7 +288,7 @@ impl Action {
 /// User-entered launch settings. Paths refer to the connected hub's machine.
 #[derive(Clone, Debug, Default)]
 pub struct NewSession {
-    pub provider: String,
+    pub provider: Provider,
     pub cwd: String,
     pub label: String,
     pub model: String,
@@ -303,7 +303,7 @@ pub struct NewSession {
 impl NewSession {
     pub fn params(&self) -> Result<Value> {
         anyhow::ensure!(
-            matches!(self.provider.as_str(), "claude" | "codex" | "antigravity"),
+            self.provider.launchable(),
             "Choose Claude, Codex, or Antigravity"
         );
         let cwd = self.cwd.trim();
@@ -924,7 +924,7 @@ struct ControllerLoop {
     /// switching provider (or a Codex project) used to discard it and wait on
     /// a fresh list. The engine's list does not depend on the project, so one
     /// per provider is reused for any.
-    catalogs: BTreeMap<String, Catalog>,
+    catalogs: BTreeMap<Provider, Catalog>,
     /// [`crate::launch::model_catalog::alias_versions_generation`] the Claude catalogs were
     /// last named at.
     alias_generation: u64,
@@ -1219,11 +1219,11 @@ impl ControllerLoop {
             return;
         }
         self.alias_generation = generation;
-        let claude = |catalog: &&mut Catalog| catalog.key.provider == "claude";
+        let claude = |catalog: &&mut Catalog| catalog.key.provider.is_claude();
         for catalog in self.catalogs.values_mut().filter(claude) {
             crate::launch::relabel_claude_models(&mut catalog.models);
         }
-        if self.view.catalog.key.provider == "claude" {
+        if self.view.catalog.key.provider.is_claude() {
             crate::launch::relabel_claude_models(&mut self.view.catalog.models);
         }
     }
@@ -1236,7 +1236,7 @@ impl ControllerLoop {
         let epoch = self.epoch;
         self.push_in_flight(Box::pin(async move {
             let key = CatalogKey {
-                provider: "claude".into(),
+                provider: Provider::Claude,
                 cwd: String::new(),
             };
             let result = backend
@@ -1447,7 +1447,7 @@ impl ControllerLoop {
     }
 
     fn load_models(&mut self, key: CatalogKey, refresh: bool) {
-        if !matches!(key.provider.as_str(), "claude" | "codex" | "antigravity") {
+        if !key.provider.launchable() {
             return;
         }
         if self.view.catalog.key != key {
@@ -1470,7 +1470,7 @@ impl ControllerLoop {
         }
         // A reused list must not hide an unusable folder: the form still has
         // to say it is wrong instead of offering models for it.
-        if key.provider != "claude" && !key.cwd.is_empty() && !absolute_directory(&key.cwd) {
+        if !key.provider.is_claude() && !key.cwd.is_empty() && !absolute_directory(&key.cwd) {
             self.view.catalog.error =
                 Some("Enter an absolute project directory to load models.".into());
             self.view.catalog.loading = false;
@@ -1491,7 +1491,7 @@ impl ControllerLoop {
         self.view.catalog.error = None;
         self.dirty = true;
         if !self.view.connected
-            || (key.provider != "claude" && !key.cwd.is_empty() && !absolute_directory(&key.cwd))
+            || (!key.provider.is_claude() && !key.cwd.is_empty() && !absolute_directory(&key.cwd))
         {
             self.view.catalog.loading = false;
             self.view.catalog.error = Some(
@@ -2300,16 +2300,16 @@ impl ControllerLoop {
                         }
                         Action::Compact(instructions) => instructions.len() <= 4000,
                         Action::Revert(uuid) => {
-                            s.provider_id() == "codex"
+                            s.provider == Provider::Codex
                                 && crate::sessions::session_controls::usable_uuid(uuid)
                         }
                         Action::SetPlanMode { posture, .. } => {
                             s.plan_mode_available() && matches!(posture.as_str(), "ask" | "yolo")
                         }
                         Action::Review(target) => {
-                            s.provider_id() == "codex" && target.wire().is_ok()
+                            s.provider == Provider::Codex && target.wire().is_ok()
                         }
-                        Action::Goal(change) => s.provider_id() == "codex" && change.valid(),
+                        Action::Goal(change) => s.provider == Provider::Codex && change.valid(),
                         Action::SandboxSetup => s.windows_sandbox.is_some(),
                         Action::Rename(name) => {
                             !name.trim().is_empty()
@@ -2364,7 +2364,7 @@ impl ControllerLoop {
                         }
                         Action::SetEffort(effort) => crate::launch::valid_effort(effort),
                         Action::SetPermission { mode, .. } => {
-                            Permission::from_wire(s.provider_id(), mode).is_some()
+                            Permission::from_wire(&s.provider, mode).is_some()
                         }
                     }
             });
@@ -2514,7 +2514,7 @@ impl ControllerLoop {
     fn finish_handoff(
         &mut self,
         number: u64,
-        (source, provider): (&SessionId, &str),
+        (source, provider): (&SessionId, &Provider),
         successor: Option<SessionId>,
         brief: Option<crate::launch::handoff::Written>,
         error: Option<String>,
@@ -2530,7 +2530,7 @@ impl ControllerLoop {
         let receipt = crate::launch::handoff::HandoffReceipt {
             number,
             source: source.clone(),
-            provider: provider.to_owned(),
+            provider: provider.clone(),
             successor,
             brief,
             error,

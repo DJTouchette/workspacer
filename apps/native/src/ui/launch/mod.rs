@@ -5,6 +5,7 @@ use crate::ui::conversation::work;
 use crate::ui::topology::hosts::pill as host_pill;
 use crate::ui::workspace::projects;
 use gpui_component::{scroll::ScrollableElement, select::SelectItem};
+use wks_native::kernel::Provider;
 use wks_native::topology::hosts::{self, HostChoice};
 
 /// One row of a launch dropdown ([`chrome::dropdown`] and the effort menu)
@@ -180,34 +181,23 @@ pub(super) fn effort_items(levels: &[String]) -> Vec<PickerItem> {
 }
 
 /// The harnesses a launch can start, in the composer's first menu.
-pub(super) const HARNESSES: [(&str, &str); 3] = [
-    ("claude", "Claude"),
-    ("codex", "Codex"),
-    ("antigravity", "Antigravity"),
-];
-
-pub(super) fn harness_name(provider: &str) -> &'static str {
-    HARNESSES
-        .iter()
-        .find(|(id, _)| *id == provider)
-        .map_or("Claude", |(_, name)| *name)
-}
+pub(super) const HARNESSES: [Provider; 3] = wks_native::launch::LAUNCH_PROVIDERS;
 
 /// The harness menu's rows, each with its brand mark in `p`'s colors.
 pub(super) fn harness_items(p: Palette) -> Vec<PickerItem> {
     HARNESSES
         .iter()
-        .map(|(id, name)| {
-            let glyph =
-                chrome::provider_glyph_source(id, p).map(|(path, color)| Glyph { path, color });
-            PickerItem::new(*id, *name, "harness-option").glyph(glyph)
+        .map(|provider| {
+            let glyph = chrome::provider_glyph_source(provider, p)
+                .map(|(path, color)| Glyph { path, color });
+            PickerItem::new(provider.as_str(), provider.label(), "harness-option").glyph(glyph)
         })
         .collect()
 }
 
 /// The access modes `provider` accepts, each with what it allows. The row's
 /// value is the mode's label ([`Permission::label`] is unique per mode).
-pub(super) fn access_items(provider: &str) -> Vec<PickerItem> {
+pub(super) fn access_items(provider: &Provider) -> Vec<PickerItem> {
     Permission::choices(provider)
         .iter()
         .map(|mode| {
@@ -231,7 +221,12 @@ impl LaunchMenus {
         let harness =
             cx.new(|cx| SelectState::new(SearchableVec::new(harness_items(p)), None, window, cx));
         let access = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(access_items("claude")), None, window, cx)
+            SelectState::new(
+                SearchableVec::new(access_items(&Provider::Claude)),
+                None,
+                window,
+                cx,
+            )
         });
         Self {
             _subscriptions: [
@@ -246,7 +241,7 @@ impl LaunchMenus {
 }
 
 /// Built-in access mode for a menu row's value.
-pub(super) fn access_for(provider: &str, value: &str) -> Option<Permission> {
+pub(super) fn access_for(provider: &Provider, value: &str) -> Option<Permission> {
     Permission::choices(provider)
         .iter()
         .copied()
@@ -330,8 +325,8 @@ impl Workspace {
         let SelectEvent::Confirm(value) = event;
         let provider = HARNESSES
             .iter()
-            .map(|(id, _)| *id)
-            .find(|id| Some(*id) == value.as_deref());
+            .find(|provider| Some(provider.as_str()) == value.as_deref())
+            .cloned();
         match (self.launch_busy(), provider) {
             (false, Some(provider)) => {
                 self.choose_provider(provider, window, cx);
@@ -356,7 +351,7 @@ impl Workspace {
         let SelectEvent::Confirm(value) = event;
         let mode = value
             .as_deref()
-            .and_then(|value| access_for(self.provider, value));
+            .and_then(|value| access_for(&self.provider, value));
         match (self.launch_busy(), mode) {
             (false, Some(mode)) => self.permission = mode,
             // As for the harness: the sync restores the draft's mode.
@@ -384,10 +379,10 @@ impl Workspace {
             return;
         }
         self.launch_menus.key = key;
-        let provider = self.provider.to_owned();
+        let provider = self.provider.as_str().to_owned();
         let access = self.permission.label().to_owned();
         let harness = harness_items(p);
-        let modes = access_items(self.provider);
+        let modes = access_items(&self.provider);
         self.launch_menus.harness.update(cx, |menu, cx| {
             menu.set_items(SearchableVec::new(harness), window, cx);
             menu.set_selected_value(&provider, window, cx);
@@ -411,7 +406,7 @@ impl Workspace {
                 .flatten()
         });
         (
-            wks_native::launch::effort_levels(self.provider, model, &self.catalog_models),
+            wks_native::launch::effort_levels(&self.provider, model, &self.catalog_models),
             resolved.and_then(|m| m.default_effort.clone()),
         )
     }
@@ -807,8 +802,8 @@ impl Workspace {
                             .gap_2()
                             .text_size(px(chrome::scale::HEADING))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(chrome::provider_glyph(self.provider, icon_size::LG, p))
-                            .child(format!("{} options", harness_name(self.provider))),
+                            .child(chrome::provider_glyph(&self.provider, icon_size::LG, p))
+                            .child(format!("{} options", self.provider.label())),
                     )
                     .child(
                         self.icon_button("launch-details-close", "Done", IconName::Check, !busy)
@@ -917,11 +912,8 @@ impl Workspace {
                 false,
                 true,
             )
-        } else if !current && self.provider != "claude" && self.projects.cwd.is_empty() {
-            let name = match self.provider {
-                "antigravity" => "Antigravity",
-                _ => "Codex",
-            };
+        } else if !current && !self.provider.is_claude() && self.projects.cwd.is_empty() {
+            let name = self.provider.label();
             (
                 format!("{name} lists models for the chosen project."),
                 p.muted,
@@ -935,7 +927,7 @@ impl Workspace {
                 false,
                 true,
             )
-        } else if self.provider == "claude" {
+        } else if self.provider.is_claude() {
             (
                 format!(
                     "{} model families from your installed Claude CLI",
@@ -946,10 +938,7 @@ impl Workspace {
                 false,
             )
         } else {
-            let name = match self.provider {
-                "antigravity" => "Antigravity",
-                _ => "Codex",
-            };
+            let name = self.provider.label();
             (
                 format!(
                     "{} models from {name} on the hub",
@@ -966,11 +955,7 @@ impl Workspace {
     /// what is still missing. Nothing when it is simply ready.
     fn launch_status(&self, busy: bool, detailed: bool) -> Option<(Option<IconName>, u32, String)> {
         let p = self.palette();
-        let provider = match self.provider {
-            "codex" => "Codex",
-            "antigravity" => "Antigravity",
-            _ => "Claude",
-        };
+        let provider = self.provider.label();
         let project = match self.launch_peer() {
             Some(peer) => (!self.extras.launch_host_cwd.is_empty()).then(|| {
                 format!(
@@ -1321,8 +1306,8 @@ impl Workspace {
 
     pub(super) fn catalog_key(&self, _cx: &App) -> CatalogKey {
         CatalogKey {
-            provider: self.provider.into(),
-            cwd: if self.provider == "claude" {
+            provider: self.provider.clone(),
+            cwd: if self.provider.is_claude() {
                 String::new()
             } else {
                 self.projects.cwd.clone()
@@ -1347,7 +1332,7 @@ impl Workspace {
 
     pub(super) fn choose_provider(
         &mut self,
-        provider: &'static str,
+        provider: Provider,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1359,7 +1344,7 @@ impl Workspace {
         self.context_window = None;
         // Ladders differ per provider; a level chosen for one is not carried.
         self.effort.clear();
-        self.permission = self.settings.default_access(provider);
+        self.permission = self.settings.default_access(&self.provider);
         self.catalog_models.clear();
         self.model
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -1608,7 +1593,7 @@ impl Workspace {
                         .bg(rgb(p.base))
                         .border_1()
                         .border_color(rgb(p.border))
-                        .children(Permission::choices(self.provider).iter().copied().map(
+                        .children(Permission::choices(&self.provider).iter().copied().map(
                             |permission| {
                                 let active = self.permission == permission;
                                 chrome::interactive_control(div().id(permission.label()), p, !busy)
@@ -1737,7 +1722,7 @@ impl Workspace {
         let cwd = (!self.projects.cwd.is_empty()).then(|| self.projects.cwd.clone());
         self.command(
             Command::Request(wks_native::features::Request::QueueTargets {
-                provider: Some(self.provider.to_owned()),
+                provider: Some(self.provider.as_str().to_owned()),
                 cwd,
             }),
             cx,
@@ -2171,14 +2156,14 @@ impl Workspace {
         };
         let submit = hosts::SpawnSubmit {
             host,
-            provider: self.provider.to_owned(),
+            provider: self.provider.clone(),
             cwd,
             prompt: self.prompt.read(cx).value().to_string(),
             model,
             effort: self.effort.clone(),
             permission_mode: self
                 .permission
-                .wire(self.provider)
+                .wire(&self.provider)
                 .map(str::to_owned)
                 .unwrap_or_default(),
             label: self.label.read(cx).value().to_string(),

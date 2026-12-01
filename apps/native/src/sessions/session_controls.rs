@@ -14,7 +14,7 @@
 //!   `claude.revert` drops TURNS from one (Codex), `agents.fork` starts a new
 //!   session from the source, optionally before a message. Each needs that
 //!   message's provider `uuid`, which steered messages never carry.
-use crate::kernel::methods;
+use crate::kernel::{Provider, Transport, methods};
 use serde_json::Value;
 
 /// The claudemon text of a 409 for a card that is no longer shown.
@@ -200,10 +200,10 @@ pub enum GoBack {
 }
 
 impl GoBack {
-    pub fn of(provider: &str, transport: &str) -> Option<Self> {
+    pub fn of(provider: &Provider, transport: &Transport) -> Option<Self> {
         match (provider, transport) {
-            ("claude" | "", "stream") => Some(Self::RewindFiles),
-            ("codex", _) => Some(Self::Revert),
+            (Provider::Claude, Transport::Stream) => Some(Self::RewindFiles),
+            (Provider::Codex, _) => Some(Self::Revert),
             _ => None,
         }
     }
@@ -316,10 +316,14 @@ mod tests {
 
     #[test]
     fn go_back_follows_provider_and_transport() {
-        assert_eq!(GoBack::of("claude", "stream"), Some(GoBack::RewindFiles));
-        assert_eq!(GoBack::of("claude", "pty"), None);
-        assert_eq!(GoBack::of("codex", "stream"), Some(GoBack::Revert));
-        assert_eq!(GoBack::of("opencode", "stream"), None);
+        let stream = Transport::Stream;
+        assert_eq!(
+            GoBack::of(&Provider::Claude, &stream),
+            Some(GoBack::RewindFiles)
+        );
+        assert_eq!(GoBack::of(&Provider::Claude, &Transport::Pty), None);
+        assert_eq!(GoBack::of(&Provider::Codex, &stream), Some(GoBack::Revert));
+        assert_eq!(GoBack::of(&Provider::OpenCode, &stream), None);
         assert!(usable_uuid("6f1c2e1a-0b5e-4bd8-9f7e-2d6a8a1b9c3d"));
         assert!(!usable_uuid(""));
         assert!(!usable_uuid("a b"));

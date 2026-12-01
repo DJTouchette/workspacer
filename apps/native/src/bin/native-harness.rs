@@ -379,7 +379,7 @@ async fn rust_probe(directory: std::path::PathBuf) -> Result<()> {
         while !views.borrow_and_update().connected {
             views.changed().await.context("Controller closed before connection")?;
         }
-        let key=CatalogKey{provider:"claude".into(),cwd:String::new()};
+        let key=CatalogKey{provider:wks_native::kernel::Provider::Claude,cwd:String::new()};
         controller.command(BackendCommand::LoadModels{key:key.clone(),refresh:true})?;
         loop {
             {let view=views.borrow_and_update();if view.catalog.key==key && !view.catalog.loading {

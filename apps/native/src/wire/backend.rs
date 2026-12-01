@@ -1,6 +1,6 @@
 //! Shared native backend boundary. Hub projections and launch setup stay intact;
 //! an owned local engine can execute session controls through in-process channels.
-use crate::kernel::methods;
+use crate::kernel::{Provider, methods};
 use crate::{
     controller::Action,
     launch::CatalogKey,
@@ -445,13 +445,13 @@ impl Backend {
     }
 
     pub async fn models(&self, key: &CatalogKey) -> Result<Value> {
-        let (method, params) = if key.provider == "claude" {
+        let (method, params) = if key.provider.is_claude() {
             (methods::CLAUDE_LIST_MODELS, json!({}))
         } else {
             (
                 methods::PROVIDERS_LIST_MODELS,
                 json!({"provider":key.provider,"cwd":key.cwd,
-                    "useHomeDirectory": matches!(key.provider.as_str(), "codex" | "antigravity") && key.cwd.is_empty()}),
+                    "useHomeDirectory": matches!(key.provider, Provider::Codex | Provider::Antigravity) && key.cwd.is_empty()}),
             )
         };
         self.hub

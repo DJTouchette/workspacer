@@ -319,7 +319,7 @@ impl Workspace {
             );
         };
         if !session.stopped()
-            && let Some(go) = GoBack::of(session.provider_id(), session.transport.as_str())
+            && let Some(go) = GoBack::of(&session.provider, &session.transport)
             && self.view.may_call(go.method())
         {
             match go {
@@ -339,8 +339,8 @@ impl Workspace {
         }
         // Codex finds a message's fork point through its live driver, so a
         // stopped Codex session forks only as a whole (Session details).
-        if matches!(session.provider_id(), "claude" | "codex")
-            && !(session.provider_id() == "codex" && session.stopped())
+        if matches!(session.provider, Provider::Claude | Provider::Codex)
+            && !(session.provider == Provider::Codex && session.stopped())
             && self.view.may_call(methods::AGENTS_FORK)
         {
             push(
@@ -706,9 +706,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let p = self.palette();
-        let compact = matches!(s.provider_id(), "claude" | "codex" | "antigravity")
-            && self.view.may_call(methods::CLAUDE_COMPACT);
-        let fork = matches!(s.provider_id(), "claude" | "codex")
+        let compact = s.provider.launchable() && self.view.may_call(methods::CLAUDE_COMPACT);
+        let fork = matches!(s.provider, Provider::Claude | Provider::Codex)
             && self.view.may_call(methods::AGENTS_FORK);
         if !compact && !fork {
             return None;
@@ -903,7 +902,7 @@ impl Workspace {
                             .child(summary),
                     )
                 })
-                .when(s.provider_id() == "codex" && failed > 0, |d| {
+                .when(s.provider == Provider::Codex && failed > 0, |d| {
                     d.child(
                         div()
                             .debug_selector(|| "mcp-codex-reload".into())
@@ -971,7 +970,7 @@ impl Workspace {
                             )
                         })
                 }))
-                .when(s.provider_id() == "claude" && !self.demo, |d| {
+                .when(s.provider.is_claude() && !self.demo, |d| {
                     d.child(
                         div()
                             .py_3()
@@ -990,7 +989,7 @@ impl Workspace {
         s: &Session,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if s.provider_id() != "codex" {
+        if s.provider != Provider::Codex {
             return None;
         }
         let p = self.palette();

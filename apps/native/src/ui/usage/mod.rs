@@ -4,6 +4,7 @@
 pub(super) mod cache;
 use super::*;
 use gpui::{AnyView, deferred};
+use wks_native::kernel::Provider;
 use wks_native::usage::accounts::{self as usage, Account, Window as UsageWindow};
 
 fn color(window: &UsageWindow, p: Palette) -> u32 {
@@ -83,7 +84,7 @@ fn account_header(account: &Account, p: Palette) -> Div {
         .text_size(px(scale::META))
         .font_weight(FontWeight::MEDIUM)
         .child(chrome::brand_badge(
-            &account.provider,
+            &Provider::from(account.provider.as_str()),
             account.title.clone(),
             p,
             12.,
@@ -274,11 +275,14 @@ impl Workspace {
     /// for accounts whose token has expired. Unknown install state never nags.
     pub(super) fn usage_notes(&self, accounts: &[Account]) -> Vec<(IconName, String)> {
         let installed = |provider: &str| self.view.installed.get(provider).copied();
-        let mut notes: Vec<(IconName, String)> = [("claude", "Claude Code"), ("codex", "Codex")]
-            .into_iter()
-            .filter(|(id, _)| installed(id) == Some(false))
-            .map(|(_, name)| (IconName::ArrowDown, format!("Install {name}")))
-            .collect();
+        let mut notes: Vec<(IconName, String)> = [
+            (Provider::Claude, "Claude Code"),
+            (Provider::Codex, "Codex"),
+        ]
+        .into_iter()
+        .filter(|(provider, _)| installed(provider.as_str()) == Some(false))
+        .map(|(_, name)| (IconName::ArrowDown, format!("Install {name}")))
+        .collect();
         notes.extend(
             accounts
                 .iter()
@@ -363,7 +367,7 @@ impl Workspace {
                                     .min_w_0()
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(chrome::brand_badge(
-                                        &account.provider,
+                                        &Provider::from(account.provider.as_str()),
                                         account.title.clone(),
                                         p,
                                         11.,

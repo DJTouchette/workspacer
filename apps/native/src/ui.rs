@@ -93,10 +93,12 @@ use shell::navigation::Screen;
 use std::{collections::HashMap, sync::Arc};
 use wks_native::controller::{Action, Command, Controller, NewSession, View};
 use wks_native::conversation::timing::{self, TurnClock};
+use wks_native::kernel::Provider;
+use wks_native::launch::LaunchProvider;
 use wks_native::launch::{CatalogKey, ModelChoice, Permission};
 use wks_native::sessions::session::Session;
 use wks_native::shell::appearance::{Appearance, Palette, preference_path};
-use wks_native::shell::navigation::{Provider, Settings};
+use wks_native::shell::navigation::Settings;
 use wks_native::workspace::projects::KnownProject;
 
 const CHAT_WIDTH: f32 = 900.;
@@ -721,7 +723,7 @@ pub struct Workspace {
     duration_labels_key: Option<DurationLabelsKey>,
     new_session: bool,
     launch_details_open: bool,
-    provider: &'static str,
+    provider: Provider,
     /// Search field and path entry of the project chooser; the chosen
     /// directory itself is `projects.cwd`.
     project_query: Entity<InputState>,
@@ -1062,7 +1064,7 @@ impl Workspace {
             duration_labels_key: None,
             new_session: false,
             launch_details_open: false,
-            provider: "claude",
+            provider: Provider::Claude,
             project_query,
             projects: Default::default(),
             project_list_scroll: gpui::UniformListScrollHandle::new(),
@@ -1778,8 +1780,8 @@ impl Workspace {
         let fresh = !self.new_session;
         if fresh {
             self.launch_details_open = false;
-            self.choose_provider(self.settings.default_provider.id(), window, cx);
-            self.permission = self.settings.default_access(self.provider);
+            self.choose_provider(self.settings.default_provider.clone(), window, cx);
+            self.permission = self.settings.default_access(&self.provider);
             self.model_choice.clear();
             self.context_window = None;
             self.effort.clear();
@@ -1855,7 +1857,7 @@ impl Workspace {
             return;
         }
         let request = NewSession {
-            provider: self.provider.into(),
+            provider: self.provider.clone(),
             cwd: self.projects.cwd.clone(),
             label: self.label.read(cx).value().to_string(),
             model: if self.model_choice == "__custom" {

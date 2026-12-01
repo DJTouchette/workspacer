@@ -33,8 +33,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.provider = settings.default_provider.id();
-        self.permission = settings.default_access(self.provider);
+        self.provider = settings.default_provider.clone();
+        self.permission = settings.default_access(&self.provider);
         self.settings = settings;
         self.settings_path = path;
         self.project_scope = scope;
@@ -227,7 +227,7 @@ impl Workspace {
         if screen == Screen::Settings {
             if !self.extras.title_harness_seeded {
                 self.extras.title_harness_seeded = true;
-                self.extras.title_harness = self.settings.default_provider.id();
+                self.extras.title_harness = self.settings.default_provider.to_string();
             }
             self.load_titles(cx);
         }
@@ -534,7 +534,8 @@ impl Workspace {
             }))
             .on_action(cx.listener(|this, _: &CycleProvider, _, cx| {
                 if this.screen == Screen::Settings {
-                    this.settings.default_provider = this.settings.default_provider.next();
+                    this.settings.default_provider =
+                        this.settings.default_provider.next_launchable();
                     this.save_settings(cx);
                 }
             }))

@@ -324,7 +324,7 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
-            this.settings.default_provider = wks_native::shell::navigation::Provider::Codex;
+            this.settings.default_provider = wks_native::kernel::Provider::Codex;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
             this.settings_section = settings::SettingsSection::Providers;

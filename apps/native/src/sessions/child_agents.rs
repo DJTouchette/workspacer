@@ -315,7 +315,7 @@ pub fn project<'a>(
         .enumerate()
         .filter(|(i, (a, _))| a.is_empty() && !claimed_native.contains(i))
         .collect();
-    if parent.provider == "claude"
+    if parent.provider.is_claude()
         && !free.is_empty()
         && free.len() == candidates.len()
         && free.iter().zip(&candidates).all(|(row, (_, (_, child)))| {

@@ -10,20 +10,22 @@ use gpui_component::{Disableable, select::SelectEvent, switch::Switch};
 use launch::PickerItem;
 use serde_json::Value;
 use wks_native::features::{Request, TitleChange};
+use wks_native::kernel::Provider;
 
 /// Native catalogs (and the provider choices) cover these harnesses.
-const HARNESSES: [(&str, &str); 3] = [
-    ("claude", "Claude"),
-    ("codex", "Codex"),
-    ("antigravity", "Antigravity"),
-];
+use launch::HARNESSES;
 
+/// A title harness's name: the provider's label, or the raw id for one this
+/// client does not know.
 pub(in crate::ui) fn harness_label(id: &str) -> String {
+    Provider::from(id).label().to_owned()
+}
+
+/// The `(wire id, label)` choices for the harness controls.
+fn harness_choices() -> impl Iterator<Item = (String, String)> {
     HARNESSES
         .iter()
-        .find(|(value, _)| *value == id)
-        .map(|(_, label)| (*label).to_owned())
-        .unwrap_or_else(|| id.to_owned())
+        .map(|provider| (provider.as_str().to_owned(), provider.label().to_owned()))
 }
 
 /// Dropdown rows for one harness: Provider default, the catalog, and a
@@ -36,7 +38,7 @@ pub(in crate::ui) fn title_model_items(
     // Like the New Agent model menu, the first row does not name the model
     // it resolves to. Claude's title default is Haiku on the hub and desktop,
     // not the CLI's own default, so it is just "Default" there.
-    let default = if harness == "claude" {
+    let default = if Provider::from(harness).is_claude() {
         "Default"
     } else {
         "Provider default"
@@ -67,7 +69,7 @@ impl Workspace {
     /// "Model for" while titles follow each agent.
     pub(in crate::ui) fn title_harness(&self) -> String {
         if let Some(provider) = self.settings_agents_tab.provider() {
-            return provider.id().to_owned();
+            return provider.to_string();
         }
         match self
             .title_value()
@@ -75,20 +77,20 @@ impl Workspace {
             .filter(|p| !p.is_empty())
         {
             Some(pinned) => pinned.to_owned(),
-            None => self.extras.title_harness.to_owned(),
+            None => self.extras.title_harness.clone(),
         }
     }
 
     fn title_model(&self) -> String {
         let harness = self.title_harness();
         self.title_value()
-            .map(|v| wks_native::features::effective_title_model(v, &harness))
+            .map(|v| wks_native::features::effective_title_model(v, &Provider::from(harness)))
             .unwrap_or_default()
     }
 
     fn title_catalog_key(&self) -> CatalogKey {
         CatalogKey {
-            provider: self.title_harness(),
+            provider: Provider::from(self.title_harness()),
             cwd: String::new(),
         }
     }
@@ -106,8 +108,7 @@ impl Workspace {
 
     pub(in crate::ui) fn load_title_models(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let key = self.title_catalog_key();
-        if self.demo || !self.view.connected || !HARNESSES.iter().any(|(id, _)| *id == key.provider)
-        {
+        if self.demo || !self.view.connected || !HARNESSES.contains(&key.provider) {
             return;
         }
         self.command(Command::LoadModels { key, refresh }, cx);
@@ -143,7 +144,7 @@ impl Workspace {
             &[]
         };
         let selected = self.title_model();
-        let items = title_model_items(&key.provider, models, &selected);
+        let items = title_model_items(key.provider.as_str(), models, &selected);
         // Names count too: a catalog row's label can change once the alias's
         // version is known.
         let signature = format!(
@@ -268,17 +269,13 @@ impl Workspace {
             .and_then(|v| v["provider"].as_str())
             .unwrap_or("")
             .to_owned();
-        let mut providers: Vec<(&'static str, String)> = vec![("", "Agent's own".into())];
-        providers.extend(
-            HARNESSES
-                .iter()
-                .map(|(id, label)| (*id, (*label).to_owned())),
-        );
+        let mut providers: Vec<(String, String)> = vec![(String::new(), "Agent's own".into())];
+        providers.extend(harness_choices());
         let pinned_choice = providers
             .iter()
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
             .find(|id| *id == pinned)
-            .unwrap_or("");
+            .unwrap_or_default();
         let mut controls =
             div()
                 .flex()
@@ -288,14 +285,14 @@ impl Workspace {
                 .child(self.segmented_enabled(
                     "title-provider",
                     providers,
-                    pinned_choice,
+                    pinned_choice.clone(),
                     writable,
                     |this, provider, window, cx| {
                         this.settings_agents_tab = settings::AgentsTab::General;
                         if !provider.is_empty() {
-                            this.extras.title_harness = provider;
+                            this.extras.title_harness = provider.clone();
                         }
-                        this.change_titles(TitleChange::Provider(provider.into()), cx);
+                        this.change_titles(TitleChange::Provider(provider), cx);
                         this.sync_title_picker(window, cx);
                         this.load_title_models(false, cx);
                     },
@@ -417,17 +414,13 @@ impl Workspace {
             .unwrap_or("")
             .to_owned();
         let harness = self.title_harness();
-        let mut providers: Vec<(&'static str, String)> = vec![("", "Agent's own".into())];
-        providers.extend(
-            HARNESSES
-                .iter()
-                .map(|(id, label)| (*id, (*label).to_owned())),
-        );
+        let mut providers: Vec<(String, String)> = vec![(String::new(), "Agent's own".into())];
+        providers.extend(harness_choices());
         let pinned_choice = providers
             .iter()
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id.clone())
             .find(|id| *id == pinned)
-            .unwrap_or("");
+            .unwrap_or_default();
         let mut controls =
             div()
                 .flex()
@@ -437,14 +430,14 @@ impl Workspace {
                 .child(self.segmented_enabled(
                     "title-provider",
                     providers,
-                    pinned_choice,
+                    pinned_choice.clone(),
                     writable,
                     |this, provider, window, cx| {
                         this.settings_agents_tab = settings::AgentsTab::General;
                         if !provider.is_empty() {
-                            this.extras.title_harness = provider;
+                            this.extras.title_harness = provider.clone();
                         }
-                        this.change_titles(TitleChange::Provider(provider.into()), cx);
+                        this.change_titles(TitleChange::Provider(provider), cx);
                         this.sync_title_picker(window, cx);
                         this.load_title_models(false, cx);
                     },
@@ -472,25 +465,20 @@ impl Workspace {
                         .text_color(rgb(p.muted))
                         .child("Model for"),
                 )
-                .child(
-                    self.segmented_enabled(
-                        "title-harness",
-                        HARNESSES
-                            .iter()
-                            .map(|(id, label)| (*id, (*label).to_owned()))
-                            .collect(),
-                        self.extras.title_harness,
-                        writable,
-                        |this, harness, window, cx| {
-                            this.settings_agents_tab = settings::AgentsTab::General;
-                            this.extras.title_harness = harness;
-                            this.sync_title_picker(window, cx);
-                            this.load_title_models(false, cx);
-                            cx.notify();
-                        },
-                        cx,
-                    ),
-                )
+                .child(self.segmented_enabled(
+                    "title-harness",
+                    harness_choices().collect(),
+                    self.extras.title_harness.clone(),
+                    writable,
+                    |this, harness, window, cx| {
+                        this.settings_agents_tab = settings::AgentsTab::General;
+                        this.extras.title_harness = harness;
+                        this.sync_title_picker(window, cx);
+                        this.load_title_models(false, cx);
+                        cx.notify();
+                    },
+                    cx,
+                ))
             })
             .child(self.render_title_picker_select(writable));
         let explain = if pinned.is_empty() {

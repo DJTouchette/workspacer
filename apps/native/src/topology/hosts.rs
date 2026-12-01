@@ -12,7 +12,8 @@
 //! are folded into [`Live`], an overlay over the last snapshot: a resource
 //! sample replaces an older one, and an item replaces the listed one unless
 //! the list already shows it in a later state (queued → running → finished).
-use crate::kernel::events;
+use crate::kernel::{Provider, events};
+use crate::launch::LaunchProvider;
 use crate::workspace::project_links::{Directory, Suggestion, Via};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -382,11 +383,11 @@ impl Item {
     }
 
     fn provider_name(&self) -> &str {
-        match self.provider.as_str() {
-            "claude" => "Claude",
-            "codex" => "Codex",
-            "" => "Agent",
-            other => other,
+        match Provider::known(&self.provider) {
+            Some(Provider::Claude) => "Claude",
+            Some(Provider::Codex) => "Codex",
+            _ if self.provider.is_empty() => "Agent",
+            _ => &self.provider,
         }
     }
 
@@ -1104,7 +1105,7 @@ pub fn host_options(targets: &Targets) -> Vec<HostOption> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpawnSubmit {
     pub host: HostChoice,
-    pub provider: String,
+    pub provider: Provider,
     pub cwd: String,
     pub prompt: String,
     pub model: String,
@@ -1116,7 +1117,7 @@ pub struct SpawnSubmit {
 impl SpawnSubmit {
     /// `queue.submit` params, `kind: "spawn"`, source `prompt`.
     pub fn params(&self) -> Result<Value, String> {
-        if !matches!(self.provider.as_str(), "claude" | "codex" | "antigravity") {
+        if !self.provider.launchable() {
             return Err("Choose Claude, Codex, or Antigravity.".into());
         }
         let cwd = self.cwd.trim();

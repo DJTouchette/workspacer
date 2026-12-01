@@ -764,7 +764,10 @@ mod tests {
             ..Default::default()
         };
         assert!(session("claude", "stream").takes_images());
-        assert!(session("", "stream").takes_images());
+        // A row without a provider reads as Claude.
+        let mut unreported = Session::default();
+        unreported.merge(&json!({"sessionId":"u","provider":"","transport":"stream"}));
+        assert!(unreported.takes_images());
         assert!(session("codex", "").takes_images());
         assert!(!session("claude", "pty").takes_images());
         assert!(!session("opencode", "stream").takes_images());

@@ -1,5 +1,5 @@
 //! Small, typed requests for the native workspace's secondary views.
-use crate::kernel::methods;
+use crate::kernel::{Provider, methods};
 use crate::{sessions::session::Session, wire::backend::Backend};
 use anyhow::{Result, bail, ensure};
 use base64::Engine;
@@ -226,7 +226,7 @@ pub enum Request {
     /// Stage, unstage, commit or push. Never superseded while in flight.
     Git(GitAction),
     Setup {
-        provider: String,
+        provider: Provider,
         check: bool,
     },
     History {
@@ -500,10 +500,10 @@ pub enum TitleChange {
 /// Whether `model` can be a `provider` id (the hub's `text::serves`, desktop's
 /// `isForeignModel`): decides when the legacy single `autoTitle.model` means
 /// something for that harness.
-pub fn title_model_serves(provider: &str, model: &str) -> bool {
+pub fn title_model_serves(provider: &Provider, model: &str) -> bool {
     let model = model.trim().to_lowercase();
     match provider {
-        "claude" => {
+        Provider::Claude => {
             [
                 "default",
                 "haiku",
@@ -516,7 +516,7 @@ pub fn title_model_serves(provider: &str, model: &str) -> bool {
             .contains(&model.as_str())
                 || model.starts_with("claude-")
         }
-        "codex" => {
+        Provider::Codex => {
             model.starts_with("gpt-")
                 || model.starts_with("codex-")
                 || model
@@ -524,7 +524,7 @@ pub fn title_model_serves(provider: &str, model: &str) -> bool {
                     .or_else(|| model.strip_prefix("gpt"))
                     .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
         }
-        "antigravity" => !model.is_empty(),
+        Provider::Antigravity => !model.is_empty(),
         _ => false,
     }
 }
@@ -532,8 +532,8 @@ pub fn title_model_serves(provider: &str, model: &str) -> bool {
 /// The title model a harness actually uses: its own row, else the legacy
 /// field where it can serve it, else "" (the harness default; Claude's is
 /// Haiku on both the hub and desktop).
-pub fn effective_title_model(settings: &Value, provider: &str) -> String {
-    let own = settings["models"][provider].as_str().unwrap_or("");
+pub fn effective_title_model(settings: &Value, provider: &Provider) -> String {
+    let own = settings["models"][provider.as_str()].as_str().unwrap_or("");
     if !own.is_empty() {
         return own.to_owned();
     }
@@ -554,7 +554,8 @@ impl TitleChange {
             // while it means the same thing on this harness, so an older
             // client reading it never disagrees.
             Self::Model { provider, model }
-                if model.is_empty() || title_model_serves(provider, model) =>
+                if model.is_empty()
+                    || title_model_serves(&Provider::from(provider.as_str()), model) =>
             {
                 json!({"models":{provider:model},"model":model})
             }
@@ -632,25 +633,31 @@ impl HubChange {
 /// The request key of one provider CLI's Update: one per provider, so updating
 /// Codex never supersedes a Claude update still running.
 pub fn provider_cli_update_key(provider: &str) -> &'static str {
-    match provider {
-        "claude" => "provider-cli-update-claude",
-        "codex" => "provider-cli-update-codex",
-        "antigravity" => "provider-cli-update-antigravity",
+    match Provider::from(provider) {
+        Provider::Claude => "provider-cli-update-claude",
+        Provider::Codex => "provider-cli-update-codex",
+        Provider::Antigravity => "provider-cli-update-antigravity",
         _ => "provider-cli-update-other",
     }
 }
 
 /// Providers keep-warm can warm (the hub's `WARMABLE_PROVIDERS`).
-pub const KEEP_WARM_PROVIDERS: [&str; 2] = ["claude", "codex"];
+pub const KEEP_WARM_PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
 /// Providers the hub accepts as `agents.managerProvider` for a Fleet Manager.
-pub const MANAGER_PROVIDERS: [&str; 5] = ["claude", "codex", "antigravity", "copilot", "opencode"];
+pub const MANAGER_PROVIDERS: [Provider; 5] = [
+    Provider::Claude,
+    Provider::Codex,
+    Provider::Antigravity,
+    Provider::Copilot,
+    Provider::OpenCode,
+];
 
 /// The hub settings native shows in Settings → Background and Agents, with
 /// the hub's own defaults applied so a missing key reads as what it does.
 pub fn hub_settings(config: &Value) -> Value {
     let warm = &config["claude"]["keepWarm"];
     let providers: Vec<String> = match &warm["providers"] {
-        Value::Null => vec!["claude".into()],
+        Value::Null => vec![Provider::Claude.as_str().into()],
         Value::Array(list) => list
             .iter()
             .filter_map(Value::as_str)
@@ -662,8 +669,8 @@ pub fn hub_settings(config: &Value) -> Value {
     let manager = config["agents"]["managerProvider"]
         .as_str()
         .map(str::trim)
-        .filter(|p| MANAGER_PROVIDERS.contains(p))
-        .unwrap_or("claude");
+        .filter(|p| MANAGER_PROVIDERS.contains(&Provider::from(*p)))
+        .unwrap_or(Provider::Claude.as_str());
     json!({
         "keepWarm": {
             "enabled": warm["enabled"] == true,
@@ -2117,14 +2124,17 @@ mod tests {
             "enabled":false,"provider":" codex ","model":"haiku","models":{"codex":" gpt-5.4-mini "}}}}));
         assert_eq!(settings["enabled"], false);
         assert_eq!(settings["provider"], "codex");
-        assert_eq!(effective_title_model(&settings, "codex"), "gpt-5.4-mini");
+        assert_eq!(
+            effective_title_model(&settings, &Provider::Codex),
+            "gpt-5.4-mini"
+        );
         // Claude has no row: the legacy alias is what the hub uses.
-        assert_eq!(effective_title_model(&settings, "claude"), "haiku");
+        assert_eq!(effective_title_model(&settings, &Provider::Claude), "haiku");
         let legacy_codex = title_settings(&json!({"agents":{"autoTitle":{"model":"haiku"}}}));
-        assert_eq!(effective_title_model(&legacy_codex, "codex"), "");
-        assert!(title_model_serves("codex", "o4-mini"));
-        assert!(title_model_serves("claude", "claude-haiku-4-5"));
-        assert!(!title_model_serves("codex", "sonnet"));
+        assert_eq!(effective_title_model(&legacy_codex, &Provider::Codex), "");
+        assert!(title_model_serves(&Provider::Codex, "o4-mini"));
+        assert!(title_model_serves(&Provider::Claude, "claude-haiku-4-5"));
+        assert!(!title_model_serves(&Provider::Codex, "sonnet"));
     }
 
     #[test]

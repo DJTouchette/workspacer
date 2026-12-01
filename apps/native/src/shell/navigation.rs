@@ -1,36 +1,13 @@
 //! Client-local settings and exact-path project grouping. No hub mutations.
-use crate::{sessions::session::Session, shell::appearance::preference_path};
+use crate::{
+    kernel::Provider, launch::LaunchProvider, sessions::session::Session,
+    shell::appearance::preference_path,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    #[default]
-    Claude,
-    Codex,
-    Antigravity,
-}
-impl Provider {
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Antigravity => "antigravity",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Claude => Self::Codex,
-            Self::Codex => Self::Antigravity,
-            Self::Antigravity => Self::Claude,
-        }
-    }
-}
 
 /// How the main window lays itself out. Auto follows the window's shape, so
 /// a window on a portrait monitor (or any tall window) gets the tall layout.
@@ -122,6 +99,8 @@ pub struct Settings {
     /// a hub can seed its open set from it once (see
     /// `services/hub-rs/src/services/kept_sessions.rs`).
     pub kept_open: BTreeMap<String, BTreeMap<String, i64>>,
+    /// The provider a new session starts with; always one native launches
+    /// ([`crate::launch::LAUNCH_PROVIDERS`]).
     pub default_provider: Provider,
     pub default_claude_access: crate::launch::Permission,
     pub default_codex_access: crate::launch::Permission,
@@ -164,11 +143,11 @@ impl Default for Settings {
     }
 }
 impl Settings {
-    pub fn default_access(&self, provider: &str) -> crate::launch::Permission {
+    pub fn default_access(&self, provider: &Provider) -> crate::launch::Permission {
         use crate::launch::Permission;
         let access = match provider {
-            "claude" => self.default_claude_access,
-            "antigravity" => self.default_antigravity_access,
+            Provider::Claude => self.default_claude_access,
+            Provider::Antigravity => self.default_antigravity_access,
             _ => self.default_codex_access,
         };
         if Permission::choices(provider).contains(&access) {
@@ -184,6 +163,10 @@ impl Settings {
                 settings.text_size = settings.text_size.clamp(12, 20);
                 settings.sidebar_width = sidebar_width(settings.sidebar_width, 2000.);
                 settings.portrait_dock_share = portrait_dock_share(settings.portrait_dock_share);
+                // A provider this build cannot launch starts as Claude.
+                if !settings.default_provider.launchable() {
+                    settings.default_provider = Provider::Claude;
+                }
                 Ok(settings)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -206,7 +189,7 @@ impl Settings {
     pub fn add_project(&mut self, hub: &str, path: &str) -> anyhow::Result<()> {
         let path = path.trim();
         crate::controller::NewSession {
-            provider: "claude".into(),
+            provider: Provider::Claude,
             cwd: path.into(),
             label: String::new(),
             model: String::new(),
@@ -368,11 +351,11 @@ mod tests {
         assert!(!read.vim_navigation);
         assert_eq!(read.default_provider, Provider::Codex);
         assert_eq!(
-            read.default_access("claude"),
+            read.default_access(&Provider::Claude),
             crate::launch::Permission::AcceptEdits
         );
         assert_eq!(
-            read.default_access("codex"),
+            read.default_access(&Provider::Codex),
             crate::launch::Permission::FullAccess
         );
         assert_eq!(read.interface_font, "Adwaita Sans");
@@ -381,16 +364,22 @@ mod tests {
         assert_eq!(read.bookmarks("hub"), ["/app"]);
         std::fs::write(&path, b"{}").unwrap();
         assert_eq!(
-            Settings::load(&path).unwrap().default_access("claude"),
+            Settings::load(&path)
+                .unwrap()
+                .default_access(&Provider::Claude),
             crate::launch::Permission::Ask
         );
         assert_eq!(
-            Settings::load(&path).unwrap().default_access("codex"),
+            Settings::load(&path)
+                .unwrap()
+                .default_access(&Provider::Codex),
             crate::launch::Permission::Ask
         );
         std::fs::write(&path, br#"{"default_codex_access":"plan"}"#).unwrap();
         assert_eq!(
-            Settings::load(&path).unwrap().default_access("codex"),
+            Settings::load(&path)
+                .unwrap()
+                .default_access(&Provider::Codex),
             crate::launch::Permission::Ask
         );
         std::fs::write(&path, b"{}").unwrap();

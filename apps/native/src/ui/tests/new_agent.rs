@@ -208,7 +208,7 @@ fn composer_menus_pick_harness_and_access_in_place(cx: &mut TestAppContext) {
 
     // Claude lists every mode, each with what it allows.
     click(&mut visual, "launch-access-menu");
-    for mode in Permission::choices("claude") {
+    for mode in Permission::choices(&wks_native::kernel::Provider::Claude) {
         let selector: &'static str =
             Box::leak(format!("access-option-{}", mode.label()).into_boxed_str());
         assert!(visual.debug_bounds(selector).is_some(), "{selector}");
@@ -236,7 +236,11 @@ fn composer_menus_pick_harness_and_access_in_place(cx: &mut TestAppContext) {
         assert!(this.model_choice.is_empty());
         assert!(this.effort.is_empty());
         assert_eq!(this.context_window, None);
-        assert_eq!(this.permission, this.settings.default_access("codex"));
+        assert_eq!(
+            this.permission,
+            this.settings
+                .default_access(&wks_native::kernel::Provider::Codex)
+        );
         assert!(!this.launch_details_open);
     });
     assert!(
@@ -248,7 +252,7 @@ fn composer_menus_pick_harness_and_access_in_place(cx: &mut TestAppContext) {
     );
     // Codex's menu holds Codex's modes; a mode it lacks is never offered.
     let codex: Vec<String> = workspace.read_with(&visual, |this, _| {
-        launch::access_items(this.provider)
+        launch::access_items(&this.provider)
             .iter()
             .map(|item| item.id().to_owned())
             .collect()
@@ -330,7 +334,11 @@ fn composer_menus_are_keyboard_driven_and_close_on_escape_or_outside(cx: &mut Te
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.provider, "codex");
-        assert_eq!(this.permission, this.settings.default_access("codex"));
+        assert_eq!(
+            this.permission,
+            this.settings
+                .default_access(&wks_native::kernel::Provider::Codex)
+        );
     });
     // A click outside an open menu closes it; the row it covered is gone.
     click(&mut visual, "launch-harness");
@@ -874,7 +882,7 @@ fn new_session_form_creates_once_and_keeps_failed_input(cx: &mut TestAppContext)
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             assert!(this.new_session);
-            this.provider = "codex";
+            this.provider = wks_native::kernel::Provider::Codex;
             this.prompt
                 .update(cx, |input, cx| input.set_value("Hello", window, cx));
         })
@@ -1011,7 +1019,7 @@ fn default_access_applies_on_new_launch_and_provider_switch(cx: &mut TestAppCont
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_new_session(window, cx);
             assert_eq!(this.permission, Permission::FullAccess);
-            this.choose_provider("codex", window, cx);
+            this.choose_provider(wks_native::kernel::Provider::Codex, window, cx);
             assert_eq!(this.permission, Permission::Ask);
             this.permission = Permission::FullAccess;
             this.new_session = false;
@@ -1022,7 +1030,7 @@ fn default_access_applies_on_new_launch_and_provider_switch(cx: &mut TestAppCont
                 Permission::Ask,
                 "a new launch reapplies the saved default even for the same provider"
             );
-            this.choose_provider("claude", window, cx);
+            this.choose_provider(wks_native::kernel::Provider::Claude, window, cx);
             assert_eq!(this.permission, Permission::FullAccess);
             this.select_project("/work/project", window, cx);
             this.create(window, cx);
@@ -1302,7 +1310,7 @@ fn model_picker_keyboard_selection_and_provider_reset(cx: &mut TestAppContext) {
             this.permission = Permission::Plan;
             this.create(window, cx);
             this.spawn_pending = false;
-            this.choose_provider("codex", window, cx);
+            this.choose_provider(wks_native::kernel::Provider::Codex, window, cx);
             assert!(this.model_choice.is_empty());
             assert_eq!(this.context_window, None);
             assert_eq!(this.permission, Permission::Ask);
@@ -1336,7 +1344,7 @@ fn effort_follows_what_the_composers_model_accepts(cx: &mut TestAppContext) {
                 cwd: "/work/project".into(),
             },
             models: wks_native::launch::parse_models(
-                "codex",
+                &wks_native::kernel::Provider::Codex,
                 serde_json::json!([
                     {"id":"sol","label":"Sol","default":true,
                      "effortLevels":["low","medium","high","xhigh"],"defaultEffort":"medium"},
@@ -1414,7 +1422,7 @@ fn effort_follows_what_the_composers_model_accepts(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.spawn_pending = false;
-            this.choose_provider("claude", window, cx);
+            this.choose_provider(wks_native::kernel::Provider::Claude, window, cx);
             assert!(this.effort.is_empty());
             assert_eq!(
                 this.effort_options().0,
@@ -1883,7 +1891,7 @@ fn antigravity_launch_selects_provider_model_effort_and_auto_mode(cx: &mut TestA
                 },
                 loading: false,
                 models: wks_native::launch::parse_models(
-                    "antigravity",
+                    &wks_native::kernel::Provider::Antigravity,
                     serde_json::json!([
                         {
                             "id": "gemini-4-neon",
@@ -2024,7 +2032,7 @@ fn model_rows_name_the_model_and_keep_the_raw_id() {
 #[test]
 fn model_menus_do_not_show_which_model_is_the_default() {
     use gpui_component::select::SelectItem;
-    for (harness, _) in launch::HARNESSES {
+    for harness in launch::HARNESSES {
         let models = [
             ModelChoice {
                 id: format!("{harness}-main"),
@@ -2040,8 +2048,8 @@ fn model_menus_do_not_show_which_model_is_the_default() {
         ];
         let launch_items = model_items(&models);
         assert_eq!(launch_items[0].title().as_ref(), "Provider default");
-        let title_rows = titles::title_model_items(harness, &models, "");
-        let first = if harness == "claude" {
+        let title_rows = titles::title_model_items(harness.as_str(), &models, "");
+        let first = if harness.is_claude() {
             "Default"
         } else {
             "Provider default"

@@ -5,6 +5,7 @@ use crate::ui::shell::settings;
 use crate::ui::usage::cache;
 use gpui_component::tooltip::Tooltip;
 use std::collections::BTreeMap;
+use wks_native::kernel::Provider;
 use wks_native::sessions::child_agents::{
     ChildAgent, ClearMark, clear_key_provider, clear_key_session,
 };
@@ -149,7 +150,7 @@ fn rail_spinner(p: Palette) -> Div {
 }
 
 /// The session's provider, a small mark on the ring's lower right.
-fn rail_provider(provider: &str, p: Palette) -> Div {
+fn rail_provider(provider: &Provider, p: Palette) -> Div {
     div()
         .absolute()
         .bottom(px(-3.))
@@ -344,7 +345,7 @@ impl Workspace {
             .sessions
             .iter()
             .find(|s| s.id == parent)
-            .map_or("", |s| s.provider.as_str());
+            .map_or_else(|| Provider::from(""), |s| s.provider.clone());
         let viewing = self.view.child.as_ref().is_some_and(|t| {
             t.parent == parent && t.agent == child.id && self.navigation_selected.is_none()
         });
@@ -494,8 +495,10 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .child(chrome::brand_badge(
-                                    wks_native::launch::model_catalog::model_provider(&child.model)
-                                        .unwrap_or(provider),
+                                    &wks_native::launch::model_catalog::model_provider(
+                                        &child.model,
+                                    )
+                                    .unwrap_or_else(|| provider.clone()),
                                     wks_native::launch::model_catalog::model_display_name(
                                         &child.model,
                                     ),
@@ -956,7 +959,7 @@ impl Workspace {
                                             if working {
                                                 d.child(rail_spinner(p))
                                             } else {
-                                                d.child(rail_provider(session.provider.as_str(), p))
+                                                d.child(rail_provider(&session.provider, p))
                                             }
                                         }),
                                     )
@@ -1314,12 +1317,9 @@ impl Workspace {
                                 } else {
                                     ("Offline", p.muted)
                                 };
-                                let provider = match session.provider.as_str() {
-                                    "claude" => "Claude",
-                                    "codex" => "Codex",
-                                    "antigravity" => "Antigravity",
+                                let provider = match session.provider.label() {
                                     "" => "Agent",
-                                    other => other,
+                                    label => label,
                                 };
                                 let model = session.display_model();
                                 let model = if model.is_empty() {

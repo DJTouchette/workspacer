@@ -6,6 +6,7 @@
 use super::*;
 use gpui_component::tooltip::Tooltip;
 use wks_native::conversation::presentation::{Fleet, FleetEntry, FleetKind};
+use wks_native::kernel::Provider;
 
 /// How the card reads at a glance: overline, icon and tone.
 fn kind_face(kind: FleetKind, p: Palette) -> (&'static str, Icon, u32) {
@@ -250,10 +251,10 @@ impl Workspace {
             let live = lookup(&entry.session_id);
             let (status, status_tone) = entry_status(fleet.kind, entry, live.as_ref(), p);
             let openable = self.fleet_openable(owner.as_str(), &entry.session_id);
+            // No live row: an unknown provider, drawn with the generic mark.
             let provider = live
                 .as_ref()
-                .map(|s| s.provider.clone())
-                .unwrap_or_default();
+                .map_or_else(|| Provider::from(""), |s| s.provider.clone());
             let model = live
                 .as_ref()
                 .map(Session::display_model)
@@ -288,7 +289,7 @@ impl Workspace {
                         .items_center()
                         .gap_2()
                         .min_w_0()
-                        .child(chrome::provider_mark(provider.as_str(), 20., p))
+                        .child(chrome::provider_mark(&provider, 20., p))
                         .child(
                             div()
                                 .flex_1()

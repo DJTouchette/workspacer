@@ -14,8 +14,8 @@
 //! A handoff is a new agent reading a file: it does not move the provider
 //! session, its private context or a Fleet Manager's role, and it never stops
 //! or rewrites the source.
-use crate::kernel::SessionId;
 use crate::kernel::methods;
+use crate::kernel::{Provider, SessionId};
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
 
@@ -57,16 +57,16 @@ impl Brief {
 
 /// The other provider a session can continue with, or why it cannot. Native
 /// launches admit Claude and Codex only, so each continues with the other.
-pub fn target(session: &Session) -> Result<&'static str> {
+pub fn target(session: &Session) -> Result<Provider> {
     if session.wake_target {
         bail!(
             "Fleet Manager sessions are replaced through manager replacement, which moves their \
              workers and journal. An ordinary handoff would not, so it is not offered here."
         );
     }
-    let target = match session.provider.as_str() {
-        "claude" | "" => "codex",
-        "codex" | "antigravity" => "claude",
+    let target = match session.provider {
+        Provider::Claude => Provider::Codex,
+        Provider::Codex | Provider::Antigravity => Provider::Claude,
         _ => bail!("Continue with… is available for Claude, Codex, and Antigravity sessions."),
     };
     ensure!(
@@ -79,31 +79,23 @@ pub fn target(session: &Session) -> Result<&'static str> {
 /// Every provider a session can hand off to: the other one first ("Continue
 /// with…"), then its own ("Start fresh from a summary": a new agent with an
 /// empty context, for a session too long or too cold to resume cheaply).
-pub fn targets(session: &Session) -> Result<[&'static str; 2]> {
+pub fn targets(session: &Session) -> Result<[Provider; 2]> {
     let other = target(session)?;
     Ok([other, same(session)])
 }
 
-/// The session's own provider, as a launch target.
-pub fn same(session: &Session) -> &'static str {
-    match session.provider.as_str() {
-        "codex" => "codex",
-        "antigravity" => "antigravity",
-        _ => "claude",
+/// The session's own provider, as a launch target (Claude for one native
+/// launches do not start).
+pub fn same(session: &Session) -> Provider {
+    match session.provider {
+        Provider::Codex | Provider::Antigravity => session.provider.clone(),
+        _ => Provider::Claude,
     }
 }
 
 /// Whether `provider` starts the source's own kind of agent afresh.
-pub fn fresh(session: &Session, provider: &str) -> bool {
-    provider == same(session)
-}
-
-pub fn provider_name(provider: &str) -> &'static str {
-    match provider {
-        "codex" => "Codex",
-        "antigravity" => "Antigravity",
-        _ => "Claude",
-    }
+pub fn fresh(session: &Session, provider: &Provider) -> bool {
+    *provider == same(session)
 }
 
 /// The mode a successor inherits from: Codex plan mode lives beside its
@@ -122,7 +114,7 @@ pub fn source_mode(session: &Session) -> &str {
 /// Bypass in either vocabulary stays full access (the same intent); a mode
 /// the target does not offer, an unknown or live-only mode, or no report at
 /// all falls back to asking.
-pub fn carry_permission(target: &str, source_mode: &str) -> Permission {
+pub fn carry_permission(target: &Provider, source_mode: &str) -> Permission {
     let carried = match source_mode.trim() {
         "bypassPermissions" | "yolo" => Permission::FullAccess,
         "acceptEdits" | "accept-edits" => Permission::AcceptEdits,
@@ -213,9 +205,9 @@ impl Request {
         ensure!(
             self.successor.provider == other || self.successor.provider == same,
             "{} sessions continue with {} or start fresh with {}",
-            provider_name(same),
-            provider_name(other),
-            provider_name(same)
+            same.label(),
+            other.label(),
+            same.label()
         );
         ensure!(
             self.successor.cwd == source.cwd,
@@ -244,7 +236,7 @@ pub enum Stage {
 pub struct Progress {
     pub number: u64,
     pub source: SessionId,
-    pub provider: String,
+    pub provider: Provider,
     pub stage: Stage,
 }
 
@@ -253,7 +245,7 @@ pub struct Progress {
 pub struct HandoffReceipt {
     pub number: u64,
     pub source: SessionId,
-    pub provider: String,
+    pub provider: Provider,
     pub successor: Option<SessionId>,
     pub brief: Option<Written>,
     pub error: Option<String>,
@@ -263,7 +255,7 @@ impl HandoffReceipt {
     /// What the user is told: honest about a fallback brief and about a
     /// brief left behind when the successor could not start.
     pub fn summary(&self) -> String {
-        let name = provider_name(&self.provider);
+        let name = self.provider.label();
         let fallback = self
             .brief
             .as_ref()
@@ -312,14 +304,16 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A source session; `""` is a row that never named its provider.
     fn session(provider: &str) -> Session {
-        Session {
+        let mut session = Session {
             id: "src".into(),
-            provider: provider.into(),
             cwd: "/work/repo-wt".into(),
             mode: Some("idle".into()),
             ..Default::default()
-        }
+        };
+        session.merge(&json!({"provider": provider}));
+        session
     }
 
     fn request(source: &Session, provider: &str) -> Request {
@@ -369,18 +363,33 @@ mod tests {
     #[test]
     fn access_is_carried_and_never_widened() {
         assert_eq!(
-            carry_permission("codex", "bypassPermissions"),
+            carry_permission(&Provider::Codex, "bypassPermissions"),
             Permission::FullAccess
         );
-        assert_eq!(carry_permission("claude", "yolo"), Permission::FullAccess);
-        assert_eq!(carry_permission("codex", "acceptEdits"), Permission::Ask);
-        assert_eq!(carry_permission("codex", "plan"), Permission::Ask);
-        assert_eq!(carry_permission("claude", "plan"), Permission::Plan);
-        assert_eq!(carry_permission("claude", "ask"), Permission::Ask);
-        assert_eq!(carry_permission("claude", ""), Permission::Ask);
-        assert_eq!(carry_permission("claude", "dontAsk"), Permission::Ask);
-        assert_eq!(carry_permission("claude", "auto"), Permission::Auto);
-        assert_eq!(carry_permission("codex", "auto"), Permission::Ask);
+        assert_eq!(
+            carry_permission(&Provider::Claude, "yolo"),
+            Permission::FullAccess
+        );
+        assert_eq!(
+            carry_permission(&Provider::Codex, "acceptEdits"),
+            Permission::Ask
+        );
+        assert_eq!(carry_permission(&Provider::Codex, "plan"), Permission::Ask);
+        assert_eq!(
+            carry_permission(&Provider::Claude, "plan"),
+            Permission::Plan
+        );
+        assert_eq!(carry_permission(&Provider::Claude, "ask"), Permission::Ask);
+        assert_eq!(carry_permission(&Provider::Claude, ""), Permission::Ask);
+        assert_eq!(
+            carry_permission(&Provider::Claude, "dontAsk"),
+            Permission::Ask
+        );
+        assert_eq!(
+            carry_permission(&Provider::Claude, "auto"),
+            Permission::Auto
+        );
+        assert_eq!(carry_permission(&Provider::Codex, "auto"), Permission::Ask);
         // Codex plan mode is its collaboration mode, beside ask/yolo.
         let mut codex = Session::default();
         codex.merge(
@@ -389,7 +398,7 @@ mod tests {
         );
         assert_eq!(source_mode(&codex), "plan");
         assert_eq!(
-            carry_permission("claude", source_mode(&codex)),
+            carry_permission(&Provider::Claude, source_mode(&codex)),
             Permission::Plan
         );
         codex.merge(&json!({"collaborationMode":"default"}));
@@ -466,7 +475,7 @@ mod tests {
         assert_eq!(targets(&stopped).unwrap(), ["codex", "claude"]);
         assert_eq!(targets(&session("codex")).unwrap(), ["claude", "codex"]);
         assert_eq!(targets(&session("")).unwrap(), ["codex", "claude"]);
-        assert!(fresh(&stopped, "claude") && !fresh(&stopped, "codex"));
+        assert!(fresh(&stopped, &Provider::Claude) && !fresh(&stopped, &Provider::Codex));
         let mut manager = stopped.clone();
         manager.wake_target = true;
         assert!(targets(&manager).is_err(), "managers are never handed off");

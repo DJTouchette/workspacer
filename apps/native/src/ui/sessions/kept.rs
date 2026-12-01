@@ -18,10 +18,7 @@ impl Workspace {
     /// been read yet, pauses nothing.
     pub(in crate::ui) fn paused(&self, session: &Session) -> bool {
         session.stopped()
-            && matches!(
-                session.provider.as_str(),
-                "claude" | "codex" | "antigravity" | ""
-            )
+            && session.provider.launchable()
             && self
                 .view
                 .session_open
@@ -34,10 +31,7 @@ impl Workspace {
     pub(in crate::ui) fn resumable(&self, session: &Session) -> bool {
         self.paused(session)
             || session.stopped()
-                && matches!(
-                    session.provider.as_str(),
-                    "claude" | "codex" | "antigravity" | ""
-                )
+                && session.provider.launchable()
                 && self.extras.resume_open.as_deref() == Some(session.id.as_str())
     }
 
@@ -53,10 +47,7 @@ impl Workspace {
         if self.requested_session.is_some() {
             return;
         }
-        if !matches!(
-            session.provider.as_str(),
-            "claude" | "codex" | "antigravity" | ""
-        ) {
+        if !session.provider.launchable() {
             self.extras.notice = "This provider cannot be resumed by the native client yet.".into();
             cx.notify();
             return;
@@ -125,26 +116,19 @@ impl Workspace {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        let provider = match session.provider.as_str() {
-            "codex" => "codex",
-            "antigravity" => "antigravity",
-            _ => "claude",
-        };
+        let provider = wks_native::launch::handoff::same(session);
+        let claude_modes = provider.claude_permissions();
         let permission = match session.access_mode() {
             "bypassPermissions" | "yolo" | "full" => wks_native::launch::Permission::FullAccess,
-            "acceptEdits" | "accept-edits" if matches!(provider, "claude" | "antigravity") => {
+            "acceptEdits" | "accept-edits" if claude_modes => {
                 wks_native::launch::Permission::AcceptEdits
             }
-            "auto" if matches!(provider, "claude" | "antigravity") => {
-                wks_native::launch::Permission::Auto
-            }
-            "plan" if matches!(provider, "claude" | "antigravity") => {
-                wks_native::launch::Permission::Plan
-            }
+            "auto" if claude_modes => wks_native::launch::Permission::Auto,
+            "plan" if claude_modes => wks_native::launch::Permission::Plan,
             _ => wks_native::launch::Permission::Ask,
         };
         let request = NewSession {
-            provider: provider.into(),
+            provider,
             cwd: session.cwd.clone(),
             label: session.label.clone(),
             model: session.model.clone(),

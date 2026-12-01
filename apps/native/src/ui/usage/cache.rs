@@ -223,10 +223,7 @@ impl Workspace {
         session: &Session,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
-        if !matches!(
-            session.provider.as_str(),
-            "claude" | "codex" | "antigravity" | ""
-        ) {
+        if !session.provider.launchable() {
             return Vec::new();
         }
         let session = session.clone();

@@ -1,8 +1,10 @@
 //! Model naming: which provider a model id belongs to, how it reads as a
 //! product name, and the versions Claude's aliases resolve to (learned from
 //! sessions and the hub catalog, saved beside the native settings).
+use crate::kernel::Provider;
+
 /// The provider whose brand a model id belongs to, when the id says so.
-pub fn model_provider(id: &str) -> Option<&'static str> {
+pub fn model_provider(id: &str) -> Option<Provider> {
     let lower = id.trim().to_ascii_lowercase();
     let base = split_window(&lower).0;
     if lower.starts_with("claude")
@@ -10,13 +12,13 @@ pub fn model_provider(id: &str) -> Option<&'static str> {
         || claude_parts(&base).is_some()
         || opus_plan_version(&base).is_some()
     {
-        return Some("claude");
+        return Some(Provider::Claude);
     }
     let lower = lower.rsplit('/').next().unwrap_or(&lower);
     if lower.starts_with("gpt") || lower.contains("codex") {
-        Some("codex")
+        Some(Provider::Codex)
     } else if lower.starts_with("gemini") {
-        Some("antigravity")
+        Some(Provider::Antigravity)
     } else {
         None
     }
@@ -609,11 +611,14 @@ mod tests {
 
     #[test]
     fn model_ids_name_their_provider() {
-        assert_eq!(model_provider("claude-sonnet-4-6"), Some("claude"));
-        assert_eq!(model_provider("opus"), Some("claude"));
-        assert_eq!(model_provider("anthropic/claude-haiku-4-5"), Some("claude"));
-        assert_eq!(model_provider("gpt-5.6-luna"), Some("codex"));
-        assert_eq!(model_provider("gpt-5-codex"), Some("codex"));
+        assert_eq!(model_provider("claude-sonnet-4-6"), Some(Provider::Claude));
+        assert_eq!(model_provider("opus"), Some(Provider::Claude));
+        assert_eq!(
+            model_provider("anthropic/claude-haiku-4-5"),
+            Some(Provider::Claude)
+        );
+        assert_eq!(model_provider("gpt-5.6-luna"), Some(Provider::Codex));
+        assert_eq!(model_provider("gpt-5-codex"), Some(Provider::Codex));
         assert_eq!(model_provider("llama-3"), None);
         assert_eq!(model_provider(""), None);
     }
@@ -913,8 +918,16 @@ mod tests {
         ] {
             assert_eq!(model_display_name(id), name, "{id}");
             assert_eq!(model_display_name(name), name, "{name}");
-            assert_eq!(model_provider(id), provider, "{id}");
-            assert_eq!(model_provider(name), provider, "{name}");
+            assert_eq!(
+                model_provider(id).as_ref().map(Provider::as_str),
+                provider,
+                "{id}"
+            );
+            assert_eq!(
+                model_provider(name).as_ref().map(Provider::as_str),
+                provider,
+                "{name}"
+            );
         }
         assert_eq!(model_family("my-sonnet-finetune"), "my-sonnet-finetune");
         assert_ne!(model_family("my-sonnet-finetune"), model_family("sonnet"));
@@ -956,10 +969,10 @@ mod tests {
         assert!(!model_is_pinned(""));
         assert_eq!(context_window_label(1_000_000), "1M");
         assert_eq!(context_window_label(200_000), "200K");
-        assert_eq!(model_provider("opus[1m]"), Some("claude"));
-        assert_eq!(model_provider("Claude 3.5 Haiku"), Some("claude"));
-        assert_eq!(model_provider("gpt-5.5-codex"), Some("codex"));
-        assert_eq!(model_provider("gemini-3-pro"), Some("antigravity"));
+        assert_eq!(model_provider("opus[1m]"), Some(Provider::Claude));
+        assert_eq!(model_provider("Claude 3.5 Haiku"), Some(Provider::Claude));
+        assert_eq!(model_provider("gpt-5.5-codex"), Some(Provider::Codex));
+        assert_eq!(model_provider("gemini-3-pro"), Some(Provider::Antigravity));
         assert_eq!(model_provider("o3"), None);
     }
 }

@@ -4,6 +4,7 @@ use gpui_component::tooltip::Tooltip;
 use wks_native::{
     conversation::transcript::Row,
     features::Request,
+    kernel::Provider,
     sessions::child_agents::{ChildAgent, ChildAgents},
 };
 
@@ -172,18 +173,14 @@ impl Workspace {
         for child in children {
             let child_key = format!("{key}-child-{}", child.id);
             let managed = child.session_id.is_some();
-            let provider = self
-                .selected_session()
-                .map(|s| s.provider.as_str())
-                .unwrap_or("");
+            let provider = self.selected_session().map(|s| &s.provider);
             let source = if managed {
                 "Workspacer child session".to_owned()
             } else {
                 format!(
                     "{} native subagent",
                     match provider {
-                        "claude" => "Claude",
-                        "codex" => "Codex",
+                        Some(known @ (Provider::Claude | Provider::Codex)) => known.label(),
                         _ => "Provider",
                     }
                 )
@@ -724,8 +721,8 @@ impl Workspace {
                         .text_size(px(scale::CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .child(chrome::brand_badge(
-                            wks_native::launch::model_catalog::model_provider(&model)
-                                .unwrap_or(parent.provider.as_str()),
+                            &wks_native::launch::model_catalog::model_provider(&model)
+                                .unwrap_or_else(|| parent.provider.clone()),
                             wks_native::launch::model_catalog::model_display_name(&model),
                             p,
                             12.,

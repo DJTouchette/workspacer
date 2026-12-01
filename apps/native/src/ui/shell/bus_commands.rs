@@ -174,7 +174,7 @@ impl Workspace {
                     }
                     self.show_new_session(window, cx);
                     if claude {
-                        self.choose_provider("claude", window, cx);
+                        self.choose_provider(wks_native::kernel::Provider::Claude, window, cx);
                     }
                     if !cwd.is_empty() {
                         self.seed_project(&cwd, cx);
