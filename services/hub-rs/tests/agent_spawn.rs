@@ -163,7 +163,7 @@ impl Fixture {
             Arc::new(TaskStore::open(config_dir.join("dispatch-history.json")).unwrap()),
             lookup,
         ));
-        let trees = Worktrees::new(dir.path().join("home"), cfg.clone(), None);
+        let trees = Worktrees::new(dir.path().join("home"), cfg.clone());
         let routing = Arc::new(RoutingService::open(config_dir.clone()).unwrap());
         let coordinator = SpawnCoordinator::new(
             config_dir,

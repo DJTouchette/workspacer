@@ -1,10 +1,8 @@
-//! Host-owned worktree allocation, dependency linking and conservative removal.
+//! Host-owned worktree allocation and dependency linking. Nothing in the hub
+//! removes a worktree; artifact cleanup only prunes build output inside one.
 use super::{atomic_json, config::Config, files::GIT_NO_EXEC, paths};
 use anyhow::{Result, anyhow, bail};
-use claudemon::daemon::{
-    WorktreeAdmission, WorktreeMaintenance,
-    embedded::{Command as EngineCommand, EmbeddedClient},
-};
+use claudemon::daemon::{WorktreeAdmission, WorktreeMaintenance};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -17,9 +15,6 @@ use std::{
 pub mod artifact_cleanup;
 #[path = "worktrees/artifact_cleanup_scheduler.rs"]
 pub mod artifact_cleanup_scheduler;
-#[cfg(windows)]
-#[path = "worktrees/dependency_junctions.rs"]
-mod dependency_junctions;
 
 struct Output {
     ok: bool,
@@ -107,17 +102,15 @@ pub struct Created {
 pub struct Worktrees {
     home: PathBuf,
     config: Arc<Config>,
-    engine: Option<EmbeddedClient>,
     // Holds a candidate through checkout and metadata registration. Returned
     // admission reservations then fence cleanup until daemon registration.
     operations: tokio::sync::Mutex<()>,
 }
 impl Worktrees {
-    pub fn new(home: PathBuf, config: Arc<Config>, engine: Option<EmbeddedClient>) -> Arc<Self> {
+    pub fn new(home: PathBuf, config: Arc<Config>) -> Arc<Self> {
         Arc::new(Self {
             home,
             config,
-            engine,
             operations: tokio::sync::Mutex::new(()),
         })
     }
@@ -135,11 +128,6 @@ impl Worktrees {
             }
             .as_path(),
         )
-    }
-    pub async fn create(self: &Arc<Self>, params: Value) -> Result<Value> {
-        let service = self.clone();
-        // Cancellation of the caller does not abandon checkout or setup hooks.
-        tokio::spawn(async move { Ok(service.create_reserved(params).await?.result) }).await?
     }
     pub async fn create_reserved(&self, params: Value) -> Result<Created> {
         let _operation = self.operations.lock().await;
@@ -264,173 +252,8 @@ impl Worktrees {
             reservation: None,
         })
     }
-    pub async fn remove(&self, cwd: &Path) -> Result<Value> {
-        let _operation = self.operations.lock().await;
-        let root = self.root()?;
-        let cwd = match std::fs::canonicalize(cwd) {
-            Ok(path) => path,
-            Err(_) => return Ok(json!({"ok":false,"skipped":true})),
-        };
-        let root = match std::fs::canonicalize(&root) {
-            Ok(root) => root,
-            Err(_) => return Ok(json!({"ok":false,"skipped":true})),
-        };
-        if (paths::contained(&cwd, &root) && paths::contained(&root, &cwd))
-            || !paths::contained(&cwd, &root)
-        {
-            return Ok(json!({"ok":false,"skipped":true}));
-        }
-        let Some((own, common)) = linked(&cwd).await? else {
-            return Ok(json!({"ok":false,"skipped":true}));
-        };
-        let _lease = match WorktreeMaintenance::acquire_git_dir(&own) {
-            Ok(lease) => lease,
-            Err(error) => return Ok(json!({"ok":false,"skipped":true,"error":error.to_string()})),
-        };
-        let Some(engine) = &self.engine else {
-            return Ok(
-                json!({"ok":false,"skipped":true,"error":"Live session state is unavailable"}),
-            );
-        };
-        let sessions = engine.request(EngineCommand::Sessions).await?;
-        let sessions = sessions
-            .as_array()
-            .ok_or_else(|| anyhow!("invalid daemon session inventory"))?;
-        for row in sessions {
-            if row["mode"] == "stopped" {
-                continue;
-            }
-            let Some(path) = row["cwd"].as_str() else {
-                bail!("live session lacks cwd; cleanup refused");
-            };
-            let path = std::fs::canonicalize(path)?;
-            if paths::contained(&path, &cwd) {
-                return Ok(
-                    json!({"ok":false,"skipped":true,"error":"Worktree still has a live agent"}),
-                );
-            }
-        }
-        let main = common
-            .parent()
-            .ok_or_else(|| anyhow!("Git common directory has no parent"))?;
-        #[cfg(windows)]
-        {
-            // Git for Windows deliberately preserves junctions and their
-            // ancestors while returning success. Detach only the dependency
-            // links this allocation recorded, after the same clean-tree guard.
-            let clean = git(&cwd, &["status", "--porcelain", "--ignore-submodules=none"]).await?;
-            if !clean.ok || !clean.stdout.is_empty() {
-                return Ok(
-                    json!({"ok":false,"skipped":true,"error":"Worktree contains modified or untracked files"}),
-                );
-            }
-            let metadata = own.join("workspacer-allocation.json");
-            if metadata.exists() {
-                let allocation: Value =
-                    serde_json::from_slice(&super::files::bounded_bytes(&metadata, 64 * 1024)?)?;
-                if let Some(links) = allocation["dependencyLinks"].as_array() {
-                    let links = links
-                        .iter()
-                        .map(|link| {
-                            link.as_str()
-                                .map(PathBuf::from)
-                                .ok_or_else(|| anyhow!("invalid recorded dependency link"))
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    for relative in &links {
-                        let path = paths::git_argument(relative)?;
-                        let tracked = git(&cwd, &["ls-files", "-z", "--", &path]).await?;
-                        if !tracked.ok
-                            || !tracked.stdout.is_empty()
-                            || !git(&cwd, &["check-ignore", "-q", "--", &path]).await?.ok
-                        {
-                            bail!("recorded dependency link is no longer ignored and untracked");
-                        }
-                    }
-                    dependency_junctions::remove_recorded(&cwd, main, &links)?;
-                }
-            }
-        }
-        let result = git(
-            main,
-            &[
-                "--git-dir",
-                &paths::git_argument(&common)?,
-                "worktree",
-                "remove",
-                &paths::git_argument(&cwd)?,
-            ],
-        )
-        .await?;
-        if !result.ok {
-            return Ok(json!({"ok":false,"skipped":true,"error":result.stderr.trim()}));
-        }
-        // Windows may keep a successfully deleted directory visible while its
-        // last handle closes. Confirm the postcondition under the same lease;
-        // never recursively delete a leftover/recreated path on Git's behalf.
-        if let Err(error) = confirm_removed(&cwd).await {
-            return Ok(json!({"ok":false,"error":error.to_string()}));
-        }
-        Ok(json!({"ok":true,"removed":cwd}))
-    }
 }
 
-async fn confirm_removed(path: &Path) -> Result<()> {
-    #[cfg(windows)]
-    let settle = Duration::from_secs(2);
-    #[cfg(not(windows))]
-    let settle = Duration::ZERO;
-    confirm_removed_with_budget(path, settle).await
-}
-
-async fn confirm_removed_with_budget(path: &Path, settle: Duration) -> Result<()> {
-    let deadline = tokio::time::Instant::now() + settle;
-    loop {
-        match std::fs::symlink_metadata(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => {
-                return Err(error.into());
-            }
-            Ok(_) if tokio::time::Instant::now() >= deadline => {
-                bail!("Git reported successful worktree removal but the directory remains");
-            }
-            Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
-        }
-    }
-}
-
-#[cfg(test)]
-mod removal_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn successful_removal_requires_absence_and_never_deletes_leftovers() {
-        let dir = tempfile::tempdir().unwrap();
-        let selected = dir.path().join("tree");
-        std::fs::create_dir(&selected).unwrap();
-        std::fs::write(selected.join("keep"), "new content").unwrap();
-        assert!(
-            confirm_removed_with_budget(&selected, Duration::ZERO)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            std::fs::read(selected.join("keep")).unwrap(),
-            b"new content"
-        );
-        let cleanup = selected.clone();
-        let deletion = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            std::fs::remove_file(cleanup.join("keep")).unwrap();
-            std::fs::remove_dir(cleanup).unwrap();
-        });
-        confirm_removed_with_budget(&selected, Duration::from_secs(1))
-            .await
-            .unwrap();
-        deletion.await.unwrap();
-        assert!(!selected.exists());
-    }
-}
 pub fn slug(name: &str) -> String {
     let mut slug = String::new();
     let mut dash = false;
@@ -673,6 +496,6 @@ pub(crate) fn install(mut options: crate::Options, config: Arc<Config>) -> crate
     let Some(home) = options.home_dir.clone() else {
         return options;
     };
-    options.worktrees = Some(Worktrees::new(home, config, options.engine.clone()));
+    options.worktrees = Some(Worktrees::new(home, config));
     options
 }
