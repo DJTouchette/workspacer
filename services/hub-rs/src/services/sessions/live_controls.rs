@@ -155,7 +155,7 @@ impl Controls {
             let Some(row) = rows.get_mut(id) else {
                 return Ok(());
             };
-            if SessionRow::new(row).status() == Some("ended") || SessionRow::new(row).is_remote() {
+            if SessionRow::new(row).status_ended() || SessionRow::new(row).is_remote() {
                 return Ok(());
             }
             if !self.confirmed.confirm(row, stamp, &patch) {
@@ -217,7 +217,7 @@ impl Controls {
             .unwrap_or_default();
         let live = self.rows.read().unwrap();
         for row in rows {
-            let Some(id) = row["sessionId"].as_str() else {
+            let Some(id) = SessionRow::new(row).id_wire() else {
                 continue;
             };
             let parent = [
@@ -1522,7 +1522,9 @@ mod history_tests {
             dir.path().join("tui-names.json"),
             serde_json::to_vec(&json!({&cwd:"Probe project"}))?,
         )?;
-        archive.set(json!({"sessionId":"done","archived":true}))?;
+        archive.set(crate::services::sessions::session_archive::Set::new(
+            "done", true,
+        ))?;
         open.set(json!({"sessionId":"live","open":true}))?;
         let page = controls.history(parse(json!({}))?).await?;
         let row = |id: &str| {

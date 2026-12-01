@@ -58,7 +58,7 @@ impl Dismissals {
             .values()
             .map(|(_, row)| {
                 let mut row = row.clone();
-                row["status"] = json!("ended");
+                row["status"] = json!(workspacer_kernel::SessionStatus::Ended);
                 row["mode"] = json!("stopped");
                 row
             })
@@ -68,12 +68,12 @@ impl Dismissals {
 pub fn orphans(rows: &[Value]) -> Value {
     let parents: BTreeMap<_, _> = rows
         .iter()
-        .filter_map(|r| r["sessionId"].as_str().map(|id| (id, r)))
+        .filter_map(|r| SessionRow::new(r).id_wire().map(|id| (id, r)))
         .collect();
     let mut candidates: BTreeMap<String, Value> = BTreeMap::new();
     for row in rows {
-        let id = row["sessionId"].as_str().unwrap_or("");
         let view = SessionRow::new(row);
+        let id = view.id_str();
         let Some(parent) = view.parent() else {
             continue;
         };
@@ -94,6 +94,8 @@ pub fn orphans(rows: &[Value]) -> Value {
             .unwrap()
             .push(json!(id));
     }
+    // Keyed by parent id, so already in id order: the stable sort below keeps
+    // it among parents with as many children.
     let mut rows: Vec<_> = candidates.into_values().collect();
     for row in &mut rows {
         row["children"]
@@ -107,7 +109,6 @@ pub fn orphans(rows: &[Value]) -> Value {
             .unwrap()
             .len()
             .cmp(&a["children"].as_array().unwrap().len())
-            .then_with(|| a["sessionId"].as_str().cmp(&b["sessionId"].as_str()))
     });
     let note = if rows.is_empty() {
         "Nothing is orphaned here: every live agent either has a live parent or was never dispatched by one.".to_owned()

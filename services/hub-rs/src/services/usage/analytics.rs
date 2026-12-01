@@ -134,10 +134,7 @@ impl Analytics {
         // once per session ever recorded, every pass.
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for row in snapshots {
-            let id = row["sessionId"]
-                .as_str()
-                .or_else(|| row["session_id"].as_str())
-                .unwrap_or("");
+            let id = crate::services::sessions::row::SessionRow::new(row).id_str();
             if id.is_empty()
                 || id.len() > 128
                 || id.starts_with("agent-")
@@ -174,10 +171,10 @@ impl Analytics {
             .into_iter()
             .find_map(|v| v.as_str().filter(|s| !s.is_empty()))
             .unwrap_or("");
-            let stopped = row["status"] == "ended" || row["mode"] == "stopped";
+            let stopped = crate::services::sessions::row::SessionRow::new(row).ended();
             if background
                 && stopped
-                && prior["status"] == "ended"
+                && crate::services::sessions::row::SessionRow::new(&prior).status_ended()
                 && within(&folded, id, ENDED_CHECK_EVERY)
             {
                 continue;

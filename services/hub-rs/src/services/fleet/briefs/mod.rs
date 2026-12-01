@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use workspacer_kernel::methods;
+use workspacer_kernel::{ProjectPath, methods};
 fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
@@ -275,8 +275,10 @@ enum Change {
     },
 }
 /// The project directory a call names (`""` when absent).
-fn project(project: &Option<String>) -> PathBuf {
-    PathBuf::from(project.as_deref().unwrap_or(""))
+fn project(project: &Option<ProjectPath>) -> PathBuf {
+    project
+        .as_ref()
+        .map_or_else(PathBuf::new, |project| project.as_path().to_path_buf())
 }
 /// The section a call names, in its canonical spelling.
 fn section(section: &Option<String>) -> Result<String> {
@@ -294,14 +296,14 @@ fn section(section: &Option<String>) -> Result<String> {
 #[serde(default)]
 struct Check {
     #[serde(deserialize_with = "lenient")]
-    project: Option<String>,
+    project: Option<ProjectPath>,
 }
 /// `briefs.append { project, section, line, sessionId?, result? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Append {
     #[serde(deserialize_with = "lenient")]
-    project: Option<String>,
+    project: Option<ProjectPath>,
     #[serde(deserialize_with = "lenient")]
     section: Option<String>,
     #[serde(deserialize_with = "lenient")]
@@ -316,7 +318,7 @@ struct Append {
 #[serde(default)]
 struct Archive {
     #[serde(deserialize_with = "lenient")]
-    project: Option<String>,
+    project: Option<ProjectPath>,
     #[serde(deserialize_with = "lenient")]
     section: Option<String>,
     /// A whole number, checked here.

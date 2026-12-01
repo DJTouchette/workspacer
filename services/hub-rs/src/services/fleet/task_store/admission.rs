@@ -20,7 +20,7 @@ fn retry_source(state: &History, input: &Value) -> Option<(String, Value)> {
         return None;
     }
     for task in &state.tasks {
-        if task["ownerSessionId"] != input["owner"]["sessionId"]
+        if task["ownerSessionId"].as_str() != owner_id(&input["owner"])
             || !same_project(task, &input["projectCwd"])
             || input.get("taskId").is_some_and(|id| *id != task["taskId"])
             || task.get("workflow").is_some() && text(&input["workflowStepId"]).is_empty()
@@ -81,7 +81,7 @@ pub fn validate_admission(state: &History, input: &Value) -> Result<()> {
                 && !sources.iter().any(|s| {
                     state.requests.iter().any(|r| {
                         r["requestId"] == s["requestId"]
-                            && r["ownerSessionId"] == owner["sessionId"]
+                            && r["ownerSessionId"].as_str() == owner_id(owner)
                             && r["intents"].as_array().into_iter().flatten().any(|i| {
                                 i["key"] == s["intentKey"]
                                     && i["taskId"] == task["taskId"]
@@ -98,7 +98,7 @@ pub fn validate_admission(state: &History, input: &Value) -> Result<()> {
         && state
             .requests
             .iter()
-            .any(|r| r["ownerSessionId"] == owner["sessionId"] && r.get("intents").is_some())
+            .any(|r| r["ownerSessionId"].as_str() == owner_id(owner) && r.get("intents").is_some())
     {
         bail!(
             "Resolve source request and use its taskId before dispatch, or explicit trackTask:false"
@@ -106,7 +106,8 @@ pub fn validate_admission(state: &History, input: &Value) -> Result<()> {
     }
     if !text(&input["taskId"]).is_empty()
         && task.is_none_or(|t| {
-            t["ownerSessionId"] != owner["sessionId"] || !same_project(t, &input["projectCwd"])
+            t["ownerSessionId"].as_str() != owner_id(owner)
+                || !same_project(t, &input["projectCwd"])
         })
     {
         bail!("Task belongs to another manager/project or is unavailable");
@@ -162,7 +163,7 @@ impl TaskStore {
             let session=bounded_id(&input["sessionId"])?;
             for task in &state.tasks {
                 if let Some(a)=task["attempts"].as_array().unwrap().iter().find(|a|a["sessionId"]==session) {
-                    if task["ownerSessionId"]!=input["owner"]["sessionId"] || !same_project(task,&input["projectCwd"])
+                    if task["ownerSessionId"].as_str()!=owner_id(&input["owner"]) || !same_project(task,&input["projectCwd"])
                         || input.get("taskId").is_some_and(|v|!text(v).is_empty()&&*v!=task["taskId"])
                         || input.get("workflowStepId").is_some_and(|v|!text(v).is_empty()&&*v!=a["workflowStepId"]) {
                         bail!("Recorded session attempt belongs to a different manager/project/task/step");
@@ -172,7 +173,7 @@ impl TaskStore {
             }
             validate_admission(state,&input)?;
             let source=retry_source(state,&input);let mut id=source.as_ref().map(|(id,_)|id.clone()).unwrap_or_else(||text(&input["taskId"]).into());let at=now();
-            if id.is_empty(){id=uuid::Uuid::new_v4().to_string();state.tasks.push(json!({"taskId":id,"ownerSessionId":input["owner"]["sessionId"],"ownerLabel":input["owner"].get("label").unwrap_or(&input["owner"]["sessionId"]),"projectCwd":input["projectCwd"],"title":input["title"].as_str().unwrap_or("Unclassified dispatch").chars().take(300).collect::<String>(),"createdAt":at,"attempts":[]}));}
+            if id.is_empty(){id=uuid::Uuid::new_v4().to_string();state.tasks.push(json!({"taskId":id,"ownerSessionId":owner_id(&input["owner"]),"ownerLabel":owner_label(&input["owner"]),"projectCwd":input["projectCwd"],"title":input["title"].as_str().unwrap_or("Unclassified dispatch").chars().take(300).collect::<String>(),"createdAt":at,"attempts":[]}));}
             let bound=state.task(&id)?;
             if bound.get("workflow").is_some() {
                 let reservation=&bound["dispatchReservation"];
@@ -233,7 +234,7 @@ impl TaskStore {
                         reading[key] = v.clone();
                     }
                 }
-                (observed.get(text(&s["sessionId"])) != Some(&reading)).then_some(reading)
+                (observed.get(SessionRow::new(s).id_str()) != Some(&reading)).then_some(reading)
             })
             .collect();
         if snapshots.is_empty() {
@@ -241,12 +242,12 @@ impl TaskStore {
         }
 
         let fresh=self.transaction(|state|{let mut fresh=Vec::new();let at=now();
-            for s in &snapshots{if !text(&s["hub"]).is_empty(){continue;}let id=text(&s["sessionId"]);
+            for s in &snapshots{let row=SessionRow::new(s);if row.is_remote(){continue;}let id=row.id_str();
                 for task in &mut state.tasks{
                     let Some(a)=task["attempts"].as_array_mut().unwrap().iter_mut().find(|a|a["sessionId"]==id && a["executionTarget"]!="paired")else{continue;};
-                    let lifecycle=if s["status"]=="ended"{"ended"}else if !s["pendingApproval"].is_null()&&s["pendingApproval"]!=false||s["pendingQuestions"].as_array().is_some_and(|a|!a.is_empty())||s["pendingQuestions"]["length"].as_u64().unwrap_or(0)>0{"needs-decision"}else if s["status"]=="starting"{"starting"}else if s["ambientState"]=="idle"{"idle"}else{"running"};
-                    a["observedAt"]=at.clone().into();a["stale"]=false.into();a["live"]=(s["status"]!="ended").into();a["lifecycle"]=lifecycle.into();fresh.push((SessionId::from(id),at.clone()));
-                    if s["status"]=="ended"{if a.get("endedAt").is_none(){a["endedAt"]=at.clone().into();}}else{remove(a,"endedAt");}
+                    let lifecycle=if row.status_ended(){"ended"}else if !s["pendingApproval"].is_null()&&s["pendingApproval"]!=false||s["pendingQuestions"].as_array().is_some_and(|a|!a.is_empty())||s["pendingQuestions"]["length"].as_u64().unwrap_or(0)>0{"needs-decision"}else if row.status()==Some(workspacer_kernel::SessionStatus::Starting){"starting"}else if s["ambientState"]=="idle"{"idle"}else{"running"};
+                    a["observedAt"]=at.clone().into();a["stale"]=false.into();a["live"]=(!row.status_ended()).into();a["lifecycle"]=lifecycle.into();fresh.push((SessionId::from(id),at.clone()));
+                    if row.status_ended(){if a.get("endedAt").is_none(){a["endedAt"]=at.clone().into();}}else{remove(a,"endedAt");}
                     if let Ok(start)=chrono::DateTime::parse_from_rfc3339(text(&a["acceptedAt"])){a["metrics"]["wallMs"]=(chrono::Utc::now().signed_duration_since(start).num_milliseconds().max(0)).into();}
                     let sl=&s["statusLine"];let usage=&s["usage"];
                     for key in ["totalInputTokens","totalOutputTokens","costUSD"]{let input=sl.get(key).filter(|v|!v.is_null()).or_else(||usage.get(key).filter(|v|v.as_f64().is_some_and(|n|n>0.)));if let Some(v)=input.filter(|v|v.as_f64().is_some_and(|n|n>=0.&&n.is_finite())){a["metrics"][match key{"totalInputTokens"=>"inputTokens","totalOutputTokens"=>"outputTokens",_=>key}]=v.clone();}}
@@ -262,7 +263,10 @@ impl TaskStore {
             }Ok(fresh)
         })?;
         for (id, _) in &fresh {
-            if let Some(snapshot) = snapshots.iter().find(|s| s["sessionId"] == id.as_str()) {
+            if let Some(snapshot) = snapshots
+                .iter()
+                .find(|s| SessionRow::new(s).id_wire() == Some(id.as_str()))
+            {
                 observed.insert(id.to_string(), snapshot.clone());
             }
         }

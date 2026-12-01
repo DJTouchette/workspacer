@@ -375,10 +375,12 @@ impl Wakes {
             if ended(parent) || parent["ambientState"] != "idle" {
                 continue;
             }
+            let parent_id = SessionRow::new(parent).id_wire();
             for child in &rows {
-                if child["parentSessionId"] != parent["sessionId"]
-                    || child["sessionId"] == parent["sessionId"]
-                    || self.is_remote(text(child, "sessionId"))
+                let child_id = SessionRow::new(child).id_wire();
+                if child["parentSessionId"].as_str() != parent_id
+                    || child_id == parent_id
+                    || self.is_remote(child_id.unwrap_or(""))
                     || !idle(child)
                 {
                     continue;
@@ -389,8 +391,8 @@ impl Wakes {
                     schedule(
                         &mut state,
                         "catch-up",
-                        text(parent, "sessionId"),
-                        text(child, "sessionId"),
+                        parent_id.unwrap_or(""),
+                        child_id.unwrap_or(""),
                         0,
                         now,
                         0,

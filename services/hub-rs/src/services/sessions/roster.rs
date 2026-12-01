@@ -48,7 +48,7 @@ fn valid(row: &Value) -> bool {
 pub fn ended(row: &Value) -> bool {
     let row = SessionRow::new(row);
     let mode = row.mode_wire().unwrap_or("");
-    mode == "stopped" || (mode.is_empty() && row.status() == Some("ended"))
+    mode == "stopped" || (mode.is_empty() && row.status_ended())
 }
 
 /// A running session with a known state.

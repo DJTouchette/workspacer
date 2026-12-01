@@ -33,7 +33,7 @@ impl Delivery for NativeDelivery {
             };
             Ok((self.lookup)(&target)
                 .filter(|row| {
-                    row["status"] != "ended"
+                    !crate::services::sessions::row::SessionRow::new(row).status_ended()
                         && row.get("hub").is_none_or(|hub| hub.is_null() || hub == "")
                 })
                 .map(|_| target))
@@ -211,7 +211,7 @@ fn install_origin(
         {
             let _ = super::paired::project_snapshot(
                 record,
-                &serde_json::json!({"status":"starting","connectionState":"offline"}),
+                &serde_json::json!({"status":workspacer_kernel::SessionStatus::Starting,"connectionState":"offline"}),
                 &proxies,
                 workflow.as_deref(),
                 &hub,
@@ -227,7 +227,7 @@ fn install_origin(
         loop {
             tokio::select! {biased;
                 _=stopping.changed()=>{client.close();return Ok(())}
-                event=events.recv()=>match event{Ok(event)=>{if event.topic=="sessions.snapshot"{if let Some(snapshot)=&event.data{if let Some(record)=origin.records().iter().find(|record|record.peer==event.hub&&record.session_id.as_ref().is_some_and(|id|snapshot["sessionId"]==*id)){let _=super::paired::project_snapshot(record,snapshot,&proxies,workflow.as_deref(),&hub).await;}}}else {if let Err(error)=origin.update(&event).await{eprintln!("remote dispatch receipt retained: {error}");}if let Some(record)=origin.records().iter().find(|record|record.peer==event.hub&&event.data.as_ref().is_some_and(|data|data["dispatchId"]==record.dispatch_id)){let _=super::paired::project_retained(record,&proxies,workflow.as_deref(),&hub).await;}}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{},Err(_)=>anyhow::bail!("remote dispatch observer disconnected")},
+                event=events.recv()=>match event{Ok(event)=>{if event.topic=="sessions.snapshot"{if let Some(snapshot)=&event.data{if let Some(record)=origin.records().iter().find(|record|record.peer==event.hub&&record.session_id.as_ref().is_some_and(|id|crate::services::sessions::row::SessionRow::new(snapshot).id_wire()==Some(id.as_str()))){let _=super::paired::project_snapshot(record,snapshot,&proxies,workflow.as_deref(),&hub).await;}}}else {if let Err(error)=origin.update(&event).await{eprintln!("remote dispatch receipt retained: {error}");}if let Some(record)=origin.records().iter().find(|record|record.peer==event.hub&&event.data.as_ref().is_some_and(|data|data["dispatchId"]==record.dispatch_id)){let _=super::paired::project_retained(record,&proxies,workflow.as_deref(),&hub).await;}}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{},Err(_)=>anyhow::bail!("remote dispatch observer disconnected")},
                 _=tick.tick()=>{
                     let peers=routes.peers();let active:BTreeSet<String>=peers.into_iter().filter(|peer|peer.connected).map(|peer|peer.name).collect();
                     for peer in &active{if !connected.contains(peer)||origin.records().iter().any(|record|record.peer==*peer&&record.state=="open"){if let Err(error)=origin.reconcile(peer).await{eprintln!("remote dispatch reconciliation deferred: {error}");}}}

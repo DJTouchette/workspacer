@@ -382,7 +382,8 @@ impl Receiver {
         };
         let expected = admission.session.clone();
         let result = self.execution.spawn(caller, admission, params).await?;
-        if result["sessionId"] != expected {
+        let returned = crate::services::launch::receipt::SpawnReceipt::read(&result).session_id;
+        if returned.as_ref().map(|id| id.as_str()) != Some(expected.as_str()) {
             bail!("remote spawn response changed admitted session; outcome unknown, do not retry")
         }
         Ok(result)

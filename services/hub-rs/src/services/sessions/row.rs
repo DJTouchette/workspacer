@@ -16,7 +16,7 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, RwLock},
 };
-use workspacer_kernel::{Provider, SessionId, SessionMode, Transport};
+use workspacer_kernel::{Provider, SessionId, SessionMode, SessionStatus, Transport};
 
 /// Session rows by id: the hub projection, or the paired-worker proxies.
 pub type SessionRows = BTreeMap<SessionId, Value>;
@@ -50,9 +50,15 @@ impl<'a> SessionRow<'a> {
     /// `sessionId` (`snapshots::compat` sets both); empty when the row has
     /// neither.
     pub fn id_str(&self) -> &'a str {
-        self.text("session_id")
-            .or_else(|| self.text("sessionId"))
-            .unwrap_or("")
+        self.id_wire().unwrap_or("")
+    }
+
+    /// The session's id as the row carries it: the engine's `session_id`,
+    /// else the Hub's `sessionId`; `None` when the row has neither as text.
+    /// `snapshots::compat` stamps both with the same value on every projected
+    /// row, so readers that once indexed either spelling read this.
+    pub fn id_wire(&self) -> Option<&'a str> {
+        self.text("session_id").or_else(|| self.text("sessionId"))
     }
 
     /// [`SessionRow::id_str`] as a [`SessionId`].
@@ -97,14 +103,20 @@ impl<'a> SessionRow<'a> {
         self.text("transport") == Some("stream")
     }
 
-    /// The client-facing status the Hub stamps (`active`, `ended`, …).
-    pub fn status(&self) -> Option<&'a str> {
-        self.text("status")
+    /// The Session status the Hub stamps (`active`, `ended`, …); `None`
+    /// when absent or not text.
+    pub fn status(&self) -> Option<SessionStatus> {
+        self.text("status").map(SessionStatus::from_wire)
+    }
+
+    /// The status says the row is over (`status: ended`), whatever the mode.
+    pub fn status_ended(&self) -> bool {
+        self.status().is_some_and(|status| status.is_ended())
     }
 
     /// Ended: status `ended`, or the engine's mode is `stopped`.
     pub fn ended(&self) -> bool {
-        self.status() == Some("ended") || self.text("mode") == Some("stopped")
+        self.status_ended() || self.mode().is_stopped()
     }
 
     /// The managing session (`parentSessionId`), when one is named.
@@ -161,6 +173,7 @@ mod tests {
         assert_eq!(row.provider(), Provider::Codex);
         assert_eq!(row.mode(), SessionMode::Approval);
         assert_eq!(row.transport(), Transport::Stream);
+        assert_eq!(row.status(), Some(SessionStatus::Active));
         assert!(row.is_stream() && !row.ended() && row.is_wake_target() && row.is_remote());
         assert_eq!(
             (row.parent(), row.cwd(), row.job_id(), row.hub()),

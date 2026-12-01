@@ -50,7 +50,8 @@ pub(super) fn label(row: &Value) -> String {
         .into()
 }
 pub fn message(row: &Value, note: &str, decision: bool) -> String {
-    let entry = json!({"label":label(row),"sessionId":row["sessionId"],"cwd":row["cwd"],"note":note,"needsDecision":decision});
+    let view = crate::services::sessions::row::SessionRow::new(row);
+    let entry = json!({"label":label(row),"sessionId":view.id_wire(),"cwd":view.cwd(),"note":note,"needsDecision":decision});
     crate::services::fleet::fleet_messages::build("progress", &[entry], false)
         .expect("known progress message kind")
 }
@@ -118,7 +119,9 @@ impl Progress {
             .is_some_and(|state| state.held(&parent).is_some());
         if remote.is_none()
             && !held
-            && (self.lookup)(&parent).is_none_or(|row| row["status"] == "ended")
+            && (self.lookup)(&parent).is_none_or(|row| {
+                crate::services::sessions::row::SessionRow::new(&row).status_ended()
+            })
         {
             bail!(
                 "report_progress: your parent session ({parent}) has ended — there is nobody to receive this. Carry on and put it in your final message."
@@ -175,7 +178,9 @@ impl Progress {
             .as_ref()
             .map(|state| state.admit(&[&parent]))
             .transpose()?;
-        if (self.lookup)(&parent).is_none_or(|row| row["status"] == "ended") {
+        if (self.lookup)(&parent)
+            .is_none_or(|row| crate::services::sessions::row::SessionRow::new(&row).status_ended())
+        {
             bail!("report_progress: parent changed before delivery; the note was not sent");
         }
         (self.deliver)(parent.clone(), message).await?;

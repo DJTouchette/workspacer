@@ -3,10 +3,9 @@
 //! plugin launch callbacks remain explicit admission adapters, not fallbacks.
 use crate::services::{
     accounts::profiles::Profiles,
-    fleet::task_store,
-    fleet::workflow_runtime::{Admission, WorkflowRuntime},
     launch::agent_lifecycle::Lifecycle,
     launch::dispatch_templates,
+    launch::fleet_hooks::{DispatchAdmission, LaunchLineage, WorkflowClaim},
     launch::spawn_plan::{self, Plan},
     platform::paths,
     shell::config::Config,
@@ -55,11 +54,12 @@ pub struct SpawnCoordinator {
     library: Library,
     home: PathBuf,
     pub lifecycle: Arc<Lifecycle>,
-    pub workflow: Arc<WorkflowRuntime>,
+    /// Fleet's dispatch records and workflow runtime, behind Launch's port.
+    workflow: Arc<dyn DispatchAdmission>,
     worktrees: Arc<Worktrees>,
     routing: Arc<RoutingService>,
-    replacements:
-        Mutex<Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>>,
+    /// Fleet's manager replacement journal, behind Launch's port.
+    replacements: Mutex<Option<Arc<dyn LaunchLineage>>>,
     launch_integrations: Mutex<Option<(crate::Handle, Arc<crate::plugins::launch::Preparation>)>>,
     accepting: Mutex<bool>,
     active: AtomicUsize,
@@ -72,7 +72,7 @@ impl SpawnCoordinator {
         home: PathBuf,
         config: Arc<Config>,
         lifecycle: Arc<Lifecycle>,
-        workflow: Arc<WorkflowRuntime>,
+        workflow: Arc<dyn DispatchAdmission>,
         worktrees: Arc<Worktrees>,
         routing: Arc<RoutingService>,
     ) -> Arc<Self> {
@@ -93,10 +93,7 @@ impl SpawnCoordinator {
             stopping: tokio::sync::Notify::new(),
         })
     }
-    pub fn set_replacements(
-        &self,
-        state: Arc<crate::services::fleet::manager_replacements::ReplacementState>,
-    ) {
+    pub(crate) fn set_replacements(&self, state: Arc<dyn LaunchLineage>) {
         *self.replacements.lock().unwrap() = Some(state);
     }
     pub fn set_launch_integrations(
@@ -376,7 +373,9 @@ impl SpawnCoordinator {
         let mut enrichers = crate::services::sessions::snapshots::SnapshotEnrichers::default();
         enrichers.register(self.lifecycle.clone());
         if let Some(state) = &replacements {
-            enrichers.register(state.clone());
+            enrichers
+                .register(state.clone()
+                    as Arc<dyn crate::services::sessions::snapshots::SnapshotEnricher>);
         }
         let mut next = parent.to_owned();
         let mut seen = std::collections::BTreeSet::new();
@@ -514,9 +513,9 @@ impl SpawnCoordinator {
                 } else {
                     let owner = text(&record.metadata, "parentSessionId");
                     input["owner"] = self.workflow.owner_snapshot(owner).unwrap_or(Value::Null);
-                    let receipt = self.workflow.tasks.accept(input, || {
+                    let receipt = self.workflow.accept(input, &mut || {
                         if !token.is_empty() {
-                            task_store::manager(
+                            self.workflow.require_manager(
                                 &self.workflow.owner_snapshot(owner).unwrap_or(Value::Null),
                             )?;
                         }
@@ -529,7 +528,7 @@ impl SpawnCoordinator {
                     }
                 }
                 if !token.is_empty() {
-                    self.workflow.tasks.release_workflow_dispatch(task, token)?;
+                    self.workflow.release_workflow_dispatch(task, token)?;
                 }
                 self.lifecycle.finish_dispatch(&session, operation).await
             }
@@ -605,7 +604,7 @@ impl SpawnCoordinator {
         let replacements = self.replacements.lock().unwrap().clone();
         let _lineage_guard = if let Some(state) = &replacements {
             state.assert_resume(text(&params, "resumeSessionId"))?;
-            Some(state.admit(&[
+            Some(state.admit_spawn(&[
                 text(&params, "resumeSessionId"),
                 text(&params, "dispatchOwnerSessionId"),
                 text(&params, "parentSessionId"),
@@ -700,7 +699,6 @@ impl SpawnCoordinator {
             text(&params, "resumeSessionId").into()
         };
         self.workflow
-            .tasks
             .validate_admission(&self.tracking_input(&params, &project))?;
         // Validate provider/profile/model before any checkout or reservation.
         let mut routing_audit = self.routing.begin_spawn_audit(caller.as_ref());
@@ -733,11 +731,11 @@ impl SpawnCoordinator {
         } else {
             None
         };
-        let mut admission: Option<Admission> = None;
+        let mut admission: Option<WorkflowClaim> = None;
         let mut template = None;
         if !text(&params, "workflowStepId").is_empty() {
             let owner = text(&params, "dispatchOwnerSessionId").to_owned();
-            let claim = self.workflow.admit(&params, &owner)?;
+            let claim = self.workflow.claim_workflow_step(&params, &owner)?;
             template = Some(claim.template.clone());
             params = claim.params.clone();
             admission = Some(claim);
@@ -774,7 +772,7 @@ impl SpawnCoordinator {
         }
         let result=async {
             if let Some(template)=&template{if admission.is_some()&&!template["resultSchema"].is_null(){params["resultSchema"]=template["resultSchema"].clone();}}
-            if let Some(schema)=params.get("resultSchema").filter(|v|!v.is_null()){crate::services::fleet::worker_results::check_schema(schema).map_err(|error|anyhow!(error))?;}
+            if let Some(schema)=params.get("resultSchema").filter(|v|!v.is_null()){super::result_contracts::check_schema(schema).map_err(|error|anyhow!(error))?;}
             let mut reservation:Option<Reservation>=None;let mut worktree=None;let mut execution=project.clone();
             if params["worktree"]==true{
                 let created=self.preparation(self.worktrees.create_reserved(json!({"repoCwd":project,"name":params["label"]}))).await;
@@ -804,7 +802,7 @@ impl SpawnCoordinator {
                 plan.metadata["remoteOrigin"]=remote.origin();
                 plan.metadata["projectCwd"]=json!(remote.repo_cwd());
                 let mut instructions=plan.request["instructions"].as_str().unwrap_or("").to_owned();
-                if !instructions.contains(crate::services::fleet::worker_results::ESCALATION_CONTRACT) {instructions.push_str("\n\n");instructions.push_str(crate::services::fleet::worker_results::ESCALATION_CONTRACT);}
+                if !instructions.contains(super::result_contracts::ESCALATION_CONTRACT) {instructions.push_str("\n\n");instructions.push_str(super::result_contracts::ESCALATION_CONTRACT);}
                 plan.request["instructions"]=json!(instructions);
                 if remote.worktree() {worktree=Some(json!({"projectCwd":remote.repo_cwd(),"executionCwd":remote.cwd(),"requested":true,"allocated":true,"fallback":false,"branch":remote.branch()}));}
             }
@@ -853,9 +851,9 @@ impl SpawnCoordinator {
             else if text(&params,"resumeSessionId").is_empty(){
                 let mut input=tracking;
                 input["owner"]=self.dispatch_owner(&params);
-                let accepted=self.workflow.tasks.accept(input,||{
+                let accepted=self.workflow.accept(input,&mut ||{
                     let owner=self.dispatch_owner(&params);
-                    if admission.is_some(){task_store::manager(&owner)?;}Ok(())
+                    if admission.is_some(){self.workflow.require_manager(&owner)?;}Ok(())
                 });
                 match accepted{
                     Ok(Some(ids))=>{
@@ -875,7 +873,7 @@ impl SpawnCoordinator {
                     }
                 }
             }
-            if let Some(admission)=&admission{if let Err(error)=self.workflow.tasks.release_workflow_dispatch(&admission.task_id,&admission.token){receipt["workflowAdmissionPending"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}}
+            if let Some(admission)=&admission{if let Err(error)=self.workflow.release_workflow_dispatch(&admission.task_id,&admission.token){receipt["workflowAdmissionPending"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}}
             if receipt["workflowAdmissionPending"]!=true && receipt["dispatchMetadataUnavailable"]!=true {
                 if let Err(error)=self.lifecycle.finish_dispatch(&id,&operation).await {receipt["dispatchMetadataUnavailable"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}
             }
@@ -893,7 +891,6 @@ impl SpawnCoordinator {
                     }
                     if let Err(error) = self
                         .workflow
-                        .tasks
                         .release_workflow_dispatch(&admission.task_id, &admission.token)
                     {
                         return Err(anyhow!(

@@ -98,9 +98,7 @@ impl EvidenceSource for NativeSources {
             let (sessions, clients, peers) = tokio::join!(sessions, clients, peers);
             if let (Some(terminals), Ok(rows)) = (&self.terminals, &sessions) {
                 for row in rows.as_array().into_iter().flatten() {
-                    if let Some(id) = row["session_id"]
-                        .as_str()
-                        .or_else(|| row["sessionId"].as_str())
+                    if let Some(id) = crate::services::sessions::row::SessionRow::new(row).id_wire()
                     {
                         terminals.confirm_shell_observation(id);
                     }
@@ -199,18 +197,15 @@ fn terminal_blockers(rows: &Value, owned: &std::collections::BTreeSet<String>) -
         .into_iter()
         .flatten()
         .filter_map(|row| {
-            let id = row["session_id"]
-                .as_str()
-                .or_else(|| row["sessionId"].as_str())?;
-            (owned.contains(id) && row["mode"] != "stopped" && row["status"] != "ended").then(
-                || {
+            let id = crate::services::sessions::row::SessionRow::new(row).id_wire()?;
+            (owned.contains(id) && !crate::services::sessions::row::SessionRow::new(row).ended())
+                .then(|| {
                     Blocker::new(
                         "terminal-unknown",
                         id,
                         "Owned shell has no trustworthy foreground-work telemetry",
                     )
-                },
-            )
+                })
         })
         .collect()
 }

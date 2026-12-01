@@ -184,7 +184,7 @@ impl Links {
 
     /// Adds `pullRequest` to a session snapshot that has a link.
     pub(crate) fn enrich(&self, mut row: Value) -> Value {
-        let Some(id) = row["sessionId"].as_str() else {
+        let Some(id) = crate::services::sessions::row::SessionRow::new(&row).id_wire() else {
             return row;
         };
         let wire = self.state.lock().unwrap().get(id).and_then(Link::wire);

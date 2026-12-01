@@ -49,7 +49,7 @@ fn idle(row: &Value) -> bool {
     !matches!(
         mode,
         "responding" | "working" | "thinking" | "streaming" | "running" | "stopped"
-    ) && row["status"] != "ended"
+    ) && !crate::services::sessions::row::SessionRow::new(row).status_ended()
         && row["pendingApproval"].is_null()
         && row["pendingQuestions"].is_null()
 }

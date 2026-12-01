@@ -223,7 +223,7 @@ impl DeferredHistory {
         if self.history.is_none() {
             return false;
         }
-        let Some(id) = row["sessionId"].as_str() else {
+        let Some(id) = crate::services::sessions::row::SessionRow::new(row).id_wire() else {
             return true;
         };
         let lifecycle = Self::lifecycle(row);
@@ -382,7 +382,7 @@ impl Sessions {
             if !rows.contains_key(id) {
                 let mut row = row.clone();
                 row["mode"] = json!("stopped");
-                row["status"] = json!("ended");
+                row["status"] = json!(workspacer_kernel::SessionStatus::Ended);
                 observations.push(row);
             }
         }
@@ -405,7 +405,7 @@ impl Sessions {
             for (id, mut row) in old {
                 if !rows.contains_key(&id) {
                     row["mode"] = json!("stopped");
-                    row["status"] = json!("ended");
+                    row["status"] = json!(workspacer_kernel::SessionStatus::Ended);
                     if let Some(wakes) = &self.wakes {
                         wakes.observe(
                             &self.enrich(row.clone()),
@@ -532,10 +532,8 @@ impl Sessions {
                 eprintln!("session sidebar observation failed: {error}");
             }
         }
-        let id = row["sessionId"]
-            .as_str()
-            .or_else(|| row["session_id"].as_str())
-            .unwrap_or("")
+        let id = crate::services::sessions::row::SessionRow::new(&row)
+            .id_str()
             .to_owned();
         let announce_end = {
             let mut announced = self.announced.lock().unwrap();
@@ -889,9 +887,8 @@ impl Sessions {
                 .filter(|row| crate::services::sessions::roster::listed(row, &ctx, now))
                 // A closed (dismissed) session is never resurrected.
                 .filter(|row| {
-                    row["session_id"]
-                        .as_str()
-                        .or_else(|| row["sessionId"].as_str())
+                    crate::services::sessions::row::SessionRow::new(row)
+                        .id_wire()
                         .is_some_and(|id| self.dismissals.allows(id, &self.generation(id)))
                 }),
         );

@@ -1,4 +1,5 @@
 //! Confirmed local observations, not launch records or credential authority.
+use crate::services::sessions::row::SessionRow;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,14 +19,9 @@ struct Record {
     patch: Value,
 }
 fn identity(row: &Value) -> Option<(String, Value)> {
-    let id = row["sessionId"]
-        .as_str()
-        .or_else(|| row["session_id"].as_str())?;
-    if id.is_empty()
-        || row["hub"].as_str().is_some_and(|h| !h.is_empty())
-        || row["status"] == "ended"
-        || row["mode"] == "stopped"
-    {
+    let view = SessionRow::new(row);
+    let id = view.id_wire()?;
+    if id.is_empty() || view.is_remote() || view.ended() {
         return None;
     }
     // Require actual engine observation rather than a guessed/default identity.
@@ -67,10 +63,7 @@ impl ConfirmedControls {
     pub(crate) fn observe(&self, row: &Value) -> Option<u64> {
         let mut state = self.0.lock().unwrap();
         let Some((id, identity)) = identity(row) else {
-            if let Some(id) = row["sessionId"]
-                .as_str()
-                .or_else(|| row["session_id"].as_str())
-            {
+            if let Some(id) = SessionRow::new(row).id_wire() {
                 state.rows.remove(id);
             }
             return None;

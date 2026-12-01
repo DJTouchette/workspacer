@@ -4,7 +4,12 @@
 //! (`agent_spawn`: admission, routing, worktree, journal), the launch
 //! **lifecycle** until ready (`agent_lifecycle`), the session MCP facade,
 //! **launch instructions** and skills, **Provider CLIs** (`harness_binaries`),
-//! dispatch templates and the **model catalog** (`models`).
+//! dispatch templates, the result and escalation contracts a launch carries
+//! (`result_contracts`) and the **model catalog** (`models`).
+//!
+//! Launch does not depend on Fleet: what a spawn asks of the dispatch
+//! records and the manager replacement journal are ports it owns
+//! (`fleet_hooks`), which Fleet implements.
 //!
 //! Bus namespace: `launch.*` (`spawn`, `fork`, `models`, `providers`, and
 //! the `handoff*Brief` methods, which the session live controls still
@@ -12,9 +17,12 @@
 pub mod agent_lifecycle;
 pub mod agent_spawn;
 pub mod dispatch_templates;
+pub mod fleet_hooks;
 pub mod harness_binaries;
 pub mod launch_instructions;
 pub mod models;
+pub mod receipt;
+pub mod result_contracts;
 pub mod session_facade;
 pub mod spawn_plan;
 

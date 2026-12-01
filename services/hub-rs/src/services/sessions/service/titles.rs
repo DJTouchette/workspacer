@@ -72,7 +72,10 @@ impl Sessions {
         {
             return;
         }
-        if let Some(id) = row["sessionId"].as_str().filter(|s| !s.is_empty()) {
+        if let Some(id) = crate::services::sessions::row::SessionRow::new(row)
+            .id_wire()
+            .filter(|s| !s.is_empty())
+        {
             // A full queue only delays: the next snapshot offers it again.
             let _ = sender.try_send(id.to_owned());
         }

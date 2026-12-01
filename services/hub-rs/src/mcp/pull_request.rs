@@ -2,8 +2,19 @@
 //! linked pull request, so an agent never has to carry its URL around.
 use crate::client::Client;
 use anyhow::{Result, anyhow, bail};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use workspacer_kernel::methods;
+use workspacer_kernel::{SessionId, methods};
+
+/// The fields every pull request tool reads before its own.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Target {
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    include_resolved: Option<bool>,
+}
 
 pub(super) fn handles(name: &str) -> bool {
     matches!(
@@ -63,9 +74,11 @@ pub(super) async fn call(
     params: Value,
     caller: &str,
 ) -> Result<Value> {
-    let session = params["sessionId"]
-        .as_str()
-        .map(str::trim)
+    let target: Target = crate::runtime::params::parse(params.clone())?;
+    let session = target
+        .session_id
+        .as_ref()
+        .map(|id| id.as_str().trim())
         .filter(|s| !s.is_empty())
         .unwrap_or(caller)
         .to_owned();
@@ -102,7 +115,7 @@ pub(super) async fn call(
             let mut threads = client
                 .call(methods::PR_THREADS, json!({"url": url}))
                 .await?;
-            if params["includeResolved"] != true
+            if target.include_resolved != Some(true)
                 && let Some(list) = threads["threads"].as_array_mut()
             {
                 list.retain(|t| t["resolved"] != true);
