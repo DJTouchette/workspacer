@@ -7,6 +7,7 @@ related_paths:
   - "apps/desktop/src/main/services/sessionStore/hookEventRouter.ts"
   - "services/claudemon/src/session/state.rs"
   - "services/claudemon/src/session/store.rs"
+  - "services/claudemon/src/session/store/*.rs"
   - "apps/desktop/src/main/services/sessionStore/pendingSlot.ts"
   - "apps/desktop/src/main/services/managerReplacementState.ts"
   - "apps/desktop/src/renderer/src/lib/sessionHistoryGroups.ts"
@@ -23,6 +24,16 @@ last_reviewed: 2026-11-01
 ## State owners and projections
 
 Claudemon’s `SessionStore` owns runtime session state and transport plumbing.
+`session/store.rs` is the facade; its parts live in `session/store/`:
+`registry` (rows, generations, hydrate, aliasing, teardown, ghost sweep),
+`hooks` (hook gate, ingest, status line), `pty` (`PtyHub`), `messages`
+(submission, queue, verify ladder), `pending` (the pending funnel and
+model-selection epochs), `channels` (`ManagedChannels`), `account_usage`
+(`AccountUsageCache`) and `lifecycle` (managed lifecycle, driver row writes,
+subagents, background tasks, idle shutdown). Drivers write row fields only
+through intention-named methods (`set_goal`, `set_thread_name`,
+`set_windows_sandbox`, `record_subagent_artifacts`, …); there is no public
+closure hatch over `SessionState`.
 `SessionState` carries mode, pending decisions, provider/transport, usage evidence,
 plan and subagent state. Claude PTY hooks drive its hook state machine; managed
 adapters drive their session modes through the provider apply layer. Hooks may

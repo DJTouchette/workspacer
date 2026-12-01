@@ -1195,12 +1195,10 @@ async fn run_driver(
         .permission_mode
         .as_deref()
         .and_then(map_permission_mode)
-        .unwrap_or_else(|| {
-            if cfg.yolo {
-                ("auto", true, "bypassPermissions")
-            } else {
-                ("default", false, "default")
-            }
+        .unwrap_or(if cfg.yolo {
+            ("auto", true, "bypassPermissions")
+        } else {
+            ("default", false, "default")
         });
     yolo_live.store(initial_mode.1 || cfg.yolo, Ordering::Relaxed);
     store.set_observed_permission_mode(&session_id, initial_mode.2);
@@ -1401,13 +1399,7 @@ async fn run_driver(
                                 store.set_slash_commands(&session_id, commands);
                             }
                             if let Some(title) = meta.title {
-                                store.update_state(&session_id, |s| {
-                                    if s.thread_name.as_deref() == Some(title.as_str()) {
-                                        return false;
-                                    }
-                                    s.thread_name = Some(title.clone());
-                                    true
-                                });
+                                store.set_thread_name(&session_id, Some(title));
                             }
                             if !updates.is_empty() && !(replaying && suppress_replay) {
                                 apply_updates(
@@ -2241,9 +2233,7 @@ async fn sync_brain_artifacts(
         return;
     };
     *last_stamps = snap.stamps.clone();
-    store.update_state(session_id, |s| {
-        super::antigravity_artifacts::apply_snapshot(s, snap)
-    });
+    store.record_subagent_artifacts(session_id, snap.subagents, snap.tasks);
 }
 
 fn format_rpc_error(err: &Value) -> String {

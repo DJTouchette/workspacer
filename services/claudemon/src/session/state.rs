@@ -1292,6 +1292,32 @@ impl SessionState {
         (subagents + tasks) as u32
     }
 
+    /// Replace the subagent rows and background-task rows wholesale with a
+    /// provider's own artifact view of them (Antigravity's brain directory),
+    /// re-deriving the managed `background_tasks` count. Returns whether any
+    /// visible field changed.
+    pub fn replace_subagents_and_tasks(
+        &mut self,
+        subagents: Vec<SubagentInfo>,
+        tasks: Vec<super::background_tasks::BackgroundTask>,
+    ) -> bool {
+        let mut changed = false;
+        if self.subagents != subagents {
+            self.subagents = subagents;
+            changed = true;
+        }
+        if self.background_task_list != tasks {
+            self.background_task_list = tasks;
+            changed = true;
+        }
+        let next_count = self.managed_background_count();
+        if self.background_tasks != next_count {
+            self.background_tasks = next_count;
+            changed = true;
+        }
+        changed
+    }
+
     /// Close out subagent rows still marked `Running` once the parent's own
     /// turn is over, and re-derive `background_tasks` from what survives.
     /// Returns whether anything changed.

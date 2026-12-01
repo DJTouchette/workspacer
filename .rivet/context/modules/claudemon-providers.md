@@ -5,6 +5,8 @@ related_paths:
   - "services/claudemon/src/providers/*.rs"
   - "services/claudemon/src/session/state.rs"
   - "services/claudemon/src/session/store.rs"
+  - "services/claudemon/src/session/store/channels.rs"
+  - "services/claudemon/src/session/store/lifecycle.rs"
   - "services/claudemon/src/session/pricing.rs"
   - "services/claudemon/src/daemon/spawn.rs"
   - "services/claudemon/src/execution.rs"
