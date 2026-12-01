@@ -465,7 +465,7 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt; // for `oneshot`
 
-    /// Mirror of api.rs's test_state: a throwaway on-disk db + fresh stores.
+    /// Mirror of `api::test_support::test_state`: a throwaway on-disk db + fresh stores.
     fn test_state() -> ApiState {
         let db_path = crate::testtmp::db_path("mcp-ask-test");
         ApiState {

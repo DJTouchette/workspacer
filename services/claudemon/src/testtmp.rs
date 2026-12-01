@@ -1,7 +1,7 @@
 //! Where throwaway test databases live, and why they live somewhere.
 //!
-//! Three test helpers — `store::tests::tempfile_path`, `daemon::api::tests::
-//! test_state` and `daemon::mcp_ask::tests::test_state` — each created a
+//! Three test helpers — `store::tests::tempfile_path`, `daemon::api::
+//! test_support::test_state` and `daemon::mcp_ask::tests::test_state` — each created a
 //! uniquely-named sqlite file directly in `std::env::temp_dir()` and never
 //! removed it. One suite run left several hundred `claudemon-*-test-*.db`
 //! (plus `-wal` and `-shm`) files loose in /tmp, and they accumulated across
