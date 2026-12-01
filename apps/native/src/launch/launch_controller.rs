@@ -1,0 +1,480 @@
+//! The Launch context's part of the controller loop: the model catalog,
+//! installed provider CLIs, spawns and handoffs.
+use anyhow::{Result, anyhow};
+use futures_util::future::{AbortHandle, Abortable};
+use serde_json::{Value, json};
+use tokio::time::Instant;
+
+use crate::controller::*;
+use crate::kernel::{Provider, SessionId, methods};
+use crate::launch::state::SpawnReceipt;
+use crate::launch::{Catalog, CatalogKey, LaunchProvider, absolute_directory, parse_models};
+use crate::sessions::session::Session;
+
+/// A successor launch's handoff: whose work it continues and its brief.
+pub(crate) struct HandoffSpawn {
+    pub(crate) source: SessionId,
+    pub(crate) brief: crate::launch::handoff::Written,
+}
+
+impl ControllerLoop {
+    /// A seed or a session just said what an alias means ("Opus" → "Opus
+    /// 5.5"): rename the cached Claude catalogs so the model menus rebuild.
+    /// Everything else names models as it draws.
+    pub(crate) fn rename_aliases(&mut self) {
+        let generation = crate::launch::model_catalog::alias_versions_generation();
+        if generation == self.alias_generation {
+            return;
+        }
+        self.alias_generation = generation;
+        let claude = |catalog: &&mut Catalog| catalog.key.provider.is_claude();
+        for catalog in self.catalogs.values_mut().filter(claude) {
+            crate::launch::relabel_claude_models(&mut catalog.models);
+        }
+        if self.view.launch.catalog.key.provider.is_claude() {
+            crate::launch::relabel_claude_models(&mut self.view.launch.catalog.models);
+        }
+    }
+
+    /// Read the Claude catalog once per connect, whatever screen is open:
+    /// its labels carry the hub's guess at each alias's version, so names
+    /// read "Opus 5.5" from the start instead of after the first report.
+    pub(crate) fn fetch_model_seed(&mut self) {
+        let backend = self.backend.clone();
+        let epoch = self.epoch;
+        self.push_in_flight(Box::pin(async move {
+            let key = CatalogKey {
+                provider: Provider::Claude,
+                cwd: String::new(),
+            };
+            let result = backend
+                .models(&key)
+                .await
+                .and_then(|value| crate::launch::claude_alias_guesses(&value));
+            Completion::ModelSeed(epoch, result)
+        }));
+    }
+
+    pub(crate) fn load_models(&mut self, key: CatalogKey, refresh: bool) {
+        if !key.provider.launchable() {
+            return;
+        }
+        if self.view.launch.catalog.key != key {
+            if let Some(abort) = self.catalog_abort.take() {
+                abort.abort();
+            }
+            self.catalog_number += 1;
+            self.view.launch.catalog = match self.catalogs.get(&key.provider) {
+                Some(known) => Catalog {
+                    key: key.clone(),
+                    loading: false,
+                    ..known.clone()
+                },
+                None => Catalog {
+                    key: key.clone(),
+                    ..Default::default()
+                },
+            };
+            self.dirty = true;
+        }
+        // A reused list must not hide an unusable folder: the form still has
+        // to say it is wrong instead of offering models for it.
+        if !key.provider.is_claude() && !key.cwd.is_empty() && !absolute_directory(&key.cwd) {
+            self.view.launch.catalog.error =
+                Some("Enter an absolute project directory to load models.".into());
+            self.view.launch.catalog.loading = false;
+            self.dirty = true;
+            return;
+        }
+        if self.view.launch.catalog.loading
+            || (!refresh
+                && self.view.launch.catalog.error.is_none()
+                && !self.view.launch.catalog.models.is_empty())
+        {
+            return;
+        }
+        self.catalog_number += 1;
+        if let Some(abort) = self.catalog_abort.take() {
+            abort.abort();
+        }
+        self.view.launch.catalog.error = None;
+        self.dirty = true;
+        if !self.view.shell.connected
+            || (!key.provider.is_claude() && !key.cwd.is_empty() && !absolute_directory(&key.cwd))
+        {
+            self.view.launch.catalog.loading = false;
+            self.view.launch.catalog.error = Some(
+                if !self.view.shell.connected {
+                    "Connect to the hub to load models."
+                } else {
+                    "Enter an absolute project directory to load models."
+                }
+                .into(),
+            );
+            return;
+        }
+        self.view.launch.catalog.loading = true;
+        let backend = self.backend.clone();
+        let epoch = self.epoch;
+        let number = self.catalog_number;
+        let (abort, registration) = AbortHandle::new_pair();
+        self.catalog_abort = Some(abort);
+        self.push_in_flight(Box::pin(async move {
+            let result = Abortable::new(backend.models(&key), registration)
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("Model query superseded")))
+                .and_then(|value| parse_models(&key.provider, value));
+            Completion::Models(epoch, number, result)
+        }));
+    }
+
+    pub(crate) fn fetch_installed(&mut self) {
+        if !self.view.shell.connected || self.installed_pending {
+            return;
+        }
+        self.installed_pending = true;
+        self.last_installed = Instant::now();
+        let backend = self.backend.clone();
+        let epoch = self.epoch;
+        self.push_in_flight(Box::pin(async move {
+            Completion::Installed(
+                epoch,
+                backend.call(methods::PROVIDERS_CHECK_ALL, json!({})).await,
+            )
+        }));
+    }
+
+    pub(crate) fn create(&mut self, request: NewSession) {
+        if self.view.launch.creating {
+            return;
+        }
+        self.action_number += 1;
+        let number = self.action_number;
+        let params = request.params().and_then(|params| {
+            anyhow::ensure!(
+                self.view.shell.connected,
+                "Hub disconnected; session was not created"
+            );
+            anyhow::ensure!(
+                self.view.launch.handoff.is_none(),
+                "A handoff is preparing a new session; start this one when it finishes"
+            );
+            Ok(params)
+        });
+        match params {
+            Err(error) => {
+                self.view.launch.spawn_receipt = Some(SpawnReceipt {
+                    number,
+                    session: None,
+                    error: Some(error.to_string()),
+                    unsent_message: None,
+                });
+            }
+            Ok(params) => {
+                self.view.launch.creating = true;
+                let backend = self.backend.clone();
+                self.push_in_flight(Box::pin(async move {
+                    let result = backend.spawn(params).await;
+                    Completion::Spawn(number, request, None, result)
+                }));
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Start a handoff: the brief first, then (in `complete`) the successor.
+    /// One at a time and never beside a launch, so a repeated click or a
+    /// second window cannot start a second successor.
+    pub(crate) fn handoff(&mut self, request: crate::launch::handoff::Request) {
+        self.action_number += 1;
+        let number = self.action_number;
+        // Refused with a receipt rather than dropped, so the asking window
+        // never waits on a handoff that will not happen. The running one
+        // keeps its progress (`finish_handoff` matches by number).
+        let checked = if self.view.launch.handoff.is_some() || self.view.launch.creating {
+            Err(anyhow!(
+                "Another handoff or launch is already in progress; nothing new was started"
+            ))
+        } else if !self.view.shell.connected {
+            Err(anyhow!("Hub disconnected; nothing was started"))
+        } else {
+            match self.sessions.get(&request.source) {
+                Some(source) => request.validate(source),
+                None => Err(anyhow!(
+                    "The session is no longer listed; nothing was started"
+                )),
+            }
+        };
+        if let Err(error) = checked {
+            self.finish_handoff(
+                number,
+                (&request.source, &request.successor.provider),
+                None,
+                None,
+                Some(error.to_string()),
+            );
+            return;
+        }
+        self.view.launch.handoff = Some(crate::launch::handoff::Progress {
+            number,
+            source: request.source.clone(),
+            provider: request.successor.provider.clone(),
+            stage: crate::launch::handoff::Stage::Brief(request.brief),
+        });
+        let backend = self.backend.clone();
+        self.push_in_flight(Box::pin(async move {
+            let result = backend
+                .handoff_brief(request.source.as_str(), request.brief)
+                .await;
+            Completion::HandoffBrief(number, request, result)
+        }));
+        self.dirty = true;
+    }
+
+    pub(crate) fn finish_handoff(
+        &mut self,
+        number: u64,
+        (source, provider): (&SessionId, &Provider),
+        successor: Option<SessionId>,
+        brief: Option<crate::launch::handoff::Written>,
+        error: Option<String>,
+    ) {
+        if self
+            .view
+            .launch
+            .handoff
+            .as_ref()
+            .is_some_and(|p| p.number == number)
+        {
+            self.view.launch.handoff = None;
+        }
+        let receipt = crate::launch::handoff::HandoffReceipt {
+            number,
+            source: source.clone(),
+            provider: provider.clone(),
+            successor,
+            brief,
+            error,
+        };
+        self.view.shell.notice = receipt.summary();
+        self.view.launch.handoff_receipt = Some(receipt);
+        self.dirty = true;
+    }
+
+    pub(crate) fn models_loaded(
+        &mut self,
+        epoch: u64,
+        number: u64,
+        result: Result<Vec<crate::launch::ModelChoice>>,
+    ) -> bool {
+        if epoch != self.epoch || number != self.catalog_number {
+            return false;
+        }
+        self.view.launch.catalog.loading = false;
+        match result {
+            Ok(models) if !models.is_empty() => {
+                self.view.launch.catalog.models = models;
+                self.view.launch.catalog.error = None;
+                self.catalogs.insert(
+                    self.view.launch.catalog.key.provider.clone(),
+                    self.view.launch.catalog.clone(),
+                );
+            }
+            Ok(_) => {
+                self.view.launch.catalog.error = Some(
+                    "No models returned. Use the provider default, enter a custom model, or retry."
+                        .into(),
+                )
+            }
+            Err(error) => {
+                self.view.launch.catalog.error = Some(format!("Could not load models: {error}"))
+            }
+        }
+        true
+    }
+
+    /// Only the hub still connected seeds the alias versions; a late
+    /// answer from one this client has left is dropped. Publishing
+    /// renames what the view caches. The list itself is the New Agent
+    /// menu's to load.
+    pub(crate) fn model_seed_loaded(
+        &mut self,
+        epoch: u64,
+        result: Result<Vec<(String, String)>>,
+    ) -> bool {
+        if epoch == self.epoch
+            && let Ok(guesses) = result
+        {
+            crate::launch::apply_alias_guesses(&guesses);
+            self.dirty = true;
+        }
+        true
+    }
+
+    pub(crate) async fn handoff_brief_written(
+        &mut self,
+        number: u64,
+        request: crate::launch::handoff::Request,
+        result: Result<Value>,
+    ) -> bool {
+        if self
+            .view
+            .launch
+            .handoff
+            .as_ref()
+            .is_none_or(|p| p.number != number)
+        {
+            return false;
+        }
+        let brief =
+            match result.and_then(|reply| crate::launch::handoff::written(&reply, request.brief)) {
+                Ok(brief) => brief,
+                Err(error) => {
+                    self.finish_handoff(
+                        number,
+                        (&request.source, &request.successor.provider),
+                        None,
+                        None,
+                        Some(error.to_string()),
+                    );
+                    return false;
+                }
+            };
+        // Launch checks again: the connection may have dropped while
+        // the source agent was writing.
+        let params = request.successor.params().and_then(|params| {
+            anyhow::ensure!(self.view.shell.connected, "the hub disconnected");
+            anyhow::ensure!(!self.view.launch.creating, "another launch is in progress");
+            Ok(params)
+        });
+        match params {
+            Err(error) => {
+                self.finish_handoff(
+                    number,
+                    (&request.source, &request.successor.provider),
+                    None,
+                    Some(brief),
+                    Some(error.to_string()),
+                );
+            }
+            Ok(params) => {
+                if let Some(progress) = &mut self.view.launch.handoff {
+                    progress.stage = crate::launch::handoff::Stage::Starting;
+                }
+                self.view.launch.creating = true;
+                let backend = self.backend.clone();
+                let spawn = HandoffSpawn {
+                    source: request.source.clone(),
+                    brief,
+                };
+                self.push_in_flight(Box::pin(async move {
+                    let result = backend.spawn(params).await;
+                    Completion::Spawn(number, request.successor, Some(spawn), result)
+                }));
+            }
+        }
+        true
+    }
+
+    pub(crate) async fn spawned(
+        &mut self,
+        number: u64,
+        request: NewSession,
+        handoff: Option<HandoffSpawn>,
+        result: Result<Value>,
+    ) -> bool {
+        self.view.launch.creating = false;
+        let result = result.and_then(|value| {
+            anyhow::ensure!(
+                value["sessionId"].as_str().is_some_and(|id| !id.is_empty()),
+                "Spawn returned no session ID; outcome unknown. Refresh sessions before retrying"
+            );
+            Ok(value)
+        });
+        match result {
+            Ok(value) => {
+                let id = SessionId::from(value["sessionId"].as_str().unwrap());
+                // A handoff's takeover message is staged for review,
+                // never sent on the user's behalf.
+                let unsent_message = match &handoff {
+                    Some(handoff) => Some(crate::launch::handoff::successor_prompt(
+                        &handoff.brief.path,
+                    )),
+                    None => (!request.message.trim().is_empty() && value["messageQueued"] != true)
+                        .then(|| request.message.clone()),
+                };
+                let row = json!({"sessionId":id,"cwd":request.cwd.trim(),"label":request.label.trim(),"transport":"stream","mode":"unknown","provider":request.provider,"model":request.model});
+                // Preserve the acknowledged identity across an older fleet read.
+                if !self.sessions.contains_key(&id) {
+                    self.upsert(&row);
+                } else if self.sessions.get(&id).is_some_and(Session::stopped) {
+                    // A resume of the same id: the held row still
+                    // says it ended. The hub accepted the restart, so
+                    // it reads Starting until the next snapshot.
+                    self.upsert(&json!({"sessionId":id,"mode":"unknown","starting":true}));
+                }
+                self.created_row = Some(row);
+                self.select(Some(id.clone())).await;
+                self.view.shell.notice = if unsent_message.is_some() {
+                    "Session created. Initial message delivery was not confirmed; check the conversation before sending the retained draft.".into()
+                } else {
+                    "Session created".into()
+                };
+                self.view.launch.spawn_receipt = Some(SpawnReceipt {
+                    number,
+                    session: Some(id.clone()),
+                    error: None,
+                    unsent_message,
+                });
+                if let Some(handoff) = handoff {
+                    self.finish_handoff(
+                        number,
+                        (&handoff.source, &request.provider),
+                        Some(id),
+                        Some(handoff.brief),
+                        None,
+                    );
+                }
+                self.fetch_fleet();
+            }
+            // A failed handoff launch is the handoff's to report; the
+            // New Agent form never shows another flow's error.
+            Err(error) => match handoff {
+                Some(handoff) => self.finish_handoff(
+                    number,
+                    (&handoff.source, &request.provider),
+                    None,
+                    Some(handoff.brief),
+                    Some(error.to_string()),
+                ),
+                None => {
+                    self.view.launch.spawn_receipt = Some(SpawnReceipt {
+                        number,
+                        session: None,
+                        error: Some(error.to_string()),
+                        unsent_message: None,
+                    });
+                }
+            },
+        }
+        true
+    }
+
+    pub(crate) fn installed_read(&mut self, result: Result<Value>) -> bool {
+        self.installed_pending = false;
+        // A failed check keeps the last answer; unknown never nags.
+        if let Ok(Value::Array(rows)) = result {
+            self.view.launch.installed = rows
+                .iter()
+                .filter_map(|row| {
+                    Some((
+                        row["provider"].as_str()?.to_owned(),
+                        row["found"].as_bool()?,
+                    ))
+                })
+                .collect();
+            self.dirty = true;
+        }
+        true
+    }
+}

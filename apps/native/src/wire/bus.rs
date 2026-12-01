@@ -380,7 +380,7 @@ async fn run(
                                 match op.as_deref() {
                                     Some("hello") if !ready => {
                                         ready = true;
-                                        *methods.lock().unwrap_or_else(|e| e.into_inner()) = crate::controller::hello_methods(&v);
+                                        *methods.lock().unwrap_or_else(|e| e.into_inner()) = hello_methods(&v);
                                         backoff = Duration::from_millis(250);
                                         connected.store(true, Ordering::Release);
                                         if !send_json(&mut socket, json!({"op": "subscribe", "topics": topics})).await {
@@ -462,4 +462,28 @@ async fn run(
         }
         backoff = (backoff * 2).min(Duration::from_secs(8));
     }
+}
+
+/// One entry of a hello's method list: `*` (everything), an exact method, or
+/// a namespace wildcard such as `git.*` (every `git.` method, not `git` or
+/// `gitx.status`).
+pub fn method_matches(pattern: &str, method: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some("") => true,
+        Some(prefix) if prefix.ends_with('.') => {
+            method.len() > prefix.len() && method.starts_with(prefix)
+        }
+        _ => pattern == method,
+    }
+}
+
+/// The method list a hub's `hello` frame carries, if it carries one.
+pub fn hello_methods(hello: &Value) -> Option<Vec<String>> {
+    hello["methods"].as_array().map(|list| {
+        list.iter()
+            .filter_map(Value::as_str)
+            .take(4096)
+            .map(str::to_owned)
+            .collect()
+    })
 }

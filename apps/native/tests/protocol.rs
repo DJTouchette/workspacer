@@ -2416,7 +2416,10 @@ async fn controller_pauses_all_host_reads_until_user_refresh() {
         )))
         .unwrap();
     view(&controller, |v| {
-        v.requests.get("recent").is_some_and(|s| s.error.is_some())
+        v.sessions
+            .recent
+            .status()
+            .is_some_and(|s| s.error.is_some())
     })
     .await;
     tokio::time::sleep(Duration::from_millis(1200)).await;

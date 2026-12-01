@@ -61,7 +61,7 @@ impl ShellState {
         self.methods.as_ref().is_none_or(|methods| {
             methods
                 .iter()
-                .any(|m| crate::controller::method_matches(m, method))
+                .any(|m| crate::wire::bus::method_matches(m, method))
         })
     }
 }

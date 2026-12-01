@@ -12,3 +12,4 @@ pub mod requests;
 pub mod state;
 pub mod ui_requests;
 pub mod updates;
+pub mod view;

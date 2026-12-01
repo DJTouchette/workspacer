@@ -1,0 +1,465 @@
+//! The Conversation context's part of the controller loop: reading the
+//! selected session's timeline (and a subagent's), paging older items in,
+//! folding live deltas, and holding transcripts for a quick switch back.
+use anyhow::Result;
+use serde_json::{Value, json};
+use tokio::time::Instant;
+
+use crate::controller::*;
+use crate::conversation::transcript::{ConversationSnapshot, Delta, Fold, Transcript};
+use crate::kernel::methods;
+use crate::sessions::state::ChildTarget;
+
+/// A transcript left by a parent/child switch in this connection epoch. Going
+/// back shows it at once while the usual fenced read reconciles it in place.
+pub(crate) struct Held {
+    pub(crate) epoch: u64,
+    pub(crate) transcript: Transcript,
+    /// The parent's conversation window, so its reconciling read keeps any
+    /// pages the user had loaded.
+    pub(crate) limit: usize,
+}
+
+/// Children held for quick return (newest last), and their retained text.
+pub(crate) const MAX_HELD_CHILDREN: usize = 8;
+
+pub(crate) const MAX_HELD_BYTES: usize = 16 * 1024 * 1024;
+
+impl ControllerLoop {
+    pub(crate) fn child_running(&self) -> bool {
+        let Some(target) = &self.view.sessions.child else {
+            return false;
+        };
+        self.sessions
+            .get(&target.parent)
+            .and_then(|s| s.subagents.as_array())
+            .into_iter()
+            .flatten()
+            .find(|c| c["id"].as_str() == Some(target.agent.as_str()))
+            .is_some_and(|c| {
+                matches!(
+                    c["status"].as_str(),
+                    Some(
+                        "running"
+                            | "responding"
+                            | "streaming"
+                            | "working"
+                            | "thinking"
+                            | "background"
+                    )
+                )
+            })
+    }
+
+    pub(crate) fn fetch_child(&mut self) {
+        let Some(target) = self.view.sessions.child.clone() else {
+            return;
+        };
+        if !self.view.shell.connected || self.child_pending {
+            return;
+        }
+        self.child_pending = true;
+        self.last_child = Instant::now();
+        let backend = self.backend.clone();
+        let (epoch, selection) = (self.epoch, self.selection);
+        self.push_in_flight(Box::pin(async move {
+            let result = backend
+                .call(
+                    methods::SESSIONS_SUBAGENT_CONVERSATION,
+                    json!({"sessionId":target.parent,"agentId":target.agent}),
+                )
+                .await;
+            Completion::Child(epoch, selection, result)
+        }));
+    }
+
+    /// Enter or leave a subagent's conversation. Entering selects the parent
+    /// first; the selection fence then drops any in-flight parent read, and
+    /// parent deltas are ignored until the reader returns. A transcript held
+    /// from an earlier switch shows at once; the read still runs and folds
+    /// into it with the same identity-stable keys as a reseed.
+    pub(crate) async fn view_child(&mut self, target: Option<ChildTarget>) {
+        if target == self.view.sessions.child {
+            return;
+        }
+        let other_parent = target
+            .as_ref()
+            .filter(|t| self.view.sessions.selected.as_ref() != Some(&t.parent));
+        if other_parent.is_some_and(|t| !self.sessions.contains_key(&t.parent)) {
+            return;
+        }
+        self.hold_transcript();
+        if let Some(target) = &target
+            && self.view.sessions.selected.as_ref() != Some(&target.parent)
+        {
+            self.select(Some(target.parent.clone())).await;
+        }
+        let entering = target.is_some();
+        let held = self.take_held(target.as_ref());
+        self.selection += 1;
+        self.view.sessions.child = target;
+        self.child_seen = None;
+        self.view.conversation.loading = held.is_none();
+        self.view.conversation.loading_older = false;
+        if !entering {
+            self.conversation_limit = held.as_ref().map_or(CONVERSATION_PAGE, |h| h.limit);
+        }
+        self.view.conversation.transcript = held.map(|h| h.transcript).unwrap_or_default();
+        self.conversation_pending = false;
+        self.child_pending = false;
+        self.buffered.clear();
+        self.buffered_bytes = 0;
+        if entering {
+            self.fetch_child();
+        } else {
+            self.fetch_conversation();
+        }
+        self.dirty = true;
+    }
+
+    /// Keep the settled transcript being left by a parent/child switch.
+    pub(crate) fn hold_transcript(&mut self) {
+        if self.view.conversation.loading || self.view.conversation.transcript.seq.is_none() {
+            return;
+        }
+        let held = Held {
+            epoch: self.epoch,
+            transcript: self.view.conversation.transcript.clone(),
+            limit: self.conversation_limit,
+        };
+        match self.view.sessions.child.clone() {
+            None => {
+                if let Some(id) = self.view.sessions.selected.clone() {
+                    self.held_parent = Some((id, held));
+                }
+            }
+            Some(child) => {
+                self.held_children.retain(|(key, _)| *key != child);
+                self.held_children.push_back((child, held));
+                while self.held_children.len() > MAX_HELD_CHILDREN
+                    || self
+                        .held_children
+                        .iter()
+                        .map(|(_, h)| h.transcript.bytes)
+                        .sum::<usize>()
+                        > MAX_HELD_BYTES
+                {
+                    self.held_children.pop_front();
+                }
+            }
+        }
+    }
+
+    /// The held transcript for the parent (`None`) or child about to show,
+    /// only from this connection epoch and only for that exact owner.
+    pub(crate) fn take_held(&mut self, target: Option<&ChildTarget>) -> Option<Held> {
+        let epoch = self.epoch;
+        self.held_children.retain(|(_, h)| h.epoch == epoch);
+        let held = match target {
+            Some(target) => {
+                let ix = self.held_children.iter().position(|(k, _)| k == target)?;
+                self.held_children.remove(ix).map(|(_, h)| h)
+            }
+            None => self
+                .held_parent
+                .take()
+                .filter(|(id, _)| self.view.sessions.selected.as_ref() == Some(id))
+                .map(|(_, h)| h),
+        };
+        held.filter(|h| h.epoch == epoch)
+    }
+
+    pub(crate) fn older_pending(&self) -> bool {
+        self.older_read == Some((self.epoch, self.selection))
+    }
+
+    /// Read the page just older than the window held. Live deltas keep
+    /// applying meanwhile: the page lands in front and moves no cursor.
+    pub(crate) fn fetch_older(&mut self, before: u64) {
+        if !self.view.shell.connected || self.view.sessions.child.is_some() {
+            self.view.conversation.loading_older = false;
+            return;
+        }
+        let Some(id) = self.view.sessions.selected.clone() else {
+            self.view.conversation.loading_older = false;
+            return;
+        };
+        let backend = self.backend.clone();
+        let epoch = self.epoch;
+        let selection = self.selection;
+        self.older_read = Some((epoch, selection));
+        self.push_in_flight(Box::pin(async move {
+            Completion::Older(
+                epoch,
+                selection,
+                before,
+                backend
+                    .conversation_before(id.as_str(), before, CONVERSATION_PAGE)
+                    .await,
+            )
+        }));
+    }
+
+    pub(crate) fn fetch_conversation(&mut self) {
+        if !self.view.shell.connected
+            || self.conversation_pending
+            || self.view.sessions.child.is_some()
+        {
+            return;
+        }
+        let Some(id) = self.view.sessions.selected.clone() else {
+            return;
+        };
+        self.conversation_pending = true;
+        self.buffered.clear();
+        self.buffered_bytes = 0;
+        self.resync_after_read = false;
+        self.reset_pending = false;
+        self.last_conversation = Instant::now();
+        let backend = self.backend.clone();
+        let epoch = self.epoch;
+        let selection = self.selection;
+        // Reconciliation and gap repairs re-read the same window, never the
+        // whole retained log.
+        let limit = Some(self.conversation_limit);
+        self.push_in_flight(Box::pin(async move {
+            Completion::Conversation(
+                epoch,
+                selection,
+                backend.conversation(id.as_str(), limit).await,
+            )
+        }));
+    }
+
+    /// A conversation delta for the selected session: applied, buffered
+    /// behind a read in flight, or answered with a fresh read.
+    pub(crate) fn conversation_event(&mut self, data: Value) {
+        // Sized only while a read is in flight: that backlog is all it bounds.
+        let size = if self.conversation_pending {
+            data.to_string().len()
+        } else {
+            0
+        };
+        if let Ok(delta) = serde_json::from_value::<Delta>(data) {
+            if delta.ready {
+                self.push_ready = true;
+                // A subscribe ack alone does not establish the
+                // provider's demand/SSE path. Reseed after ready so
+                // updates between the first read and readiness are
+                // observed even when there is no subsequent delta.
+                if self.conversation_pending {
+                    self.resync_after_read = true;
+                } else {
+                    self.fetch_conversation();
+                }
+            } else if self.conversation_pending {
+                if delta.reset {
+                    self.buffered.clear();
+                    self.resync_after_read = true;
+                    self.reset_pending = true;
+                } else if !self.reset_pending {
+                    // Keep a streaming reply moving while the read is in
+                    // flight. The read's snapshot replaces this, then the
+                    // held deltas are folded onto it again.
+                    if !self.view.conversation.loading {
+                        let streaming = self.streaming();
+                        self.view
+                            .conversation
+                            .transcript
+                            .delta(delta.clone(), streaming);
+                    }
+                    if !self.resync_after_read {
+                        self.buffered_bytes += size;
+                        // Contiguous token chunks fold into one held delta,
+                        // so only a 2 MiB backlog or a run of unrelated
+                        // deltas forces a re-read.
+                        if crate::conversation::transcript::buffer_delta(&mut self.buffered, delta)
+                            > 64
+                            || self.buffered_bytes > 2 * 1024 * 1024
+                        {
+                            self.buffered.clear();
+                            self.resync_after_read = true;
+                        }
+                    }
+                }
+            } else {
+                self.push_ready = true;
+                // RPC completions and events use different queues.
+                // Even a reset received before a reply on the wire
+                // may be processed after it here. Always read after
+                // resets, including when no read appears pending.
+                if delta.reset {
+                    self.view.conversation.loading = true;
+                    self.fetch_conversation();
+                } else if self
+                    .view
+                    .conversation
+                    .transcript
+                    .delta(delta, self.streaming())
+                    == Fold::Gap
+                {
+                    self.fetch_conversation();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn streaming(&self) -> bool {
+        self.view
+            .sessions
+            .selected
+            .as_ref()
+            .and_then(|id| self.sessions.get(id))
+            .is_some_and(|s| s.transport.is_stream())
+    }
+
+    pub(crate) fn child_read(&mut self, result: Result<Value>) -> bool {
+        self.child_pending = false;
+        let was_loading = std::mem::replace(&mut self.view.conversation.loading, false);
+        let Some(target) = self.view.sessions.child.clone() else {
+            return false;
+        };
+        let snapshot = result.and_then(|value| {
+            anyhow::ensure!(!value.is_null(), "Subagent transcript is not available yet");
+            anyhow::ensure!(
+                value["session_id"]
+                    .as_str()
+                    .is_none_or(|id| id == target.parent)
+                    && value["agent_id"]
+                        .as_str()
+                        .is_none_or(|id| id == target.agent),
+                "Subagent transcript belongs to another session"
+            );
+            Ok(serde_json::from_value::<ConversationSnapshot>(value)?)
+        });
+        match snapshot {
+            Ok(snapshot) => {
+                let seen = Some((snapshot.seq, snapshot.items.len()));
+                if seen == self.child_seen
+                    && !was_loading
+                    && !self
+                        .view
+                        .shell
+                        .notice
+                        .starts_with("Conversation unavailable:")
+                {
+                    return false;
+                }
+                self.child_seen = seen;
+                // Same fold and identity-stable keys as a parent reseed,
+                // so polling keeps the reader's place.
+                self.view
+                    .conversation
+                    .transcript
+                    .snapshot_for_transport(snapshot, false);
+                if self
+                    .view
+                    .shell
+                    .notice
+                    .starts_with("Conversation unavailable:")
+                {
+                    self.view.shell.notice.clear();
+                }
+            }
+            Err(e) => self.view.shell.notice = format!("Conversation unavailable: {e}"),
+        }
+        self.dirty = true;
+        true
+    }
+
+    pub(crate) fn older_page_read(&mut self, before: u64, result: Result<Value>) -> bool {
+        self.older_read = None;
+        self.dirty = true;
+        // A full read began meanwhile: it owns the transcript, and
+        // clears `loading_older` itself when it lands.
+        if self.conversation_pending {
+            return false;
+        }
+        self.view.conversation.loading_older = false;
+        let Ok(value) = result else {
+            return false;
+        };
+        if value["before"].as_u64() != Some(before) {
+            // No echo: this hub ignored the cursor and sent its
+            // newest page. Page the old way from here on.
+            self.cursor_paging = false;
+            self.conversation_limit += CONVERSATION_PAGE;
+            self.view.conversation.loading_older = true;
+            self.fetch_conversation();
+            return false;
+        }
+        let window_first_seq = value["window_first_seq"].as_u64();
+        if let Ok(page) = serde_json::from_value::<ConversationSnapshot>(value) {
+            let streaming = self.streaming();
+            if self.view.conversation.transcript.prepend_page(
+                page,
+                before,
+                window_first_seq,
+                streaming,
+            ) {
+                // Reconciling reads re-read the window by size.
+                self.conversation_limit += CONVERSATION_PAGE;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn conversation_read(&mut self, result: Result<Value>) -> bool {
+        self.conversation_pending = false;
+        self.log_first_reply("conversation", self.last_conversation);
+        self.view.conversation.loading = false;
+        self.view.conversation.loading_older = false;
+        let window_first_seq = result
+            .as_ref()
+            .ok()
+            .and_then(|v| v["window_first_seq"].as_u64());
+        match result
+            .and_then(|v| serde_json::from_value::<ConversationSnapshot>(v).map_err(Into::into))
+        {
+            Ok(snapshot) => {
+                // Sequence counters restart on reset. A buffered reset
+                // and an in-flight snapshot cannot be ordered by seq:
+                // either may describe the old generation. Read again
+                // after observing the reset rather than overwrite newer
+                // state with the reset's earlier retained window.
+                if self.resync_after_read {
+                    // Only a reset hides the live transcript; an
+                    // overflowed buffer re-reads behind the stream.
+                    self.view.conversation.loading |= self.reset_pending;
+                    self.fetch_conversation();
+                    self.dirty = true;
+                    return false;
+                }
+                let streaming = self.streaming();
+                self.view.conversation.transcript.snapshot_page(
+                    snapshot,
+                    window_first_seq,
+                    streaming,
+                );
+                if self
+                    .view
+                    .shell
+                    .notice
+                    .starts_with("Conversation unavailable:")
+                {
+                    self.view.shell.notice.clear();
+                }
+                let mut gap = false;
+                for delta in self.buffered.drain(..) {
+                    if self.view.conversation.transcript.delta(delta, streaming) == Fold::Gap {
+                        gap = true;
+                        break;
+                    }
+                }
+                if gap {
+                    self.fetch_conversation();
+                }
+            }
+            Err(e) => {
+                self.push_ready = false;
+                self.view.shell.notice = format!("Conversation unavailable: {e}");
+            }
+        }
+        true
+    }
+}
