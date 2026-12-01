@@ -270,32 +270,35 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
             .unwrap()
     };
     let names = |view: &View| -> Vec<String> {
-        view.requests["file-tree"].value["entries"]
-            .as_array()
+        view.workspace
+            .file_tree
+            .ready()
             .unwrap()
+            .entries
             .iter()
-            .map(|e| e["name"].as_str().unwrap().to_owned())
+            .map(|e| e.name.clone())
             .collect()
     };
     list(false);
     let view = wait(&mut views, "listing", |v| {
-        v.requests.get("file-tree").is_some_and(|s| !s.loading)
+        v.workspace.file_tree.status().is_some_and(|s| !s.loading)
     })
     .await;
-    assert_eq!(view.requests["file-tree"].error, None);
+    assert_eq!(view.workspace.file_tree.error, None);
     // Folders first, then files; `target` is git-ignored and `.git` omitted.
     assert_eq!(names(&view), ["src", ".gitignore"]);
-    let first = view.requests["file-tree"].number;
+    let first = view.workspace.file_tree.number;
     list(true);
     let view = wait(&mut views, "listing with ignored", |v| {
-        v.requests
-            .get("file-tree")
+        v.workspace
+            .file_tree
+            .status()
             .is_some_and(|s| !s.loading && s.number > first)
     })
     .await;
     let all = names(&view);
     assert!(all.contains(&"target".to_owned()) && !all.contains(&".git".to_owned()));
-    assert_eq!(view.requests["file-tree"].value["includeIgnored"], true);
+    assert!(view.workspace.file_tree.ready().unwrap().include_ignored);
 
     // Saves compare against what the editor loaded, then verify the write.
     let file = project_path

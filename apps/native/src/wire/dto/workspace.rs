@@ -8,10 +8,13 @@ use crate::workspace::git::{
 };
 use crate::workspace::project_groups::{self, Groups};
 use crate::workspace::project_links;
+use crate::workspace::projects::{DirEntry, DirListing, Icons, Inspection, Listing};
 use crate::workspace::projects::{
     GitSettings, IDENTITY_ONLY, Registry, RegistryEntry, parse_color,
 };
-use crate::workspace::pull_requests::Threads;
+use crate::workspace::pull_requests::{
+    BranchLookup, Detected, Link as PrLink, ProviderCli, ProviderClis, Threads,
+};
 
 fn strings(value: &Value) -> Vec<String> {
     value
@@ -180,6 +183,103 @@ impl Reply for CardDiff {
         Some(CardDiff {
             before: text(&reply["before"]).unwrap_or_default(),
             after: text(&reply["after"]).unwrap_or_default(),
+        })
+    }
+}
+
+/// `pr.forBranch`.
+impl Reply for BranchLookup {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(BranchLookup {
+            pull_request: PrLink::parse(&reply["pullRequest"]),
+            branch: text(&reply["detected"]["branch"]),
+            problem: text(&reply["detected"]["problem"]),
+        })
+    }
+}
+
+/// `pr.detect`.
+impl Reply for Detected {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Detected {
+            provider: text(&reply["provider"]),
+            repo: text(&reply["repo"]),
+            candidates: reply["candidates"].as_array().map_or(0, Vec::len),
+            problem: text(&reply["problem"]),
+        })
+    }
+}
+
+/// `pr.providers`; no answer unless an array.
+impl Reply for ProviderClis {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(ProviderClis(
+            reply
+                .as_array()?
+                .iter()
+                .map(|provider| ProviderCli {
+                    label: text(&provider["label"]).unwrap_or_default(),
+                    cli: text(&provider["cli"]).unwrap_or_default(),
+                    available: provider["available"] == true,
+                    signed_in: provider["signedIn"] == true,
+                })
+                .collect(),
+        ))
+    }
+}
+
+/// `WorkspaceRequest::InspectProject`.
+impl Reply for Inspection {
+    fn parse(reply: &Value) -> Option<Self> {
+        crate::workspace::projects::parse_inspection(reply)
+    }
+}
+
+/// `fs.listDir` for the folder picker.
+impl Reply for Listing {
+    fn parse(reply: &Value) -> Option<Self> {
+        crate::workspace::projects::parse_listing(reply)
+    }
+}
+
+/// `WorkspaceRequest::ProjectIcons`: `{file: {png} | {error}}`.
+impl Reply for Icons {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Icons(
+            reply
+                .as_object()?
+                .iter()
+                .map(|(file, icon)| {
+                    let png = icon["png"].as_str().and_then(|data| {
+                        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+                            .ok()
+                    });
+                    (file.clone(), png.map(std::sync::Arc::new))
+                })
+                .collect(),
+        ))
+    }
+}
+
+/// `fs.listEntries` for a file explorer; an entry without a name or path
+/// is skipped.
+impl Reply for DirListing {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(DirListing {
+            include_ignored: reply["includeIgnored"] == true,
+            entries: reply["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| {
+                    Some(DirEntry {
+                        name: text(&e["name"])?,
+                        path: text(&e["path"])?,
+                        is_dir: e["isDir"].as_bool().unwrap_or(false),
+                        tracked: e["tracked"].as_bool(),
+                    })
+                })
+                .collect(),
         })
     }
 }

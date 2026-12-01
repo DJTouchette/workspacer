@@ -231,43 +231,42 @@ impl Workspace {
 
     /// Adopt a finished listing and start the next queued one.
     pub(in crate::ui) fn sync_explorer(&mut self, next: &View, cx: &mut Context<Self>) {
-        if let Some(state) = next.requests.get("file-tree")
+        let tree = &next.workspace.file_tree;
+        if let Some(state) = tree.status()
             && !state.loading
             && state.number > self.explorer.seen
         {
             self.explorer.seen = state.number;
-            if let ContextRequest::Workspace(WorkspaceRequest::ListDir {
+            if let WorkspaceRequest::ListDir {
                 path,
                 include_ignored,
-            }) = &state.request
+            } = state.request
             {
                 // A listing made under the other ignore setting is stale.
                 let current = *include_ignored == self.explorer.show_ignored;
                 if self.explorer.inflight.as_ref() == Some(path) {
                     self.explorer.inflight = None;
                 }
-                let dir = match &state.error {
+                let listing = tree.value.as_deref().cloned().unwrap_or_default();
+                let dir = match state.error {
                     Some(error) => Dir {
                         loading: false,
-                        error: Some(error.clone()),
+                        error: Some(error.to_owned()),
                         entries: vec![],
                         hides_ignored: !include_ignored,
                     },
                     None => Dir {
                         loading: false,
                         error: None,
-                        hides_ignored: state.value["includeIgnored"] != true,
-                        entries: state.value["entries"]
-                            .as_array()
+                        hides_ignored: !listing.include_ignored,
+                        entries: listing
+                            .entries
                             .into_iter()
-                            .flatten()
-                            .filter_map(|e| {
-                                Some(Entry {
-                                    name: e["name"].as_str()?.to_owned(),
-                                    path: e["path"].as_str()?.to_owned(),
-                                    dir: e["isDir"].as_bool().unwrap_or(false),
-                                    tracked: e["tracked"].as_bool(),
-                                })
+                            .map(|e| Entry {
+                                name: e.name,
+                                path: e.path,
+                                dir: e.is_dir,
+                                tracked: e.tracked,
                             })
                             .collect(),
                     },

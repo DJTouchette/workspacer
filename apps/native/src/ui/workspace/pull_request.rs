@@ -6,7 +6,6 @@ use super::*;
 use crate::ui::shell::features;
 use gpui::Subscription;
 use gpui_component::input::{Input, InputEvent};
-use wks_native::requests::ContextRequest;
 use wks_native::{
     requests::WorkspaceRequest,
     workspace::pull_requests::{self, Link, Thread, Threads},
@@ -358,20 +357,21 @@ impl Workspace {
     fn render_pr_linker(&self, session: &Session, relinking: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let connected = self.view.shell.connected;
-        let branch =
-            self.view.requests.get("pr-branch").filter(
-                |s| matches!(&s.request, ContextRequest::Workspace(WorkspaceRequest::PrForBranch { cwd }) if *cwd == session.cwd),
-            );
+        let lookup = &self.view.workspace.pr_branch;
+        let branch = lookup.status().filter(
+            |s| matches!(s.request, WorkspaceRequest::PrForBranch { cwd } if *cwd == session.cwd),
+        );
+        let found = lookup.value.as_deref();
         let suggestion = branch
             .filter(|s| !s.loading)
-            .and_then(|s| Link::parse(&s.value["pullRequest"]))
+            .and_then(|_| found?.pull_request.clone())
             .filter(|found| {
                 session
                     .pull_request
                     .as_ref()
                     .is_none_or(|current| current.url != found.url)
             });
-        let detected = branch.map(|s| &s.value["detected"]);
+        let detected = branch.and(found);
         // The branch lookup only offers a shortcut: when it cannot answer,
         // that is a quiet aside, never the first thing the page shouts.
         let status: Option<(String, chrome::Tone)> = match branch {
@@ -379,7 +379,7 @@ impl Workspace {
                 "Looking for a pull request on this branch…".into(),
                 chrome::Tone::Loading,
             )),
-            Some(s) => match (&s.error, suggestion.as_ref()) {
+            Some(s) => match (s.error, suggestion.as_ref()) {
                 (Some(error), _) => Some((
                     format!(
                         "Couldn’t look for one on this branch ({error}). Paste its URL instead."
@@ -388,15 +388,14 @@ impl Workspace {
                 )),
                 (None, Some(_)) => None,
                 (None, None) => Some((
-                    detected
-                        .and_then(|d| d["problem"].as_str())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| match detected.and_then(|d| d["branch"].as_str()) {
+                    detected.and_then(|d| d.problem.clone()).unwrap_or_else(|| {
+                        match detected.and_then(|d| d.branch.as_deref()) {
                             Some(branch) => format!(
                                 "No open pull request for {branch}. Paste a URL to link another."
                             ),
                             None => "No branch is checked out here.".into(),
-                        }),
+                        }
+                    }),
                     chrome::Tone::Info,
                 )),
             },

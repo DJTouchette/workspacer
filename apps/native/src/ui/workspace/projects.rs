@@ -258,26 +258,27 @@ impl Workspace {
 
     /// The hub's latest word on the chosen folder, if it is about that folder.
     pub(in crate::ui) fn inspection(&self) -> Option<Result<Inspection, String>> {
-        let state = self.view.requests.get("project-inspect")?;
-        let ContextRequest::Workspace(WorkspaceRequest::InspectProject { path }) = &state.request
-        else {
+        let slot = &self.view.workspace.inspect;
+        let state = slot.status()?;
+        let WorkspaceRequest::InspectProject { path } = state.request else {
             return None;
         };
         // A re-check of the same folder carries the previous answer.
-        if path != &self.projects.cwd || (state.loading && state.value.is_null()) {
+        if path != &self.projects.cwd || (state.loading && slot.value.is_none()) {
             return None;
         }
-        if let Some(error) = &state.error {
-            return Some(Err(error.clone()));
+        if let Some(error) = state.error {
+            return Some(Err(error.to_owned()));
         }
-        projects::parse_inspection(&state.value).map(Ok)
+        slot.value.as_deref().cloned().map(Ok)
     }
 
     pub(in crate::ui) fn inspecting(&self) -> bool {
-        self.view.requests.get("project-inspect").is_some_and(|s| {
+        let slot = &self.view.workspace.inspect;
+        slot.status().is_some_and(|s| {
             s.loading
-                && s.value.is_null()
-                && matches!(&s.request, ContextRequest::Workspace(WorkspaceRequest::InspectProject { path }) if path == &self.projects.cwd)
+                && slot.value.is_none()
+                && matches!(s.request, WorkspaceRequest::InspectProject { path } if path == &self.projects.cwd)
         })
     }
 
@@ -510,12 +511,13 @@ impl Workspace {
     }
 
     fn listing(&self) -> (bool, Option<projects::Listing>, Option<String>) {
-        match self.view.requests.get("project-browse") {
+        let slot = &self.view.workspace.browse;
+        match slot.status() {
             None => (false, None, None),
             Some(state) => (
                 state.loading,
-                projects::parse_listing(&state.value),
-                state.error.clone(),
+                slot.value.as_deref().cloned(),
+                state.error.map(str::to_owned),
             ),
         }
     }
@@ -540,23 +542,24 @@ impl Workspace {
             self.projects.registry_revision = registry.revision;
             self.projects.registry_error = None;
         }
-        if let Some(state) = next.requests.get("project-icons")
+        let icons = &next.workspace.icons;
+        if let Some(state) = icons.status()
             && !state.loading
             && state.number > self.projects.icon_receipt
         {
             self.projects.icon_receipt = state.number;
-            if let ContextRequest::Workspace(WorkspaceRequest::ProjectIcons { files }) =
-                &state.request
-            {
+            if let WorkspaceRequest::ProjectIcons { files } = state.request {
                 for file in files {
-                    let image = state.value[file]["png"]
-                        .as_str()
-                        .and_then(|data| {
-                            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
-                                .ok()
-                        })
-                        .map(|bytes| {
-                            Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
+                    let image = icons
+                        .value
+                        .as_deref()
+                        .and_then(|icons| icons.0.get(file))
+                        .and_then(Option::as_ref)
+                        .map(|png| {
+                            Arc::new(gpui::Image::from_bytes(
+                                gpui::ImageFormat::Png,
+                                png.as_ref().clone(),
+                            ))
                         });
                     self.projects.icons.insert(file.clone(), image);
                 }
@@ -1729,20 +1732,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let detected = self
-            .view
-            .requests
-            .get("pr-detect")
-            .filter(|s| matches!(&s.request, ContextRequest::Workspace(WorkspaceRequest::PrDetect { cwd }) if *cwd == editor.path));
+        let detect = &self.view.workspace.pr_detect;
+        let detected = detect.status().filter(
+            |s| matches!(s.request, WorkspaceRequest::PrDetect { cwd } if *cwd == editor.path),
+        );
         let detected_line = detected.map(|state| {
             if state.loading {
                 "Reading the repository's remotes…".to_owned()
-            } else if let Some(error) = &state.error {
-                error.clone()
+            } else if let Some(error) = state.error {
+                error.to_owned()
             } else {
-                let value = &state.value;
-                let candidates = value["candidates"].as_array().map_or(0, Vec::len);
-                match (value["provider"].as_str(), value["repo"].as_str()) {
+                let value = detect.value.as_deref().cloned().unwrap_or_default();
+                let candidates = value.candidates;
+                match (value.provider.as_deref(), value.repo.as_deref()) {
                     (Some(provider), Some(repo)) if candidates > 1 => format!(
                         "Uses {} ({repo}). This repository also has a remote on another service; choose one to pin it.",
                         wks_native::workspace::pull_requests::provider_label(provider)
@@ -1751,28 +1753,28 @@ impl Workspace {
                         "Uses {} ({repo}).",
                         wks_native::workspace::pull_requests::provider_label(provider)
                     ),
-                    _ => value["problem"]
-                        .as_str()
-                        .unwrap_or("No GitHub or Azure DevOps remote found.")
-                        .to_owned(),
+                    _ => value
+                        .problem
+                        .clone()
+                        .unwrap_or_else(|| "No GitHub or Azure DevOps remote found.".to_owned()),
                 }
             }
         });
-        let signed_in = self
-            .view
-            .requests
-            .get("pr-providers")
+        let providers = &self.view.workspace.pr_providers;
+        let signed_in = providers
+            .status()
             .filter(|s| !s.loading)
-            .and_then(|s| s.value.as_array().cloned())
+            .and(providers.value.as_deref())
             .map(|providers| {
                 providers
+                    .0
                     .iter()
                     .map(|provider| {
-                        let label = provider["label"].as_str().unwrap_or("");
-                        let cli = provider["cli"].as_str().unwrap_or("");
-                        let state = if provider["available"] != true {
+                        let label = &provider.label;
+                        let cli = &provider.cli;
+                        let state = if !provider.available {
                             "not installed"
-                        } else if provider["signedIn"] == true {
+                        } else if provider.signed_in {
                             "signed in"
                         } else {
                             "not signed in"

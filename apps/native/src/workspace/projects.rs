@@ -1406,3 +1406,25 @@ mod tests {
         assert!(parse_listing(&json!({})).is_none());
     }
 }
+
+/// Downloaded project icons by file name: each a small PNG, or `None` where
+/// it could not be read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Icons(pub std::collections::BTreeMap<String, Option<std::sync::Arc<Vec<u8>>>>);
+
+/// One directory on a session's machine (`fs.listEntries`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DirListing {
+    /// The hub echoed `includeIgnored`: git-ignored entries are listed.
+    pub include_ignored: bool,
+    pub entries: Vec<DirEntry>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DirEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    /// Git tracks it; `None` when the hub could not tell.
+    pub tracked: Option<bool>,
+}

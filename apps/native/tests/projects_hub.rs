@@ -383,9 +383,10 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     let inspect = |path: String| {
         let controller = controller.clone();
         async move {
-            let state = run(&controller, WorkspaceRequest::InspectProject { path }).await;
+            let view = run_view(&controller, WorkspaceRequest::InspectProject { path }).await;
+            let state = &view.workspace.inspect;
             assert!(state.error.is_none(), "{:?}", state.error);
-            projects::parse_inspection(&state.value).unwrap()
+            state.ready().unwrap().clone()
         }
     };
     assert_eq!(
@@ -402,27 +403,27 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     ));
 
     // The hub's folder browser lists children and names its parent.
-    let listing = run(
+    let listing = run_view(
         &controller,
         WorkspaceRequest::BrowseFolders {
             path: repo_path.clone(),
         },
     )
     .await;
-    let listing = projects::parse_listing(&listing.value).unwrap();
+    let listing = listing.workspace.browse.ready().unwrap().clone();
     assert!(listing.dirs.is_empty(), "hidden .git is not offered");
     assert_eq!(
         Path::new(&listing.parent),
         std::fs::canonicalize(repo.parent().unwrap()).unwrap()
     );
-    let home = run(
+    let home = run_view(
         &controller,
         WorkspaceRequest::BrowseFolders {
             path: String::new(),
         },
     )
     .await;
-    let home = projects::parse_listing(&home.value).unwrap();
+    let home = home.workspace.browse.ready().unwrap().clone();
     assert!(home.dirs.contains(&"plain".to_owned()) && home.dirs.contains(&"repo".to_owned()));
 
     drop(views);
@@ -539,21 +540,19 @@ async fn project_identity_and_icon_round_trip_through_the_hub() {
     assert_eq!(row.title(), "My App");
     assert_eq!(row.icon_file.as_deref(), Some(file.as_str()));
 
-    let icons = run(
+    let view = run_view(
         &controller,
         WorkspaceRequest::ProjectIcons {
             files: vec![file.clone(), "ffffffffffffffffffffffffffffffff.png".into()],
         },
     )
     .await;
+    let icons = &view.workspace.icons;
     assert!(icons.error.is_none(), "{:?}", icons.error);
+    let icons = icons.ready().unwrap();
+    assert!(icons.0[&file].as_ref().is_some_and(|png| !png.is_empty()));
     assert!(
-        icons.value[&file]["png"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
-    );
-    assert!(
-        icons.value["ffffffffffffffffffffffffffffffff.png"]["error"].is_string(),
+        icons.0["ffffffffffffffffffffffffffffffff.png"].is_none(),
         "a missing icon is reported per file"
     );
 

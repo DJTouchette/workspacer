@@ -7,7 +7,8 @@ use crate::workspace::git::{CardDiff, DiffText, GitLog, GitStatus, TurnChanges};
 use crate::workspace::project_groups::Groups;
 use crate::workspace::project_links;
 use crate::workspace::projects::Registry;
-use crate::workspace::pull_requests::Threads;
+use crate::workspace::projects::{DirListing, Icons, Inspection, Listing};
+use crate::workspace::pull_requests::{BranchLookup, Detected, ProviderClis, Threads};
 
 #[derive(Clone, Debug, Default)]
 pub struct WorkspaceState {
@@ -39,6 +40,21 @@ pub struct WorkspaceState {
     pub turn_changes: Slot<TurnChanges, WorkspaceRequest>,
     /// An HTML card's before/after text.
     pub card_diff: Slot<CardDiff, WorkspaceRequest>,
+    /// Whether a folder exists on the hub and what git says; its request
+    /// names the folder, and a re-check of it keeps the answer up.
+    pub inspect: Slot<Inspection, WorkspaceRequest>,
+    /// One level of the hub's filesystem, for choosing a remote folder.
+    pub browse: Slot<Listing, WorkspaceRequest>,
+    /// Downloaded project icons; its request names the files.
+    pub icons: Slot<Icons, WorkspaceRequest>,
+    /// One directory of a file explorer; its request names it.
+    pub file_tree: Slot<DirListing, WorkspaceRequest>,
+    /// The open pull request for a folder's branch.
+    pub pr_branch: Slot<BranchLookup, WorkspaceRequest>,
+    /// The pull request provider a folder resolves to.
+    pub pr_detect: Slot<Detected, WorkspaceRequest>,
+    /// Whether `gh` and `az` are installed and signed in on the hub.
+    pub pr_providers: Slot<ProviderClis, WorkspaceRequest>,
     /// Last 128 completed touches; pending touches are never evicted or coalesced.
     pub touch_receipts: VecDeque<ProjectTouchReceipt>,
 }
@@ -56,6 +72,13 @@ crate::typed_slots!(WorkspaceState {
     "git-action" => git_action,
     "turn-changes" => turn_changes,
     "card-diff" => card_diff,
+    "project-inspect" => inspect,
+    "project-browse" => browse,
+    "project-icons" => icons,
+    "file-tree" => file_tree,
+    "pr-branch" => pr_branch,
+    "pr-detect" => pr_detect,
+    "pr-providers" => pr_providers,
 });
 
 impl WorkspaceState {
