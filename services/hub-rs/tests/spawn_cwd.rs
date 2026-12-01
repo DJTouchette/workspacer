@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use workspacer_hub::services::{launch::spawn_plan, terminals::normalize_cwd};
+use workspacer_hub::services::{launch::spawn_plan, sessions::terminals::normalize_cwd};
 #[path = "support/sweepguard.rs"]
 mod sweepguard;
 

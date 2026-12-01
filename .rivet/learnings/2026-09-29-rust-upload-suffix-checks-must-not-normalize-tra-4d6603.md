@@ -2,7 +2,7 @@
 title: Rust upload suffix checks must not normalize trailing separators
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/uploads.rs
+  - services/hub-rs/src/services/sessions/uploads.rs
 promoted: false
 ---
 

@@ -4,10 +4,10 @@
       "status": "ported",
       "sha256": "dbd1d48920d545564b851bcbb6ae4d90e62254ff81c7bb1a921360f1b66a5a35",
       "replacement": [
-        "services/hub-rs/src/services/live_controls.rs"
+        "services/hub-rs/src/services/sessions/live_controls.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/live_controls.rs"
+        "services/hub-rs/src/services/sessions/live_controls.rs"
       ],
       "review": {
         "behaviors": [

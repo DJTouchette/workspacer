@@ -33,7 +33,7 @@ async fn view_usage_report_joins_twelve_readers_preserves_uncertainty_and_has_no
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let external = crate::services::external_claudemon::ExternalDaemon::new(&format!(
+    let external = crate::services::sessions::external_claudemon::ExternalDaemon::new(&format!(
         "http://{}",
         listener.local_addr().unwrap()
     ))
@@ -230,7 +230,7 @@ async fn usage_refresh_rereads_through_the_daemon_and_feeds_later_reports() {
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let external = crate::services::external_claudemon::ExternalDaemon::new(&format!(
+    let external = crate::services::sessions::external_claudemon::ExternalDaemon::new(&format!(
         "http://{}",
         listener.local_addr().unwrap()
     ))

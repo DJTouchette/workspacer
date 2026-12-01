@@ -405,7 +405,7 @@ workspacer-plugins repos.
 - `plugins/examples/editor/` — bus-native, origin-isolated webview plugin to copy.
 - `plugins/examples/clock-plugin/` — minimal self-contained plugin (manifest + static webview).
 - `services/hub-rs/src/protocol.rs`, `runtime.rs` and `server.rs` — frames, capability routing and HTTP/WebSocket adapters; `services/hub-rs/tests/bus_remaining.rs` for test patterns.
-- `services/hub-rs/src/services/external_claudemon.rs` — source of `agent.state_changed` (shows exact payload mapping).
+- `services/hub-rs/src/services/sessions/external_claudemon.rs` — source of `agent.state_changed` (shows exact payload mapping).
 - `services/hub-rs/src/plugins/` — manifest schema (`manifest.rs`) and installer (`install.rs`).
 - Capability providers (what `agents.list` etc. return): `src/main/services/hubCapabilities.ts`.
 - UI event emitter (`ui.*`) and command listener (`command.*`): `src/renderer/src/hooks/useUiEventBus.ts`, `useUiCommands.ts`.

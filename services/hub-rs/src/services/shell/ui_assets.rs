@@ -93,7 +93,7 @@ impl Assets {
                             .to_ascii_lowercase()
                     )
                 } else {
-                    crate::services::image_preview::mime(Path::new(name))
+                    crate::services::sessions::image_preview::mime(Path::new(name))
                         .unwrap()
                         .into()
                 };

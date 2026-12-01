@@ -138,8 +138,9 @@ impl Sessions {
             .request("GET", format!("/sessions/{id}"), None)
             .await
             .ok()?;
-        (super::super::roster::ended(&row) && super::super::session_open::idle_stopped(&row))
-            .then_some(row)
+        (crate::services::sessions::roster::ended(&row)
+            && crate::services::sessions::session_open::idle_stopped(&row))
+        .then_some(row)
     }
 
     /// A message to a session the engine stopped for idleness resumes it —

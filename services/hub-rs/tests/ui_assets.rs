@@ -1,7 +1,7 @@
 use base64::Engine;
 use serde_json::json;
 use workspacer_hub::services::{
-    image_preview,
+    sessions::image_preview,
     shell::ui_assets::{Assets, family},
     workspace::files,
 };

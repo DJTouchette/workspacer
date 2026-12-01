@@ -7,12 +7,12 @@
         "services/hub-rs/src/services/mod.rs",
         "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/hub-rs/src/services/fleet/progress.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "tests": [
         "services/hub-rs/src/services/fleet/thresholds.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/progress.rs",
         "services/hub-rs/tests/wakes.rs"
       ],
@@ -38,7 +38,7 @@
       "replacement": [
         "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs",
-        "services/hub-rs/src/services/snapshots.rs"
+        "services/hub-rs/src/services/sessions/snapshots.rs"
       ],
       "tests": [
         "services/hub-rs/src/services/workspace/library_watch.rs",

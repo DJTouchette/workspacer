@@ -88,7 +88,7 @@ pub fn call(method: &str, params: Value, home: &Path) -> Result<Value> {
     let path = paths::canonicalize(requested)?;
     match method {
         "fs.read" => read(&path),
-        "fs.readImage" => crate::services::image_preview::read(&path),
+        "fs.readImage" => crate::services::sessions::image_preview::read(&path),
         "fs.write" | "fs.compareWrite" => write(&path, &params, method == "fs.compareWrite"),
         "fs.listDir" => {
             let mut dirs = Vec::new();

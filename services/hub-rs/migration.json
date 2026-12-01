@@ -222,10 +222,10 @@
     },
     "services/hub/cmd/brain/agenthandoff.go": {
       "replacement": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
-        "services/hub-rs/src/services/live_controls/handoff.rs"
+        "services/hub-rs/src/services/sessions/live_controls/handoff.rs"
       ],
       "review": {
         "behaviors": [
@@ -240,19 +240,19 @@
       "sha256": "c74559b0434629fa5ff132a0a6c6bebb86334de2fb25dafb0d730670884cf67c",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
         "services/hub-rs/tests/local_spawn.rs",
-        "services/hub-rs/src/services/live_controls/handoff.rs"
+        "services/hub-rs/src/services/sessions/live_controls/handoff.rs"
       ]
     },
     "services/hub/cmd/brain/agenthandoff_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
-        "services/hub-rs/src/services/live_controls/handoff.rs"
+        "services/hub-rs/src/services/sessions/live_controls/handoff.rs"
       ],
       "review": {
         "behaviors": [
@@ -267,19 +267,19 @@
       "sha256": "d375f7c0775f49e0a3311a0666b79de1f0df78c6b2dc0482c1df9b1dcd2992b2",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
         "services/hub-rs/tests/local_spawn.rs",
-        "services/hub-rs/src/services/live_controls/handoff.rs"
+        "services/hub-rs/src/services/sessions/live_controls/handoff.rs"
       ]
     },
     "services/hub/cmd/brain/agentops.go": {
       "replacement": [
         "services/hub-rs/src/services/fleet/progress.rs",
         "services/hub-rs/src/services/fleet/thresholds.rs",
-        "services/hub-rs/src/services/agent_ops.rs",
-        "services/hub-rs/src/services/sessions.rs",
+        "services/hub-rs/src/services/sessions/agent_ops.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/fleet/manager_replacements.rs"
       ],
@@ -301,7 +301,7 @@
       "tests": [
         "services/hub-rs/tests/progress.rs",
         "services/hub-rs/src/services/fleet/thresholds.rs",
-        "services/hub-rs/src/services/agent_ops.rs",
+        "services/hub-rs/src/services/sessions/agent_ops.rs",
         "services/hub-rs/tests/local_spawn.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
         "services/hub-rs/tests/manager_replacements.rs"
@@ -569,7 +569,7 @@
         "services/hub-rs/src/services/fleet/briefs/document.rs",
         "services/hub-rs/src/services/fleet/briefs/report.rs",
         "services/hub-rs/src/services/workspace/files.rs",
-        "services/hub-rs/src/services/image_preview.rs"
+        "services/hub-rs/src/services/sessions/image_preview.rs"
       ],
       "review": {
         "behaviors": [
@@ -756,8 +756,8 @@
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/provider_relay/mod.rs",
         "services/hub-rs/src/provider_relay/methods.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/sessions/params.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/service/params.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "review": {
@@ -780,8 +780,8 @@
         "services/hub-rs/tests/embedded_engine.rs",
         "services/hub-rs/tests/headless_completeness.rs",
         "services/hub-rs/tests/cli.rs",
-        "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/claudemon/src/daemon/embedded.rs",
         "services/claudemon/tests/support/embedded_control.rs"
       ]
@@ -1154,7 +1154,7 @@
     },
     "services/hub/cmd/brain/conversation.go": {
       "replacement": [
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
@@ -1174,13 +1174,13 @@
       "sha256": "c7be955be85a9872d5e491321f8ee00063752d4d3535d08dea5da97f249f72ab",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/live_streams.rs"
       ]
     },
     "services/hub/cmd/brain/conversation_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
@@ -1199,7 +1199,7 @@
       "sha256": "bde7babeb10ebdd2c92d903bc1cb6c22ba2b995934a6154a499e00018c87acd8",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/live_streams.rs"
       ]
     },
@@ -1365,7 +1365,7 @@
     },
     "services/hub/cmd/brain/discovery.go": {
       "replacement": [
-        "services/hub-rs/src/services/discovery.rs"
+        "services/hub-rs/src/services/sessions/discovery.rs"
       ],
       "review": {
         "behaviors": [
@@ -1381,12 +1381,12 @@
       "sha256": "d1d4275ede795e75bd83aa20f07502a8dbf6871db69e92de4883c7ca8936d837",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/discovery.rs"
+        "services/hub-rs/src/services/sessions/discovery.rs"
       ]
     },
     "services/hub/cmd/brain/discovery_clip_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/discovery.rs"
+        "services/hub-rs/src/services/sessions/discovery.rs"
       ],
       "review": {
         "behaviors": [
@@ -1398,7 +1398,7 @@
       "sha256": "0ca89e0c0f7d7bb6c6540442f2df62eeec7d4ca9458cc3ae907c38c3d6dc34d2",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/discovery.rs"
+        "services/hub-rs/src/services/sessions/discovery.rs"
       ]
     },
     "services/hub/cmd/brain/dispatchlease.go": {
@@ -1513,7 +1513,7 @@
     "services/hub/cmd/brain/dispatchreadiness.go": {
       "replacement": [
         "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs",
-        "services/hub-rs/src/services/snapshots.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
         "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": {
@@ -1555,10 +1555,10 @@
     },
     "services/hub/cmd/brain/enrich.go": {
       "replacement": [
-        "services/hub-rs/src/services/snapshots.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_controls.rs"
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs"
       ],
       "review": {
         "behaviors": [
@@ -1582,10 +1582,10 @@
     },
     "services/hub/cmd/brain/enrich_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/snapshots.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_controls.rs"
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs"
       ],
       "review": {
         "behaviors": [
@@ -1609,9 +1609,9 @@
     },
     "services/hub/cmd/brain/events.go": {
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/external_claudemon.rs"
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs"
       ],
       "review": {
         "behaviors": [
@@ -1626,8 +1626,8 @@
       "sha256": "334935299c5461998363f144475d91e1889bc3447622bbadff1e6c485cd38cc6",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/live_streams.rs",
         "services/hub-rs/tests/embedded_engine.rs",
         "services/hub-rs/tests/agent_lifecycle.rs"
@@ -1635,9 +1635,9 @@
     },
     "services/hub/cmd/brain/events_reseed_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/external_claudemon.rs"
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs"
       ],
       "review": {
         "behaviors": [
@@ -1651,8 +1651,8 @@
       "sha256": "581594658c6e222560454570646ddda70e346eaffec94f43498f663a286fd551",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/live_streams.rs",
         "services/hub-rs/tests/embedded_engine.rs",
         "services/hub-rs/tests/agent_lifecycle.rs"
@@ -1661,8 +1661,8 @@
     "services/hub/cmd/brain/events_test.go": {
       "reason": "The Go local SSE reconnect timer no longer exists in embedded Rust session ownership; retaining a synthetic backoff helper merely for this test would create unused code. Typed lag/reseed and shutdown behavior are covered at the actual Rust boundary.",
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs"
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs"
       ],
       "review": {
         "behaviors": [
@@ -1675,7 +1675,7 @@
       "sha256": "e516bf35c6c9fc87fb4926c30475d786e73c34221a24dfc8ecdfd5c7f90fead9",
       "status": "retired",
       "tests": [
-        "services/hub-rs/src/services/sessions.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
         "services/hub-rs/tests/live_streams.rs"
       ]
     },
@@ -1683,7 +1683,7 @@
       "replacement": [
         "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
-        "services/hub-rs/src/services/snapshots.rs"
+        "services/hub-rs/src/services/sessions/snapshots.rs"
       ],
       "review": {
         "behaviors": [
@@ -1705,7 +1705,7 @@
     },
     "services/hub/cmd/brain/executionengine_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/snapshots.rs"
+        "services/hub-rs/src/services/sessions/snapshots.rs"
       ],
       "review": {
         "behaviors": [
@@ -1834,7 +1834,7 @@
     },
     "services/hub/cmd/brain/final_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/discovery.rs",
+        "services/hub-rs/src/services/sessions/discovery.rs",
         "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/workspace/search.rs"
       ],
@@ -1852,7 +1852,7 @@
       "sha256": "09dc46d17ae9b9b2309e85d8be5416b9f90bea44368fe7b108ccc221e584d254",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/discovery.rs",
+        "services/hub-rs/src/services/sessions/discovery.rs",
         "services/hub-rs/tests/files.rs",
         "services/hub-rs/tests/search.rs"
       ]
@@ -2053,7 +2053,7 @@
         "services/hub-rs/src/services/mod.rs",
         "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/hub-rs/src/services/fleet/progress.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "review": {
@@ -2075,7 +2075,7 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/src/services/fleet/thresholds.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/progress.rs",
         "services/hub-rs/tests/wakes.rs"
       ]
@@ -2084,7 +2084,7 @@
       "replacement": [
         "services/hub-rs/src/services/platform/paths.rs",
         "services/hub-rs/src/services/workspace/files.rs",
-        "services/hub-rs/src/services/snapshots.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
         "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
       ],
@@ -2321,7 +2321,7 @@
     },
     "services/hub/cmd/brain/handlers.go": {
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
         "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/accounts/profiles.rs",
@@ -2365,7 +2365,7 @@
     },
     "services/hub/cmd/brain/handlers_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
         "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/accounts/profiles.rs",
@@ -2433,12 +2433,12 @@
       "replacement": [
         "services/hub-rs/src/services/fleet/progress.rs",
         "services/hub-rs/src/services/fleet/thresholds.rs",
-        "services/hub-rs/src/services/agent_ops.rs",
-        "services/hub-rs/src/services/sessions.rs",
+        "services/hub-rs/src/services/sessions/agent_ops.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
         "services/hub-rs/src/services/fleet/fleet_messages.rs",
-        "services/hub-rs/src/services/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
         "services/hub-rs/src/services/fleet/briefs/mod.rs",
-        "services/hub-rs/src/services/image_preview.rs"
+        "services/hub-rs/src/services/sessions/image_preview.rs"
       ],
       "review": {
         "behaviors": [
@@ -2468,7 +2468,7 @@
         "services/hub-rs/tests/visible_terminal.rs",
         "services/hub-rs/tests/terminals.rs",
         "services/hub-rs/src/services/fleet/thresholds.rs",
-        "services/hub-rs/src/services/agent_ops.rs"
+        "services/hub-rs/src/services/sessions/agent_ops.rs"
       ]
     },
     "services/hub/cmd/brain/hostgate_test.go": {
@@ -2585,7 +2585,7 @@
       "replacement": [
         "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
-        "services/hub-rs/src/services/snapshots.rs"
+        "services/hub-rs/src/services/sessions/snapshots.rs"
       ],
       "review": {
         "behaviors": [
@@ -2740,7 +2740,7 @@
       "replacement": [
         "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs",
-        "services/hub-rs/src/services/snapshots.rs"
+        "services/hub-rs/src/services/sessions/snapshots.rs"
       ],
       "review": {
         "behaviors": [
@@ -2763,8 +2763,8 @@
     },
     "services/hub/cmd/brain/livecontrol.go": {
       "replacement": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "review": {
@@ -2782,16 +2782,16 @@
       "sha256": "a2246fe3e70d0d610aa0d1a2f568b38013e16271b081017efd19cef96f99eccc",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
         "services/hub-rs/tests/local_spawn.rs"
       ]
     },
     "services/hub/cmd/brain/livecontrol_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "review": {
@@ -2809,8 +2809,8 @@
       "sha256": "2dd9d47c3e35b4732ed7fb85f8d28f6836ba1737ec4d7c5cbfacc8573060d429",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
         "services/hub-rs/tests/local_spawn.rs"
       ]
@@ -2821,8 +2821,8 @@
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/provider_relay/mod.rs",
         "services/hub-rs/src/provider_relay/methods.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/sessions/params.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/service/params.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "review": {
@@ -2845,8 +2845,8 @@
         "services/hub-rs/tests/embedded_engine.rs",
         "services/hub-rs/tests/headless_completeness.rs",
         "services/hub-rs/tests/cli.rs",
-        "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/claudemon/src/daemon/embedded.rs",
         "services/claudemon/tests/support/embedded_control.rs"
       ]
@@ -2889,8 +2889,8 @@
     },
     "services/hub/cmd/brain/migration_snapshots_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/snapshots.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "review": {
@@ -2947,8 +2947,8 @@
     },
     "services/hub/cmd/brain/ownerselection_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/snapshots.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "review": {
@@ -3032,7 +3032,7 @@
     },
     "services/hub/cmd/brain/parity_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
         "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
         "services/hub-rs/src/services/accounts/profiles.rs",
@@ -3146,7 +3146,7 @@
     "services/hub/cmd/brain/permissionmode.go": {
       "replacement": [
         "services/hub-rs/src/services/launch/spawn_plan.rs",
-        "services/hub-rs/src/services/live_controls.rs"
+        "services/hub-rs/src/services/sessions/live_controls.rs"
       ],
       "review": {
         "behaviors": [
@@ -3168,7 +3168,7 @@
       "reason": "Architectural retirement of a test-only Go classifier/twin with no reachable brain call path. Active narrow config bypass behavior is preserved and tested in Rust; no dummy runtime helper is added for the old test shape.",
       "replacement": [
         "services/hub-rs/src/services/launch/spawn_plan.rs",
-        "services/hub-rs/src/services/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
         "apps/desktop/src/main/lib/permissionBypass.ts"
       ],
       "review": {
@@ -3293,7 +3293,7 @@
     "services/hub/cmd/brain/providerparity_test.go": {
       "replacement": [
         "services/hub-rs/src/services/workspace/files.rs",
-        "services/hub-rs/src/services/discovery.rs",
+        "services/hub-rs/src/services/sessions/discovery.rs",
         "services/hub-rs/src/services/workspace/library.rs"
       ],
       "review": {
@@ -3312,7 +3312,7 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/files.rs",
-        "services/hub-rs/src/services/discovery.rs",
+        "services/hub-rs/src/services/sessions/discovery.rs",
         "services/hub-rs/tests/library.rs",
         "services/hub-rs/src/services/workspace/library.rs"
       ]
@@ -3364,7 +3364,7 @@
     },
     "services/hub/cmd/brain/readimage.go": {
       "replacement": [
-        "services/hub-rs/src/services/image_preview.rs",
+        "services/hub-rs/src/services/sessions/image_preview.rs",
         "services/hub-rs/src/services/workspace/files.rs"
       ],
       "review": {
@@ -3388,7 +3388,7 @@
     },
     "services/hub/cmd/brain/recent.go": {
       "replacement": [
-        "services/hub-rs/src/services/live_controls.rs"
+        "services/hub-rs/src/services/sessions/live_controls.rs"
       ],
       "review": {
         "behaviors": [
@@ -3404,7 +3404,7 @@
       "sha256": "dbd1d48920d545564b851bcbb6ae4d90e62254ff81c7bb1a921360f1b66a5a35",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/live_controls.rs"
+        "services/hub-rs/src/services/sessions/live_controls.rs"
       ]
     },
     "services/hub/cmd/brain/remotedispatch.go": {
@@ -3517,7 +3517,7 @@
       "replacement": [
         "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
-        "services/hub-rs/src/services/snapshots.rs"
+        "services/hub-rs/src/services/sessions/snapshots.rs"
       ],
       "review": {
         "behaviors": [
@@ -3604,7 +3604,7 @@
     },
     "services/hub/cmd/brain/shellallow.go": {
       "replacement": [
-        "services/hub-rs/src/services/terminals.rs"
+        "services/hub-rs/src/services/sessions/terminals.rs"
       ],
       "review": {
         "behaviors": [
@@ -3620,13 +3620,13 @@
       "sha256": "4aaafbde64f377a50f0fc0a598881936207d8a20839523c40193c724ae1b503c",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/tests/terminals.rs"
       ]
     },
     "services/hub/cmd/brain/shellallow_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/terminals.rs"
+        "services/hub-rs/src/services/sessions/terminals.rs"
       ],
       "review": {
         "behaviors": [
@@ -3642,7 +3642,7 @@
       "sha256": "4efa77c8ecdce4318fbe2c8aa54f6b82c498301908cec21b307299b625eabe42",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/tests/terminals.rs"
       ]
     },
@@ -3850,7 +3850,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "contracts/spawn-parameter-keys.json",
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs"
@@ -3884,7 +3884,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "contracts/spawn-parameter-keys.json",
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs"
@@ -3918,8 +3918,8 @@
     },
     "services/hub/cmd/brain/sse_failure_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/snapshots.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "review": {
@@ -3937,12 +3937,12 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/snapshot_routes.rs",
-        "services/hub-rs/src/services/sessions.rs"
+        "services/hub-rs/src/services/sessions/service.rs"
       ]
     },
     "services/hub/cmd/brain/statusline_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/live_streams.rs"
+        "services/hub-rs/src/services/sessions/live_streams.rs"
       ],
       "review": {
         "behaviors": [
@@ -3957,13 +3957,13 @@
       "sha256": "2823e64d973e6b75b18561c873793c8d20fa2939c7b9a77ff0b0f8b90e5c8dc6",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/live_streams.rs"
       ]
     },
     "services/hub/cmd/brain/statuslinepublish_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/live_streams.rs"
+        "services/hub-rs/src/services/sessions/live_streams.rs"
       ],
       "review": {
         "behaviors": [
@@ -3978,17 +3978,17 @@
       "sha256": "f272d79867fff5c1fa6a1a188a1d5523e7eff487330498798734eb959fc2fbbe",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/live_streams.rs"
       ]
     },
     "services/hub/cmd/brain/store.go": {
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
-        "services/hub-rs/src/services/agent_ops.rs"
+        "services/hub-rs/src/services/sessions/agent_ops.rs"
       ],
       "review": {
         "behaviors": [
@@ -4005,8 +4005,8 @@
       "sha256": "5c26e7c0d864e03b0f8f642e4ecb1af37ab62478782a6088ffc902c572b7adf4",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/embedded_engine.rs",
         "services/hub-rs/tests/workflow_artifacts.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
@@ -4015,11 +4015,11 @@
     },
     "services/hub/cmd/brain/store_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
         "services/hub-rs/src/services/launch/agent_lifecycle.rs",
-        "services/hub-rs/src/services/agent_ops.rs"
+        "services/hub-rs/src/services/sessions/agent_ops.rs"
       ],
       "review": {
         "behaviors": [
@@ -4033,8 +4033,8 @@
       "sha256": "2d1fb074db7bdd59f47310bdaee0cc56122a329667b927cf76abe1d3eccf481c",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/embedded_engine.rs",
         "services/hub-rs/tests/workflow_artifacts.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
@@ -4130,7 +4130,7 @@
     },
     "services/hub/cmd/brain/terminal.go": {
       "replacement": [
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "review": {
@@ -4148,13 +4148,13 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/terminals.rs",
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/tests/pty_ownership.rs"
       ]
     },
     "services/hub/cmd/brain/terminal_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "review": {
@@ -4172,13 +4172,13 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/terminals.rs",
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/tests/pty_ownership.rs"
       ]
     },
     "services/hub/cmd/brain/terminput_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "review": {
@@ -4199,7 +4199,7 @@
       "sha256": "1282bdec6d0309365dbb2907502bd5af59937d8ea3567e765f3b1b2914943a37",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/tests/terminals.rs",
         "services/hub-rs/tests/visible_terminal.rs",
         "services/hub-rs/src/runtime.rs"
@@ -4230,7 +4230,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "contracts/spawn-parameter-keys.json",
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs"
@@ -4264,9 +4264,9 @@
     },
     "services/hub/cmd/brain/visibility.go": {
       "replacement": [
-        "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/provider_relay/caller.rs"
       ],
@@ -4287,16 +4287,16 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/snapshots.rs",
-        "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/provider_relay/tests.rs"
       ]
     },
     "services/hub/cmd/brain/visibility_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/provider_relay/caller.rs"
       ],
@@ -4314,8 +4314,8 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/snapshots.rs",
-        "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/provider_relay/tests.rs",
         "services/hub-rs/tests/live_streams.rs"
@@ -4323,7 +4323,7 @@
     },
     "services/hub/cmd/brain/visibleterm.go": {
       "replacement": [
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "review": {
@@ -4344,7 +4344,7 @@
       "sha256": "13cbebe2265f3ecbe890ee2d1cfb3896fe2bed89761f09df4d46edb14a6cff7a",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/tests/terminals.rs",
         "services/hub-rs/tests/visible_terminal.rs",
         "services/hub-rs/src/runtime.rs"
@@ -5223,7 +5223,7 @@
     },
     "services/hub/cmd/hub/upload.go": {
       "replacement": [
-        "services/hub-rs/src/services/uploads.rs"
+        "services/hub-rs/src/services/sessions/uploads.rs"
       ],
       "review": {
         "behaviors": [
@@ -5242,12 +5242,12 @@
       "sha256": "ef9578a1b86ae0ac1f5560fa2181170abf7cd993308e43d9e7778667acb485f1",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/uploads.rs"
+        "services/hub-rs/src/services/sessions/uploads.rs"
       ]
     },
     "services/hub/cmd/hub/upload_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/uploads.rs"
+        "services/hub-rs/src/services/sessions/uploads.rs"
       ],
       "review": {
         "behaviors": [
@@ -5266,7 +5266,7 @@
       "sha256": "0bafe34c6c03545eed3427d3c9bf490ff588f1df030ff8eab4be27a1712f4301",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/uploads.rs"
+        "services/hub-rs/src/services/sessions/uploads.rs"
       ]
     },
     "services/hub/cmd/hub/usageprefs.go": {
@@ -6457,7 +6457,7 @@
         "services/hub-rs/src/cli/mod.rs",
         "services/hub-rs/src/cli/serve.rs",
         "services/hub-rs/src/cli/readiness.rs",
-        "services/hub-rs/src/services/external_claudemon.rs"
+        "services/hub-rs/src/services/sessions/external_claudemon.rs"
       ],
       "review": "Retained bare external flag resolves loopback at selected API port, now only with explicit hub-only ownership. Old full-stack Go/Node control topology is architecturally retired and refuses clearly rather than silently becoming a partial owner. Fake HTTP matrix requires exact200/maintenance1/bodyok and no redirects. Actual subprocess attaches, publishes borrowed endpoint, never writes external daemon/routes/hooks/database, keeps it alive after owned shutdown and refuses collisions on owned Hub/MCP ports without creating config. Read-only adapter has no remote stop ownership. Final Linux launcher checkpoint passed the full library and all21 CLI tests; platform runtime execution remains separately gated.",
       "sha256": "21f437648ae986c962bf407f582fea722be8ad8f0824b2283b6ef653b64695a2",
@@ -6465,7 +6465,7 @@
       "tests": [
         "services/hub-rs/src/cli/readiness.rs",
         "services/hub-rs/tests/cli.rs",
-        "services/hub-rs/src/services/external_claudemon.rs"
+        "services/hub-rs/src/services/sessions/external_claudemon.rs"
       ]
     },
     "services/hub/cmd/workspacer/fleetcmd.go": {
@@ -7242,7 +7242,7 @@
       "tests": [
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/uploads.rs"
+        "services/hub-rs/src/services/sessions/uploads.rs"
       ]
     },
     "services/hub/internal/bus/desktop_test.go": {
@@ -7257,7 +7257,7 @@
       "tests": [
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/uploads.rs"
+        "services/hub-rs/src/services/sessions/uploads.rs"
       ]
     },
     "services/hub/internal/bus/desktopactivity_test.go": {
@@ -8576,7 +8576,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/services/topology/remote_admin.rs",
-        "services/hub-rs/src/services/uploads.rs",
+        "services/hub-rs/src/services/sessions/uploads.rs",
         "apps/desktop/tests/support/capabilityParameterDecisions.ts"
       ],
       "sha256": "5761824ac8e36da0945b8fc60aad050dec7d619ebfec7bbdd67ee0e18fc613f6",
@@ -8591,7 +8591,7 @@
         "apps/desktop/src/main/services/compositionRecord.test.ts",
         "apps/desktop/src/main/services/compositionObjectBearings.test.ts",
         "apps/desktop/src/main/services/compositionBearings.test.ts",
-        "services/hub-rs/src/services/uploads.rs",
+        "services/hub-rs/src/services/sessions/uploads.rs",
         "services/hub-rs/src/services/topology/remote_admin.rs"
       ]
     },
@@ -8622,7 +8622,7 @@
     },
     "services/hub/internal/claudemon/bridge.go": {
       "replacement": [
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": {
@@ -8640,13 +8640,13 @@
       "sha256": "cc1eae8c400f848eca2b8af97333c5525f8008864cc71d9f0369ede9639871e2",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/tests/cli.rs"
       ]
     },
     "services/hub/internal/claudemon/bridge_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": {
@@ -8664,7 +8664,7 @@
       "sha256": "1fa5ca83cc6faa286ded35f4756ea56839a9aab596e6c31a014df35b9ff341dc",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/tests/cli.rs"
       ]
     },
@@ -9049,7 +9049,7 @@
     "services/hub/internal/integration/spine_test.go": {
       "replacement": [
         "services/hub-rs/tests/integration_spine.rs",
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "review": {
@@ -11021,7 +11021,7 @@
     },
     "services/hub/internal/uploads/store.go": {
       "replacement": [
-        "services/hub-rs/src/services/uploads.rs"
+        "services/hub-rs/src/services/sessions/uploads.rs"
       ],
       "review": {
         "behaviors": [
@@ -11040,7 +11040,7 @@
       "sha256": "75149f1d517ca3ebc674960d3f5b10a02f5bb6a834e3b6952b389e178ba992c4",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/uploads.rs"
+        "services/hub-rs/src/services/sessions/uploads.rs"
       ]
     },
     "services/hub/internal/usageprefs/usageprefs.go": {

@@ -2,7 +2,7 @@
 title: Conversation migration replaces SSE reconnection with broker-fenced embedded demand
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/live_streams.rs
+  - services/hub-rs/src/services/sessions/live_streams.rs
   - services/hub-rs/src/cli/serve.rs
 promoted: false
 ---

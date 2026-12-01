@@ -2,7 +2,7 @@
 title: An empty layout object is not an empty saved fleet
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/snapshots.rs
+  - services/hub-rs/src/services/sessions/snapshots.rs
 promoted: false
 ---
 

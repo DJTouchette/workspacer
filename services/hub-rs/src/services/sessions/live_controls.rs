@@ -44,7 +44,7 @@ struct Controls {
     lifecycle: Option<Arc<Lifecycle>>,
     rows: Arc<RwLock<BTreeMap<String, Value>>>,
     /// The shared sidebar set (and through it the archive), for history rows.
-    open: Option<Arc<super::session_open::SessionOpen>>,
+    open: Option<Arc<crate::services::sessions::session_open::SessionOpen>>,
     hub: Handle,
     home: PathBuf,
     config: PathBuf,
@@ -1296,10 +1296,9 @@ mod history_tests {
         let rows = options.session_snapshots.clone();
         let hub = crate::Hub::start(options)?;
         hub.ready().await?;
-        let archive = Arc::new(super::super::session_archive::SessionArchive::open(
-            None, None,
-        ));
-        let open = Arc::new(super::super::session_open::SessionOpen::open(
+        let archive =
+            Arc::new(crate::services::sessions::session_archive::SessionArchive::open(None, None));
+        let open = Arc::new(crate::services::sessions::session_open::SessionOpen::open(
             None,
             None,
             Some(archive.clone()),

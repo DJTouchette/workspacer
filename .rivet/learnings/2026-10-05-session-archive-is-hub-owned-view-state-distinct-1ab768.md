@@ -4,7 +4,7 @@ date: 2026-10-05
 confidence: high
 suggested_doc: session-lifecycle
 related_paths:
-  - services/hub-rs/src/services/session_archive.rs
+  - services/hub-rs/src/services/sessions/session_archive.rs
   - apps/native/src/ui/features.rs
   - apps/desktop/src/renderer/src/hooks/useSessionArchive.ts
   - apps/desktop/src/renderer/src/components/SideBar.tsx

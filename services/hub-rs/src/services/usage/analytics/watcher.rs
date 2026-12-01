@@ -130,8 +130,8 @@ impl Watcher {
             .context("analytics session source returned invalid rows")?
             .iter()
             .map(|row| {
-                crate::services::snapshots::with_host_metadata(
-                    crate::services::snapshots::compat(row.clone()),
+                crate::services::sessions::snapshots::with_host_metadata(
+                    crate::services::sessions::snapshots::compat(row.clone()),
                     self.lifecycle.as_deref(),
                     self.replacements.as_deref(),
                 )

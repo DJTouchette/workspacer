@@ -1,8 +1,8 @@
 #[path = "support/sweepguard.rs"]
 mod sweepguard;
 use serde_json::{Value, json};
-use workspacer_hub::services::roster::{Ctx, listed};
-use workspacer_hub::services::snapshots::{compat, layout_ids, live};
+use workspacer_hub::services::sessions::roster::{Ctx, listed};
+use workspacer_hub::services::sessions::snapshots::{compat, layout_ids, live};
 
 /// The roster with only a layout document's curation (no open set, shells).
 fn visible(row: &Value, layout: &Value, now: time::OffsetDateTime) -> bool {
@@ -188,7 +188,7 @@ fn visibility_distinguishes_live_stopped_curated_and_unknown_sessions() {
 
 #[test]
 fn cwd_display_names_are_fallbacks_not_agent_identity_or_remote_metadata() {
-    use workspacer_hub::services::snapshots::with_cwd_name;
+    use workspacer_hub::services::sessions::snapshots::with_cwd_name;
     let names = json!({"/project":"Renamed","/empty":""});
     assert_eq!(
         with_cwd_name(json!({"sessionId":"one","cwd":"/project"}), &names)["label"],

@@ -7,7 +7,7 @@ mod queue;
 mod send;
 mod sidebar_fill;
 mod titles;
-use super::snapshots;
+use crate::services::sessions::snapshots;
 use crate::{Handle, Options, protocol::Event};
 use anyhow::{Result, anyhow, bail};
 use claudemon::{
@@ -22,8 +22,8 @@ use std::{
 use tokio::sync::broadcast;
 
 struct Sessions {
-    dismissals: super::agent_ops::Dismissals,
-    confirmed: Arc<super::live_controls::ConfirmedControls>,
+    dismissals: crate::services::sessions::agent_ops::Dismissals,
+    confirmed: Arc<crate::services::sessions::live_controls::ConfirmedControls>,
     tokens: Option<std::path::PathBuf>,
     config_dir: Option<std::path::PathBuf>,
     mutations: tokio::sync::Mutex<()>,
@@ -31,7 +31,7 @@ struct Sessions {
     rows: Arc<RwLock<BTreeMap<String, Value>>>,
     remote_proxies: Arc<RwLock<BTreeMap<String, Value>>>,
     /// Roster membership inputs (open set, layout curation, shells).
-    roster: super::roster::Sources,
+    roster: crate::services::sessions::roster::Sources,
     hub: Handle,
     lifecycle: Option<Arc<crate::services::launch::agent_lifecycle::Lifecycle>>,
     history: Option<Arc<crate::services::fleet::task_store::TaskStore>>,
@@ -42,7 +42,7 @@ struct Sessions {
     /// Offers for the hub-owned automatic titler (see `titles`).
     titles: Option<tokio::sync::mpsc::Sender<String>>,
     /// Hub-owned outbound message queues (see `queue`).
-    queue: Arc<super::message_queue::Queues>,
+    queue: Arc<crate::services::sessions::message_queue::Queues>,
     /// Ids this run's projection held live (seeded or published). A stop for
     /// one of these is published once even if it is off the sidebar, so no
     /// client that read it as live keeps a ghost row.
@@ -77,9 +77,9 @@ pub(crate) async fn install(
         _ => (None, None),
     };
     let queues = Arc::new(match &options.data_dir {
-        Some(directory) => {
-            super::message_queue::Queues::open(directory.join("message-queues.json"))
-        }
+        Some(directory) => crate::services::sessions::message_queue::Queues::open(
+            directory.join("message-queues.json"),
+        ),
         None => Default::default(),
     });
     let queue_kicks = queues.take_kicks();
@@ -99,7 +99,7 @@ pub(crate) async fn install(
         engine,
         rows: options.session_snapshots.clone(),
         remote_proxies: options.remote_proxy_snapshots.clone(),
-        roster: super::roster::Sources::from_options(&options),
+        roster: crate::services::sessions::roster::Sources::from_options(&options),
         hub,
         lifecycle: options.launch_lifecycle.clone(),
         replacements: options.replacements.clone(),
@@ -379,7 +379,10 @@ impl Sessions {
             if let Some(id) = row["session_id"].as_str() {
                 // A lag recovery must recover known terminal edges without
                 // importing unrelated retained history into the live fleet.
-                if publish && !known.contains(id) && super::agent_ops::ended(row) {
+                if publish
+                    && !known.contains(id)
+                    && crate::services::sessions::agent_ops::ended(row)
+                {
                     continue;
                 }
                 if self.dismissals.allows(id, &self.generation(id)) {
@@ -395,7 +398,7 @@ impl Sessions {
             .collect();
         for row in rows.values() {
             let row = self.enrich(row.clone());
-            if !super::agent_ops::ended(&row) {
+            if !crate::services::sessions::agent_ops::ended(&row) {
                 if let Some(parent) = row["parentSessionId"].as_str().filter(|s| !s.is_empty()) {
                     retained.insert(parent.into());
                 }
@@ -407,7 +410,7 @@ impl Sessions {
         {
             let mut announced = self.announced.lock().unwrap();
             for (id, row) in &rows {
-                if super::roster::live(row) {
+                if crate::services::sessions::roster::live(row) {
                     announced.insert(id.clone());
                 }
             }
@@ -464,7 +467,7 @@ impl Sessions {
     }
     fn enrich(&self, row: Value) -> Value {
         let row = self.confirmed.enrich(row);
-        let row = super::snapshots::with_host_metadata(
+        let row = crate::services::sessions::snapshots::with_host_metadata(
             row,
             self.lifecycle.as_deref(),
             self.replacements.as_deref(),
@@ -583,10 +586,10 @@ impl Sessions {
             .to_owned();
         let announce_end = {
             let mut announced = self.announced.lock().unwrap();
-            if super::roster::live(&row) || row["starting"] == true {
+            if crate::services::sessions::roster::live(&row) || row["starting"] == true {
                 announced.insert(id);
                 false
-            } else if super::roster::ended(&row) {
+            } else if crate::services::sessions::roster::ended(&row) {
                 announced.remove(&id)
             } else {
                 false
@@ -745,8 +748,8 @@ impl Sessions {
             let row = self.enrich(snapshots::compat(
                 self.request("GET", format!("/sessions/{id}"), None).await?,
             ));
-            super::agent_ops::validate_close(&row)?;
-            was_live = !super::agent_ops::ended(&row);
+            crate::services::sessions::agent_ops::validate_close(&row)?;
+            was_live = !crate::services::sessions::agent_ops::ended(&row);
             label = row.get("label").cloned();
             self.dismissals
                 .dismiss(id, generation.clone(), self.enrich(known));
@@ -826,7 +829,7 @@ impl Sessions {
         let successor = self.enrich(snapshots::compat(
             self.request("GET", format!("/sessions/{to}"), None).await?,
         ));
-        if super::agent_ops::ended(&successor)
+        if crate::services::sessions::agent_ops::ended(&successor)
             || successor["isWakeTarget"] != true
             || successor["hub"].as_str().is_some_and(|h| !h.is_empty())
         {
@@ -847,7 +850,7 @@ impl Sessions {
             .read()
             .unwrap()
             .iter()
-            .filter(|(_, r)| !super::agent_ops::ended(r))
+            .filter(|(_, r)| !crate::services::sessions::agent_ops::ended(r))
             .map(|(id, _)| id.clone())
             .collect();
         let mut planned: Vec<String> = lifecycle
@@ -864,7 +867,7 @@ impl Sessions {
         for (id, row) in self.rows.read().unwrap().iter() {
             if id != to
                 && row["parentSessionId"] == from
-                && !super::agent_ops::ended(row)
+                && !crate::services::sessions::agent_ops::ended(row)
                 && row["hub"].as_str().is_none_or(str::is_empty)
                 && !planned.contains(id)
             {
@@ -884,7 +887,7 @@ impl Sessions {
                 if id != to
                     && row["hub"].as_str().is_none_or(str::is_empty)
                     && (changed.contains(id) || row["parentSessionId"] == from)
-                    && !super::agent_ops::ended(row)
+                    && !crate::services::sessions::agent_ops::ended(row)
                 {
                     row["parentSessionId"] = json!(to);
                     moved.push(id.clone());
@@ -914,7 +917,7 @@ impl Sessions {
                 .map(|r| self.enrich(r))
                 .collect();
             rows.extend(self.dismissals.tombstones());
-            return Ok(super::agent_ops::orphans(&rows));
+            return Ok(crate::services::sessions::agent_ops::orphans(&rows));
         }
         if method == "agents.close" {
             return self.close_agent(params).await;
@@ -930,7 +933,7 @@ impl Sessions {
                 let held = self.rows.read().unwrap();
                 (
                     held.values()
-                        .filter(|row| super::roster::listed(row, &ctx, now))
+                        .filter(|row| crate::services::sessions::roster::listed(row, &ctx, now))
                         .cloned()
                         .collect(),
                     held.keys().cloned().collect(),
@@ -941,7 +944,7 @@ impl Sessions {
                 self.evicted
                     .listed(&resident)
                     .into_iter()
-                    .filter(|row| super::roster::listed(row, &ctx, now))
+                    .filter(|row| crate::services::sessions::roster::listed(row, &ctx, now))
                     // A closed (dismissed) session is never resurrected.
                     .filter(|row| {
                         row["session_id"]
@@ -1607,7 +1610,7 @@ mod projection_tests {
         let layout = Arc::new(RwLock::new(
             json!({"version":1,"data":{"agents":[{"sessionId":"curated-other"}]}}),
         ));
-        let open = Arc::new(super::super::session_open::SessionOpen::open(
+        let open = Arc::new(crate::services::sessions::session_open::SessionOpen::open(
             None, None, None, None,
         ));
         let service = Arc::new(Sessions {
@@ -1620,7 +1623,7 @@ mod projection_tests {
             engine: client.clone(),
             rows: Default::default(),
             remote_proxies: Default::default(),
-            roster: super::super::roster::Sources {
+            roster: crate::services::sessions::roster::Sources {
                 upstream_layout: Some(layout),
                 open: Some(open.clone()),
                 ..Default::default()

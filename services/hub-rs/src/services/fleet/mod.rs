@@ -37,7 +37,7 @@ pub(crate) fn local_lookup(options: &Options) -> task_store::OwnerLookup {
     let replacements = options.replacements.clone();
     Arc::new(move |id| {
         let row = rows.read().unwrap().get(id).cloned()?;
-        Some(crate::services::snapshots::with_host_metadata(
+        Some(crate::services::sessions::snapshots::with_host_metadata(
             row,
             lifecycle.as_deref(),
             replacements.as_deref(),

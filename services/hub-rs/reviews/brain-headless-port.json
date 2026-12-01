@@ -6,12 +6,12 @@
       "replacement": [
         "services/hub-rs/src/services/fleet/progress.rs",
         "services/hub-rs/src/services/fleet/thresholds.rs",
-        "services/hub-rs/src/services/agent_ops.rs",
-        "services/hub-rs/src/services/sessions.rs",
+        "services/hub-rs/src/services/sessions/agent_ops.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
         "services/hub-rs/src/services/fleet/fleet_messages.rs",
-        "services/hub-rs/src/services/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
         "services/hub-rs/src/services/fleet/briefs/mod.rs",
-        "services/hub-rs/src/services/image_preview.rs"
+        "services/hub-rs/src/services/sessions/image_preview.rs"
       ],
       "tests": [
         "services/hub-rs/tests/headless_completeness.rs",
@@ -22,7 +22,7 @@
         "services/hub-rs/tests/visible_terminal.rs",
         "services/hub-rs/tests/terminals.rs",
         "services/hub-rs/src/services/fleet/thresholds.rs",
-        "services/hub-rs/src/services/agent_ops.rs"
+        "services/hub-rs/src/services/sessions/agent_ops.rs"
       ],
       "review": {
         "behaviors": [

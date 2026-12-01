@@ -870,7 +870,7 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
         let rows: Vec<_> = rows.read().unwrap().values().cloned().collect();
         rows.into_iter()
             .map(|row| {
-                crate::services::snapshots::with_host_metadata(
+                crate::services::sessions::snapshots::with_host_metadata(
                     row,
                     lifecycle.as_deref(),
                     replacements.as_deref(),

@@ -100,7 +100,7 @@ mod tests {
     #[test]
     fn project_dir_names_match_reference_corpus() {
         let corpus: Value = serde_json::from_str(include_str!(
-            "../../../../contracts/path-containment-cases.json"
+            "../../../../../contracts/path-containment-cases.json"
         ))
         .unwrap();
         let cases = corpus["projectDirNames"]["cases"].as_array().unwrap();

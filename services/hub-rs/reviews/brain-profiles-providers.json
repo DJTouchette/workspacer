@@ -170,12 +170,12 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/workspace/files.rs",
-        "services/hub-rs/src/services/discovery.rs",
+        "services/hub-rs/src/services/sessions/discovery.rs",
         "services/hub-rs/src/services/workspace/library.rs"
       ],
       "tests": [
         "services/hub-rs/tests/files.rs",
-        "services/hub-rs/src/services/discovery.rs",
+        "services/hub-rs/src/services/sessions/discovery.rs",
         "services/hub-rs/tests/library.rs",
         "services/hub-rs/src/services/workspace/library.rs"
       ],

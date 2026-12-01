@@ -6,7 +6,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "contracts/spawn-parameter-keys.json",
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs"
@@ -40,7 +40,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "contracts/spawn-parameter-keys.json",
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs"
@@ -76,7 +76,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "contracts/spawn-parameter-keys.json",
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/src/services/launch/spawn_plan.rs",
         "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs"

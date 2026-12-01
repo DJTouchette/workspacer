@@ -10,7 +10,7 @@ related_paths:
   - "apps/native/src/embedded/rust_local.rs"
   - "services/hub-rs/assets/web/m-next/**"
   - "services/hub-rs/src/server/web.rs"
-  - "services/hub-rs/src/services/kept_sessions.rs"
+  - "services/hub-rs/src/services/sessions/kept_sessions.rs"
 owner: Damien Touchette
 last_reviewed: 2026-11-14
 ---

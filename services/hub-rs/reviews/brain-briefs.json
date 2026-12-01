@@ -128,7 +128,7 @@
         "services/hub-rs/src/services/fleet/briefs/document.rs",
         "services/hub-rs/src/services/fleet/briefs/report.rs",
         "services/hub-rs/src/services/workspace/files.rs",
-        "services/hub-rs/src/services/image_preview.rs"
+        "services/hub-rs/src/services/sessions/image_preview.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs"

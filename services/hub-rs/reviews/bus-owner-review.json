@@ -13,7 +13,7 @@
       "tests": [
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/uploads.rs"
+        "services/hub-rs/src/services/sessions/uploads.rs"
       ],
       "note": "Exact public owner-method membership and authenticated-local-owner authority are both required. The migration audit caught and fixed the former broad desktop.* owner allowance. Real broker regression registers a private-shaped endpoint and proves even owner cannot forward to it; a public desktop method succeeds, plugins.* extension routing remains unchanged, and an actual plugin namespace registration still routes. Contract authority cases reject operator/facade/provider and federated owner across every owner method. files.receiveUpload retains its separate actual-owner gate; closed peers cannot call before physical eviction. This record covers the bus transport gate/manifest assertions, not all service implementations or capspec source-witness/path-reason metadata."
     },
@@ -28,7 +28,7 @@
       "tests": [
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/uploads.rs"
+        "services/hub-rs/src/services/sessions/uploads.rs"
       ],
       "note": "Exact public owner-method membership and authenticated-local-owner authority are both required. The migration audit caught and fixed the former broad desktop.* owner allowance. Real broker regression registers a private-shaped endpoint and proves even owner cannot forward to it; a public desktop method succeeds, plugins.* extension routing remains unchanged, and an actual plugin namespace registration still routes. Contract authority cases reject operator/facade/provider and federated owner across every owner method. files.receiveUpload retains its separate actual-owner gate; closed peers cannot call before physical eviction. This record covers the bus transport gate/manifest assertions, not all service implementations or capspec source-witness/path-reason metadata."
     }

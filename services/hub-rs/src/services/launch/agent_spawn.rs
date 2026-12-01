@@ -399,7 +399,7 @@ impl SpawnCoordinator {
             if row["hub"].as_str().is_some_and(|hub| !hub.is_empty()) {
                 return false;
             }
-            let row = crate::services::snapshots::with_host_metadata(
+            let row = crate::services::sessions::snapshots::with_host_metadata(
                 row,
                 Some(self.lifecycle.as_ref()),
                 replacements.as_deref(),

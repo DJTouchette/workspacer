@@ -7,14 +7,14 @@
 //!
 //! A row is listed when it is live, when it is a recognisable agent still
 //! starting, or when it is stopped and either on the sidebar (the shared
-//! [`super::session_open`] set) or curated by a desktop layout. There is no
+//! [`crate::services::sessions::session_open`] set) or curated by a desktop layout. There is no
 //! time window: nothing leaves the sidebar on its own. A layout only ever ADDS
 //! stopped rows, so one client's pane curation cannot remove sessions from
 //! another.
 //!
 //! The user's Hide is the shared archive (`sessionArchive`), which removes the
 //! id from the sidebar set; clients still filter by it while that propagates.
-use super::snapshots::{parse_time, state_fields_valid};
+use crate::services::sessions::snapshots::{parse_time, state_fields_valid};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -121,8 +121,8 @@ pub struct Sources {
     pub layout: Option<Arc<crate::services::shell::layout::Layout>>,
     /// A full-scope provider relay curates with the central hub's layout.
     pub upstream_layout: Option<Arc<RwLock<Value>>>,
-    pub open: Option<Arc<super::session_open::SessionOpen>>,
-    pub terminals: Option<Arc<super::terminals::Terminals>>,
+    pub open: Option<Arc<crate::services::sessions::session_open::SessionOpen>>,
+    pub terminals: Option<Arc<crate::services::sessions::terminals::Terminals>>,
 }
 
 impl Sources {
@@ -154,7 +154,7 @@ impl Sources {
     pub fn ctx(&self) -> Ctx {
         Ctx {
             open: self.open.as_ref().map(|o| o.ids()).unwrap_or_default(),
-            layout: super::snapshots::layout_ids(&self.layout_document()).0,
+            layout: crate::services::sessions::snapshots::layout_ids(&self.layout_document()).0,
             shells: self.shells(),
         }
     }
@@ -169,7 +169,7 @@ impl Sources {
         } else if ended(row) {
             Ctx {
                 open: self.open.as_ref().map(|o| o.ids()).unwrap_or_default(),
-                layout: super::snapshots::layout_ids(&self.layout_document()).0,
+                layout: crate::services::sessions::snapshots::layout_ids(&self.layout_document()).0,
                 shells: BTreeSet::new(),
             }
         } else {
@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn shared_roster_cases() {
         let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../contracts/session-roster-cases.json"
+            "../../../../../contracts/session-roster-cases.json"
         ))
         .unwrap();
         assert!(
@@ -214,7 +214,9 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|v| v == "services/hub-rs/src/services/roster.rs::shared_roster_cases")
+                .any(
+                    |v| v == "services/hub-rs/src/services/sessions/roster.rs::shared_roster_cases"
+                )
         );
         let now = parse_time(fixture["now"].as_str().unwrap()).unwrap();
         let cases = fixture["cases"].as_array().unwrap();

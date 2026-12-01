@@ -178,7 +178,7 @@ async fn operator_preview_reads_fresh_usage_redacts_private_policy_and_never_pro
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let external = crate::services::external_claudemon::ExternalDaemon::new(&format!(
+    let external = crate::services::sessions::external_claudemon::ExternalDaemon::new(&format!(
         "http://{}",
         listener.local_addr().unwrap()
     ))

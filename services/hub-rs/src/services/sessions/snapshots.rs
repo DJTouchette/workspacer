@@ -375,7 +375,7 @@ pub fn live(snapshot: &Value) -> bool {
     !matches!(mode, "unknown" | "stopped") && !(mode.is_empty() && snapshot["status"] == "ended")
 }
 // Roster membership (which rows are listed and published) lives in
-// `super::roster`; `live` above is process liveness only.
+// `crate::services::sessions::roster`; `live` above is process liveness only.
 pub(crate) fn with_host_metadata(
     mut row: serde_json::Value,
     lifecycle: Option<&crate::services::launch::agent_lifecycle::Lifecycle>,

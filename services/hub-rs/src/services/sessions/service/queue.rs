@@ -1,10 +1,10 @@
 //! `sessions.queue*` bus methods and the auto-flush worker over the hub-owned
-//! message queue (`services::message_queue`). Delivery always goes through the
+//! message queue (`services::sessions::message_queue`). Delivery always goes through the
 //! same internal send path as `agents.sendMessage` (`send::send_message`),
 //! as a human's message: the queue only ever holds what a person typed.
-use super::super::message_queue::{Delivery, Entry, QueueConflict, valid_id};
 use super::{Sessions, segment, send::MessageOutcome};
 use crate::protocol::Event;
+use crate::services::sessions::message_queue::{Delivery, Entry, QueueConflict, valid_id};
 use anyhow::{Result, anyhow, bail};
 use claudemon::session::Delivery as SendDelivery;
 use serde_json::{Value, json};

@@ -143,7 +143,7 @@ pub fn readiness(row: &Value) -> Readiness {
     if row["hub"].as_str().is_some_and(|hub| !hub.is_empty()) {
         return Readiness::Remote;
     }
-    if super::agent_ops::ended(row) {
+    if crate::services::sessions::agent_ops::ended(row) {
         return Readiness::Ended;
     }
     let pending = row.get("pending").is_some_and(|p| !p.is_null());

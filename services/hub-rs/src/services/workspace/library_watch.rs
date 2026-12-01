@@ -1,6 +1,6 @@
 //! Observe external edits through the same redacted projections clients read.
 //! One joined task owns polling; no file bytes are carried in change events.
-use crate::services::{snapshots, workspace::library::Library};
+use crate::services::{sessions::snapshots, workspace::library::Library};
 use crate::{Handle, client::Client, protocol::Event};
 use anyhow::Result;
 use serde_json::{Value, json};

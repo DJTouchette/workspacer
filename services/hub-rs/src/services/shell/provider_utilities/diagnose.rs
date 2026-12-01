@@ -62,8 +62,8 @@ pub fn target(config: &Value, hint: Option<&str>) -> TitleTarget {
 pub fn prompt(subject: &str, details: &str) -> String {
     let subject = text::clip(subject.trim(), SUBJECT_CHARS);
     let details = text::clip(details.trim(), DETAILS_CHARS);
-    let subject = crate::services::live_controls::summary::redact(&subject);
-    let details = crate::services::live_controls::summary::redact(&details);
+    let subject = crate::services::sessions::live_controls::summary::redact(&subject);
+    let details = crate::services::sessions::live_controls::summary::redact(&details);
     format!(
         "You are diagnosing a problem a user hit in Workspacer, an open-source desktop app \
          (github.com/DJTouchette/workspacer) that runs AI coding agents (Claude Code, Codex and \

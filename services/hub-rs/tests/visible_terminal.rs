@@ -71,7 +71,7 @@ async fn check_stopped_bus() {
         embedded::{EmbeddedDaemon, Options as EngineOptions},
     };
     use serde_json::json;
-    use workspacer_hub::{Caller, Hub, Options, services::terminals::Terminals};
+    use workspacer_hub::{Caller, Hub, Options, services::sessions::terminals::Terminals};
     let root = tempfile::tempdir().unwrap();
     eprintln!("stage: engine start");
     let mut engine = EmbeddedDaemon::start_with_options(

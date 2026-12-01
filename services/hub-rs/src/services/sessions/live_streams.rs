@@ -64,7 +64,7 @@ struct State {
 pub struct LiveStreams {
     source: Arc<dyn Source>,
     rows: Arc<RwLock<BTreeMap<String, Value>>>,
-    roster: super::roster::Sources,
+    roster: crate::services::sessions::roster::Sources,
     state: Mutex<State>,
     changed: Notify,
     closed: watch::Sender<bool>,
@@ -73,14 +73,14 @@ impl LiveStreams {
     pub fn new(
         engine: EmbeddedClient,
         rows: Arc<RwLock<BTreeMap<String, Value>>>,
-        roster: super::roster::Sources,
+        roster: crate::services::sessions::roster::Sources,
     ) -> Arc<Self> {
         Self::from_source(Arc::new(EngineSource(engine)), rows, roster)
     }
     fn from_source(
         source: Arc<dyn Source>,
         rows: Arc<RwLock<BTreeMap<String, Value>>>,
-        roster: super::roster::Sources,
+        roster: crate::services::sessions::roster::Sources,
     ) -> Arc<Self> {
         let (closed, _) = watch::channel(false);
         Arc::new(Self {
@@ -156,7 +156,11 @@ impl LiveStreams {
     /// The roster decides (see `roster::listed`). Live rows are judged in
     /// place; only ended rows need the open set and layout, which are read at
     /// most once per `ctx` cache however many rows are checked.
-    fn visible_with(&self, id: &str, ctx: &mut Option<super::roster::Ctx>) -> bool {
+    fn visible_with(
+        &self,
+        id: &str,
+        ctx: &mut Option<crate::services::sessions::roster::Ctx>,
+    ) -> bool {
         let now = time::OffsetDateTime::now_utc();
         let row = {
             let rows = self.rows.read().unwrap();
@@ -166,14 +170,14 @@ impl LiveStreams {
             if row["hub"].as_str().is_some_and(|s| !s.is_empty()) {
                 return false;
             }
-            if !super::roster::ended(row) {
+            if !crate::services::sessions::roster::ended(row) {
                 // Live rows need nothing; a starting row only the shells.
                 return self.roster.listed(row, now);
             }
             row.clone()
         };
         let ctx = ctx.get_or_insert_with(|| self.roster.ctx());
-        super::roster::listed(&row, ctx, now)
+        crate::services::sessions::roster::listed(&row, ctx, now)
     }
     /// Must execute in Core immediately before Core.publish. This final check
     /// fences already-queued work after off/on, dismissal, hide, lag, or shutdown.
@@ -194,7 +198,7 @@ impl LiveStreams {
                     return None;
                 }
                 row["status_line"] = delivery.data.clone();
-                let mapped = super::snapshots::compat(
+                let mapped = crate::services::sessions::snapshots::compat(
                     json!({"session_id":delivery.session,"status_line":delivery.data}),
                 );
                 row["statusLine"] = mapped["statusLine"].clone();
@@ -370,7 +374,7 @@ impl LiveStreams {
 }
 pub fn install(mut options: Options) -> Options {
     if let Some(engine) = options.engine.clone() {
-        let roster = super::roster::Sources::from_options(&options);
+        let roster = crate::services::sessions::roster::Sources::from_options(&options);
         options.live_streams = Some(LiveStreams::new(
             engine,
             options.session_snapshots.clone(),
@@ -459,7 +463,7 @@ mod tests {
         let service = LiveStreams::from_source(
             source.clone(),
             rows.clone(),
-            super::super::roster::Sources {
+            crate::services::sessions::roster::Sources {
                 upstream_layout: upstream,
                 ..Default::default()
             },
@@ -497,13 +501,13 @@ mod tests {
         let service = LiveStreams::from_source(
             FixtureSource::new(8, vec![]),
             Arc::new(RwLock::new(rows)),
-            super::super::roster::Sources {
+            crate::services::sessions::roster::Sources {
                 upstream_layout: Some(layout),
                 ..Default::default()
             },
         );
         assert!(service.visible("s1"));
-        let mut cached = Some(super::super::roster::Ctx::default());
+        let mut cached = Some(crate::services::sessions::roster::Ctx::default());
         assert!(!service.visible_with("ended", &mut cached));
     }
     #[test]

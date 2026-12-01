@@ -4,7 +4,7 @@ date: 2026-10-05
 confidence: high
 suggested_doc: session-lifecycle
 related_paths:
-  - services/hub-rs/src/services/sessions/titles.rs
+  - services/hub-rs/src/services/sessions/service/titles.rs
   - services/hub-rs/src/services/launch/agent_lifecycle.rs
   - services/hub-rs/src/services/launch/spawn_plan.rs
   - apps/native/src/controller.rs

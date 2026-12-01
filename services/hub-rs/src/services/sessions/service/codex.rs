@@ -155,7 +155,8 @@ impl Sessions {
             .filter(|l| l.contains(id))
             .ok_or_else(|| anyhow!("this session has no Workspacer launch record to name"))?;
         lifecycle.note_label(id, name).await?;
-        let codex = row["provider"] == "codex" && !super::super::agent_ops::ended(&row);
+        let codex =
+            row["provider"] == "codex" && !crate::services::sessions::agent_ops::ended(&row);
         let thread = if codex {
             match self
                 .request(
@@ -196,7 +197,7 @@ impl Sessions {
             return;
         };
         if row["provider"] != "codex"
-            || super::super::agent_ops::ended(&row)
+            || crate::services::sessions::agent_ops::ended(&row)
             || row["thread_name"].as_str().is_some_and(|n| !n.is_empty())
         {
             return;
@@ -245,7 +246,7 @@ mod tests {
 
     #[test]
     fn codex_snapshot_fields_get_aliases_and_the_thread_name_ranks_below_labels() {
-        use super::super::snapshots::{compat, with_auto_title};
+        use crate::services::sessions::snapshots::{compat, with_auto_title};
         let row = compat(json!({
             "session_id":"s","mode":"input","thread_name":"Codex name",
             "windows_sandbox":{"ready":false,"status":"notConfigured"},

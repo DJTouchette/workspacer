@@ -5,7 +5,7 @@ author: codex
 confidence: high
 suggested_doc: hub-bus-control-plane
 related_paths:
-  - services/hub-rs/src/services/external_claudemon.rs
+  - services/hub-rs/src/services/sessions/external_claudemon.rs
   - services/hub-rs/src/services/usage/routing/sampler.rs
 promoted: false
 ---

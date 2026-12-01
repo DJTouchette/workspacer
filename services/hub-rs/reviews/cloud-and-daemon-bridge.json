@@ -60,11 +60,11 @@
       "sha256": "cc1eae8c400f848eca2b8af97333c5525f8008864cc71d9f0369ede9639871e2",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/tests/cli.rs"
       ],
       "review": {
@@ -84,11 +84,11 @@
       "sha256": "1fa5ca83cc6faa286ded35f4756ea56839a9aab596e6c31a014df35b9ff341dc",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/tests/cli.rs"
       ],
       "review": {

@@ -316,7 +316,7 @@ fn headless_port_keeps_explicit_scope_standing_and_shared_client_wire_markers() 
 
 #[test]
 fn orphan_candidates_exclude_dead_children_and_keep_adoption_guidance() {
-    use workspacer_hub::services::agent_ops::orphans;
+    use workspacer_hub::services::sessions::agent_ops::orphans;
     let rows = [
         json!({"sessionId":"live-parent","status":"active","isWakeTarget":true}),
         json!({"sessionId":"live-child","status":"active","parentSessionId":"live-parent"}),

@@ -55,12 +55,13 @@ pub struct Options {
     pub listen: Option<SocketAddr>,
     pub mcp_listen: Option<SocketAddr>,
     pub token: String,
-    pub(crate) live_streams: Option<Arc<crate::services::live_streams::LiveStreams>>,
+    pub(crate) live_streams: Option<Arc<crate::services::sessions::live_streams::LiveStreams>>,
     pub external_claudemon_url: Option<String>,
     pub mcp_untokened: Option<crate::mcp::UntokenedAccess>,
     pub mcp_static_token: Option<String>,
     mcp_access: Option<Arc<crate::mcp::access::Policy>>,
-    pub(crate) external_claudemon: Option<Arc<crate::services::external_claudemon::ExternalDaemon>>,
+    pub(crate) external_claudemon:
+        Option<Arc<crate::services::sessions::external_claudemon::ExternalDaemon>>,
     pub(crate) provider_utilities: Option<Arc<crate::services::shell::provider_utilities::Service>>,
     pub(crate) workflow_artifacts: Option<Arc<crate::services::fleet::workflow_artifacts::Service>>,
     /// Claude settings file to strip legacy claudemon hook entries from at
@@ -85,7 +86,7 @@ pub struct Options {
     pub(crate) work_queue: Option<Arc<crate::services::scheduling::work_queue::WorkQueue>>,
     /// The shared config.yaml owner, when this hub installed one.
     pub(crate) shared_config: Option<Arc<crate::services::shell::config::Config>>,
-    pub(crate) terminals: Option<Arc<crate::services::terminals::Terminals>>,
+    pub(crate) terminals: Option<Arc<crate::services::sessions::terminals::Terminals>>,
     pub machine_power_provider:
         Option<Arc<dyn crate::services::topology::machine_power::PowerProvider>>,
     pub(crate) analytics_watcher: Option<Arc<crate::services::usage::analytics::Watcher>>,
@@ -108,7 +109,7 @@ pub struct Options {
     pub(crate) launch_lifecycle: Option<Arc<crate::services::launch::agent_lifecycle::Lifecycle>>,
     pub(crate) routing: Option<Arc<crate::services::usage::routing::RoutingService>>,
     pub(crate) session_snapshots: Arc<std::sync::RwLock<BTreeMap<String, Value>>>,
-    pub(crate) confirmed_controls: Arc<crate::services::live_controls::ConfirmedControls>,
+    pub(crate) confirmed_controls: Arc<crate::services::sessions::live_controls::ConfirmedControls>,
     pub(crate) workflow_runtime:
         Option<Arc<crate::services::fleet::workflow_runtime::WorkflowRuntime>>,
     pub(crate) replacements:
@@ -135,7 +136,7 @@ pub struct Options {
     pub(crate) mcp_ready: Arc<AtomicBool>,
     pub engine: Option<claudemon::daemon::embedded::EmbeddedClient>,
     pub(crate) layout: Option<Arc<crate::services::shell::layout::Layout>>,
-    pub(crate) session_open: Option<Arc<crate::services::session_open::SessionOpen>>,
+    pub(crate) session_open: Option<Arc<crate::services::sessions::session_open::SessionOpen>>,
     pub call_timeout: Duration,
     pub event_buffer: usize,
     handlers: BTreeMap<String, Handler>,
@@ -371,9 +372,8 @@ impl Hub {
                 options.control_plane_only && options.engine.is_none(),
                 "external claudemon observation requires the control-plane-only role"
             );
-            options.external_claudemon = Some(
-                crate::services::external_claudemon::ExternalDaemon::new(url)?,
-            );
+            options.external_claudemon =
+                Some(crate::services::sessions::external_claudemon::ExternalDaemon::new(url)?);
         }
         if let Some(address) = options.mcp_listen {
             options.mcp_access = Some(crate::mcp::access::Policy::new(
@@ -469,7 +469,7 @@ impl Drop for Hub {
 impl Handle {
     pub(crate) async fn publish_live_stream(
         &self,
-        delivery: crate::services::live_streams::Delivery,
+        delivery: crate::services::sessions::live_streams::Delivery,
     ) -> Result<()> {
         self.tx
             .send(Command::LiveStream(delivery))
@@ -1303,7 +1303,7 @@ enum Command {
     TestReceiver(
         oneshot::Sender<Option<Arc<crate::services::topology::remote_dispatch::Receiver>>>,
     ),
-    LiveStream(crate::services::live_streams::Delivery),
+    LiveStream(crate::services::sessions::live_streams::Delivery),
     ProviderConnection(String, oneshot::Sender<Option<u64>>),
     EvictProvider(String, u64, oneshot::Sender<bool>),
     MachineStop(oneshot::Sender<Vec<watch::Receiver<bool>>>),
@@ -2313,7 +2313,7 @@ async fn run(
         address.map(|address| address.port()),
         trusted_hosts.clone(),
     );
-    options = crate::services::uploads::install_front(options, handle.clone());
+    options = crate::services::sessions::uploads::install_front(options, handle.clone());
     if let Some(directory) = options.data_dir.clone() {
         options = crate::services::install(options, handle.clone(), directory)?;
     }
@@ -2353,7 +2353,7 @@ async fn run(
     let (configured, file_watches, mut filewatch_task) =
         crate::services::workspace::filewatch::install(options, handle.clone());
     options = configured;
-    options = crate::services::terminals::install(options, handle.clone());
+    options = crate::services::sessions::terminals::install(options, handle.clone());
     let session_open = options.session_open.clone();
     if let Some(open) = &session_open {
         open.start(
@@ -2368,7 +2368,7 @@ async fn run(
     }
     let sessions_started = Instant::now();
     let (configured, mut session_task) =
-        crate::services::sessions::install(options, handle.clone()).await?;
+        crate::services::sessions::service::install(options, handle.clone()).await?;
     tracing::info!(
         stage = "sessions",
         elapsed_ms = sessions_started.elapsed().as_millis() as u64,
@@ -2379,8 +2379,8 @@ async fn run(
     }
     options = crate::services::fleet::desktop_workflows::install(configured);
     options = crate::services::shell::html_card::install(options);
-    options = crate::services::live_controls::install(options, handle.clone());
-    options = crate::services::live_streams::install(options);
+    options = crate::services::sessions::live_controls::install(options, handle.clone());
+    options = crate::services::sessions::live_streams::install(options);
     let live_streams = options.live_streams.clone();
     let mut live_stream_task = live_streams.clone().map(|streams| {
         let handle = handle.clone();

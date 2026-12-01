@@ -32,7 +32,7 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs",
-        "services/hub-rs/src/services/snapshots.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
         "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "tests": [
@@ -76,7 +76,7 @@
       "replacement": [
         "services/hub-rs/src/services/platform/paths.rs",
         "services/hub-rs/src/services/workspace/files.rs",
-        "services/hub-rs/src/services/snapshots.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
         "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
       ],

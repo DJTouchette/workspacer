@@ -105,10 +105,9 @@ mod tests {
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let external = crate::services::external_claudemon::ExternalDaemon::new(&format!(
-            "http://{}",
-            listener.local_addr().unwrap()
-        ))
+        let external = crate::services::sessions::external_claudemon::ExternalDaemon::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+        )
         .unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
@@ -192,7 +191,7 @@ struct Cache {
 /// never consume a completed cache entry. Overview may reuse one for one minute.
 pub struct UsageSampler {
     engine: Option<EmbeddedClient>,
-    external: Option<Arc<crate::services::external_claudemon::ExternalDaemon>>,
+    external: Option<Arc<crate::services::sessions::external_claudemon::ExternalDaemon>>,
     hub: Option<crate::Handle>,
     cache: Arc<Mutex<Cache>>,
     catalog_flight: AtomicBool,

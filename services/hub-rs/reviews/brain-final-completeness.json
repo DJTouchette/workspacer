@@ -4,12 +4,12 @@
       "status": "ported",
       "sha256": "09dc46d17ae9b9b2309e85d8be5416b9f90bea44368fe7b108ccc221e584d254",
       "replacement": [
-        "services/hub-rs/src/services/discovery.rs",
+        "services/hub-rs/src/services/sessions/discovery.rs",
         "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/workspace/search.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/discovery.rs",
+        "services/hub-rs/src/services/sessions/discovery.rs",
         "services/hub-rs/tests/files.rs",
         "services/hub-rs/tests/search.rs"
       ],

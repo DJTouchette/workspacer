@@ -5,7 +5,7 @@ confidence: high
 suggested_doc: session-lifecycle
 related_paths:
   - services/hub-rs/src/services/shell/layout.rs
-  - services/hub-rs/src/services/live_controls.rs
+  - services/hub-rs/src/services/sessions/live_controls.rs
 promoted: false
 ---
 

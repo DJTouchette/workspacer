@@ -4,7 +4,7 @@ date: 2026-09-30
 confidence: high
 suggested_doc: session-lifecycle
 related_paths:
-  - services/hub-rs/src/services/live_streams.rs
+  - services/hub-rs/src/services/sessions/live_streams.rs
   - services/hub-rs/src/services/fleet/thresholds.rs
   - services/hub-rs/src/services/workspace/library_watch.rs
 promoted: false

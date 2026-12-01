@@ -184,7 +184,9 @@ fn directory_choices(config: &Value, sessions: &Value) -> Result<Vec<Directory>>
         }
     }
     for row in rows {
-        if crate::services::snapshots::live(row) && row.get("hub").is_none_or(Value::is_null) {
+        if crate::services::sessions::snapshots::live(row)
+            && row.get("hub").is_none_or(Value::is_null)
+        {
             if let Some(cwd) = row["cwd"].as_str() {
                 insert(cwd, "active");
             }

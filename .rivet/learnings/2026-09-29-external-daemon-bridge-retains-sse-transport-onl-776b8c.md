@@ -2,7 +2,7 @@
 title: External daemon bridge retains SSE transport only in explicit borrowed mode
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/external_claudemon.rs
+  - services/hub-rs/src/services/sessions/external_claudemon.rs
 promoted: false
 ---
 

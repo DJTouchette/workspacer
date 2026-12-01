@@ -7,7 +7,7 @@ related_paths:
   - apps/native/src/terminal.rs
   - apps/native/src/controller.rs
   - apps/native/src/ui/terminal.rs
-  - services/hub-rs/src/services/terminals.rs
+  - services/hub-rs/src/services/sessions/terminals.rs
 promoted: false
 ---
 

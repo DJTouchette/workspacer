@@ -11,8 +11,8 @@ related_paths:
   - "apps/desktop/src/main/services/sessionStore/pendingSlot.ts"
   - "apps/desktop/src/main/services/managerReplacementState.ts"
   - "apps/desktop/src/renderer/src/lib/sessionHistoryGroups.ts"
-  - "services/hub-rs/src/services/roster.rs"
-  - "services/hub-rs/src/services/session_open.rs"
+  - "services/hub-rs/src/services/sessions/roster.rs"
+  - "services/hub-rs/src/services/sessions/session_open.rs"
   - "apps/desktop/src/main/services/sessionRoster.ts"
   - "services/claudemon/src/daemon/history.rs"
 owner: Damien Touchette

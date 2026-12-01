@@ -4,7 +4,7 @@ date: 2026-09-28
 confidence: high
 suggested_doc: native-embedded-backend
 related_paths:
-  - services/hub-rs/src/services/live_streams.rs
+  - services/hub-rs/src/services/sessions/live_streams.rs
   - services/hub-rs/tests/live_streams.rs
   - services/hub-rs/src/runtime.rs
 promoted: false

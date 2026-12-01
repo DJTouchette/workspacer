@@ -1,5 +1,6 @@
 //! Host-owned services, shared by embedded and standalone runtimes.
 pub mod launch;
+pub mod sessions;
 /// Kept at the old path for the native app (`check_all`,
 /// `resolve_spawn_binary`).
 pub use launch::models;
@@ -8,46 +9,13 @@ pub mod topology;
 /// Kept at the old path for the native app (`PowerProvider`).
 pub use topology::machine_power;
 pub mod accounts;
-pub mod agent_ops;
-pub mod discovery;
-pub mod external_claudemon;
-pub mod image_preview;
-pub mod kept_sessions;
-pub mod live_controls;
-pub mod message_queue;
 pub mod platform;
-pub mod roster;
 pub mod scheduling;
-pub mod session_archive;
-pub mod session_open;
-pub mod session_seen;
-pub mod sessions;
 pub mod shell;
-pub mod snapshots;
-pub mod terminals;
-pub mod uploads;
 pub mod usage;
 pub mod workspace;
 use crate::{Handle, Options};
 use std::{path::PathBuf, sync::Arc};
-
-/// Minutes a quiet Claude or Codex session keeps its process when hub config
-/// does not set `sessions.idleShutdownMinutes`.
-pub(crate) const DEFAULT_IDLE_SHUTDOWN_MINUTES: u64 = 30;
-
-/// `sessions.idleShutdownMinutes` as the engine's idle threshold: absent or
-/// unreadable means the default, `0` turns idle shutdown off. An idle-stopped
-/// session reads Paused and resumes, same conversation, on its next message.
-pub(crate) fn idle_shutdown_after(config: &serde_json::Value) -> Option<std::time::Duration> {
-    let minutes = match &config["sessions"]["idleShutdownMinutes"] {
-        serde_json::Value::Number(n) => n
-            .as_u64()
-            .or_else(|| n.as_f64().filter(|m| *m >= 0.0).map(|m| m.round() as u64))
-            .unwrap_or(DEFAULT_IDLE_SHUTDOWN_MINUTES),
-        _ => DEFAULT_IDLE_SHUTDOWN_MINUTES,
-    };
-    (minutes > 0).then(|| std::time::Duration::from_secs(minutes.saturating_mul(60)))
-}
 
 /// An agent's `notify` call as the `notify.post` event clients show. Only
 /// the documented fields are carried, each with its documented type.
@@ -96,7 +64,7 @@ pub(crate) fn install_config(
     directory: PathBuf,
     handle: Handle,
 ) -> anyhow::Result<Options> {
-    options = uploads::install(options);
+    options = sessions::uploads::install(options);
     let scope = if options.engine.is_some() {
         "full"
     } else {
@@ -155,7 +123,7 @@ pub(crate) fn install_config(
     if let Some(engine) = &options.engine {
         let config = config.clone();
         let source: claudemon::session::store::IdleShutdownSource =
-            Arc::new(move || idle_shutdown_after(&config.get()));
+            Arc::new(move || sessions::idle_shutdown_after(&config.get()));
         if let Err(error) = engine.set_idle_shutdown_source(source) {
             eprintln!("idle shutdown unavailable: {error:#}");
         }
@@ -164,7 +132,7 @@ pub(crate) fn install_config(
         options = shell::provider_utilities::install(options, config.clone(), home);
     }
     if let Some(home) = options.home_dir.clone() {
-        options = discovery::install(options, home.clone());
+        options = sessions::discovery::install(options, home.clone());
         options = shell::ui_assets::install(options, home.clone(), directory.clone());
         options = fleet::briefs::install(options, handle.clone());
     }
@@ -338,22 +306,22 @@ pub(crate) fn install(
         Some(directory.join("layout.json")),
         handle.clone(),
     ));
-    let archive = Arc::new(session_archive::SessionArchive::open(
+    let archive = Arc::new(sessions::session_archive::SessionArchive::open(
         Some(directory.join("session-archive.json")),
         Some(handle.clone()),
     ));
     // The shared open set (see `session_open`): every client's Paused
     // sessions, and the roster always lists its members. Seeded once from
     // native's legacy per-device `kept_open` settings.
-    let open = Arc::new(session_open::SessionOpen::open(
+    let open = Arc::new(sessions::session_open::SessionOpen::open(
         Some(directory.join("session-open.json")),
         Some(handle.clone()),
         Some(archive.clone()),
-        kept_sessions::settings_path(),
+        sessions::kept_sessions::settings_path(),
     ));
     // Finished turns nobody has opened yet: shared view state, fed by the
     // open set's observation.
-    let unseen = Arc::new(session_seen::SessionSeen::open(
+    let unseen = Arc::new(sessions::session_seen::SessionSeen::open(
         Some(directory.join("session-seen.json")),
         Some(handle.clone()),
     ));
@@ -394,7 +362,8 @@ pub(crate) fn install(
         move |id: &str| {
             open.observed_live(id)
                 || projection.read().unwrap().get(id).is_some_and(|row| {
-                    roster::live(row) || roster::starting(row, &roster::Ctx::default())
+                    sessions::roster::live(row)
+                        || sessions::roster::starting(row, &sessions::roster::Ctx::default())
                 })
         }
     };
@@ -505,39 +474,10 @@ pub(crate) fn install(
     Ok(options)
 }
 
-pub mod live_streams;
-
 #[cfg(test)]
-mod idle_shutdown_tests {
+mod notification_tests {
     use super::*;
     use serde_json::json;
-    use std::time::Duration;
-
-    #[test]
-    fn idle_shutdown_config_defaults_on_and_zero_turns_it_off() {
-        let minutes = |m: u64| Some(Duration::from_secs(m * 60));
-        assert_eq!(
-            idle_shutdown_after(&json!({})),
-            minutes(DEFAULT_IDLE_SHUTDOWN_MINUTES)
-        );
-        assert_eq!(
-            idle_shutdown_after(&json!({"sessions":{"idleShutdownMinutes":5}})),
-            minutes(5)
-        );
-        assert_eq!(
-            idle_shutdown_after(&json!({"sessions":{"idleShutdownMinutes":0}})),
-            None
-        );
-        assert_eq!(
-            idle_shutdown_after(&json!({"sessions":{"idleShutdownMinutes":"soon"}})),
-            minutes(DEFAULT_IDLE_SHUTDOWN_MINUTES),
-            "an unreadable value keeps the default rather than leaking processes"
-        );
-        assert_eq!(
-            idle_shutdown_after(&json!({"sessions":{"idleShutdownMinutes":-3}})),
-            minutes(DEFAULT_IDLE_SHUTDOWN_MINUTES)
-        );
-    }
 
     #[test]
     fn an_agent_notification_becomes_a_notify_post_event_with_only_documented_fields() {

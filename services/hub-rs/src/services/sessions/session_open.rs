@@ -6,7 +6,7 @@
 //! while no hub was watching (the app or host closed) is never seen ending, so
 //! it stays unmarked. Every client renders a stopped, open, unmarked session as
 //! **Paused** (resumable), and a stopped, open, marked one as **Ended**. The
-//! roster ([`super::roster`]) always lists `open` sessions, however old.
+//! roster ([`crate::services::sessions::roster`]) always lists `open` sessions, however old.
 //!
 //! The user's **Hide** is the shared archive: archiving removes the id from
 //! `open` and `ended`, and restoring adds it back (marked ended unless it is
@@ -39,7 +39,7 @@
 //! `kept_open` ids (unmarked), every live row, and every row stopped within the
 //! retired 24h window (marked ended unless kept), so nothing a user currently
 //! sees disappears.
-use super::session_archive::SessionArchive;
+use crate::services::sessions::session_archive::SessionArchive;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
@@ -145,13 +145,16 @@ fn classify(row: &Value, shells: &BTreeSet<String>) -> Observation {
     if row["hub"].as_str().is_some_and(|h| !h.is_empty()) {
         return Observation::Neither;
     }
-    let ctx = super::roster::Ctx {
+    let ctx = crate::services::sessions::roster::Ctx {
         shells: shells.clone(),
         ..Default::default()
     };
-    if super::roster::live(row) || row["starting"] == true || super::roster::starting(row, &ctx) {
+    if crate::services::sessions::roster::live(row)
+        || row["starting"] == true
+        || crate::services::sessions::roster::starting(row, &ctx)
+    {
         Observation::Open
-    } else if super::roster::ended(row) {
+    } else if crate::services::sessions::roster::ended(row) {
         Observation::Ended
     } else {
         Observation::Neither
@@ -185,7 +188,7 @@ pub struct SessionOpen {
     /// Hub config, for `sessions.cleanupThreshold` (absent before config).
     config: Mutex<Option<Arc<crate::services::shell::config::Config>>>,
     /// Finished-turn marks, fed every row this set observes.
-    unseen: Mutex<Option<Arc<super::session_seen::SessionSeen>>>,
+    unseen: Mutex<Option<Arc<crate::services::sessions::session_seen::SessionSeen>>>,
     stop: tokio::sync::watch::Sender<bool>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -221,7 +224,7 @@ impl SessionOpen {
         }
         let mut legacy_kept = BTreeSet::new();
         if missing && let Some(legacy) = legacy {
-            let kept = super::kept_sessions::read(Some(&legacy));
+            let kept = crate::services::sessions::kept_sessions::read(Some(&legacy));
             let mut open = Map::new();
             for row in kept["sessions"].as_array().into_iter().flatten() {
                 if let (Some(id), Some(since)) = (row["sessionId"].as_str(), row["since"].as_i64())
@@ -532,7 +535,7 @@ impl SessionOpen {
     /// Feed every row this set observes to the finished-turn marks too: both
     /// the bus observer and the embedded publish path already call
     /// [`Self::observe`].
-    pub fn set_unseen(&self, unseen: Arc<super::session_seen::SessionSeen>) {
+    pub fn set_unseen(&self, unseen: Arc<crate::services::sessions::session_seen::SessionSeen>) {
         *self.unseen.lock().unwrap() = Some(unseen);
     }
 
@@ -615,7 +618,9 @@ impl SessionOpen {
                             doc["open"][id] = json!(at);
                         }
                     }
-                    Observation::Ended if super::roster::recently_ended(row, now) => {
+                    Observation::Ended
+                        if crate::services::sessions::roster::recently_ended(row, now) =>
+                    {
                         if doc["open"].get(id).is_none() {
                             doc["open"][id] = json!(at);
                         }
@@ -664,7 +669,7 @@ impl SessionOpen {
     pub(crate) fn start(
         self: &Arc<Self>,
         hub: Handle,
-        terminals: Option<Arc<super::terminals::Terminals>>,
+        terminals: Option<Arc<crate::services::sessions::terminals::Terminals>>,
         rows: Arc<RwLock<BTreeMap<String, Value>>>,
     ) {
         let open = self.clone();
@@ -679,7 +684,7 @@ impl SessionOpen {
     async fn run(
         self: Arc<Self>,
         hub: Handle,
-        terminals: Option<Arc<super::terminals::Terminals>>,
+        terminals: Option<Arc<crate::services::sessions::terminals::Terminals>>,
         raw: Arc<RwLock<BTreeMap<String, Value>>>,
     ) -> Result<()> {
         let mut stopping = self.stop.subscribe();

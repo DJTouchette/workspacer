@@ -545,7 +545,7 @@ async fn reused_identity_drops_stale_live_permission_and_fences_old_acknowledgme
 
 #[tokio::test]
 async fn automatic_titles_are_opt_in_generation_fenced_and_never_beat_a_user_label() {
-    use workspacer_hub::services::snapshots::with_auto_title;
+    use workspacer_hub::services::sessions::snapshots::with_auto_title;
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(Fake::default());
     let path = dir.path().join("launch.json");

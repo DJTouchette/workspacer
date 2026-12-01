@@ -4,10 +4,10 @@
       "sha256": "4aaafbde64f377a50f0fc0a598881936207d8a20839523c40193c724ae1b503c",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/terminals.rs"
+        "services/hub-rs/src/services/sessions/terminals.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/tests/terminals.rs"
       ],
       "review": {
@@ -26,10 +26,10 @@
       "sha256": "4efa77c8ecdce4318fbe2c8aa54f6b82c498301908cec21b307299b625eabe42",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/terminals.rs"
+        "services/hub-rs/src/services/sessions/terminals.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/tests/terminals.rs"
       ],
       "review": {

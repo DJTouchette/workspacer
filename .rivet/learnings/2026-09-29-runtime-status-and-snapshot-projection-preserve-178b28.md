@@ -4,7 +4,7 @@ date: 2026-09-29
 confidence: high
 related_paths:
   - services/hub-rs/src/services/host_status.rs
-  - services/hub-rs/src/services/snapshots.rs
+  - services/hub-rs/src/services/sessions/snapshots.rs
 promoted: false
 ---
 
