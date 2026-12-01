@@ -667,11 +667,11 @@ pub const LIMITS: [(&str, &str, &str); 6] = [
 
 /// `queue.config`: the effective limit for each key, `None` when unsent.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Limits {
+pub struct QueueLimits {
     pub values: BTreeMap<&'static str, Option<f64>>,
 }
 
-impl Limits {
+impl QueueLimits {
     pub fn parse(value: &Value) -> Option<Self> {
         value.is_object().then(|| Self {
             values: LIMITS
@@ -703,7 +703,7 @@ fn format_limit(value: f64) -> String {
 /// each must be a non-negative number, slots and MB whole. Empty fields are
 /// left alone. `None` when nothing changed.
 pub fn config_patch(
-    current: &Limits,
+    current: &QueueLimits,
     fields: &[(&'static str, String)],
 ) -> Result<Option<Value>, String> {
     let mut patch = serde_json::Map::new();
@@ -749,7 +749,7 @@ pub struct Snapshot {
     pub resources: Result<Resources, String>,
     pub list: Result<QueueList, String>,
     pub targets: Result<Targets, String>,
-    pub limits: Result<Limits, String>,
+    pub limits: Result<QueueLimits, String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -776,7 +776,7 @@ impl Snapshot {
             resources: part(&value["resources"], Resources::parse),
             list: part(&value["list"], |v| v.is_object().then(|| parse_list(v))),
             targets: part(&value["targets"], parse_targets),
-            limits: part(&value["config"], Limits::parse),
+            limits: part(&value["config"], QueueLimits::parse),
         }
     }
 
@@ -1391,9 +1391,10 @@ mod tests {
 
     #[test]
     fn limits_parse_and_patch() {
-        let limits = Limits::parse(&json!({"maxAgents": 4, "maxShell": 2, "maxCpuPressure": 60,
+        let limits =
+            QueueLimits::parse(&json!({"maxAgents": 4, "maxShell": 2, "maxCpuPressure": 60,
             "maxMemoryPressure": 25.5, "minAvailableMemoryMb": 1024}))
-        .unwrap();
+            .unwrap();
         assert_eq!(limits.text("maxAgents"), "4");
         assert_eq!(limits.text("maxMemoryPressure"), "25.5");
         assert_eq!(limits.text("minFreeDiskMb"), "", "unsent is blank, not 0");
@@ -1421,7 +1422,7 @@ mod tests {
         );
         assert!(config_patch(&limits, &[field("maxShell", "-1")]).is_err());
         assert!(config_patch(&limits, &[field("maxCpuPressure", "150")]).is_err());
-        assert!(Limits::parse(&Value::Null).is_none());
+        assert!(QueueLimits::parse(&Value::Null).is_none());
     }
 
     fn snapshot_value() -> Value {
