@@ -35,6 +35,22 @@ pub struct Caller {
     pub scope: String,
     pub plugin_id: String,
     pub token_id: String,
+    /// Set when the call came through this hub's provider relay (a Node
+    /// answering its central hub): the scope that relay was started with.
+    /// The identity is the upstream caller's, so an owner call upstream is
+    /// `authenticated_host` here too; a catalog-scope relay still never
+    /// passes on owner trust (see [`Caller::keeps_host_trusted_config`]).
+    pub relay_scope: Option<crate::provider_relay::Scope>,
+}
+impl Caller {
+    /// Whether this call may write host-trusted config keys (Provider CLI
+    /// paths, terminal shells, queue limits, scripts, ...): the server
+    /// owner's own connection, or the owner's call relayed through a
+    /// full-scope provider relay. A catalog-scope relay offers only shared
+    /// stores, so its owner calls save like any other caller's.
+    pub fn keeps_host_trusted_config(&self) -> bool {
+        self.authenticated_host && self.relay_scope != Some(crate::provider_relay::Scope::Catalog)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -398,15 +414,18 @@ impl Handle {
             .await
             .map_err(|_| anyhow!("hub stopped"))
     }
+    /// A connection that calls on behalf of an upstream caller, for a
+    /// provider relay started with `scope`.
     pub(crate) async fn connect_provider_caller(
         &self,
         proof: crate::protocol::ProviderCaller,
+        scope: crate::provider_relay::Scope,
     ) -> Result<Connection> {
         let identity = Identity::from_provider_caller(proof)?;
         let (reply, result) = oneshot::channel();
         self.submit(Command::Connect(
             None,
-            ConnectMode::Delegated(identity),
+            ConnectMode::Delegated(identity, scope),
             reply,
         ))?;
         result
@@ -1135,7 +1154,7 @@ mod provider_context_tests {
         let local = crate::client::Client::from_connection(
             downstream
                 .handle()
-                .connect_provider_caller(proof.clone())
+                .connect_provider_caller(proof.clone(), crate::provider_relay::Scope::Full)
                 .await
                 .unwrap(),
         );
@@ -1219,7 +1238,7 @@ enum ConnectMode {
     UserIdentity,
     Service,
     Facade,
-    Delegated(Identity),
+    Delegated(Identity, crate::provider_relay::Scope),
     EphemeralFacade(crate::mcp::access::Lease),
 }
 enum Command {
@@ -1257,7 +1276,8 @@ enum Command {
 const REVALIDATE_EVERY: Duration = Duration::from_secs(5);
 struct Peer {
     facade_access: Option<crate::mcp::access::Lease>,
-    delegated: bool,
+    /// The provider relay scope of a delegated (relayed) connection.
+    delegated: Option<crate::provider_relay::Scope>,
     wants_caller_context: bool,
     close_code: Arc<AtomicU16>,
     network: Arc<AtomicBool>,
@@ -1965,7 +1985,8 @@ impl Core {
             && self.options.control_plane_only
             && self.providers.contains_key(bare)
             && !self.registrar.contains(bare);
-        let upstream_scrubbed = if self.peers[&caller].delegated && bare == "launch.spawn" {
+        let upstream_scrubbed = if self.peers[&caller].delegated.is_some() && bare == "launch.spawn"
+        {
             frame
                 .params
                 .as_ref()
@@ -2023,6 +2044,7 @@ impl Core {
                 plugin_id: identity.plugin_id().into(),
                 token_id: identity.token_id.clone(),
                 federated: identity.federated,
+                relay_scope: self.peers[&caller].delegated,
             };
             let mut audit = routing.begin_spawn_audit(Some(&audit_caller));
             match audit.check(params) {
@@ -2197,6 +2219,7 @@ impl Core {
                 scope: identity.scope().into(),
                 plugin_id: identity.plugin_id().into(),
                 token_id: identity.token_id.clone(),
+                relay_scope: self.peers[&caller].delegated,
             };
             self.jobs.spawn(async move {
                 let result = tokio::time::timeout(
@@ -2609,12 +2632,12 @@ async fn run(
                 Command::Connect(credentials, mode, reply) => {
                     let facade_access=match &mode{ConnectMode::EphemeralFacade(lease)=>Some(lease.clone()),_=>None};
                     let local_facade=matches!(&mode,ConnectMode::Facade);
-                    let internal=matches!(&mode,ConnectMode::Service|ConnectMode::Delegated(_));
-                    let delegated=matches!(&mode,ConnectMode::Delegated(_));
+                    let internal=matches!(&mode,ConnectMode::Service|ConnectMode::Delegated(..));
+                    let delegated=match &mode{ConnectMode::Delegated(_,scope)=>Some(*scope),_=>None};
                     let hello_identity=matches!(&mode,ConnectMode::UserIdentity);
                     let now=chrono::Utc::now().timestamp_millis();
                     if core.peers.len() >= MAX_CONNECTIONS { let _ = reply.send(Err(anyhow!("too many connections"))); continue; }
-                    let mut identity = match mode{ConnectMode::Delegated(identity)=>identity,ConnectMode::EphemeralFacade(lease)=>match lease.identity(){Ok(identity)=>identity,Err(error)=>{let _=reply.send(Err(error));continue;}},_=>Identity::host(&core.options.token)};
+                    let mut identity = match mode{ConnectMode::Delegated(identity,_)=>identity,ConnectMode::EphemeralFacade(lease)=>match lease.identity(){Ok(identity)=>identity,Err(error)=>{let _=reply.send(Err(error));continue;}},_=>Identity::host(&core.options.token)};
                     let mut credential = None;
                     if let Some((token, federated)) = credentials {
                         if let Some((plugin_id, provides)) = core.plugins.get(&token) {
@@ -2870,7 +2893,7 @@ mod launch_proof_tests {
         let (closed, _) = watch::channel(false);
         let peer = Peer {
             facade_access: None,
-            delegated: false,
+            delegated: None,
             wants_caller_context: false,
             close_code: Arc::new(AtomicU16::new(0)),
             network: Arc::new(AtomicBool::new(false)),
@@ -2916,6 +2939,7 @@ mod launch_proof_tests {
             scope: "operator".into(),
             plugin_id: String::new(),
             token_id: String::new(),
+            relay_scope: None,
         };
         (core, caller)
     }

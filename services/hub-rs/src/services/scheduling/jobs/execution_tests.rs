@@ -84,6 +84,7 @@ fn owner() -> Caller {
         plugin_id: String::new(),
         token_id: String::new(),
         federated: false,
+        relay_scope: None,
     }
 }
 #[tokio::test]

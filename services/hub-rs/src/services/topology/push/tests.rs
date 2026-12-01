@@ -41,6 +41,7 @@ fn caller() -> Caller {
         scope: "triage".into(),
         plugin_id: String::new(),
         token_id: "device-fingerprint".into(),
+        relay_scope: None,
     }
 }
 fn event(kind: Kind) -> Notification {

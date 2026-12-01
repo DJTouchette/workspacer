@@ -105,7 +105,9 @@ fn install_config(registrar: &mut Registrar, config: Arc<config::Config>) {
     // The patch is the whole parameter object; `null` saves nothing new.
     // Host-trusted keys (`config::drop_host_trusted`: Provider CLI paths,
     // terminal shells, queue limits, ...) are kept only from the server
-    // owner's own connection; every other caller's save drops them.
+    // owner's own connection, or the owner's call through a full-scope
+    // provider relay; every other caller's save drops them, a catalog
+    // relay's included (`Caller::keeps_host_trusted_config`).
     let service = config.clone();
     registrar.handler(methods::CONFIG_SAVE, move |caller, params| {
         let service = service.clone();
@@ -117,7 +119,7 @@ fn install_config(registrar: &mut Registrar, config: Arc<config::Config>) {
                     } else {
                         params
                     },
-                    caller.authenticated_host,
+                    caller.keeps_host_trusted_config(),
                 )
             })
             .await?

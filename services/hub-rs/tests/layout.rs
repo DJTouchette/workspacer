@@ -13,6 +13,7 @@ fn caller(trusted: bool) -> Caller {
         scope: "operator".into(),
         plugin_id: String::new(),
         token_id: String::new(),
+        relay_scope: None,
     }
 }
 

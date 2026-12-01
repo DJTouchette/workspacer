@@ -13,6 +13,7 @@ fn owner() -> Caller {
         scope: "operator".into(),
         plugin_id: String::new(),
         token_id: "fixture".into(),
+        relay_scope: None,
     }
 }
 fn row(id: &str, minutes: i64) -> Value {

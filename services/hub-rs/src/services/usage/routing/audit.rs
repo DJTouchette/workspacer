@@ -276,6 +276,7 @@ mod tests {
             scope: "operator".into(),
             plugin_id: String::new(),
             token_id: "fingerprint".into(),
+            relay_scope: None,
         };
         service.audit_spawn(
             &caller,

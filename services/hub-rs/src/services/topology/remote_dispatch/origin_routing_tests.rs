@@ -67,6 +67,7 @@ async fn paired_gate_uses_host_owned_local_project_and_preserves_remote_executio
         plugin_id: String::new(),
         token_id: "caller-fingerprint".into(),
         federated: false,
+        relay_scope: None,
     };
     let request = json!({"cwd":remote,"sourceRoot":remote,"provider":"claude","modelIdentity":"fable","contextWindow":1_000_000,"exactModel":true});
     // Floor: the remote cwd alone selects the permissive default. A fake wire

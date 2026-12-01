@@ -767,6 +767,7 @@ mod tests {
             scope: "operator".into(),
             plugin_id: String::new(),
             token_id: String::new(),
+            relay_scope: None,
         };
         let before = service
             .preferences(&caller, "routing.preferences.get", json!({}))
@@ -794,6 +795,7 @@ mod tests {
             scope: "operator".into(),
             plugin_id: String::new(),
             token_id: String::new(),
+            relay_scope: None,
         };
         let initial = service
             .preferences(&caller, "routing.preferences.get", json!({}))

@@ -230,7 +230,10 @@ impl Relay {
             }
         }
         anyhow::ensure!(cache.len() < 128, "provider caller capacity reached");
-        let connection = self.hub.connect_provider_caller(proof.clone()).await?;
+        let connection = self
+            .hub
+            .connect_provider_caller(proof.clone(), self.config.scope)
+            .await?;
         let caller = Arc::new(LocalCaller {
             client: Client::from_connection(connection),
             active: AtomicUsize::new(0),

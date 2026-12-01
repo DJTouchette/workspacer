@@ -19,7 +19,7 @@ fn peer(core: &mut Core, id: u64, identity: Identity, capacity: usize) -> Mailbo
         id,
         Peer {
             facade_access: None,
-            delegated: false,
+            delegated: None,
             wants_caller_context: false,
             close_code: Arc::new(AtomicU16::new(0)),
             network: Arc::new(AtomicBool::new(false)),
