@@ -43,6 +43,26 @@ mod republish_tests {
         assert!(!ctl.dirty && !ctl.fleet_dirty, "terminal output");
     }
 
+    /// Host resource samples, this hub's and a peer's, reach the Hosts view
+    /// while it is watched (the topic family is `hosts.*`).
+    #[tokio::test]
+    async fn host_resource_samples_reach_the_hosts_view() {
+        let mut ctl = controller_loop();
+        ctl.hosts_watch = true;
+        let sample = |at: u64| json!({"host":"box","sampledAt":at,"cpu":{"cores":8}});
+        ctl.event(data(events::HOSTS_RESOURCES, sample(1))).await;
+        assert!(ctl.dirty, "a local sample republishes");
+        ctl.event(Event::Data {
+            topic: events::HOSTS_RESOURCES.into(),
+            data: sample(2),
+            hub: Some("laptop".into()),
+        })
+        .await;
+        let resources = &ctl.view.topology.hosts_live.resources;
+        assert_eq!(resources.len(), 2, "{resources:?}");
+        assert!(resources.contains_key("laptop"));
+    }
+
     /// The window's wake loop holds the feed from the channel's first view,
     /// published before any controller loop exists; the loop must queue into it.
     #[tokio::test]

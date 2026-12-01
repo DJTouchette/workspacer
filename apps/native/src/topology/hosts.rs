@@ -930,6 +930,12 @@ pub struct Live {
 }
 
 impl Live {
+    /// Whether `topic` is one [`Live::apply`] folds: the controller routes
+    /// exactly these to the Hosts view, so the gate and the fold cannot drift.
+    pub fn handles(topic: &str) -> bool {
+        matches!(topic, events::HOSTS_RESOURCES | events::QUEUE_CHANGED)
+    }
+
     /// Fold a `hosts.resources` or `queue.changed` event. `hub` is the peer a
     /// forwarded event came from; `None` (or empty) is this hub. Returns
     /// whether anything changed.

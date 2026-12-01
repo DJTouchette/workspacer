@@ -776,7 +776,7 @@ impl ControllerLoop {
             Event::Data { topic, data, hub } => {
                 // Host and queue events, this hub's and forwarded peers', only
                 // feed the Hosts view; they own nothing locally.
-                if topic.starts_with("host.") || topic.starts_with("queue.") {
+                if crate::topology::hosts::Live::handles(&topic) {
                     if self.hosts_watch
                         && self
                             .view
