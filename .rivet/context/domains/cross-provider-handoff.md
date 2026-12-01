@@ -23,7 +23,7 @@ related_paths:
   - "apps/native/src/harness.rs"
   - "apps/desktop/src/renderer/src/components/claude/HandoffDialog.tsx"
   - "services/claudemon/src/session/handoff.rs"
-  - "services/claudemon/src/daemon/api.rs"
+  - "services/claudemon/src/daemon/api/handoff.rs"
   - "apps/tui/src/claudemon.rs"
   - "apps/tui/src/bus.rs"
   - "apps/tui/src/app/input/pickers.rs"

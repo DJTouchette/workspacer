@@ -3,6 +3,7 @@ title: claudemon Daemon HTTP/SSE/WS API Surface
 tags: [claudemon, rust, axum, http-api, sse, websocket, mcp]
 related_paths:
   - "services/claudemon/src/daemon/api.rs"
+  - "services/claudemon/src/daemon/api/"
   - "services/claudemon/src/daemon/hook.rs"
   - "services/claudemon/src/daemon/wrapper_ws.rs"
   - "services/claudemon/src/daemon/mcp_ask.rs"
@@ -28,7 +29,7 @@ remote API; remote clients normally use the hub's authenticated bus.
 announced callback base uses `127.0.0.1`.
 
 ## Key modules
-- `services/claudemon/src/daemon/api.rs` — `router_with_host` mounts `/sessions/*` REST routes (spawn, spawn-managed, get/list, input, message, approve, answer, decide, gate, signal, permission-mode, model, resize, output, stream, transcript, conversation, handoff), plus provider model discovery, usage/reporting, heartbeat and one-shot endpoints, `/conversation/stream`, `/events`, `/hooks/stream`, `/statusline/stream` SSE, `/wrapper/:id` WS upgrade, `/mcp/ask/:session_id`, `/health`. Layers (applied inner→outer): `DefaultBodyLimit::max(16 MiB)`, `cors_layer()` (loopback-origin-only `CorsLayer`), `origin_guard`, `host_guard` middleware (outermost, added last — runs first).
+- `services/claudemon/src/daemon/api.rs` — shared state, guards and the router; the handlers live in one file per resource under `daemon/api/` (`sessions`, `input`, `pending`, `controls`, `output`, `conversation`, `tasks`, `maintenance`, `handoff`, `streams`, `usage_routes`). Keep every `.route()` in `api.rs`: the route contract and `contracts/http-route-registry.json` scan that file. `router_with_host` mounts `/sessions/*` REST routes (spawn, spawn-managed, get/list, input, message, approve, answer, decide, gate, signal, permission-mode, model, resize, output, stream, transcript, conversation, handoff), plus provider model discovery, usage/reporting, heartbeat and one-shot endpoints, `/conversation/stream`, `/events`, `/hooks/stream`, `/statusline/stream` SSE, `/wrapper/:id` WS upgrade, `/mcp/ask/:session_id`, `/health`. Layers (applied inner→outer): `DefaultBodyLimit::max(16 MiB)`, `cors_layer()` (loopback-origin-only `CorsLayer`), `origin_guard`, `host_guard` middleware (outermost, added last — runs first).
 - `services/claudemon/src/daemon/hook.rs` — hook-port router: `POST /hook`, `POST /hook/:kind` (mapped via `subroute_to_event`), `POST /statusline`, `GET /health`; same 16MB `DefaultBodyLimit`. Holds `DECISION_TIMEOUT = 30s` for the PreToolUse gate.
 - `services/claudemon/src/daemon/wrapper_ws.rs` — `GET /wrapper/:id` WS upgrade; wrapper sends `Register` first, then `Output`/`Exited` frames; daemon pumps `Input`/`Signal`/`Resize` back over an unbounded mpsc.
 - `services/claudemon/src/daemon/mcp_ask.rs` — one-tool MCP streamable-HTTP server (`POST /mcp/ask/:session_id`; GET 405s).
@@ -138,7 +139,8 @@ does not catch a deleted route. Update the route registry and actual caller list
 when adding/removing an endpoint, and preserve the distinction between policy,
 serialization, and live-provider validation.
 
-From `services/claudemon`, relevant library suites are `daemon::api::tests`,
+From `services/claudemon`, relevant library suites are `daemon::api` (router-level
+`daemon::api::tests` plus one `daemon::api::<resource>::tests` per handler file),
 `daemon::hook::tests`, `daemon::wrapper_ws::tests`, `daemon::mcp_ask::tests`,
 `daemon::init::tests`, and the one-shot fake-CLI tests. From `services/hub`,
 `go test ./internal/capspec` checks the shared route/caller contracts. Library

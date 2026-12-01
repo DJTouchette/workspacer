@@ -2,7 +2,8 @@
 title: Claude asset roots — skills, agents and commands across project/user/plugin
 tags: [claude-skills, asset-resolution, twin-implementations, claude-config-dir, library, context-pane, origin]
 related_paths:
-  - "services/claudemon/src/providers/claude_stream.rs"
+  - "services/claudemon/src/session/inventory.rs"
+  - "services/claudemon/src/providers/claude_stream/driver.rs"
   - "services/claudemon/src/session/state.rs"
   - "apps/desktop/src/main/services/libraryService.ts"
   - "apps/desktop/src/main/services/hubCapabilities.ts"
@@ -17,8 +18,9 @@ last_reviewed: 2026-09-26
 
 ## Related resolvers, distinct purposes
 
-`services/claudemon/src/providers/claude_stream.rs` enriches assets reported in
-an init frame for Context inventory. `apps/desktop/src/main/services/libraryService.ts`
+`services/claudemon/src/session/inventory.rs` (called by the Claude stream
+driver once per init frame) enriches assets reported in an init frame for
+Context inventory. `apps/desktop/src/main/services/libraryService.ts`
 enumerates editable/library assets and slash-picker entries. `services/hub-rs/src/services/library.rs` implements the selected-object bus
 library; the retained Go source is its migration reference.
 These implementations share layouts, but do not promise identical root sets
