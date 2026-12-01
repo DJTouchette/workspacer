@@ -927,6 +927,27 @@ pub fn fleet(text: &str) -> Option<Fleet> {
     })
 }
 
+impl Tool {
+    /// The tool's input for display: pretty JSON, or the raw text when it
+    /// was clipped (and so no longer parses).
+    pub fn pretty_input(&self) -> String {
+        if self.clipped {
+            return self.input.clone();
+        }
+        serde_json::to_string_pretty(&self.value()).unwrap_or_else(|_| self.input.clone())
+    }
+
+    /// A Workflow tool's run id, from its input or its JSON output.
+    pub fn workflow_run_id(&self) -> Option<String> {
+        let input = self.value();
+        let output = serde_json::from_str::<Value>(&self.output).unwrap_or_default();
+        [&input, &output]
+            .into_iter()
+            .find_map(|v| v["runId"].as_str().or_else(|| v["run_id"].as_str()))
+            .map(str::to_owned)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

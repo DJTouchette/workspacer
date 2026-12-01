@@ -140,6 +140,31 @@ pub fn current(
     .filter(|steps| !steps.is_empty())
 }
 
+/// [`parse`] for a plan written as JSON text (a tool's output); empty when
+/// the text is not JSON.
+pub fn parse_text(text: &str) -> Vec<Step> {
+    serde_json::from_str::<Value>(text)
+        .map(|value| parse(&value))
+        .unwrap_or_default()
+}
+
+/// A `Plan` row's steps as (status, content), when its text is a JSON list.
+pub fn row_steps(text: &str) -> Option<Vec<(String, String)>> {
+    let value = serde_json::from_str::<Value>(text).ok()?;
+    Some(
+        value
+            .as_array()?
+            .iter()
+            .map(|step| {
+                (
+                    step["status"].as_str().unwrap_or("pending").to_owned(),
+                    step["content"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

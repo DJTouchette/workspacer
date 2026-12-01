@@ -2765,12 +2765,9 @@ pub(in crate::ui) fn output_link_handler(
     })
 }
 
-pub(in crate::ui) fn tool_link(cwd: &str, input: &serde_json::Value, path: &str) -> Link {
-    // A Read tool's `offset` (Claude) or `StartLine` (Antigravity) is the first line it read.
-    let line = input["offset"]
-        .as_u64()
-        .or_else(|| input["StartLine"].as_u64())
-        .and_then(|l| u32::try_from(l).ok());
+/// A file a tool read, opened at the first line it read
+/// ([`links::tool_line`]).
+pub(in crate::ui) fn tool_link(cwd: &str, line: Option<u32>, path: &str) -> Link {
     links::tool_file(cwd, path, line)
 }
 
@@ -2834,14 +2831,18 @@ mod tests {
     #[test]
     fn tool_targets_keep_the_read_offset_as_their_line() {
         let input = serde_json::json!({"file_path":"src/lib.rs","offset":40});
-        let Link::File(target) = tool_link("/repo", &input, "src/lib.rs") else {
+        let Link::File(target) = tool_link("/repo", links::tool_line(&input), "src/lib.rs") else {
             panic!("tool path is a file");
         };
         assert_eq!(
             (target.path.as_str(), target.line),
             ("/repo/src/lib.rs", Some(40))
         );
-        let Link::File(target) = tool_link("/repo", &serde_json::json!({}), "/tmp/a.png") else {
+        let Link::File(target) = tool_link(
+            "/repo",
+            links::tool_line(&serde_json::json!({})),
+            "/tmp/a.png",
+        ) else {
             panic!("absolute image path is a file");
         };
         assert_eq!((target.line, target.kind), (None, FileKind::Image));

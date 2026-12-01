@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use wks_native::{
     conversation::presentation::{self as content, AssistantBlock, CardAction, FileChange},
-    conversation::reading::Anchor,
     conversation::transcript::Row,
     requests::SessionsRequest,
     requests::WorkspaceRequest,
@@ -38,7 +37,7 @@ struct Frozen {
 }
 
 fn turn_id(rows: &std::collections::VecDeque<Arc<Row>>, start: usize) -> String {
-    serde_json::to_string(&Anchor::at(rows, start)).unwrap_or_default()
+    wks_native::conversation::reading::turn_key(rows, start)
 }
 pub(in crate::ui) fn literal(
     id: String,
@@ -836,7 +835,11 @@ impl Workspace {
                     .selected_session()
                     .map(|s| s.cwd.as_str())
                     .unwrap_or("");
-                let link = file_viewer::tool_link(cwd, &input, path);
+                let link = file_viewer::tool_link(
+                    cwd,
+                    wks_native::conversation::links::tool_line(&input),
+                    path,
+                );
                 trail.push(
                     self.file_button(&format!("{key}-file"), link, path, cx)
                         .into_any_element(),
@@ -849,14 +852,8 @@ impl Workspace {
                 );
             }
             if tool.category() == "Workflow" {
-                let result =
-                    serde_json::from_str::<serde_json::Value>(&tool.output).unwrap_or_default();
-                let run_id = input["runId"]
-                    .as_str()
-                    .or_else(|| input["run_id"].as_str())
-                    .or_else(|| result["runId"].as_str())
-                    .or_else(|| result["run_id"].as_str());
-                if let Some(run) = run_id.and_then(|id| {
+                let run_id = tool.workflow_run_id();
+                if let Some(run) = run_id.as_deref().and_then(|id| {
                     self.selected_session()
                         .and_then(|s| s.workflows.as_array())
                         .into_iter()
@@ -925,8 +922,7 @@ impl Workspace {
                         &if tool.clipped {
                             tool.input.clone()
                         } else {
-                            serde_json::to_string_pretty(&tool.value())
-                                .unwrap_or_else(|_| tool.input.clone())
+                            tool.pretty_input()
                         },
                         window,
                         cx,
@@ -961,21 +957,16 @@ impl Workspace {
             );
         }
         if row.role == "Plan"
-            && let Ok(steps) = serde_json::from_str::<serde_json::Value>(&row.text)
-            && let Some(steps) = steps.as_array()
+            && let Some(steps) = wks_native::conversation::plan::row_steps(&row.text)
         {
-            return body.children(steps.iter().map(|step| {
+            return body.children(steps.into_iter().map(|(status, content)| {
                 div()
-                    .text_color(rgb(if step["status"] == "completed" {
+                    .text_color(rgb(if status == "completed" {
                         p.success
                     } else {
                         p.text
                     }))
-                    .child(format!(
-                        "{} · {}",
-                        step["status"].as_str().unwrap_or("pending"),
-                        step["content"].as_str().unwrap_or("")
-                    ))
+                    .child(format!("{status} · {content}"))
             }));
         }
         // A sent MCP prompt reads like the `/` menu showed it (`demo: greet`);

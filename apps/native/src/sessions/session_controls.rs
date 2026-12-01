@@ -231,6 +231,62 @@ pub fn usable_uuid(uuid: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_:.".contains(&b))
 }
 
+/// A pending approval as its card shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ApprovalCard {
+    /// `ExitPlanMode`'s plan: the card is the plan to approve.
+    pub plan: Option<String>,
+    /// The tool asking ("Tool" when unnamed).
+    pub label: String,
+    /// The first line of its command or file path.
+    pub summary: String,
+    /// The tool's input (or the raw request), pretty JSON.
+    pub details: String,
+    /// The session-scoped "Always allow" options it offers.
+    pub always: Vec<AlwaysOption>,
+}
+
+/// Read a session's pending approval (`pendingApproval`) for its card.
+pub fn approval_card(approval: &Value) -> ApprovalCard {
+    let plan = approval
+        .get("toolName")
+        .and_then(Value::as_str)
+        .filter(|tool| *tool == "ExitPlanMode")
+        .and(approval.pointer("/toolInput/plan"))
+        .and_then(Value::as_str)
+        .filter(|plan| !plan.trim().is_empty())
+        .map(str::to_owned);
+    let label = approval
+        .get("toolName")
+        .or_else(|| approval.get("tool"))
+        .and_then(Value::as_str)
+        .unwrap_or("Tool")
+        .to_owned();
+    let summary = approval
+        .pointer("/toolInput/command")
+        .or_else(|| approval.pointer("/toolInput/file_path"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_owned();
+    let details = serde_json::to_string_pretty(
+        approval
+            .get("toolInput")
+            .or_else(|| approval.get("raw"))
+            .unwrap_or(approval),
+    )
+    .unwrap_or_default();
+    ApprovalCard {
+        plan,
+        label,
+        summary,
+        details,
+        always: always_options(approval),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

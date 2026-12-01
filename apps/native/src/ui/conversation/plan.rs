@@ -250,7 +250,7 @@ impl Workspace {
         text: &str,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let steps = task_plan::parse(&serde_json::from_str::<serde_json::Value>(text).ok()?);
+        let steps = task_plan::parse_text(text);
         if steps.is_empty() {
             return None;
         }

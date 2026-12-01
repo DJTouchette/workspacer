@@ -7,7 +7,8 @@ pub(in crate::ui) struct UiState {
     seen: u64,
     warning: String,
     pub notice: String,
-    payload: Option<serde_json::Value>,
+    /// The request's payload, pretty, for Copy.
+    payload: Option<String>,
     guide: bool,
     /// Something the hub asked for that only the person may start.
     offer: Option<Offer>,
@@ -23,7 +24,7 @@ pub(in crate::ui) enum Offer {
 #[cfg(test)]
 impl UiState {
     pub(in crate::ui) fn payload_for_test(&mut self, payload: serde_json::Value) {
-        self.payload = Some(payload);
+        self.payload = wks_native::shell::ui_requests::copyable_payload(&payload);
     }
 }
 impl Workspace {
@@ -60,7 +61,8 @@ impl Workspace {
                 self.ui_bus.guide,
                 self.ui_bus.offer.take(),
             );
-            self.ui_bus.payload = Some(request.payload.clone());
+            self.ui_bus.payload =
+                wks_native::shell::ui_requests::copyable_payload(&request.payload);
             self.ui_bus.guide = matches!(&request.intent, Intent::OpenGuide)
                 || matches!(&request.intent,Intent::RunAction{action,..} if action=="toggle-help");
             let action = effect(&request.intent);
@@ -312,11 +314,7 @@ impl Workspace {
     /// the sidebar with its tone icon, the request copy action and dismiss.
     pub(in crate::ui) fn render_ui_notice(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let payload = self
-            .ui_bus
-            .payload
-            .clone()
-            .filter(|p| p.as_object().is_some_and(|p| !p.is_empty()));
+        let payload = self.ui_bus.payload.clone();
         let tone = match chrome::notice_tone(&self.ui_bus.notice) {
             // Requests that could not be applied are not app failures.
             chrome::Tone::Error | chrome::Tone::Success => chrome::Tone::Warning,
@@ -415,9 +413,9 @@ impl Workspace {
                                     .debug_selector(|| "copy-ui-request".into())
                                     .py_1()
                                     .on_click(cx.listener(move |_, _, _, cx| {
-                                        if let Ok(text) = serde_json::to_string_pretty(&payload) {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                        }
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            payload.clone(),
+                                        ));
                                     })),
                                 )
                             })
