@@ -65,7 +65,6 @@ pub struct SpawnCoordinator {
     routing: Arc<RoutingService>,
     replacements: Mutex<Option<Arc<super::manager_replacements::ReplacementState>>>,
     launch_integrations: Mutex<Option<(crate::Handle, Arc<crate::plugins::launch::Preparation>)>>,
-    review: Mutex<Option<Arc<super::fleet_review::ReviewStore>>>,
     accepting: Mutex<bool>,
     active: AtomicUsize,
     idle: tokio::sync::Notify,
@@ -81,7 +80,6 @@ impl SpawnCoordinator {
         worktrees: Arc<Worktrees>,
         routing: Arc<RoutingService>,
     ) -> Arc<Self> {
-        let review = worktrees.review_store();
         Arc::new(Self {
             config,
             profiles: Profiles::new(directory.clone()),
@@ -93,15 +91,11 @@ impl SpawnCoordinator {
             routing,
             replacements: Mutex::new(None),
             launch_integrations: Mutex::new(None),
-            review: Mutex::new(review),
             accepting: Mutex::new(true),
             active: AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
             stopping: tokio::sync::Notify::new(),
         })
-    }
-    pub fn set_review_store(&self, review: Arc<super::fleet_review::ReviewStore>) {
-        *self.review.lock().unwrap() = Some(review);
     }
     pub fn set_replacements(&self, state: Arc<super::manager_replacements::ReplacementState>) {
         *self.replacements.lock().unwrap() = Some(state);
@@ -860,12 +854,12 @@ impl SpawnCoordinator {
         let result=async {
             if let Some(template)=&template{if admission.is_some()&&!template["resultSchema"].is_null(){params["resultSchema"]=template["resultSchema"].clone();}}
             if let Some(schema)=params.get("resultSchema").filter(|v|!v.is_null()){super::worker_results::check_schema(schema).map_err(|error|anyhow!(error))?;}
-            let mut reservation:Option<Reservation>=None;let mut worktree=None;let mut review_allocation=None;let mut execution=project.clone();
+            let mut reservation:Option<Reservation>=None;let mut worktree=None;let mut execution=project.clone();
             if params["worktree"]==true{
                 let created=self.preparation(self.worktrees.create_reserved(json!({"repoCwd":project,"name":params["label"]}))).await;
                 if !*self.accepting.lock().unwrap(){bail!("spawn coordinator is closing");}
                 let result=match created{Ok(created)=>{reservation=created.reservation;created.result},Err(error)=>json!({"ok":false,"error":error.to_string()})};
-                if result["ok"]==true{execution=text(&result,"path").into();review_allocation=result.get("reviewAllocation").cloned();}
+                if result["ok"]==true{execution=text(&result,"path").into();}
                 let mut metadata=json!({"projectCwd":project,"executionCwd":execution,"requested":true,"allocated":result["ok"]==true,"fallback":result["ok"]!=true});
                 for key in ["branch","error","setup"]{if let Some(value)=result.get(key){metadata[key]=value.clone();}}
                 if admission.is_some()&&result["ok"]!=true{bail!("Workflow ship step requires successful worktree allocation");}
@@ -920,13 +914,6 @@ impl SpawnCoordinator {
             if let Some(state)=&replacements {
                 let mut metadata=plan.metadata.clone();metadata["sessionId"]=json!(id);metadata["cwd"]=json!(execution);metadata["provider"]=json!(plan.provider);
                 state.remember_child(metadata)?;
-            }
-            if let Some(allocation)=&review_allocation {
-                plan.metadata["reviewAllocation"]=allocation.clone();
-                let review={self.review.lock().unwrap().clone()};
-                if let Some(review)=review {let owner=text(&plan.metadata,"parentSessionId");if !owner.is_empty(){
-                    if let Err(error)=review.register(owner,&id,allocation.clone()){eprintln!("review allocation could not be retained: {error}");}
-                }}
             }
             let receipt=if let Some(reservation)=reservation{self.lifecycle.launch_reserved(plan.clone(),reservation).await}else{self.lifecycle.launch(plan.clone()).await};
             let mut receipt=receipt?;

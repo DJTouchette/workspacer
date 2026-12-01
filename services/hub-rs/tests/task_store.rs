@@ -292,13 +292,13 @@ fn outcome_acceptance_requires_exact_current_evidence_and_unblocks_dependents() 
     store.accept(json!({"owner":owner(cwd),"taskId":first,"workflowStepId":"implement","workflowReservationToken":token,"sessionId":"worker","projectCwd":cwd,"executionCwd":cwd}),||Ok(())).unwrap();
     store.release_workflow_dispatch(first, &token).unwrap();
     store
-        .validated("worker", "valid", None, Some(json!({"done":true})))
+        .validated("worker", "valid", Some(json!({"done":true})))
         .unwrap();
     let current = store.task(first).unwrap().unwrap();
     let accepted=service.handle(json!({"op":"acceptTaskOutcome","taskId":first,"cwd":cwd,"expectedTaskRevision":revision(&current),"reason":"Verified tests and diff"}),"manager");
     assert_eq!(accepted["ok"], true, "{accepted}");
     assert_eq!(accepted["readyTasks"][0]["taskId"], second);
-    store.validated("worker", "invalid", None, None).unwrap();
+    store.validated("worker", "invalid", None).unwrap();
     assert_eq!(
         dependency_state(
             &store.task(second).unwrap().unwrap(),

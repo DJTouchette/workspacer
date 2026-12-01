@@ -44,7 +44,6 @@ pub struct NativeHost {
     tokens: PathBuf,
     pub tracker: Arc<MessageTracker>,
     wakes: Arc<dyn WakeControl>,
-    review: Option<Arc<crate::services::fleet_review::ReviewStore>>,
 }
 impl NativeHost {
     pub fn new(
@@ -86,7 +85,6 @@ impl NativeHost {
                 .clone()
                 .context("Replacement requires shared message tracker")?,
             wakes,
-            review: options.review_store.clone(),
         }))
     }
     fn enrich(&self, row: Value) -> Value {
@@ -402,12 +400,6 @@ impl ReplacementHost for NativeHost {
     }
     fn reparent(&self, source: String, successor: String) -> BoxFuture<'_, Result<Vec<String>>> {
         Box::pin(async move {
-            if let Some(review) = self.review.clone() {
-                let source = source.clone();
-                let successor = successor.clone();
-                tokio::task::spawn_blocking(move || review.adopt_owner(&source, &successor))
-                    .await??;
-            }
             let workers = self
                 .lifecycle
                 .reparent_children(&source, &successor)

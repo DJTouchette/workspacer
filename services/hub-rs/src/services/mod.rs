@@ -14,7 +14,6 @@ pub mod external_claudemon;
 pub mod files;
 pub mod filewatch;
 pub mod fleet_messages;
-pub mod fleet_review;
 pub mod git;
 pub mod harness_binaries;
 pub(crate) mod host_chores;
@@ -227,9 +226,6 @@ pub(crate) fn install_config(
         options = discovery::install(options, home.clone());
         options = ui_assets::install(options, home.clone(), directory.clone());
         options = briefs::install(options, handle.clone());
-    }
-    if let Some(home) = options.home_dir.clone() {
-        options = fleet_review::install(options, directory.clone(), home);
     }
     options = worktrees::install(options, config.clone());
     let pull_requests = Arc::new(pull_requests::Service::new(

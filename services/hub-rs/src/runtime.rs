@@ -111,7 +111,6 @@ pub struct Options {
     pub(crate) workflow_runtime: Option<Arc<crate::services::workflow_runtime::WorkflowRuntime>>,
     pub(crate) replacements: Option<Arc<crate::services::manager_replacements::ReplacementState>>,
     pub(crate) worktrees: Option<Arc<crate::services::worktrees::Worktrees>>,
-    pub(crate) review_store: Option<Arc<crate::services::fleet_review::ReviewStore>>,
     /// Pull request providers and session links (see `services::pull_requests`).
     pub(crate) pull_requests: Option<Arc<crate::services::pull_requests::Service>>,
     pub(crate) paired_target: Option<crate::services::remote_dispatch::paired::Target>,
@@ -196,7 +195,6 @@ impl Default for Options {
             workflow_runtime: None,
             replacements: None,
             worktrees: None,
-            review_store: None,
             pull_requests: None,
             paired_target: None,
             paired_dispatch: None,

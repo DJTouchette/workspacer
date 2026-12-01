@@ -80,7 +80,6 @@ pub struct Wakes {
     lookup: OwnerLookup,
     list: Inventory,
     capture: Capture,
-    review: Mutex<Option<Arc<super::fleet_review::ReviewStore>>>,
     delivery: Delivery,
     history: Option<Arc<TaskStore>>,
     replacements: Option<Arc<ReplacementState>>,
@@ -147,7 +146,6 @@ impl Wakes {
             lookup,
             list,
             capture,
-            review: Mutex::new(None),
             delivery,
             history,
             replacements,
@@ -155,9 +153,6 @@ impl Wakes {
             serial: Mutex::new(BTreeMap::new()),
             stop,
         })
-    }
-    pub fn set_review_store(&self, review: Arc<super::fleet_review::ReviewStore>) {
-        *self.review.lock().unwrap() = Some(review);
     }
     pub fn forget(&self, id: &str) {
         let mut state = self.state.lock().unwrap();
@@ -553,54 +548,6 @@ impl Wakes {
             if action.kind != "catch-up" && prior.as_deref() == Some(&signature) {
                 continue;
             }
-            let mut review_id = None;
-            let review = { self.review.lock().unwrap().clone() };
-            if !action.remote
-                && let Some(review) = review
-            {
-                match review
-                    .capture(
-                        &action.parent,
-                        &id,
-                        if ended(&current) {
-                            "session-ended"
-                        } else {
-                            "turn-ended"
-                        },
-                    )
-                    .await
-                {
-                    Ok(id) => review_id = id,
-                    Err(error) => eprintln!("finish review capture unavailable: {error}"),
-                }
-                // Git capture crosses an await: a resumed worker or ownership
-                // transfer must not emit an obsolete finish/validation receipt.
-                let Some(after) = (self.lookup)(&id) else {
-                    continue;
-                };
-                let target = self.target(text(&after, "parentSessionId"), &id)?;
-                if !idle(&after)
-                    || after["lastActivity"] != current["lastActivity"]
-                    || target != action.parent
-                {
-                    if idle(&after) && !target.is_empty() {
-                        schedule_for(
-                            &mut self.state.lock().unwrap(),
-                            &action.kind,
-                            &target,
-                            &id,
-                            0,
-                            chrono::Utc::now().timestamp_millis(),
-                            1500,
-                            false,
-                        );
-                    }
-                    continue;
-                }
-                if let Some(id) = &review_id {
-                    entry["reviewEvidenceId"] = json!(id);
-                }
-            }
             self.state.lock().unwrap().finishes.insert(
                 id.clone(),
                 json!({"reply":reply,"stopped":ended(&current),"parentSessionId":action.parent}),
@@ -615,7 +562,7 @@ impl Wakes {
             {
                 let session = id.clone();
                 tokio::task::spawn_blocking(move || {
-                    history.validated(&session, contract, review_id.as_deref(), outcome)
+                    history.validated(&session, contract, outcome)
                 })
                 .await??;
             }
@@ -1046,9 +993,6 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
             .map(|workflow| workflow.tasks.clone()),
         options.replacements.clone(),
     );
-    if let Some(review) = options.review_store.clone() {
-        wakes.set_review_store(review);
-    }
     Arc::get_mut(&mut wakes).unwrap().remote = options
         .remote_receiver
         .clone()

@@ -108,7 +108,6 @@ pub struct Worktrees {
     home: PathBuf,
     config: Arc<Config>,
     engine: Option<EmbeddedClient>,
-    review: std::sync::Mutex<Option<Arc<super::fleet_review::ReviewStore>>>,
     // Holds a candidate through checkout and metadata registration. Returned
     // admission reservations then fence cleanup until daemon registration.
     operations: tokio::sync::Mutex<()>,
@@ -119,15 +118,8 @@ impl Worktrees {
             home,
             config,
             engine,
-            review: std::sync::Mutex::new(None),
             operations: tokio::sync::Mutex::new(()),
         })
-    }
-    pub fn set_review_store(&self, review: Arc<super::fleet_review::ReviewStore>) {
-        *self.review.lock().unwrap() = Some(review);
-    }
-    pub fn review_store(&self) -> Option<Arc<super::fleet_review::ReviewStore>> {
-        self.review.lock().unwrap().clone()
     }
     pub fn root(&self) -> Result<PathBuf> {
         let config = self.config.get();
@@ -223,7 +215,7 @@ impl Worktrees {
                     reservation: None,
                 });
             }
-            let (own, common) = linked(&destination)
+            let (own, _) = linked(&destination)
                 .await?
                 .ok_or_else(|| anyhow!("allocated path is not a linked worktree"))?;
             let admission = WorktreeAdmission::acquire(destination.to_str().unwrap())?
@@ -244,8 +236,6 @@ impl Worktrees {
                 allocation["ino"] = json!(meta.ino());
             }
             atomic_json(&own.join("workspacer-allocation.json"), &allocation, true)?;
-            let base = git_text(&destination, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
-            let review = json!({"projectRoot":project,"allocatedCwd":std::fs::canonicalize(&destination)?,"commonDir":common,"branch":branch,"baseCommit":base});
             let links = link_dependencies(&project, &destination)
                 .await
                 .unwrap_or_default();
@@ -260,7 +250,7 @@ impl Worktrees {
             .await;
             drop(source_lease);
             let mut result =
-                json!({"ok":true,"path":destination,"branch":branch,"reviewAllocation":review});
+                json!({"ok":true,"path":destination,"branch":branch});
             if let Some(setup) = setup {
                 result["setup"] = setup;
             }
@@ -319,9 +309,6 @@ impl Worktrees {
                     json!({"ok":false,"skipped":true,"error":"Worktree still has a live agent"}),
                 );
             }
-        }
-        if let Some(review) = self.review_store() {
-            review.before_remove(&cwd).await?;
         }
         let main = common
             .parent()
@@ -686,10 +673,6 @@ pub(crate) fn install(mut options: crate::Options, config: Arc<Config>) -> crate
     let Some(home) = options.home_dir.clone() else {
         return options;
     };
-    let service = Worktrees::new(home, config, options.engine.clone());
-    if let Some(review) = options.review_store.clone() {
-        service.set_review_store(review);
-    }
-    options.worktrees = Some(service);
+    options.worktrees = Some(Worktrees::new(home, config, options.engine.clone()));
     options
 }
