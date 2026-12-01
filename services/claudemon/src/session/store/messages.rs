@@ -277,11 +277,9 @@ impl SessionStore {
         ) {
             return ImageUse::Markers;
         }
-        match self.states.get(session_id).map(|s| s.provider.clone()) {
-            Some(Provider::Claude | Provider::Antigravity) => ImageUse::Inline,
-            Some(Provider::Codex) => ImageUse::Copy,
-            _ => ImageUse::Markers,
-        }
+        self.states.get(session_id).map_or(ImageUse::Markers, |s| {
+            crate::providers::adapter::session_adapter(&s).image_use()
+        })
     }
 
     pub(crate) fn native_submit_message_full(

@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::*;
 use crate::providers::adapter::session_adapter;
-use crate::session::{transcript, Provider, SessionMode};
+use crate::session::{transcript, Provider, SessionMode, Transport};
 
 #[derive(Debug, Deserialize)]
 pub(super) struct TranscriptQuery {
@@ -324,19 +324,11 @@ pub(super) async fn retained_conversation(
         .ok()
         .flatten();
         if let Some((path, row)) = found {
-            let items = match row.provider() {
-                "codex" => tokio::task::spawn_blocking(move || {
-                    crate::providers::codex_rollout::replay_conversation(&path)
-                })
-                .await
-                .unwrap_or_default(),
-                "claude" => {
-                    crate::session::conversation::replay_transcript(&path.to_string_lossy())
-                        .await
-                        .unwrap_or_default()
-                }
-                _ => Vec::new(),
-            };
+            let adapter = crate::providers::adapter::adapter_for(
+                &Provider::from(row.provider()),
+                &Transport::from(row.transport()),
+            );
+            let items = adapter.replay_transcript(&path).await;
             if !items.is_empty() {
                 let replay = ConversationStore::new();
                 replay.push(id, items);
@@ -430,7 +422,8 @@ pub(super) async fn get_subagent_conversation(
         )
             .into_response();
     };
-    if !matches!(state.provider.as_str(), "codex" | "claude" | "antigravity") {
+    let adapter = session_adapter(&state);
+    let Some(replay) = adapter.subagent_conversation(&state, &agent_id) else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({
@@ -439,7 +432,7 @@ pub(super) async fn get_subagent_conversation(
             })),
         )
             .into_response();
-    }
+    };
     if !state.subagents.iter().any(|sub| sub.id == agent_id) {
         return (
             StatusCode::NOT_FOUND,
@@ -447,21 +440,26 @@ pub(super) async fn get_subagent_conversation(
         )
             .into_response();
     }
-    if state.provider.is_claude() || state.provider == Provider::Antigravity {
-        let replay = session_adapter(&state)
-            .subagent_conversation(&state, &agent_id)
-            .expect("Claude and Antigravity have subagent conversations");
-        match replay.await {
-            Ok(replay) => return Json(json!({"session_id":id,"agent_id":agent_id,"seq":replay.seq,"first_seq":replay.first_seq,"items":replay.items})).into_response(),
-            Err(error) => return (StatusCode::NOT_FOUND, Json(json!({"ok":false,"error":error}))).into_response(),
+    match replay.await {
+        Ok(replay) => {
+            let mut reply = json!({
+                "session_id": id,
+                "agent_id": agent_id,
+                "seq": replay.seq,
+                "items": replay.items,
+            });
+            // Codex rollouts have no window, and their reply never carried one.
+            if let Some(first_seq) = replay.first_seq {
+                reply["first_seq"] = json!(first_seq);
+            }
+            Json(reply).into_response()
         }
+        Err(error) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": error })),
+        )
+            .into_response(),
     }
-    let items = crate::providers::codex_rollout::rollout_for_thread(&agent_id)
-        .map(|path| crate::providers::codex_rollout::replay_conversation(&path))
-        .unwrap_or_default();
-    let seq = items.len();
-    Json(json!({ "session_id": id, "agent_id": agent_id, "seq": seq, "items": items }))
-        .into_response()
 }
 
 #[cfg(test)]

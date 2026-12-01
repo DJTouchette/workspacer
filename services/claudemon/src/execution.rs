@@ -182,14 +182,12 @@ impl ExecutionEngineV1 for ClaudemonEngine {
         } else if path.components().count() > 1 {
             executable(&std::path::Path::new(&request.cwd).join(path))
         } else {
-            let search = matches!(
-                request.provider.as_str(),
-                "claude" | "codex" | "copilot" | "antigravity"
-            )
-            .then(|| request.env.get("PATH").cloned())
-            .flatten()
-            .or_else(|| std::env::var("PATH").ok())
-            .unwrap_or_default();
+            let search = crate::providers::adapter::managed_adapter(&request.provider)
+                .is_some_and(|adapter| adapter.honours_spawn_env())
+                .then(|| request.env.get("PATH").cloned())
+                .flatten()
+                .or_else(|| std::env::var("PATH").ok())
+                .unwrap_or_default();
             std::env::split_paths(&search).any(|dir| {
                 if executable(&dir.join(bin)) {
                     return true;

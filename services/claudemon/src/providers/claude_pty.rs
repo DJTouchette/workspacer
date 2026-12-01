@@ -44,9 +44,13 @@ impl ProviderAdapter for ClaudePtyAdapter {
         true
     }
 
-    /// Markers: images reach a PTY as `[Image: <path>]` text.
+    /// Claude takes inline image blocks. A PTY session never gets that far:
+    /// it has no managed prompt channel, so the store sends it `[Image:
+    /// <path>]` markers before asking the adapter. Answered as Claude anyway,
+    /// so a managed Claude row whose stream stamp has not landed yet is not
+    /// downgraded.
     fn image_use(&self) -> ImageUse {
-        ImageUse::Markers
+        ImageUse::Inline
     }
 
     fn writes_claude_transcript(&self) -> bool {

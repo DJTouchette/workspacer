@@ -53,20 +53,15 @@ pub enum PostSwitchContextConfirmation {
     SelectionCompatiblePair,
 }
 
-/// Deliberately not provider-neutral. Codex app-server and Claude stream-json
-/// have demonstrated the cached-pair ingress; Claude PTY statusLine, OpenCode,
-/// Pi, and Copilot have not.
+/// Deliberately not provider-neutral: each adapter states its own policy
+/// (`ProviderAdapter::post_switch_context_confirmation`). Codex app-server and
+/// Claude stream-json have demonstrated the cached-pair ingress; Claude PTY
+/// statusLine, OpenCode, Pi, Copilot and Antigravity have not.
 pub(super) fn post_switch_context_confirmation_policy(
     provider: &Provider,
     transport: &Transport,
 ) -> Option<PostSwitchContextConfirmation> {
-    match (provider, transport) {
-        (Provider::Codex, _) => Some(PostSwitchContextConfirmation::AnyFreshPair),
-        (Provider::Claude, Transport::Stream) => {
-            Some(PostSwitchContextConfirmation::SelectionCompatiblePair)
-        }
-        _ => None,
-    }
+    crate::providers::adapter::adapter_for(provider, transport).post_switch_context_confirmation()
 }
 
 /// Keep asynchronous provider telemetry on the epoch it can prove. A frame

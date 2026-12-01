@@ -253,11 +253,12 @@ pub fn session_adapter(state: &SessionState) -> &'static dyn ProviderAdapter {
 pub fn managed_adapter(provider: &Provider) -> Option<&'static dyn ProviderAdapter> {
     Some(match provider {
         Provider::Claude => &super::claude_stream::ADAPTER,
+        Provider::Codex => &super::codex::ADAPTER,
         Provider::Copilot => &super::copilot::ADAPTER,
         Provider::Antigravity => &super::antigravity::ADAPTER,
         Provider::OpenCode => &super::opencode::ADAPTER,
         Provider::Pi => &super::pi::ADAPTER,
-        _ => return None,
+        Provider::Unknown(_) => return None,
     })
 }
 
@@ -266,35 +267,88 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lookup_matches_provider() {
-        for provider in [Provider::Pi, Provider::OpenCode, Provider::Copilot] {
-            let adapter = managed_adapter(&provider).expect("ported");
-            assert_eq!(adapter.provider(), provider);
-            assert!(adapter.lists_models());
-            assert!(!adapter.stops_when_idle());
-            assert_eq!(adapter.image_use(), ImageUse::Markers);
-            assert_eq!(adapter.honours_spawn_env(), provider == Provider::Copilot);
+    fn lookup_matches_provider_and_transport() {
+        for provider in Provider::ALL {
+            let adapter = managed_adapter(provider).expect("every known provider is managed");
+            assert_eq!(&adapter.provider(), provider);
+            assert_eq!(
+                &adapter_for(provider, &Transport::Stream).provider(),
+                provider
+            );
         }
         assert!(managed_adapter(&Provider::from("gemini")).is_none());
         let unknown = adapter_for(&Provider::from("gemini"), &Transport::Stream);
         assert!(!unknown.lists_models() && !unknown.stops_when_idle());
 
-        // Claude has two drivers; a managed Claude launch is the stream one.
+        // Claude has two drivers; only the stream one confirms by receipt.
         let pty = adapter_for(&Provider::Claude, &Transport::Pty);
         let stream = adapter_for(&Provider::Claude, &Transport::Stream);
-        assert!(std::ptr::eq(
-            managed_adapter(&Provider::Claude).unwrap() as *const dyn ProviderAdapter as *const u8,
-            stream as *const dyn ProviderAdapter as *const u8,
-        ));
         assert!(pty.pty_model_command() && !stream.pty_model_command());
         assert!(stream.interrupt_receipts() && !pty.interrupt_receipts());
-        assert!(stream.stamps_message_uuids() && !pty.stamps_message_uuids());
         assert!(stream.stops_when_idle() && !pty.stops_when_idle());
-        assert_eq!(stream.image_use(), ImageUse::Inline);
-        assert_eq!(pty.image_use(), ImageUse::Markers);
-        for claude in [pty, stream] {
-            assert!(claude.writes_claude_transcript() && claude.bills_claude_account());
-            assert!(!claude.lists_models());
-        }
+        assert!(pty.writes_claude_transcript() && stream.writes_claude_transcript());
+        assert!(stream.stamps_message_uuids() && !pty.stamps_message_uuids());
+        assert!(std::ptr::addr_eq(
+            managed_adapter(&Provider::Claude).unwrap(),
+            stream
+        ));
+    }
+
+    /// The capability table this port replaced, row by row: every flag must
+    /// answer exactly what the old provider-name branches decided.
+    #[test]
+    fn capabilities_match_the_replaced_name_branches() {
+        let names = [
+            "claude",
+            "codex",
+            "copilot",
+            "antigravity",
+            "opencode",
+            "pi",
+        ];
+        let row = |name: &str| adapter_for(&Provider::from(name), &Transport::Stream);
+        let which = |flag: &dyn Fn(&dyn ProviderAdapter) -> bool| -> Vec<&str> {
+            names.into_iter().filter(|name| flag(row(name))).collect()
+        };
+        let state = SessionState::new("s".into(), None);
+
+        assert_eq!(
+            which(&|a| a.lists_models()),
+            ["codex", "copilot", "antigravity", "opencode", "pi"]
+        );
+        assert_eq!(
+            which(&|a| a.honours_spawn_env()),
+            ["claude", "codex", "copilot", "antigravity"]
+        );
+        assert_eq!(which(&|a| a.stops_when_idle()), ["claude", "codex"]);
+        assert_eq!(
+            which(&|a| a.subagent_conversation(&state, "a").is_some()),
+            ["claude", "codex", "antigravity"]
+        );
+        assert_eq!(which(&|a| a.claims_generation_at_spawn()), ["codex"]);
+        assert_eq!(which(&|a| a.bills_claude_account()), ["claude"]);
+        assert_eq!(which(&|a| a.writes_claude_transcript()), ["claude"]);
+        assert_eq!(
+            which(&|a| a.post_switch_context_confirmation().is_some()),
+            ["claude", "codex"]
+        );
+        let images: Vec<_> = names.into_iter().map(|n| row(n).image_use()).collect();
+        assert_eq!(
+            images,
+            [
+                ImageUse::Inline,
+                ImageUse::Copy,
+                ImageUse::Markers,
+                ImageUse::Inline,
+                ImageUse::Markers,
+                ImageUse::Markers
+            ]
+        );
+
+        let claude_pty = adapter_for(&Provider::Claude, &Transport::Pty);
+        assert_eq!(claude_pty.image_use(), ImageUse::Inline);
+        assert!(claude_pty.bills_claude_account());
+        assert!(claude_pty.post_switch_context_confirmation().is_none());
+        assert!(claude_pty.subagent_conversation(&state, "a").is_some());
     }
 }

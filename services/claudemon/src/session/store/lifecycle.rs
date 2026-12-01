@@ -739,11 +739,7 @@ impl SessionStore {
                 .subagents
                 .iter()
                 .any(|sub| sub.status == SubagentStatus::Running)
-            && match state.provider {
-                Provider::Claude => state.transport == Transport::Stream,
-                Provider::Codex => true,
-                _ => false,
-            }
+            && crate::providers::adapter::session_adapter(state).stops_when_idle()
     }
 
     /// Shut down managed sessions that have been idle for `max_idle`.
