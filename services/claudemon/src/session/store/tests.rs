@@ -1875,7 +1875,7 @@ fn session_state_carries_provider() {
     // serde round-trip via the default when the field is absent.
     let claude = SessionState::new("c1".to_string(), Some("/tmp".to_string()));
     assert_eq!(claude.provider, "claude");
-    let json = serde_json::to_value(&claude).unwrap();
+    let json = crate::session::snapshot::SessionSnapshot::from_state(&claude, None).to_value();
     assert_eq!(json["provider"], "claude");
     let mut obj = json.as_object().unwrap().clone();
     obj.remove("provider");
@@ -2636,7 +2636,8 @@ async fn idle_shutdown_stops_a_quiet_session_and_marks_it_idle() {
     assert_eq!(end.state.mode, SessionMode::Stopped);
     assert_eq!(end.state.stop_reason.as_deref(), Some("idle"));
     assert_eq!(
-        serde_json::to_value(&end.state).unwrap()["stop_reason"],
+        crate::session::snapshot::SessionSnapshot::from_state(&end.state, None).to_value()
+            ["stop_reason"],
         "idle"
     );
     assert!(store

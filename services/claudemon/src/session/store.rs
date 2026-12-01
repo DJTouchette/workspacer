@@ -85,7 +85,7 @@ fn context_epoch_seed() -> u64 {
         .max(1)
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug)]
 pub struct SessionUpdate {
     pub session_id: String,
     pub event: String,

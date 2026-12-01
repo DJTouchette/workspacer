@@ -867,10 +867,27 @@ pub use workspacer_kernel::Provider;
 /// agent you'd realistically come back to.
 pub const ARCHIVE_AFTER_SECONDS: i64 = 7 * 24 * 60 * 60;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// One session's state machine: the engine's internal model.
+///
+/// Not a wire type. What clients see is [`super::snapshot::SessionSnapshot`],
+/// built from this by `SessionSnapshot::from_state`; that DTO owns every
+/// publication rule (names, `null` vs omitted, flattening), and the field
+/// comments below that say "on the wire" or "omitted when empty" describe it.
+/// There is deliberately no `Serialize` here, so the state machine cannot be
+/// published by accident.
+///
+/// Nothing persists this through serde either: the SQLite store records
+/// column facts (`store::history::HistoryFacts`) and `hydrate` rebuilds rows
+/// from them. The `Deserialize` impl, and with it every `#[serde(...)]`
+/// attribute below, exists for one reader only: decoding a published
+/// snapshot back into a state (the watch TUI, `tui::app`, and the old-row
+/// compatibility tests). `default` lets a row from an older daemon omit a
+/// field; `skip` marks bookkeeping the snapshot never carries, which
+/// therefore always decodes to its default.
+#[derive(Debug, Clone, Deserialize)]
 pub struct SessionState {
     /// Host-owned, read-only execution identity; absent on old peers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub execution_engine: Option<crate::execution::EngineLease>,
     pub session_id: String,
     pub cwd: Option<String>,
@@ -882,7 +899,7 @@ pub struct SessionState {
     /// through [`SessionState::write_pending`] / [`SessionState::clear_pending`],
     /// which keep [`Self::pending_owner`] and [`Self::displaced_pending`] in
     /// step. A feed that cannot name itself cannot touch it.
-    #[serde(skip_deserializing, rename = "pending")]
+    #[serde(skip)]
     pending_card: Option<Pending>,
     /// Which feed raised [`Self::pending_card`]; `None` when the slot is empty.
     /// Bookkeeping for the write funnel, never sent to clients.
@@ -927,10 +944,10 @@ pub struct SessionState {
     /// — ours or someone else's — collapses both logins onto the default
     /// account, silently and with no error, and the two accounts' usage merges.
     /// Recording the root at the source makes attribution independent of that.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub config_root: Option<String>,
     /// Latest statusLine telemetry, fed by the `/statusline` forwarder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub status_line: Option<StatusLine>,
     /// Which agent backend drives this session: `"claude"` for the default
     /// hook + PTY sessions, or a managed adapter's name (`"codex"`, `"opencode"`,
@@ -948,25 +965,25 @@ pub struct SessionState {
     /// `system/init` and `system/status` `permissionMode`, and a confirmed
     /// `set_permission_mode`) — so a mode the CLI changed on its own (an
     /// "Allow all edits this session" grant) is visible. Omitted until known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub permission_mode: Option<String>,
     /// Why this life ended, when it ended for a reason clients must not read
     /// as "the user or the agent finished it". Only `"idle"` today: the
     /// daemon's idle shutdown stopped a quiet session to free its process,
     /// and the session is meant to read Paused and resume on its next
     /// message. Cleared when the id starts a new life. Omitted otherwise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub stop_reason: Option<String>,
     /// The agent's current plan / checklist, last-write-wins. Additive and
     /// back-compatible like `provider` — absent until the agent writes a plan,
     /// and omitted from the wire when empty. Fed by `SessionStore::set_plan`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub plan: Option<Plan>,
     /// Managed-provider subagent rows. Claude PTY/stream sessions still build
     /// their detailed rows in the desktop from hook/transcript artifacts; this
     /// list is for providers whose native machine interface reports subagent
     /// identities directly (Codex app-server).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub subagents: Vec<SubagentInfo>,
     /// Context compaction, driven by the `PreCompact`/`PostCompact` hooks.
     /// `compacting` is true between the two; `last_compact_at` (unix seconds) and
@@ -974,7 +991,7 @@ pub struct SessionState {
     /// surface churn. Additive/back-compatible like the fields above.
     #[serde(default)]
     pub compacting: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub last_compact_at: Option<i64>,
     #[serde(default)]
     pub compaction_count: u64,
@@ -994,28 +1011,28 @@ pub struct SessionState {
     /// `task_*` frames, see `session::background_tasks`); PTY sessions have
     /// the count above and no list. Pure enrichment: the mode never reads it.
     /// Additive/back-compatible: omitted when empty, absent rows read empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub background_task_list: Vec<super::background_tasks::BackgroundTask>,
     /// Codex: the thread's persisted goal (`thread/goal/*`). Absent when the
     /// thread has none or the provider has no goals.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub goal: Option<super::codex_controls::CodexGoal>,
     /// Codex: the thread's own name (`thread/name/updated`), set by the TUI's
     /// `/rename`, its automatic title, or `agents.rename`. The hub uses it as
     /// the label of a session nobody named in Workspacer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub thread_name: Option<String>,
     /// Codex on Windows: `windowsSandbox/readiness`. Absent elsewhere.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub windows_sandbox: Option<super::codex_controls::WindowsSandboxStatus>,
     /// Codex with the experimental opt-in: `"plan"` or `"default"`, the
     /// collaboration mode the next GUI turn starts in. Absent when plan mode
     /// is unavailable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub collaboration_mode: Option<String>,
     /// What the composer offers on `/` — Claude's init commands and skills,
     /// Codex's skills ([`super::slash_commands`]). Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub slash_commands: Vec<super::slash_commands::SlashCommand>,
     /// Count of background subagents (async Agent/Task tool) currently running,
     /// tracked from the `SubagentStart`/`SubagentStop` hooks. While this is
@@ -1040,12 +1057,12 @@ pub struct SessionState {
     /// full until then (see `usage::Usage::resolve_window`). Updated by a live
     /// `/sessions/:id/model` switch. Additive/back-compatible: old persisted
     /// rows and every client that doesn't send a model deserialize to `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub requested_model: Option<String>,
     /// Canonical durable truth for the request. Published additively alongside
     /// `requested_model`, which remains the compatibility projection older
     /// readers know. Absence means the owner never recorded a selection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub requested_selection: Option<super::windows::ModelSelection>,
     /// Monotonic owner epoch for accepted live selections. Provider status
     /// frames carry no command id, so telemetry remains on the prior epoch
@@ -1694,14 +1711,15 @@ mod tests {
     #[test]
     fn kernel_provider_transport_and_mode_keep_the_wire() {
         let mut state = SessionState::new("s".into(), None);
-        let json = serde_json::to_value(&state).unwrap();
+        let json = crate::session::snapshot::SessionSnapshot::from_state(&state, None).to_value();
         assert_eq!(json["provider"], "claude");
         assert_eq!(json["transport"], "pty");
         assert_eq!(json["mode"], "unknown");
 
         state.provider = Provider::OpenCode;
         state.transport = Transport::Stream;
-        let mut json = serde_json::to_value(&state).unwrap();
+        let mut json =
+            crate::session::snapshot::SessionSnapshot::from_state(&state, None).to_value();
         assert_eq!(json["provider"], "opencode");
         assert_eq!(json["transport"], "stream");
 
@@ -1813,7 +1831,7 @@ mod tests {
     fn process_local_context_epoch_is_not_serialized() {
         let mut state = SessionState::new("s".into(), Some("/tmp".into()));
         state.context_telemetry_epoch = 42;
-        let wire = serde_json::to_value(&state).unwrap();
+        let wire = crate::session::snapshot::SessionSnapshot::from_state(&state, None).to_value();
         assert!(wire.get("context_telemetry_epoch").is_none());
         let restored: SessionState = serde_json::from_value(wire).unwrap();
         assert_eq!(restored.context_telemetry_epoch, 0);
@@ -2012,7 +2030,7 @@ mod tests {
             },
         );
 
-        let wire = serde_json::to_value(&state).expect("serialize");
+        let wire = crate::session::snapshot::SessionSnapshot::from_state(&state, None).to_value();
         assert_eq!(wire["pending"]["kind"], "approval");
         assert_eq!(wire["pending"]["tool"], "Bash");
         assert!(

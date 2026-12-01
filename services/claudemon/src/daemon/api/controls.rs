@@ -1173,7 +1173,11 @@ mod tests {
             );
         }
 
-        let snapshot = serde_json::to_value(state.store.get("sess-1").unwrap()).unwrap();
+        let snapshot = crate::session::snapshot::SessionSnapshot::from_state(
+            &state.store.get("sess-1").unwrap(),
+            None,
+        )
+        .to_value();
         assert_eq!(snapshot["requested_selection"]["context_window"], 1_000_000);
         assert!(snapshot["status_line"].get("context_window_size").is_none());
 

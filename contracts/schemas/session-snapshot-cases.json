@@ -1,0 +1,1471 @@
+{
+  "$comment": "Published claudemon session snapshots, one per case in services/claudemon/src/session/snapshot_cases.rs. Each is validated against session-snapshot.schema.json. Regenerate with WKS_UPDATE_SNAPSHOT_GOLDEN=1 only when the wire is meant to change.",
+  "cases": [
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"unknown\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"mode_unknown\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "mode_unknown",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "unknown",
+        "pending": null,
+        "provider": "claude",
+        "session_id": "mode_unknown",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"mode_input\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "mode_input",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "input",
+        "pending": null,
+        "provider": "claude",
+        "session_id": "mode_input",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"responding\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"mode_responding\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "mode_responding",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "responding",
+        "pending": null,
+        "provider": "claude",
+        "session_id": "mode_responding",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"approval\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"mode_approval_without_card\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "mode_approval_without_card",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "approval",
+        "pending": null,
+        "provider": "claude",
+        "session_id": "mode_approval_without_card",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"question\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"mode_question_without_card\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "mode_question_without_card",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "question",
+        "pending": null,
+        "provider": "claude",
+        "session_id": "mode_question_without_card",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"stopped\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"mode_stopped\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "mode_stopped",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "stopped",
+        "pending": null,
+        "provider": "claude",
+        "session_id": "mode_stopped",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":null,\"last_event\":null,\"mode\":\"unknown\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"fresh\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:13:20Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "fresh_default_row",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": null,
+        "last_event": null,
+        "mode": "unknown",
+        "pending": null,
+        "provider": "claude",
+        "session_id": "fresh",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:13:20Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"provider\":\"codex\",\"session_id\":\"provider_codex\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "provider_codex",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "input",
+        "pending": null,
+        "provider": "codex",
+        "session_id": "provider_codex",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"provider\":\"copilot\",\"session_id\":\"provider_copilot\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "provider_copilot",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "input",
+        "pending": null,
+        "provider": "copilot",
+        "session_id": "provider_copilot",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"provider\":\"antigravity\",\"session_id\":\"provider_antigravity\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "provider_antigravity",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "input",
+        "pending": null,
+        "provider": "antigravity",
+        "session_id": "provider_antigravity",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"provider\":\"pi\",\"session_id\":\"provider_pi\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "provider_pi",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "input",
+        "pending": null,
+        "provider": "pi",
+        "session_id": "provider_pi",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"provider\":\"opencode\",\"session_id\":\"provider_opencode\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "provider_opencode",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "input",
+        "pending": null,
+        "provider": "opencode",
+        "session_id": "provider_opencode",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"provider_claude_stream\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"stream\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "provider_claude_stream",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "input",
+        "pending": null,
+        "provider": "claude",
+        "session_id": "provider_claude_stream",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "stream",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"provider\":\"future-agent\",\"session_id\":\"provider_unknown\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"stream\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "provider_unknown",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "input",
+        "pending": null,
+        "provider": "future-agent",
+        "session_id": "provider_unknown",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "stream",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"active_hooks\":[{\"event\":\"Stop\",\"id\":\"h\",\"name\":\"Stop\",\"started_at\":7}],\"archived\":false,\"background_task_list\":[{\"ambient\":true,\"command\":\"npm run dev > dev.log\",\"description\":\"Run the dev server\",\"hasOutput\":true,\"id\":\"task-1\",\"lastToolName\":\"Bash\",\"redirectFile\":\"dev.log\",\"startedAt\":1790000010000,\"status\":\"running\",\"summary\":\"listening on :3000\",\"taskType\":\"local_bash\",\"toolUseId\":\"toolu_1\"},{\"endedAt\":1790000080000,\"error\":\"partial\",\"hasOutput\":false,\"id\":\"task-2\",\"ownedBySubagent\":true,\"startedAt\":1790000020000,\"status\":\"completed\",\"subagentId\":\"task-2\",\"subagentType\":\"explorer\",\"taskType\":\"local_agent\",\"usage\":{\"durationMs\":60000,\"toolUses\":9,\"totalTokens\":5000},\"workflowName\":\"review\"}],\"background_tasks\":2,\"compacting\":true,\"compaction_count\":2,\"config_root\":\"/home/u/.claude/accounts/work\",\"cwd\":\"/work/project\",\"execution_engine\":{\"api_version\":1,\"generation\":7,\"id\":\"claudemon-v1\",\"implementation_version\":\"1\",\"readiness\":\"ready\"},\"fast_mode\":\"off\",\"fast_mode_disabled_reason\":\"free\",\"last_compact_at\":1790000030,\"last_event\":\"PostToolUse\",\"mcp_servers\":[{\"name\":\"rivet\",\"status\":\"connected\"},{\"error\":\"ENOENT\",\"name\":\"broken\",\"status\":\"failed\"}],\"message_receipts\":[{\"at\":5,\"state\":\"started\",\"uuid\":\"u1\"}],\"mode\":\"responding\",\"pending\":null,\"permission_mode\":\"acceptEdits\",\"prompt_cache\":{\"cold_cost_usd\":1.25,\"context_tokens\":125000,\"estimated\":false,\"expires_at\":1790003680000,\"last_request_at\":1790000080000,\"model\":\"claude-opus-4-5\",\"ttl_seconds\":3600,\"warm_cost_usd\":0.0625},\"provider\":\"claude\",\"requested_model\":\"opus[1m]\",\"requested_selection\":{\"context_window\":1000000,\"model\":\"opus\"},\"resolved_context_window\":1000000,\"session_id\":\"claude_rich\",\"slash_commands\":[{\"description\":\"Compact context\",\"insert\":\"/compact\",\"kind\":\"command\",\"name\":\"compact\"},{\"insert\":\"/plugin:skill\",\"kind\":\"skill\",\"name\":\"plugin:skill\"}],\"started_at\":\"2026-09-21T14:13:20Z\",\"status_line\":{\"cached_input_tokens\":300000,\"capabilities\":{\"agents\":4,\"api_key_source\":\"none\",\"fast_mode\":true,\"inventory\":{\"claude_code_version\":\"2.1.237\",\"mcp_servers\":[{\"name\":\"rivet\",\"status\":\"connected\"}],\"skills\":[{\"bytes\":1200,\"description\":\"Review code\",\"est_tokens\":300,\"name\":\"review\",\"path\":\"/skills/review\",\"source\":\"project\"}],\"slash_commands\":[\"compact\"],\"tools\":[\"Bash\",\"Read\"]},\"mcp_servers\":2,\"memory_files\":2,\"output_style\":\"default\",\"plugins\":1,\"skills\":3},\"context_health\":{\"epoch\":\"1788888888888888901\",\"observed_at\":\"2026-09-21T10:00:00Z\",\"provider\":\"claude\",\"used_pct\":12.5,\"used_tokens\":125000,\"window_source\":\"runtime\",\"window_tokens\":1000000},\"context_used_pct\":12.5,\"context_window_size\":1000000,\"cost_usd\":4.25,\"effort\":\"high\",\"five_hour_pct\":41.0,\"five_hour_resets_at\":1790003600,\"five_hour_window_minutes\":300,\"model_display\":\"Opus\",\"monthly_pct\":3.5,\"monthly_resets_at\":1791000000,\"monthly_window_minutes\":43200,\"overage_out_of_credits\":false,\"rate_limit_warning\":\"approaching 5h limit\",\"received_at\":\"2026-09-21T10:00:05Z\",\"seven_day_pct\":12.0,\"seven_day_resets_at\":1790086400,\"seven_day_window_minutes\":10080,\"total_input_tokens\":400000,\"total_output_tokens\":12000},\"tool_calls\":42,\"transcript_path\":\"/home/u/.claude/projects/p/claude_rich.jsonl\",\"transport\":\"stream\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"cache\":{\"fresh\":1000,\"read\":100000,\"write\":24000},\"context_limit\":1000000,\"context_tokens\":125000,\"cost_usd\":4.25,\"model\":\"claude-opus-4-5\"},\"user_prompts\":5}",
+      "name": "claude_rich",
+      "published": {
+        "active_hooks": [
+          {
+            "event": "Stop",
+            "id": "h",
+            "name": "Stop",
+            "started_at": 7
+          }
+        ],
+        "archived": false,
+        "background_task_list": [
+          {
+            "ambient": true,
+            "command": "npm run dev > dev.log",
+            "description": "Run the dev server",
+            "hasOutput": true,
+            "id": "task-1",
+            "lastToolName": "Bash",
+            "redirectFile": "dev.log",
+            "startedAt": 1790000010000,
+            "status": "running",
+            "summary": "listening on :3000",
+            "taskType": "local_bash",
+            "toolUseId": "toolu_1"
+          },
+          {
+            "endedAt": 1790000080000,
+            "error": "partial",
+            "hasOutput": false,
+            "id": "task-2",
+            "ownedBySubagent": true,
+            "startedAt": 1790000020000,
+            "status": "completed",
+            "subagentId": "task-2",
+            "subagentType": "explorer",
+            "taskType": "local_agent",
+            "usage": {
+              "durationMs": 60000,
+              "toolUses": 9,
+              "totalTokens": 5000
+            },
+            "workflowName": "review"
+          }
+        ],
+        "background_tasks": 2,
+        "compacting": true,
+        "compaction_count": 2,
+        "config_root": "/home/u/.claude/accounts/work",
+        "cwd": "/work/project",
+        "execution_engine": {
+          "api_version": 1,
+          "generation": 7,
+          "id": "claudemon-v1",
+          "implementation_version": "1",
+          "readiness": "ready"
+        },
+        "fast_mode": "off",
+        "fast_mode_disabled_reason": "free",
+        "last_compact_at": 1790000030,
+        "last_event": "PostToolUse",
+        "mcp_servers": [
+          {
+            "name": "rivet",
+            "status": "connected"
+          },
+          {
+            "error": "ENOENT",
+            "name": "broken",
+            "status": "failed"
+          }
+        ],
+        "message_receipts": [
+          {
+            "at": 5,
+            "state": "started",
+            "uuid": "u1"
+          }
+        ],
+        "mode": "responding",
+        "pending": null,
+        "permission_mode": "acceptEdits",
+        "prompt_cache": {
+          "cold_cost_usd": 1.25,
+          "context_tokens": 125000,
+          "estimated": false,
+          "expires_at": 1790003680000,
+          "last_request_at": 1790000080000,
+          "model": "claude-opus-4-5",
+          "ttl_seconds": 3600,
+          "warm_cost_usd": 0.0625
+        },
+        "provider": "claude",
+        "requested_model": "opus[1m]",
+        "requested_selection": {
+          "context_window": 1000000,
+          "model": "opus"
+        },
+        "resolved_context_window": 1000000,
+        "session_id": "claude_rich",
+        "slash_commands": [
+          {
+            "description": "Compact context",
+            "insert": "/compact",
+            "kind": "command",
+            "name": "compact"
+          },
+          {
+            "insert": "/plugin:skill",
+            "kind": "skill",
+            "name": "plugin:skill"
+          }
+        ],
+        "started_at": "2026-09-21T14:13:20Z",
+        "status_line": {
+          "cached_input_tokens": 300000,
+          "capabilities": {
+            "agents": 4,
+            "api_key_source": "none",
+            "fast_mode": true,
+            "inventory": {
+              "claude_code_version": "2.1.237",
+              "mcp_servers": [
+                {
+                  "name": "rivet",
+                  "status": "connected"
+                }
+              ],
+              "skills": [
+                {
+                  "bytes": 1200,
+                  "description": "Review code",
+                  "est_tokens": 300,
+                  "name": "review",
+                  "path": "/skills/review",
+                  "source": "project"
+                }
+              ],
+              "slash_commands": [
+                "compact"
+              ],
+              "tools": [
+                "Bash",
+                "Read"
+              ]
+            },
+            "mcp_servers": 2,
+            "memory_files": 2,
+            "output_style": "default",
+            "plugins": 1,
+            "skills": 3
+          },
+          "context_health": {
+            "epoch": "1788888888888888901",
+            "observed_at": "2026-09-21T10:00:00Z",
+            "provider": "claude",
+            "used_pct": 12.5,
+            "used_tokens": 125000,
+            "window_source": "runtime",
+            "window_tokens": 1000000
+          },
+          "context_used_pct": 12.5,
+          "context_window_size": 1000000,
+          "cost_usd": 4.25,
+          "effort": "high",
+          "five_hour_pct": 41.0,
+          "five_hour_resets_at": 1790003600,
+          "five_hour_window_minutes": 300,
+          "model_display": "Opus",
+          "monthly_pct": 3.5,
+          "monthly_resets_at": 1791000000,
+          "monthly_window_minutes": 43200,
+          "overage_out_of_credits": false,
+          "rate_limit_warning": "approaching 5h limit",
+          "received_at": "2026-09-21T10:00:05Z",
+          "seven_day_pct": 12.0,
+          "seven_day_resets_at": 1790086400,
+          "seven_day_window_minutes": 10080,
+          "total_input_tokens": 400000,
+          "total_output_tokens": 12000
+        },
+        "tool_calls": 42,
+        "transcript_path": "/home/u/.claude/projects/p/claude_rich.jsonl",
+        "transport": "stream",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "cache": {
+            "fresh": 1000,
+            "read": 100000,
+            "write": 24000
+          },
+          "context_limit": 1000000,
+          "context_tokens": 125000,
+          "cost_usd": 4.25,
+          "model": "claude-opus-4-5"
+        },
+        "user_prompts": 5
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"active_hooks\":[{\"event\":\"Stop\",\"id\":\"h\",\"name\":\"Stop\",\"started_at\":7}],\"archived\":false,\"background_task_list\":[{\"ambient\":true,\"command\":\"npm run dev > dev.log\",\"description\":\"Run the dev server\",\"hasOutput\":true,\"id\":\"task-1\",\"lastToolName\":\"Bash\",\"redirectFile\":\"dev.log\",\"startedAt\":1790000010000,\"status\":\"running\",\"summary\":\"listening on :3000\",\"taskType\":\"local_bash\",\"toolUseId\":\"toolu_1\"},{\"endedAt\":1790000080000,\"error\":\"partial\",\"hasOutput\":false,\"id\":\"task-2\",\"ownedBySubagent\":true,\"startedAt\":1790000020000,\"status\":\"completed\",\"subagentId\":\"task-2\",\"subagentType\":\"explorer\",\"taskType\":\"local_agent\",\"usage\":{\"durationMs\":60000,\"toolUses\":9,\"totalTokens\":5000},\"workflowName\":\"review\"}],\"background_tasks\":2,\"compacting\":true,\"compaction_count\":2,\"config_root\":\"/home/u/.claude/accounts/work\",\"cwd\":\"/work/project\",\"execution_engine\":{\"api_version\":1,\"generation\":7,\"id\":\"claudemon-v1\",\"implementation_version\":\"1\",\"readiness\":\"ready\"},\"fast_mode\":\"off\",\"fast_mode_disabled_reason\":\"free\",\"last_compact_at\":1790000030,\"last_event\":\"PostToolUse\",\"mcp_servers\":[{\"name\":\"rivet\",\"status\":\"connected\"},{\"error\":\"ENOENT\",\"name\":\"broken\",\"status\":\"failed\"}],\"message_receipts\":[{\"at\":5,\"state\":\"started\",\"uuid\":\"u1\"}],\"mode\":\"responding\",\"pending\":null,\"permission_mode\":\"acceptEdits\",\"provider\":\"claude\",\"requested_model\":\"opus[1m]\",\"requested_selection\":{\"context_window\":1000000,\"model\":\"opus\"},\"session_id\":\"claude_rich\",\"slash_commands\":[{\"description\":\"Compact context\",\"insert\":\"/compact\",\"kind\":\"command\",\"name\":\"compact\"},{\"insert\":\"/plugin:skill\",\"kind\":\"skill\",\"name\":\"plugin:skill\"}],\"started_at\":\"2026-09-21T14:13:20Z\",\"status_line\":{\"cached_input_tokens\":300000,\"capabilities\":{\"agents\":4,\"api_key_source\":\"none\",\"fast_mode\":true,\"inventory\":{\"claude_code_version\":\"2.1.237\",\"mcp_servers\":[{\"name\":\"rivet\",\"status\":\"connected\"}],\"skills\":[{\"bytes\":1200,\"description\":\"Review code\",\"est_tokens\":300,\"name\":\"review\",\"path\":\"/skills/review\",\"source\":\"project\"}],\"slash_commands\":[\"compact\"],\"tools\":[\"Bash\",\"Read\"]},\"mcp_servers\":2,\"memory_files\":2,\"output_style\":\"default\",\"plugins\":1,\"skills\":3},\"context_health\":{\"epoch\":\"1788888888888888901\",\"observed_at\":\"2026-09-21T10:00:00Z\",\"provider\":\"claude\",\"used_pct\":12.5,\"used_tokens\":125000,\"window_source\":\"runtime\",\"window_tokens\":1000000},\"context_used_pct\":12.5,\"context_window_size\":1000000,\"cost_usd\":4.25,\"effort\":\"high\",\"five_hour_pct\":41.0,\"five_hour_resets_at\":1790003600,\"five_hour_window_minutes\":300,\"model_display\":\"Opus\",\"monthly_pct\":3.5,\"monthly_resets_at\":1791000000,\"monthly_window_minutes\":43200,\"overage_out_of_credits\":false,\"rate_limit_warning\":\"approaching 5h limit\",\"received_at\":\"2026-09-21T10:00:05Z\",\"seven_day_pct\":12.0,\"seven_day_resets_at\":1790086400,\"seven_day_window_minutes\":10080,\"total_input_tokens\":400000,\"total_output_tokens\":12000},\"tool_calls\":42,\"transcript_path\":\"/home/u/.claude/projects/p/claude_rich.jsonl\",\"transport\":\"stream\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"user_prompts\":5}",
+      "name": "claude_rich_state_only",
+      "published": {
+        "active_hooks": [
+          {
+            "event": "Stop",
+            "id": "h",
+            "name": "Stop",
+            "started_at": 7
+          }
+        ],
+        "archived": false,
+        "background_task_list": [
+          {
+            "ambient": true,
+            "command": "npm run dev > dev.log",
+            "description": "Run the dev server",
+            "hasOutput": true,
+            "id": "task-1",
+            "lastToolName": "Bash",
+            "redirectFile": "dev.log",
+            "startedAt": 1790000010000,
+            "status": "running",
+            "summary": "listening on :3000",
+            "taskType": "local_bash",
+            "toolUseId": "toolu_1"
+          },
+          {
+            "endedAt": 1790000080000,
+            "error": "partial",
+            "hasOutput": false,
+            "id": "task-2",
+            "ownedBySubagent": true,
+            "startedAt": 1790000020000,
+            "status": "completed",
+            "subagentId": "task-2",
+            "subagentType": "explorer",
+            "taskType": "local_agent",
+            "usage": {
+              "durationMs": 60000,
+              "toolUses": 9,
+              "totalTokens": 5000
+            },
+            "workflowName": "review"
+          }
+        ],
+        "background_tasks": 2,
+        "compacting": true,
+        "compaction_count": 2,
+        "config_root": "/home/u/.claude/accounts/work",
+        "cwd": "/work/project",
+        "execution_engine": {
+          "api_version": 1,
+          "generation": 7,
+          "id": "claudemon-v1",
+          "implementation_version": "1",
+          "readiness": "ready"
+        },
+        "fast_mode": "off",
+        "fast_mode_disabled_reason": "free",
+        "last_compact_at": 1790000030,
+        "last_event": "PostToolUse",
+        "mcp_servers": [
+          {
+            "name": "rivet",
+            "status": "connected"
+          },
+          {
+            "error": "ENOENT",
+            "name": "broken",
+            "status": "failed"
+          }
+        ],
+        "message_receipts": [
+          {
+            "at": 5,
+            "state": "started",
+            "uuid": "u1"
+          }
+        ],
+        "mode": "responding",
+        "pending": null,
+        "permission_mode": "acceptEdits",
+        "provider": "claude",
+        "requested_model": "opus[1m]",
+        "requested_selection": {
+          "context_window": 1000000,
+          "model": "opus"
+        },
+        "session_id": "claude_rich",
+        "slash_commands": [
+          {
+            "description": "Compact context",
+            "insert": "/compact",
+            "kind": "command",
+            "name": "compact"
+          },
+          {
+            "insert": "/plugin:skill",
+            "kind": "skill",
+            "name": "plugin:skill"
+          }
+        ],
+        "started_at": "2026-09-21T14:13:20Z",
+        "status_line": {
+          "cached_input_tokens": 300000,
+          "capabilities": {
+            "agents": 4,
+            "api_key_source": "none",
+            "fast_mode": true,
+            "inventory": {
+              "claude_code_version": "2.1.237",
+              "mcp_servers": [
+                {
+                  "name": "rivet",
+                  "status": "connected"
+                }
+              ],
+              "skills": [
+                {
+                  "bytes": 1200,
+                  "description": "Review code",
+                  "est_tokens": 300,
+                  "name": "review",
+                  "path": "/skills/review",
+                  "source": "project"
+                }
+              ],
+              "slash_commands": [
+                "compact"
+              ],
+              "tools": [
+                "Bash",
+                "Read"
+              ]
+            },
+            "mcp_servers": 2,
+            "memory_files": 2,
+            "output_style": "default",
+            "plugins": 1,
+            "skills": 3
+          },
+          "context_health": {
+            "epoch": "1788888888888888901",
+            "observed_at": "2026-09-21T10:00:00Z",
+            "provider": "claude",
+            "used_pct": 12.5,
+            "used_tokens": 125000,
+            "window_source": "runtime",
+            "window_tokens": 1000000
+          },
+          "context_used_pct": 12.5,
+          "context_window_size": 1000000,
+          "cost_usd": 4.25,
+          "effort": "high",
+          "five_hour_pct": 41.0,
+          "five_hour_resets_at": 1790003600,
+          "five_hour_window_minutes": 300,
+          "model_display": "Opus",
+          "monthly_pct": 3.5,
+          "monthly_resets_at": 1791000000,
+          "monthly_window_minutes": 43200,
+          "overage_out_of_credits": false,
+          "rate_limit_warning": "approaching 5h limit",
+          "received_at": "2026-09-21T10:00:05Z",
+          "seven_day_pct": 12.0,
+          "seven_day_resets_at": 1790086400,
+          "seven_day_window_minutes": 10080,
+          "total_input_tokens": 400000,
+          "total_output_tokens": 12000
+        },
+        "tool_calls": 42,
+        "transcript_path": "/home/u/.claude/projects/p/claude_rich.jsonl",
+        "transport": "stream",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "user_prompts": 5
+      },
+      "surface": "state_only"
+    },
+    {
+      "body": "{\"event\":\"PostToolUse\",\"session_id\":\"claude_rich\",\"state\":{\"active_hooks\":[{\"event\":\"Stop\",\"id\":\"h\",\"name\":\"Stop\",\"started_at\":7}],\"background_task_list\":[{\"ambient\":true,\"command\":\"npm run dev > dev.log\",\"description\":\"Run the dev server\",\"hasOutput\":true,\"id\":\"task-1\",\"lastToolName\":\"Bash\",\"redirectFile\":\"dev.log\",\"startedAt\":1790000010000,\"status\":\"running\",\"summary\":\"listening on :3000\",\"taskType\":\"local_bash\",\"toolUseId\":\"toolu_1\"},{\"endedAt\":1790000080000,\"error\":\"partial\",\"hasOutput\":false,\"id\":\"task-2\",\"ownedBySubagent\":true,\"startedAt\":1790000020000,\"status\":\"completed\",\"subagentId\":\"task-2\",\"subagentType\":\"explorer\",\"taskType\":\"local_agent\",\"usage\":{\"durationMs\":60000,\"toolUses\":9,\"totalTokens\":5000},\"workflowName\":\"review\"}],\"background_tasks\":2,\"compacting\":true,\"compaction_count\":2,\"config_root\":\"/home/u/.claude/accounts/work\",\"cwd\":\"/work/project\",\"execution_engine\":{\"api_version\":1,\"generation\":7,\"id\":\"claudemon-v1\",\"implementation_version\":\"1\",\"readiness\":\"ready\"},\"fast_mode\":\"off\",\"fast_mode_disabled_reason\":\"free\",\"last_compact_at\":1790000030,\"last_event\":\"PostToolUse\",\"mcp_servers\":[{\"name\":\"rivet\",\"status\":\"connected\"},{\"error\":\"ENOENT\",\"name\":\"broken\",\"status\":\"failed\"}],\"message_receipts\":[{\"at\":5,\"state\":\"started\",\"uuid\":\"u1\"}],\"mode\":\"responding\",\"pending\":null,\"permission_mode\":\"acceptEdits\",\"prompt_cache\":{\"cold_cost_usd\":1.25,\"context_tokens\":125000,\"estimated\":false,\"expires_at\":1790003680000,\"last_request_at\":1790000080000,\"model\":\"claude-opus-4-5\",\"ttl_seconds\":3600,\"warm_cost_usd\":0.0625},\"provider\":\"claude\",\"requested_model\":\"opus[1m]\",\"requested_selection\":{\"context_window\":1000000,\"model\":\"opus\"},\"resolved_context_window\":1000000,\"session_id\":\"claude_rich\",\"slash_commands\":[{\"description\":\"Compact context\",\"insert\":\"/compact\",\"kind\":\"command\",\"name\":\"compact\"},{\"insert\":\"/plugin:skill\",\"kind\":\"skill\",\"name\":\"plugin:skill\"}],\"started_at\":\"2026-09-21T14:13:20Z\",\"status_line\":{\"cached_input_tokens\":300000,\"capabilities\":{\"agents\":4,\"api_key_source\":\"none\",\"fast_mode\":true,\"inventory\":{\"claude_code_version\":\"2.1.237\",\"mcp_servers\":[{\"name\":\"rivet\",\"status\":\"connected\"}],\"skills\":[{\"bytes\":1200,\"description\":\"Review code\",\"est_tokens\":300,\"name\":\"review\",\"path\":\"/skills/review\",\"source\":\"project\"}],\"slash_commands\":[\"compact\"],\"tools\":[\"Bash\",\"Read\"]},\"mcp_servers\":2,\"memory_files\":2,\"output_style\":\"default\",\"plugins\":1,\"skills\":3},\"context_health\":{\"epoch\":\"1788888888888888901\",\"observed_at\":\"2026-09-21T10:00:00Z\",\"provider\":\"claude\",\"used_pct\":12.5,\"used_tokens\":125000,\"window_source\":\"runtime\",\"window_tokens\":1000000},\"context_used_pct\":12.5,\"context_window_size\":1000000,\"cost_usd\":4.25,\"effort\":\"high\",\"five_hour_pct\":41.0,\"five_hour_resets_at\":1790003600,\"five_hour_window_minutes\":300,\"model_display\":\"Opus\",\"monthly_pct\":3.5,\"monthly_resets_at\":1791000000,\"monthly_window_minutes\":43200,\"overage_out_of_credits\":false,\"rate_limit_warning\":\"approaching 5h limit\",\"received_at\":\"2026-09-21T10:00:05Z\",\"seven_day_pct\":12.0,\"seven_day_resets_at\":1790086400,\"seven_day_window_minutes\":10080,\"total_input_tokens\":400000,\"total_output_tokens\":12000},\"tool_calls\":42,\"transcript_path\":\"/home/u/.claude/projects/p/claude_rich.jsonl\",\"transport\":\"stream\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"user_prompts\":5}}",
+      "name": "claude_rich_update",
+      "published": {
+        "event": "PostToolUse",
+        "session_id": "claude_rich",
+        "state": {
+          "active_hooks": [
+            {
+              "event": "Stop",
+              "id": "h",
+              "name": "Stop",
+              "started_at": 7
+            }
+          ],
+          "background_task_list": [
+            {
+              "ambient": true,
+              "command": "npm run dev > dev.log",
+              "description": "Run the dev server",
+              "hasOutput": true,
+              "id": "task-1",
+              "lastToolName": "Bash",
+              "redirectFile": "dev.log",
+              "startedAt": 1790000010000,
+              "status": "running",
+              "summary": "listening on :3000",
+              "taskType": "local_bash",
+              "toolUseId": "toolu_1"
+            },
+            {
+              "endedAt": 1790000080000,
+              "error": "partial",
+              "hasOutput": false,
+              "id": "task-2",
+              "ownedBySubagent": true,
+              "startedAt": 1790000020000,
+              "status": "completed",
+              "subagentId": "task-2",
+              "subagentType": "explorer",
+              "taskType": "local_agent",
+              "usage": {
+                "durationMs": 60000,
+                "toolUses": 9,
+                "totalTokens": 5000
+              },
+              "workflowName": "review"
+            }
+          ],
+          "background_tasks": 2,
+          "compacting": true,
+          "compaction_count": 2,
+          "config_root": "/home/u/.claude/accounts/work",
+          "cwd": "/work/project",
+          "execution_engine": {
+            "api_version": 1,
+            "generation": 7,
+            "id": "claudemon-v1",
+            "implementation_version": "1",
+            "readiness": "ready"
+          },
+          "fast_mode": "off",
+          "fast_mode_disabled_reason": "free",
+          "last_compact_at": 1790000030,
+          "last_event": "PostToolUse",
+          "mcp_servers": [
+            {
+              "name": "rivet",
+              "status": "connected"
+            },
+            {
+              "error": "ENOENT",
+              "name": "broken",
+              "status": "failed"
+            }
+          ],
+          "message_receipts": [
+            {
+              "at": 5,
+              "state": "started",
+              "uuid": "u1"
+            }
+          ],
+          "mode": "responding",
+          "pending": null,
+          "permission_mode": "acceptEdits",
+          "prompt_cache": {
+            "cold_cost_usd": 1.25,
+            "context_tokens": 125000,
+            "estimated": false,
+            "expires_at": 1790003680000,
+            "last_request_at": 1790000080000,
+            "model": "claude-opus-4-5",
+            "ttl_seconds": 3600,
+            "warm_cost_usd": 0.0625
+          },
+          "provider": "claude",
+          "requested_model": "opus[1m]",
+          "requested_selection": {
+            "context_window": 1000000,
+            "model": "opus"
+          },
+          "resolved_context_window": 1000000,
+          "session_id": "claude_rich",
+          "slash_commands": [
+            {
+              "description": "Compact context",
+              "insert": "/compact",
+              "kind": "command",
+              "name": "compact"
+            },
+            {
+              "insert": "/plugin:skill",
+              "kind": "skill",
+              "name": "plugin:skill"
+            }
+          ],
+          "started_at": "2026-09-21T14:13:20Z",
+          "status_line": {
+            "cached_input_tokens": 300000,
+            "capabilities": {
+              "agents": 4,
+              "api_key_source": "none",
+              "fast_mode": true,
+              "inventory": {
+                "claude_code_version": "2.1.237",
+                "mcp_servers": [
+                  {
+                    "name": "rivet",
+                    "status": "connected"
+                  }
+                ],
+                "skills": [
+                  {
+                    "bytes": 1200,
+                    "description": "Review code",
+                    "est_tokens": 300,
+                    "name": "review",
+                    "path": "/skills/review",
+                    "source": "project"
+                  }
+                ],
+                "slash_commands": [
+                  "compact"
+                ],
+                "tools": [
+                  "Bash",
+                  "Read"
+                ]
+              },
+              "mcp_servers": 2,
+              "memory_files": 2,
+              "output_style": "default",
+              "plugins": 1,
+              "skills": 3
+            },
+            "context_health": {
+              "epoch": "1788888888888888901",
+              "observed_at": "2026-09-21T10:00:00Z",
+              "provider": "claude",
+              "used_pct": 12.5,
+              "used_tokens": 125000,
+              "window_source": "runtime",
+              "window_tokens": 1000000
+            },
+            "context_used_pct": 12.5,
+            "context_window_size": 1000000,
+            "cost_usd": 4.25,
+            "effort": "high",
+            "five_hour_pct": 41.0,
+            "five_hour_resets_at": 1790003600,
+            "five_hour_window_minutes": 300,
+            "model_display": "Opus",
+            "monthly_pct": 3.5,
+            "monthly_resets_at": 1791000000,
+            "monthly_window_minutes": 43200,
+            "overage_out_of_credits": false,
+            "rate_limit_warning": "approaching 5h limit",
+            "received_at": "2026-09-21T10:00:05Z",
+            "seven_day_pct": 12.0,
+            "seven_day_resets_at": 1790086400,
+            "seven_day_window_minutes": 10080,
+            "total_input_tokens": 400000,
+            "total_output_tokens": 12000
+          },
+          "tool_calls": 42,
+          "transcript_path": "/home/u/.claude/projects/p/claude_rich.jsonl",
+          "transport": "stream",
+          "updated_at": "2026-09-21T14:14:50Z",
+          "user_prompts": 5
+        }
+      },
+      "surface": "update"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"prompt_cache\":{\"cold_cost_usd\":0.18750000000000003,\"context_tokens\":50000,\"estimated\":true,\"expires_at\":1790000360000,\"last_request_at\":1790000060000,\"model\":\"claude-sonnet-4-5\",\"ttl_seconds\":300,\"warm_cost_usd\":0.015000000000000003},\"provider\":\"claude\",\"resolved_context_window\":200000,\"session_id\":\"claude_transcript_cache\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_limit\":200000,\"context_tokens\":50000,\"cost_usd\":0.5,\"model\":\"claude-sonnet-4-5\"},\"user_prompts\":0}",
+      "name": "claude_transcript_cache",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "input",
+        "pending": null,
+        "prompt_cache": {
+          "cold_cost_usd": 0.18750000000000003,
+          "context_tokens": 50000,
+          "estimated": true,
+          "expires_at": 1790000360000,
+          "last_request_at": 1790000060000,
+          "model": "claude-sonnet-4-5",
+          "ttl_seconds": 300,
+          "warm_cost_usd": 0.015000000000000003
+        },
+        "provider": "claude",
+        "resolved_context_window": 200000,
+        "session_id": "claude_transcript_cache",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_limit": 200000,
+          "context_tokens": 50000,
+          "cost_usd": 0.5,
+          "model": "claude-sonnet-4-5"
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"approval\",\"pending\":{\"kind\":\"approval\",\"raw\":{\"pending_id\":\"perm-1\",\"permission_suggestions\":[{\"behavior\":\"allow\",\"type\":\"addRules\"}],\"tool_input\":{\"command\":\"cargo test\"},\"tool_name\":\"Bash\"},\"summary\":\"Run the tests\",\"tool\":\"Bash\"},\"provider\":\"claude\",\"session_id\":\"pending_approval\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "pending_approval",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "approval",
+        "pending": {
+          "kind": "approval",
+          "raw": {
+            "pending_id": "perm-1",
+            "permission_suggestions": [
+              {
+                "behavior": "allow",
+                "type": "addRules"
+              }
+            ],
+            "tool_input": {
+              "command": "cargo test"
+            },
+            "tool_name": "Bash"
+          },
+          "summary": "Run the tests",
+          "tool": "Bash"
+        },
+        "provider": "claude",
+        "session_id": "pending_approval",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"question\",\"pending\":{\"kind\":\"question\",\"questions\":[{\"header\":\"Storage\",\"multi_select\":false,\"options\":[{\"description\":\"Embedded\",\"label\":\"SQLite\"},{\"description\":null,\"label\":\"Postgres\"}],\"question\":\"Which database?\"},{\"header\":null,\"multi_select\":true,\"options\":[{\"description\":null,\"label\":\"Search\"}],\"question\":\"Which features?\"}],\"raw\":{\"pending_id\":\"ask-1\",\"tool_name\":\"AskUserQuestion\"}},\"provider\":\"claude\",\"session_id\":\"pending_question\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "pending_question",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "question",
+        "pending": {
+          "kind": "question",
+          "questions": [
+            {
+              "header": "Storage",
+              "multi_select": false,
+              "options": [
+                {
+                  "description": "Embedded",
+                  "label": "SQLite"
+                },
+                {
+                  "description": null,
+                  "label": "Postgres"
+                }
+              ],
+              "question": "Which database?"
+            },
+            {
+              "header": null,
+              "multi_select": true,
+              "options": [
+                {
+                  "description": null,
+                  "label": "Search"
+                }
+              ],
+              "question": "Which features?"
+            }
+          ],
+          "raw": {
+            "pending_id": "ask-1",
+            "tool_name": "AskUserQuestion"
+          }
+        },
+        "provider": "claude",
+        "session_id": "pending_question",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"question\",\"pending\":{\"kind\":\"question\",\"questions\":[{\"elicitation\":\"tracker-mcp\",\"header\":\"tracker\",\"multi_select\":false,\"options\":[],\"question\":\"API token for the tracker\",\"secret\":true}],\"raw\":{\"pending_id\":\"elicit-1\",\"server\":\"tracker-mcp\"}},\"provider\":\"codex\",\"session_id\":\"pending_elicitation\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"stream\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "pending_elicitation",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "question",
+        "pending": {
+          "kind": "question",
+          "questions": [
+            {
+              "elicitation": "tracker-mcp",
+              "header": "tracker",
+              "multi_select": false,
+              "options": [],
+              "question": "API token for the tracker",
+              "secret": true
+            }
+          ],
+          "raw": {
+            "pending_id": "elicit-1",
+            "server": "tracker-mcp"
+          }
+        },
+        "provider": "codex",
+        "session_id": "pending_elicitation",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "stream",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"question\",\"pending\":{\"kind\":\"question\",\"questions\":[{\"header\":\"Storage\",\"multi_select\":false,\"options\":[{\"description\":\"Embedded\",\"label\":\"SQLite\"},{\"description\":null,\"label\":\"Postgres\"}],\"question\":\"Which database?\"},{\"header\":null,\"multi_select\":true,\"options\":[{\"description\":null,\"label\":\"Search\"}],\"question\":\"Which features?\"}],\"raw\":{\"pending_id\":\"ask-2\",\"tool_name\":\"AskUserQuestion\"}},\"provider\":\"codex\",\"session_id\":\"pending_displaced\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "pending_displaced",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "question",
+        "pending": {
+          "kind": "question",
+          "questions": [
+            {
+              "header": "Storage",
+              "multi_select": false,
+              "options": [
+                {
+                  "description": "Embedded",
+                  "label": "SQLite"
+                },
+                {
+                  "description": null,
+                  "label": "Postgres"
+                }
+              ],
+              "question": "Which database?"
+            },
+            {
+              "header": null,
+              "multi_select": true,
+              "options": [
+                {
+                  "description": null,
+                  "label": "Search"
+                }
+              ],
+              "question": "Which features?"
+            }
+          ],
+          "raw": {
+            "pending_id": "ask-2",
+            "tool_name": "AskUserQuestion"
+          }
+        },
+        "provider": "codex",
+        "session_id": "pending_displaced",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"event\":\"PostToolUse\",\"session_id\":\"pending_approval_update\",\"state\":{\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"approval\",\"pending\":{\"kind\":\"approval\",\"raw\":{\"pending_id\":\"perm-3\",\"permission_suggestions\":[{\"behavior\":\"allow\",\"type\":\"addRules\"}],\"tool_input\":{\"command\":\"cargo test\"},\"tool_name\":\"Bash\"},\"summary\":\"Run the tests\",\"tool\":\"Bash\"},\"provider\":\"claude\",\"session_id\":\"pending_approval_update\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"user_prompts\":0}}",
+      "name": "pending_approval_update",
+      "published": {
+        "event": "PostToolUse",
+        "session_id": "pending_approval_update",
+        "state": {
+          "background_tasks": 0,
+          "compacting": false,
+          "compaction_count": 0,
+          "cwd": "/work/project",
+          "last_event": null,
+          "mode": "approval",
+          "pending": {
+            "kind": "approval",
+            "raw": {
+              "pending_id": "perm-3",
+              "permission_suggestions": [
+                {
+                  "behavior": "allow",
+                  "type": "addRules"
+                }
+              ],
+              "tool_input": {
+                "command": "cargo test"
+              },
+              "tool_name": "Bash"
+            },
+            "summary": "Run the tests",
+            "tool": "Bash"
+          },
+          "provider": "claude",
+          "session_id": "pending_approval_update",
+          "started_at": "2026-09-21T14:13:20Z",
+          "tool_calls": 0,
+          "transcript_path": null,
+          "transport": "pty",
+          "updated_at": "2026-09-21T14:14:50Z",
+          "user_prompts": 0
+        }
+      },
+      "surface": "update"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"collaboration_mode\":\"plan\",\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"goal\":{\"objective\":\"Ship the snapshot DTO\",\"status\":\"active\",\"timeUsedSeconds\":120,\"tokenBudget\":100000,\"tokensUsed\":2500},\"last_event\":null,\"mode\":\"responding\",\"pending\":null,\"plan\":{\"steps\":[{\"content\":\"explore\",\"status\":\"completed\"},{\"activeForm\":\"Building\",\"content\":\"build\",\"status\":\"in_progress\"},{\"content\":\"ship\",\"status\":\"pending\"}],\"updatedAt\":\"2026-07-04T10:00:00Z\"},\"prompt_cache\":{\"cold_cost_usd\":0.15,\"context_tokens\":120000,\"estimated\":true,\"expires_at\":1600000,\"last_request_at\":1000000,\"model\":\"gpt-5-codex\",\"ttl_seconds\":600,\"warm_cost_usd\":0.015},\"provider\":\"codex\",\"requested_model\":\"gpt-5-codex\",\"resolved_context_window\":272000,\"session_id\":\"codex_extras\",\"started_at\":\"2026-09-21T14:13:20Z\",\"status_line\":{\"context_usage_state\":\"waiting_for_runtime_usage\",\"context_window_size\":272000,\"effort\":\"medium\",\"model_display\":\"gpt-5-codex\"},\"subagents\":[{\"costUSD\":0.02,\"description\":\"Map the repo\",\"id\":\"sub-1\",\"lastToolName\":\"shell\",\"lastToolSummary\":\"rg -n foo\",\"model\":\"gpt-5-codex\",\"startedAt\":1790000005,\"status\":\"running\",\"tokens\":1200,\"toolCalls\":4,\"toolUseId\":\"call_1\",\"type\":\"explorer\"},{\"completedAt\":1790000060,\"id\":\"sub-2\",\"startedAt\":1790000006,\"status\":\"complete\",\"type\":\"worker\"}],\"thread_name\":\"Snapshot DTO\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_limit\":272000,\"context_tokens\":120000,\"cost_usd\":1.5,\"model\":\"gpt-5-codex\"},\"user_prompts\":0,\"windows_sandbox\":{\"detail\":\"run setup\",\"ready\":false,\"status\":\"notConfigured\"}}",
+      "name": "codex_extras",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "collaboration_mode": "plan",
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "goal": {
+          "objective": "Ship the snapshot DTO",
+          "status": "active",
+          "timeUsedSeconds": 120,
+          "tokenBudget": 100000,
+          "tokensUsed": 2500
+        },
+        "last_event": null,
+        "mode": "responding",
+        "pending": null,
+        "plan": {
+          "steps": [
+            {
+              "content": "explore",
+              "status": "completed"
+            },
+            {
+              "activeForm": "Building",
+              "content": "build",
+              "status": "in_progress"
+            },
+            {
+              "content": "ship",
+              "status": "pending"
+            }
+          ],
+          "updatedAt": "2026-07-04T10:00:00Z"
+        },
+        "prompt_cache": {
+          "cold_cost_usd": 0.15,
+          "context_tokens": 120000,
+          "estimated": true,
+          "expires_at": 1600000,
+          "last_request_at": 1000000,
+          "model": "gpt-5-codex",
+          "ttl_seconds": 600,
+          "warm_cost_usd": 0.015
+        },
+        "provider": "codex",
+        "requested_model": "gpt-5-codex",
+        "resolved_context_window": 272000,
+        "session_id": "codex_extras",
+        "started_at": "2026-09-21T14:13:20Z",
+        "status_line": {
+          "context_usage_state": "waiting_for_runtime_usage",
+          "context_window_size": 272000,
+          "effort": "medium",
+          "model_display": "gpt-5-codex"
+        },
+        "subagents": [
+          {
+            "costUSD": 0.02,
+            "description": "Map the repo",
+            "id": "sub-1",
+            "lastToolName": "shell",
+            "lastToolSummary": "rg -n foo",
+            "model": "gpt-5-codex",
+            "startedAt": 1790000005,
+            "status": "running",
+            "tokens": 1200,
+            "toolCalls": 4,
+            "toolUseId": "call_1",
+            "type": "explorer"
+          },
+          {
+            "completedAt": 1790000060,
+            "id": "sub-2",
+            "startedAt": 1790000006,
+            "status": "complete",
+            "type": "worker"
+          }
+        ],
+        "thread_name": "Snapshot DTO",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_limit": 272000,
+          "context_tokens": 120000,
+          "cost_usd": 1.5,
+          "model": "gpt-5-codex"
+        },
+        "user_prompts": 0,
+        "windows_sandbox": {
+          "detail": "run setup",
+          "ready": false,
+          "status": "notConfigured"
+        }
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"prompt_cache\":{\"context_tokens\":10000,\"estimated\":true,\"expires_at\":2600000,\"last_request_at\":2000000,\"model\":\"some-private-model\",\"ttl_seconds\":600},\"provider\":\"codex\",\"session_id\":\"codex_unpriced_cache\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "codex_unpriced_cache",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "input",
+        "pending": null,
+        "prompt_cache": {
+          "context_tokens": 10000,
+          "estimated": true,
+          "expires_at": 2600000,
+          "last_request_at": 2000000,
+          "model": "some-private-model",
+          "ttl_seconds": 600
+        },
+        "provider": "codex",
+        "session_id": "codex_unpriced_cache",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":true,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mcp_servers\":[],\"mode\":\"stopped\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"stopped_idle_archived\",\"started_at\":\"2026-09-21T14:13:20Z\",\"stop_reason\":\"idle\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "stopped_idle_archived",
+      "published": {
+        "archived": true,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mcp_servers": [],
+        "mode": "stopped",
+        "pending": null,
+        "provider": "claude",
+        "session_id": "stopped_idle_archived",
+        "started_at": "2026-09-21T14:13:20Z",
+        "stop_reason": "idle",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"provider\":\"opencode\",\"requested_model\":\"anthropic/claude-sonnet\",\"requested_selection\":{\"context_window\":null,\"model\":\"anthropic/claude-sonnet\"},\"session_id\":\"selection_without_window\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "selection_without_window",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "input",
+        "pending": null,
+        "provider": "opencode",
+        "requested_model": "anthropic/claude-sonnet",
+        "requested_selection": {
+          "context_window": null,
+          "model": "anthropic/claude-sonnet"
+        },
+        "session_id": "selection_without_window",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    }
+  ],
+  "schema": "session-snapshot.schema.json"
+}
