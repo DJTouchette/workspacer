@@ -118,7 +118,7 @@ impl Manifest {
                 .iter()
                 .filter_map(Value::as_str)
                 .filter_map(|method| method.split('.').next())
-                .chain(crate::retired_methods::namespaces().iter().copied())
+                .chain(crate::retired::namespaces().iter().copied())
                 .map(str::to_owned)
                 .collect()
         });

@@ -262,10 +262,27 @@ fn dropped_events_need_a_reason_and_leave_the_live_topic_registry() {
         !errors.iter().any(|e| e.contains("gone.event")),
         "{errors:?}"
     );
+    s.renamed_events
+        .insert("old.snapshot".into(), "sessions.snapshot".into());
+    s.renamed_events
+        .insert("old.gone".into(), "gone.event".into());
+    s.renamed_events
+        .insert("live.event".into(), "sessions.snapshot".into());
+    s.renamed_events
+        .insert("old.nowhere".into(), "never.was".into());
+    let errors = check_dropped_events(&s, &topics);
+    assert!(
+        !errors
+            .iter()
+            .any(|e| e.contains("old.snapshot") || e.contains("old.gone")),
+        "{errors:?}"
+    );
     for expected in [
         "dropped event lacks a reason live.event",
         "dropped event is still a live topic live.event",
         "merged event's target is not a live topic misdirected.event",
+        "renamed event is still a live topic live.event",
+        "renamed event's target is neither live nor dropped old.nowhere",
     ] {
         assert!(
             errors.iter().any(|e| e == expected),

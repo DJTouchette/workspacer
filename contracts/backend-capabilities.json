@@ -398,6 +398,15 @@
       "mergedInto": "sessions.snapshot"
     }
   },
+  "renamedEvents": {
+    "agent.conversation.*": "sessions.conversation.*",
+    "agent.snapshot": "sessions.snapshot",
+    "agent.state_changed": "sessions.stateChanged",
+    "agent.statusline": "sessions.statusline",
+    "host.resources": "hosts.resources",
+    "notify.post": "notifications.posted",
+    "projects.linksChanged": "projectLinks.changed"
+  },
   "currentAdditions": {
     "fs.compareWrite": {
       "authority": "fs.write",

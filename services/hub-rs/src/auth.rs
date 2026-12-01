@@ -587,6 +587,13 @@ impl Identity {
         if let Some(spec) = topic_spec(topic) {
             return !spec.publisher.is_empty() && self.may_provide(&spec.publisher);
         }
+        // An unregistered topic is a plugin's to publish, except one an
+        // earlier release published (`agent.snapshot`, `notify.post`,
+        // `sessions.stateChanged`, ...): a consumer written against that
+        // release would take a forged one for the hub's.
+        if crate::retired::is_retired_topic(topic) {
+            return false;
+        }
         matches!(self.kind, Kind::Plugin { .. })
     }
     pub fn may_consume(&self, topic: &str) -> bool {

@@ -13,7 +13,7 @@ pub mod model_selection;
 pub mod net_address;
 pub mod plugins;
 pub mod protocol;
-pub mod retired_methods;
+pub mod retired;
 mod runtime;
 pub mod server;
 pub mod services;

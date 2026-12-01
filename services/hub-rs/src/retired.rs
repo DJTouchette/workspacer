@@ -1,11 +1,17 @@
-//! Bus method names an earlier release answered and this one does not.
+//! Bus names an earlier release used and this one does not: methods it
+//! answered and event topics it published.
 //!
-//! The table is `renamedMethods` and `droppedMethods` of
-//! `contracts/backend-capabilities.json`, compiled in. Stored data that names a
-//! method (a job's `call` action or context step) outlives a rename, so it is
-//! read through [`current`] instead of being invoked as written; a plugin
-//! manifest may not claim a namespace one of these names used
-//! ([`namespaces`]).
+//! The tables are `renamedMethods`, `droppedMethods`, `renamedEvents` and
+//! `droppedEvents` of `contracts/backend-capabilities.json`, compiled in.
+//!
+//! - Stored data that names a method (a job's `call` action or context step)
+//!   outlives a rename, so it is read through [`current`] instead of being
+//!   invoked as written.
+//! - A plugin manifest may not claim a namespace one of these names used
+//!   ([`namespaces`]).
+//! - Nobody but a trusted connection may publish a retired topic
+//!   ([`is_retired_topic`]): unregistered topics are open to plugins, and a
+//!   consumer written against an older release would act on a forged one.
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,6 +32,15 @@ pub enum Retired {
 struct Contract {
     renamed_methods: BTreeMap<String, String>,
     dropped_methods: BTreeMap<String, Dropped>,
+    renamed_events: BTreeMap<String, String>,
+    dropped_events: BTreeMap<String, Dropped>,
+}
+fn contract() -> &'static Contract {
+    static CONTRACT: OnceLock<Contract> = OnceLock::new();
+    CONTRACT.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../contracts/backend-capabilities.json"))
+            .expect("backend capability contract")
+    })
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,20 +53,17 @@ struct Dropped {
 fn table() -> &'static BTreeMap<&'static str, Retired> {
     static TABLE: OnceLock<BTreeMap<&'static str, Retired>> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let contract: Contract =
-            serde_json::from_str(include_str!("../../../contracts/backend-capabilities.json"))
-                .expect("backend capability contract");
-        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        let contract = contract();
         let mut table = BTreeMap::new();
-        for (old, new) in contract.renamed_methods {
-            table.insert(leak(old), Retired::Replaced(leak(new)));
+        for (old, new) in &contract.renamed_methods {
+            table.insert(old.as_str(), Retired::Replaced(new.as_str()));
         }
-        for (old, dropped) in contract.dropped_methods {
-            let retired = match dropped.merged_into {
-                Some(new) if !new.is_empty() => Retired::Replaced(leak(new)),
-                _ => Retired::Dropped(leak(dropped.reason)),
+        for (old, dropped) in &contract.dropped_methods {
+            let retired = match dropped.merged_into.as_deref() {
+                Some(new) if !new.is_empty() => Retired::Replaced(new),
+                _ => Retired::Dropped(dropped.reason.as_str()),
             };
-            table.insert(leak(old), retired);
+            table.insert(old.as_str(), retired);
         }
         table
     })
@@ -92,10 +104,23 @@ pub fn is_current(method: &str) -> bool {
     workspacer_kernel::vocabulary::ALL_METHODS.contains(&method)
 }
 
-/// Event namespaces earlier releases published and this one renamed
-/// (`agent.*` became `sessions.*`, `notify.post` became
-/// `notifications.posted`). The method tables cannot name them.
-const RETIRED_EVENT_NAMESPACES: &[&str] = &["agent", "notify"];
+/// Every topic pattern an earlier release published and this one does not
+/// (`agent.snapshot`, `agent.conversation.*`, `sessions.stateChanged`, ...).
+fn retired_topics() -> impl Iterator<Item = &'static str> {
+    let contract = contract();
+    contract
+        .renamed_events
+        .keys()
+        .chain(contract.dropped_events.keys())
+        .map(String::as_str)
+}
+
+/// A topic an earlier release published and this one retired. A live topic
+/// is never retired, even where an old pattern would cover it.
+pub fn is_retired_topic(topic: &str) -> bool {
+    !workspacer_kernel::vocabulary::ALL_TOPICS.contains(&topic)
+        && retired_topics().any(|pattern| crate::protocol::matches(pattern, topic))
+}
 
 /// Every namespace a retired method or event used.
 pub fn namespaces() -> &'static BTreeSet<&'static str> {
@@ -103,8 +128,9 @@ pub fn namespaces() -> &'static BTreeSet<&'static str> {
     NAMESPACES.get_or_init(|| {
         table()
             .keys()
-            .filter_map(|method| method.split('.').next())
-            .chain(RETIRED_EVENT_NAMESPACES.iter().copied())
+            .copied()
+            .chain(retired_topics())
+            .filter_map(|name| name.split('.').next())
             .collect()
     })
 }
@@ -157,6 +183,30 @@ mod tests {
             "notify",
         ] {
             assert!(namespaces().contains(namespace), "{namespace}");
+        }
+    }
+    #[test]
+    fn retired_topics_are_the_renamed_and_dropped_events_and_never_a_live_one() {
+        for topic in [
+            "sessions.stateChanged",
+            "agent.state_changed",
+            "agent.snapshot",
+            "agent.statusline",
+            "agent.conversation.s1",
+            "host.resources",
+            "notify.post",
+            "projects.linksChanged",
+        ] {
+            assert!(is_retired_topic(topic), "{topic}");
+        }
+        for topic in [
+            "sessions.snapshot",
+            "sessions.conversation.s1",
+            "agent.dispatch.update",
+            "notifications.posted",
+            "myplugin.changed",
+        ] {
+            assert!(!is_retired_topic(topic), "{topic}");
         }
     }
 }

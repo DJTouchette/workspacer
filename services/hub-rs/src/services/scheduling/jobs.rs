@@ -6,7 +6,7 @@ mod execution_tests;
 mod go_regex;
 #[cfg(test)]
 mod reference_tests;
-use crate::retired_methods::{self, Retired};
+use crate::retired::{self, Retired};
 use crate::runtime::params::{lenient, parse};
 use crate::{Caller, Handle, client::Client, protocol::Event};
 use anyhow::{Result, anyhow, bail};
@@ -290,7 +290,7 @@ fn upgrade_methods(job: &mut Job) -> bool {
         let Some(method) = call.get("method").and_then(Value::as_str) else {
             continue;
         };
-        if let Some(Retired::Replaced(new)) = retired_methods::lookup(method) {
+        if let Some(Retired::Replaced(new)) = retired::lookup(method) {
             eprintln!(
                 "jobs: job {:?} calls {method}, now named {new}; rewritten",
                 job.name
@@ -309,7 +309,7 @@ fn method_problems(action: &Value) -> Vec<String> {
         .into_iter()
         .filter_map(|call| {
             let method = string(call, "method");
-            match retired_methods::lookup(method)? {
+            match retired::lookup(method)? {
                 Retired::Dropped(reason) => Some(dropped(method, reason)),
                 Retired::Replaced(_) => None,
             }
@@ -325,14 +325,14 @@ fn dropped(method: &str, reason: &str) -> String {
 fn check_methods(action: &Value) -> Result<()> {
     for call in calls(action) {
         let method = string(call, "method");
-        if let Some(Retired::Dropped(reason)) = retired_methods::lookup(method) {
+        if let Some(Retired::Dropped(reason)) = retired::lookup(method) {
             bail!("{}", dropped(method, reason));
         }
         let namespace = method.split('.').next().unwrap_or("");
         let core = workspacer_kernel::vocabulary::ALL_METHODS
             .iter()
             .any(|known| known.split('.').next() == Some(namespace));
-        if core && !retired_methods::is_current(method) {
+        if core && !retired::is_current(method) {
             bail!("{method} is not a hub method");
         }
     }
@@ -341,7 +341,7 @@ fn check_methods(action: &Value) -> Result<()> {
 /// The name a run calls: renamed methods are followed even if the spec on
 /// disk has not been rewritten yet; a dropped one fails the run.
 fn runnable(method: &str) -> Result<&str> {
-    match retired_methods::lookup(method) {
+    match retired::lookup(method) {
         None => Ok(method),
         Some(Retired::Replaced(new)) => Ok(new),
         Some(Retired::Dropped(reason)) => bail!("{}", dropped(method, reason)),
