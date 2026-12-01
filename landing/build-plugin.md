@@ -11,7 +11,7 @@ A plugin extends work{spacer} with automations, capabilities, tools for agents, 
 Read this before you choose a shape. The hub is the same Rust code whether it runs inside the native app or under `workspacer serve`, so everything a plugin does *on the bus* works in both. What differs is who can draw your UI.
 
 - **Everywhere:** a sidecar process (`server`), the bus methods you answer (`provides`), the events you publish and consume, your stored `settings`, and the MCP `tools` you hand to agents. Every agent the hub starts gets your tools while the plugin is enabled, whichever window started it.
-- **Only in the deprecated Electron app:** panes (`ui`, `panes`), `widgets`, `hotkeys`, and the screens that manage plugins and edit their settings. Its web renderer is the only plugin renderer there has been. The browser copy of it that `workspacer serve` used to serve at `/app` was removed with the app.
+- **Only in the deprecated Electron app:** panes (`ui`, `panes`), `widgets`, `hotkeys`, and the screens that manage plugins and edit their settings. Its web renderer is the only plugin renderer there has been. The browser copy of it that `workspacer serve` used to serve at `/app` was removed with the app; a browser now gets the `/remote` and `/m` clients, which draw no plugin panes.
 - **Not in the native app:** it has no plugin renderer and no plugin manager. Its hub still loads your plugin, runs its sidecar and gives its tools to agents, but a pane has nowhere to open; a request to open one is answered with a notice that the native client cannot render it.
 
 So build a sidecar that contributes `tools` or automation. A pane reaches only people still on the Electron app, which is deprecated; v0.170.0 was its final release.
