@@ -79,6 +79,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             root.join("services/hub-rs/assets/hub-vocabulary.json"),
         )?)?;
         checked.errors.extend(
+            workspacer_capability_source_check::policy::check_dropped_events(&surface, &historical),
+        );
+        checked.errors.extend(
             workspacer_capability_source_check::policy::check_spawn_keys(
                 &report,
                 &spawn_keys,
