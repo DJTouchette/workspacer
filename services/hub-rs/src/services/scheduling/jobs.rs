@@ -813,7 +813,7 @@ impl Service {
                     ),
                 )
             };
-            let _=self.hub.publish(Event::new("notify.post","jobs",json!({"title":title,"body":body,"level":"info","key":format!("job-proposal-{}",job.id),"paneType":"settings","paneSection":"jobs"})));
+            let _=self.hub.publish(Event::new("notifications.posted","jobs",json!({"title":title,"body":body,"level":"info","key":format!("job-proposal-{}",job.id),"paneType":"settings","paneSection":"jobs"})));
         }
         Ok(json!(job))
     }
@@ -946,7 +946,7 @@ impl Service {
             Err(_) => ("error", "job timed out after 15 minutes".into()),
         };
         if status == "error" {
-            let _=self.hub.publish_wait(Event::new("notify.post","jobs",json!({"title":format!("Job failed: {}",job.name),"body":detail,"level":"error","key":format!("job-{}",job.id)}))).await;
+            let _=self.hub.publish_wait(Event::new("notifications.posted","jobs",json!({"title":format!("Job failed: {}",job.name),"body":detail,"level":"error","key":format!("job-{}",job.id)}))).await;
         }
         let run = Run {
             job_id: job.id,

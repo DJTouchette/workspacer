@@ -1052,7 +1052,7 @@ be expanded, and attachment controls share the composer action row.
   OS settings still govern delivery. The Windows installer registers
   a dedicated Workspacer Native notification identity.
 - **Notices from agents and the hub.** An agent's `notify` call, and the hub's
-  own notices (a job that is proposed or fails), arrive as `notify.post` and
+  own notices (a job that is proposed or fails), arrive as `notifications.posted` and
   show as a notice in the window. When the window is in the background they
   also raise an OS notification, unless the notice is `silent` or `inAppOnly`.
   Clicking one opens the session it names, if any. A notice's `url` and pane
@@ -1453,7 +1453,7 @@ test pass; run the complete native-client suites above.
 
 ## UI commands from the hub
 
-The controller subscribes to `facade.openTerminal`, `notify.post` and the
+The controller subscribes to `facade.openTerminal`, `notifications.posted` and the
 supported `command.*` topics. It retains up to 32 bounded display requests until a visible workspace
 consumes them. A headless controller never turns these events into a process,
 agent launch or claim that a pane opened. Foreign-hub commands are excluded;
@@ -1473,7 +1473,7 @@ The native equivalents use existing screens:
 | `analytics` | Open the usage panel. |
 | `browser` with an `http(s)` URL | Offer the page: **Open in browser** opens it in the system browser. Nothing is opened on receipt, and other schemes are refused. |
 | `facade.openTerminal` | Offer the command: the notice shows it and where it is for, and **Run in terminal** types it into a session's terminal. Nothing runs on receipt. |
-| `notify.post` | Show the notice in the window; raise an OS notification when the window is in the background and the notice is not `silent`/`inAppOnly`. Never navigates. |
+| `notifications.posted` | Show the notice in the window; raise an OS notification when the window is in the background and the notice is not `silent`/`inAppOnly`. Never navigates. |
 | `command.run_action` | Apply supported session navigation, new-session form, settings, review and inspector actions. Decision and session-control verbs are refused. |
 
 The `new-terminal` / `toggle-terminal` actions show or toggle the selected

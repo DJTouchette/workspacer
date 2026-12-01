@@ -182,7 +182,7 @@ async fn skipped_runs_are_quiet_failed_runs_notify_and_history_survives_its_cap(
     subscriber.recv().await.unwrap();
     subscriber
         .send(Frame {
-            topics: vec!["notify.post".into()],
+            topics: vec!["notifications.posted".into()],
             ..Frame::op("subscribe")
         })
         .unwrap();

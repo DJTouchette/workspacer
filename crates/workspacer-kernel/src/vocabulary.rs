@@ -216,7 +216,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "layout.changed",
     "library.changed",
     "node.state_changed",
-    "notify.post",
+    "notifications.posted",
     "plugin.install.progress",
     "plugin.loaded",
     "plugin.log",
@@ -654,8 +654,8 @@ pub mod events {
     pub const LIBRARY_CHANGED: &str = "library.changed";
     /// `node.state_changed`
     pub const NODE_STATE_CHANGED: &str = "node.state_changed";
-    /// `notify.post`
-    pub const NOTIFY_POST: &str = "notify.post";
+    /// `notifications.posted`
+    pub const NOTIFICATIONS_POSTED: &str = "notifications.posted";
     /// `plugin.install.progress`
     pub const PLUGIN_INSTALL_PROGRESS: &str = "plugin.install.progress";
     /// `plugin.loaded`

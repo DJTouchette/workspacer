@@ -1212,7 +1212,7 @@
       "Publisher": ""
     },
     {
-      "Pattern": "notify.post",
+      "Pattern": "notifications.posted",
       "Disposition": "host-only",
       "Method": "",
       "Reason": "an in-app notification: free-text title/body from whichever publisher raised it — a plugin's post, or a hub job failure whose body is a shell-output/error tail (internal/jobs). No capability returns notification feeds, and the bodies are written for the DESKTOP notification center, not for scoped tiers; phones get their alerts through the Web Push watcher, which never rides this topic. Withholding it from view/triage preserves exactly the pre-classification behaviour (an unclassified topic was refused to scoped tokens)",

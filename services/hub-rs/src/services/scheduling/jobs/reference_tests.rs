@@ -124,7 +124,7 @@ async fn proposals_cannot_overwrite_approved_jobs_and_notify_the_review_target()
     subscriber.recv().await.unwrap();
     subscriber
         .send(Frame {
-            topics: vec!["notify.post".into()],
+            topics: vec!["notifications.posted".into()],
             ..Frame::op("subscribe")
         })
         .unwrap();

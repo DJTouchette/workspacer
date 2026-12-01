@@ -40,7 +40,7 @@ person opens in their own browser; `open_pane` names the views the app has;
 unknown pane types and action ids show a notice and do nothing. What the
 native window does with each request is in `apps/native/src/shell/ui_requests.rs`.
 
-`notify` reaches clients as a `notify.post` event when no host claims
+`notify` reaches clients as a `notifications.posted` event when no host claims
 `notifications.post` (see
 [shared desktop services](headless-desktop-services.md)).
 

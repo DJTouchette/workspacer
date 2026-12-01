@@ -48,7 +48,7 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     }
     if let (Some(directory), Some(config)) = (services.configured_dir(), services.config.clone()) {
         // Unless a host claimed it first, a notification goes to every attached
-        // client as `notify.post` (the topic jobs already use). A client
+        // client as `notifications.posted` (the topic jobs already use). A client
         // decides how to show it; with none attached it is only logged.
         let notifier = services.handle.clone();
         registrar.fallback_handler(
@@ -153,7 +153,7 @@ fn blocking<P, F>(
     });
 }
 
-/// An agent's `notify` call as the `notify.post` event clients show. Only
+/// An agent's `notify` call as the `notifications.posted` event clients show. Only
 /// the documented fields are carried, each with its documented type.
 fn notification_event(params: &serde_json::Value) -> anyhow::Result<crate::protocol::Event> {
     let mut data = serde_json::Map::new();
@@ -189,7 +189,7 @@ fn notification_event(params: &serde_json::Value) -> anyhow::Result<crate::proto
     data.entry("title").or_insert_with(|| "workspacer".into());
     data.entry("body").or_insert_with(|| "".into());
     Ok(crate::protocol::Event::new(
-        "notify.post",
+        "notifications.posted",
         "notifications",
         serde_json::Value::Object(data),
     ))
@@ -207,7 +207,7 @@ mod notification_tests {
             "sessionId":"abc","silent":true,"topic":"sessions.snapshot","hub":"forged"
         }))
         .unwrap();
-        assert_eq!(event.topic, "notify.post");
+        assert_eq!(event.topic, "notifications.posted");
         assert!(event.hub.is_empty());
         assert_eq!(
             event.data,

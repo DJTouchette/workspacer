@@ -555,7 +555,7 @@ mod tests {
         for topic in [
             "hub.peer.connected",
             "jobs.changed",
-            "notify.post",
+            "notifications.posted",
             "config.changed",
         ] {
             assert!(forward_event("worker", Event::new(topic, "hub", json!({}))).is_none());
