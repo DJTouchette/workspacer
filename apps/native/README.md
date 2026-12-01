@@ -1384,12 +1384,17 @@ The library and `src/ui/` share one layout by bounded context (see
 `docs/architecture/domain-model.md` §4): `sessions/`, `conversation/`, `launch/`,
 `fleet/`, `usage/`, `workspace/`, `topology/` and `shell/`, plus `embedded/` and
 `dev/` in the library and `kit/` (shared widgets and design tokens) in the UI.
-`bus.rs`, `backend.rs`, `controller.rs` and `features.rs` stay at the top for
+`src/wire/` is the anti-corruption layer to the hub: the socket (`bus.rs`), the
+call surface (`backend.rs`) and row parsing (`dto/`); bus method and event
+names come from the shared kernel (`crates/workspacer-kernel`, re-exported as
+`wks_native::kernel`), as do the id newtypes and the `Provider`, `Transport`
+and `SessionMode` enums. `controller.rs` and `features.rs` stay at the top for
 now; the Work queue still lives in `src/topology/hosts.rs`.
 
 | File | Responsibility |
 | --- | --- |
-| `src/bus.rs` | Socket ownership, authentication, subscriptions, deadlines, reconnects |
+| `src/wire/bus.rs` | Socket ownership, authentication, subscriptions, deadlines, reconnects |
+| `src/wire/dto/session.rs` | Session rows (aliases, partial reconciliations) parsed into the Session read model |
 | `src/sessions/session.rs` | Session projection: the sidebar and control fields of a hub row |
 | `src/conversation/transcript.rs` | Bounded, sequence-aware transcript reducer (`Item`, `Delta`, `Row`, `Transcript`) |
 | `src/launch/model_catalog.rs` | Model naming and the versions Claude's aliases resolve to |

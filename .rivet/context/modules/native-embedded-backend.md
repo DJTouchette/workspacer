@@ -4,7 +4,7 @@ tags: [native, gpui, claudemon, embedded, tokio, channels, hub, shutdown]
 related_paths:
   - "apps/native/src/embedded/mod.rs"
   - "apps/native/src/embedded/rust_local.rs"
-  - "apps/native/src/backend.rs"
+  - "apps/native/src/wire/backend.rs"
   - "apps/native/src/controller.rs"
   - "services/claudemon/src/daemon/embedded.rs"
   - "services/hub-rs/src/backend.rs"
