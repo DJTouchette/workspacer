@@ -291,8 +291,6 @@ plane, and its guards do not carry over by default. Specifically not reviewed:
 - Request authentication on the embedded engine's own API and hook listeners.
   This document did not re-read it.
 - Scope enforcement for `view` / `triage` tokens across every bus method.
-- The `/app` web client served by the native hub when a `web` folder or
-  `WORKSPACER_WEBAPP_DIR` is present. The directory is trusted as given.
 - The Windows installer and update helper under a hostile local user, and
   install-folder permissions.
 - Tailscale sharing set up from Settings → Remote.

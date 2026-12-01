@@ -20,19 +20,15 @@ last_reviewed: 2026-11-14
 ## Surfaces and authentication
 
 The Rust hub (`services/hub-rs/src/server.rs`, `server/web.rs`) serves
-authenticated `/bus`, HTTP-guarded `/remote`, public `/m` and PWA assets, and
-the separately built full web client at `/app` when a web directory is
-configured. `remote.html`, `mobile.html` and `sw.js` under
+authenticated `/bus`, HTTP-guarded `/remote`, public `/m` and PWA assets.
+`remote.html`, `mobile.html` and `sw.js` under
 `services/hub-rs/assets/web/` are compiled into the hub binary; rebuild the hub
 (or the native app, which embeds it) to update them. The Go hub that used to
 serve these is retired.
 
-`/app` availability differs by host. `workspacer serve` from the server bundle
-serves it from the bundled `web/` directory. The native app's packages do not
-include the web client: its embedded hub serves `/app` only when
-`WORKSPACER_WEBAPP_DIR` or a `web` folder beside the binary holds a built
-client (`webapp_directory` in `apps/native/src/embedded/rust_local.rs`). Without
-one, `/app` returns 404 with an explanation and `/m` still works.
+The full web client that used to be served at `/app` (the Electron renderer)
+has been deleted with the Electron app; `/app` is no longer a route, and the
+hub takes no web-directory option.
 
 In the native app, sharing is set up from Settings → Remote: Tailscale Serve
 in front of the hub's loopback port, plus pairing links per access level. The

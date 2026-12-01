@@ -85,9 +85,8 @@ restarts the hub with three changes:
   off loopback is meaningless without auth, so the token becomes mandatory for
   any remote client.
 - **Serves the client pages**: `/m` (the mobile-first client, the default phone
-  entry) and `/remote` (lightweight client). When a built web bundle is present
-  (`--webapp-dir`), it also serves `/app/` — the *full* React renderer for true
-  remote parity.
+  entry) and `/remote` (lightweight client). (The full React renderer it once
+  served at `/app/` was deleted with the Electron app.)
 
 ### What is guarded vs. not
 
