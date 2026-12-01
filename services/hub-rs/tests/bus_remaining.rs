@@ -27,7 +27,10 @@ async fn connect(address: SocketAddr, token: &str, peer: bool) -> (Socket, Value
     let mut url = url::Url::parse(&format!("ws://{address}/bus")).unwrap();
     url.query_pairs_mut().append_pair("token", token);
     if peer {
-        url.query_pairs_mut().append_pair("peer", "1");
+        url.query_pairs_mut().append_pair("peer", "1").append_pair(
+            "hubProtocol",
+            &workspacer_hub::protocol::HUB_PROTOCOL.to_string(),
+        );
     }
     let (mut socket, _) = tokio_tungstenite::connect_async(url.as_str())
         .await
@@ -305,7 +308,11 @@ async fn provider_publish_uses_declared_grant_even_when_registration_is_shadowed
         "sessions.approve",
         "brain.info"
     ]);
-    send(&mut wide, json!({"op":"register","methods":registered})).await;
+    send(
+        &mut wide,
+        json!({"op":"register","methods":registered,"hubProtocol":workspacer_hub::protocol::HUB_PROTOCOL}),
+    )
+    .await;
     assert_eq!(receive(&mut wide).await["methods"], registered);
     wide.close(None).await.unwrap();
     let (mut node, hello) = connect(address, "bus-fixture-provider", false).await;
