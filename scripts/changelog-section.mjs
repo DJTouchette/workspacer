@@ -7,9 +7,6 @@
 // release.yml runs this on a version tag, so tagging a release nobody wrote
 // notes for FAILS THE BUILD instead of publishing an empty release page. The
 // notes and the installers ship together or not at all.
-//
-// The app reads the same file through apps/desktop/scripts/gen-changelog.mjs, so
-// the release page and Settings → Updates cannot disagree.
 
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';

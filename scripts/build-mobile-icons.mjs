@@ -2,14 +2,19 @@
 // Builds services/hub-rs/assets/web/m-next/icons.svg: a <symbol> sprite of the
 // Lucide icons the native client uses (gpui-component's IconName set is
 // Lucide) plus native's brand marks. Checked in; rerun after adding a name.
-//   node scripts/build-mobile-icons.mjs [lucide-react dir]
-// Default lucide source: the desktop renderer's lucide-react (0.460).
+//   node scripts/build-mobile-icons.mjs <lucide-react dir>
+// The lucide source is an installed lucide-react package (the sprite was built
+// from 0.460), e.g. `npm pack lucide-react@0.460.0` unpacked somewhere.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const lucide = process.argv[2] || path.join(ROOT, 'apps/desktop/src/renderer/node_modules/lucide-react');
+const lucide = process.argv[2];
+if (!lucide) {
+  console.error('usage: node scripts/build-mobile-icons.mjs <lucide-react package dir>');
+  process.exit(2);
+}
 const brands = path.join(ROOT, 'apps/native/assets/icons/brand');
 const names = ['plus', 'folder', 'folder-open', 'book-open', 'settings', 'search', 'chevron-left', 'chevron-right',
   'chevron-down', 'chevron-up', 'arrow-up', 'arrow-down', 'arrow-left', 'arrow-right', 'x', 'check', 'triangle-alert',

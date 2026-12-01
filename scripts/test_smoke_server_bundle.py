@@ -67,13 +67,15 @@ def fixture(mode):
         def do_GET(self):
             port = self.server.server_port
             authorized = self.headers.get('Authorization') == 'Bearer ' + token
+            if port == hub and self.path == '/app/':
+                self.send_response(404)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
             if port == api or port == hook:
                 body = b'ok'
             elif port == hub:
-                if self.path == '/app/':
-                    body = Path('web/index.html').read_bytes()
-                else:
-                    body = json.dumps({'status': 'ok', **({'methods': 100} if authorized else {})}).encode()
+                body = json.dumps({'status': 'ok', **({'methods': 100} if authorized else {})}).encode()
             else:
                 body = json.dumps({'status': 'ok', 'service': 'workspacer-mcp-facade',
                                    'implementation': 'rust', 'hubConnected': True,
@@ -132,8 +134,7 @@ class BundleSmokeTests(unittest.TestCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 bundle, state = root / 'bundle', root / 'state'
-                (bundle / 'web').mkdir(parents=True)
-                (bundle / 'web/index.html').write_text('<html>fixture</html>')
+                bundle.mkdir()
                 state.mkdir()
                 command = [sys.executable, '-B', str(Path(__file__).resolve()), '--fixture', mode]
                 with patch.dict(os.environ, {'HUB_TOKEN': 'ambient', 'OPENAI_API_KEY': 'ambient'}):
@@ -201,9 +202,8 @@ class BundleSmokeTests(unittest.TestCase):
     def test_stamp_payload_alias_and_retired_runtime_checks(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / 'web').mkdir()
             (root / 'examples').mkdir()
-            for name in ('workspacer', 'workspacer-rust', 'claudemon', 'web/index.html', 'README.md'):
+            for name in ('workspacer', 'workspacer-rust', 'claudemon', 'README.md'):
                 (root / name).write_bytes(b'fixture')
             stamp = 'component=server\ninstall=release\ncommit=abc\nplatform=linux-x64\n'
             (root / 'build-stamp').write_text(stamp)
@@ -218,7 +218,11 @@ class BundleSmokeTests(unittest.TestCase):
             with self.assertRaisesRegex(smoke.SmokeError, 'retired'):
                 smoke.validate_bundle(root, 'abc', 'linux-x64')
             (root / 'node.exe').unlink()
-            (root / 'web/index.html').unlink()
+            (root / 'web').mkdir()
+            with self.assertRaisesRegex(smoke.SmokeError, 'retired'):
+                smoke.validate_bundle(root, 'abc', 'linux-x64')
+            (root / 'web').rmdir()
+            (root / 'README.md').unlink()
             with self.assertRaisesRegex(smoke.SmokeError, 'missing'):
                 smoke.validate_bundle(root, 'abc', 'linux-x64')
 
