@@ -181,7 +181,7 @@ to the explicit reference checkout, not an expected missing production file.
 - **Touching renderer (web client) UI** → follow `apps/desktop/DESIGN_LANGUAGE.md` (icon system, color
   tokens, type scale, intentional exceptions) before styling anything.
 - **Touching native (GPUI) UI** → follow `apps/native/DESIGN_SYSTEM.md`: palette roles via
-  `self.palette()`, sizes from `src/ui/tokens.rs` (a test rejects raw literals), shared
+  `self.palette()`, sizes from `src/ui/kit/tokens.rs` (a test rejects raw literals), shared
   buttons/cards/notices from `chrome.rs`.
 
 _Keep this guide short. If a note is really about one subsystem, prefer a `.rivet/context/`
