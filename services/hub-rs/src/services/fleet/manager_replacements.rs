@@ -14,16 +14,17 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+use workspacer_kernel::SessionId;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Journal {
     pub version: u32,
     pub operations: Vec<Value>,
-    pub launches: BTreeMap<String, Value>,
+    pub launches: BTreeMap<SessionId, Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pending_metadata: BTreeMap<String, Value>,
+    pub pending_metadata: BTreeMap<SessionId, Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pending_signatures: BTreeMap<String, String>,
+    pub pending_signatures: BTreeMap<SessionId, String>,
 }
 impl Default for Journal {
     fn default() -> Self {
@@ -39,8 +40,8 @@ impl Default for Journal {
 pub struct ReplacementState {
     path: PathBuf,
     data: Mutex<Journal>,
-    active: Mutex<BTreeMap<String, usize>>,
-    manual: Mutex<BTreeSet<String>>,
+    active: Mutex<BTreeMap<SessionId, usize>>,
+    manual: Mutex<BTreeSet<SessionId>>,
 }
 pub fn metadata_only(value: &Value) -> Value {
     let mut out = json!({});
@@ -403,14 +404,14 @@ impl ReplacementState {
         Ok(())
     }
     pub fn admit(self: &Arc<Self>, ids: &[&str]) -> Result<AdmissionGuard> {
-        let ids: BTreeSet<String> = ids
+        let ids: BTreeSet<SessionId> = ids
             .iter()
             .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
+            .map(|s| SessionId::from(*s))
             .collect();
         let mut active = self.active.lock().unwrap();
         for id in &ids {
-            self.assert_available(id)?;
+            self.assert_available(id.as_str())?;
         }
         for id in &ids {
             *active.entry(id.clone()).or_default() += 1;
@@ -425,14 +426,14 @@ impl ReplacementState {
     /// The owned guard may cross await points; journal attribution edits remain
     /// allowed while it is held so manual ownership can converge durably.
     pub fn manual_admission(self: &Arc<Self>, ids: &[&str]) -> Result<AdmissionGuard> {
-        let ids: BTreeSet<String> = ids
+        let ids: BTreeSet<SessionId> = ids
             .iter()
             .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
+            .map(|s| SessionId::from(*s))
             .collect();
         let mut active = self.active.lock().unwrap();
         for id in &ids {
-            self.assert_available(id)?;
+            self.assert_available(id.as_str())?;
             if active.get(id).copied().unwrap_or(0) > 0 {
                 bail!("Session {id} has an admitted launch/ownership operation in progress");
             }
@@ -715,7 +716,7 @@ impl ReplacementState {
 }
 pub struct AdmissionGuard {
     state: Arc<ReplacementState>,
-    ids: BTreeSet<String>,
+    ids: BTreeSet<SessionId>,
     manual: bool,
 }
 impl Drop for AdmissionGuard {

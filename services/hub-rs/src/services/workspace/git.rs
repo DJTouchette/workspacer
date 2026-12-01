@@ -1,30 +1,42 @@
 use crate::Registrar;
+use crate::runtime::params::{lenient, parse};
 use crate::services::{platform::paths, workspace::files::GIT_NO_EXEC};
 use anyhow::{Result, anyhow, bail};
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use workspacer_kernel::methods;
 
+/// Register one git method: the raw-parameter checks ([`admit`]), then the
+/// typed parameters.
+fn route<P, F, Fut>(registrar: &mut Registrar, method: &'static str, handler: F)
+where
+    P: DeserializeOwned + Send + 'static,
+    F: Fn(P) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value>> + Send + 'static,
+{
+    registrar.handler(method, move |_, params: Value| {
+        let call = admit(method, &params)
+            .and_then(|()| parse::<P>(params))
+            .map(&handler);
+        async move { call?.await }
+    });
+}
 pub(crate) fn install(registrar: &mut Registrar) {
-    for method in [
-        "git.status",
-        "git.log",
-        "git.diff",
-        "git.numstat",
-        "git.commitDiff",
-        "git.stage",
-        "git.unstage",
-        "git.commit",
-        "git.push",
-        "git.pull",
-        "git.discard",
-    ] {
-        registrar.handler(method, move |_, params| async move {
-            call(method, params).await
-        });
-    }
+    route(registrar, methods::GIT_STATUS, status);
+    route(registrar, methods::GIT_LOG, log);
+    route(registrar, methods::GIT_DIFF, diff);
+    route(registrar, methods::GIT_NUMSTAT, numstat_files);
+    route(registrar, methods::GIT_COMMIT_DIFF, commit_diff);
+    route(registrar, methods::GIT_STAGE, |p| stage(p, true));
+    route(registrar, methods::GIT_UNSTAGE, |p| stage(p, false));
+    route(registrar, methods::GIT_COMMIT, commit);
+    route(registrar, methods::GIT_PUSH, push);
+    route(registrar, methods::GIT_PULL, pull);
+    route(registrar, methods::GIT_DISCARD, discard);
 }
 struct Output {
     ok: bool,
@@ -260,9 +272,10 @@ fn log_rows(text: &str) -> Vec<Value> {
     }).collect()
 }
 
-pub async fn call(method: &str, params: Value) -> Result<Value> {
-    // Decode consumed fields as the legacy typed request did. In particular,
-    // an invalid path must never turn a single-file stage into stage-all.
+/// Check a git method's raw parameters before reading them. Decode consumed
+/// fields as the legacy typed request did. In particular, an invalid path
+/// must never turn a single-file stage into stage-all.
+fn admit(method: &str, params: &Value) -> Result<()> {
     let strings: &[&str] = match method {
         "git.diff" | "git.stage" | "git.unstage" | "git.discard" => &["cwd", "path"],
         "git.commitDiff" => &["cwd", "hash", "path"],
@@ -318,204 +331,333 @@ pub async fn call(method: &str, params: Value) -> Result<Value> {
     {
         bail!("limit must be an integer");
     }
-    let requested = params["cwd"].as_str().unwrap_or("");
-    let cwd = paths::canonicalize(Path::new(requested))?;
-    let root = root(&cwd).await?;
-    let path = params["path"].as_str().unwrap_or("");
-    let staged = params["staged"].as_bool().unwrap_or(false);
+    Ok(())
+}
+
+/// In-process dispatch by bus method name (tests). The bus registers each
+/// typed handler directly (see [`install`]).
+pub async fn call(method: &str, params: Value) -> Result<Value> {
+    admit(method, &params)?;
     match method {
-        "git.status" => {
-            let result = run(
-                &root,
-                &args(&[
-                    "status",
-                    "--porcelain",
-                    "-z",
-                    "--branch",
-                    "--untracked-files=all",
-                ]),
-            )
-            .await?;
-            if !result.ok {
-                return Err(read_error(&result, "git status failed"));
-            }
-            let (header, body) = if result.stdout.starts_with("## ") {
-                result
-                    .stdout
-                    .split_once('\0')
-                    .unwrap_or((&result.stdout, ""))
-            } else {
-                ("", result.stdout.as_str())
-            };
-            let (upstream, ahead, behind) = branch_header(header);
-            let branch = header_branch(header);
-            Ok(
-                json!({"branch":branch,"files":porcelain(body),"upstream":upstream,"ahead":ahead,"behind":behind,"root":root}),
-            )
-        }
-        "git.log" => {
-            let limit = params["limit"]
-                .as_i64()
-                .filter(|n| *n > 0)
-                .unwrap_or(5)
-                .min(50)
-                .to_string();
-            let result = run(
-                &root,
-                &args(&["log", "-n", &limit, "--pretty=format:%h%x00%s%x00%at"]),
-            )
-            .await?;
-            let commits: Vec<_> = if !result.ok {
-                vec![]
-            } else {
-                log_rows(&result.stdout)
-            };
-            Ok(json!({"commits":commits}))
-        }
-        "git.diff" | "git.numstat" => {
-            let untracked = method == "git.diff" && params["untracked"].as_bool().unwrap_or(false);
-            let mut argv = args(&["-c", "core.quotepath=false", "diff"]);
-            if method == "git.numstat" {
-                argv.push("--numstat".into());
-            }
-            if untracked {
-                if path.is_empty() {
-                    bail!("untracked diff requires a path");
-                }
-                if path.ends_with(['/', '\\']) {
-                    bail!("untracked diff path is a directory");
-                }
-                argv.extend(args(&["--no-index", "--", "/dev/null"]));
-                argv.push(operand(&root, path)?);
-            } else {
-                if staged {
-                    argv.push("--staged".into());
-                }
-                if method == "git.diff" && !path.is_empty() {
-                    argv.push("--".into());
-                    argv.push(operand(&root, path)?);
-                }
-            }
-            let result = run(&root, &argv).await?;
-            if !result.ok && !(untracked && !result.stdout.is_empty()) {
-                return Err(read_error(&result, "git diff failed"));
-            }
-            if method == "git.numstat" {
-                Ok(json!({"files":numstat(&result.stdout)}))
-            } else {
-                Ok(json!({"diff":result.stdout}))
-            }
-        }
-        "git.commitDiff" => {
-            let hash = params["hash"].as_str().unwrap_or("").trim();
-            if !(4..=40).contains(&hash.len()) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-                bail!("not a commit hash");
-            }
-            let mut argv = args(&["show", "--format=", "--patch", hash]);
-            if !path.is_empty() {
-                argv.push("--".into());
-                argv.push(operand(&root, path)?);
-            }
-            let result = run(&root, &argv).await?;
-            if !result.ok {
-                return Err(read_error(&result, "git show failed"));
-            }
-            Ok(json!({"diff":result.stdout}))
-        }
-        "git.discard" => {
-            // One file's unstaged changes, never a folder or the whole tree:
-            // a tracked file returns to what the index holds (staged work is
-            // kept), and an untracked file is deleted. Nothing else is touched.
-            if path.is_empty() {
-                bail!("discard requires a file path");
-            }
-            let target = operand(&root, path)?;
-            if root.join(&target).is_dir() {
-                bail!("discard takes one file, not a folder");
-            }
-            let status = run(
-                &root,
-                &args(&[
-                    "status",
-                    "--porcelain",
-                    "-z",
-                    "--untracked-files=all",
-                    "--",
-                    &target,
-                ]),
-            )
-            .await?;
-            if !status.ok {
-                return Err(read_error(&status, "git status failed"));
-            }
-            let argv = match status.stdout.split('\0').next().unwrap_or("") {
-                "" => bail!("nothing to discard in {target}"),
-                entry if entry.starts_with("??") => args(&["clean", "-f", "-q", "--", &target]),
-                _ => args(&["restore", "--worktree", "--", &target]),
-            };
-            let result = run(&root, &argv).await?;
-            if !result.ok {
-                bail!(
-                    "{}",
-                    format_action_error(
-                        &format!("{}\n{}", result.stderr, result.stdout),
-                        "git discard failed"
-                    )
-                );
-            }
-            Ok(json!({"ok":true,"output":result.stdout}))
-        }
-        "git.stage" | "git.unstage" | "git.commit" | "git.push" | "git.pull" => {
-            let argv = match method {
-                "git.stage" | "git.unstage" => {
-                    let target = if path.is_empty() {
-                        let relative = cwd
-                            .strip_prefix(&root)
-                            .map_err(|_| anyhow!("cwd is outside repository"))?;
-                        if relative.as_os_str().is_empty() {
-                            ".".into()
-                        } else {
-                            relative.to_string_lossy().into_owned()
-                        }
-                    } else {
-                        operand(&root, path)?
-                    };
-                    let mut argv = if method == "git.stage" {
-                        args(&["add", "-A", "--"])
-                    } else {
-                        args(&["reset", "-q", "HEAD", "--"])
-                    };
-                    argv.push(target);
-                    argv
-                }
-                "git.commit" => {
-                    let message = params["message"].as_str().unwrap_or("");
-                    if message.trim().is_empty() {
-                        bail!("empty commit message");
-                    }
-                    args(&["commit", "-m", message])
-                }
-                // Fast-forward only: never a merge commit, never an editor.
-                "git.pull" => args(&["pull", "--ff-only"]),
-                // A branch with no upstream yet (an agent's new worktree
-                // branch) is published and tracked on its first push, as
-                // `push -u <remote> <branch>`, instead of failing.
-                _ => args(&["-c", "push.autoSetupRemote=true", "push"]),
-            };
-            let result = run(&root, &argv).await?;
-            if !result.ok {
-                bail!(
-                    "{}",
-                    format_action_error(
-                        &format!("{}\n{}", result.stderr, result.stdout),
-                        &format!("git {} failed", argv[if argv[0] == "-c" { 2 } else { 0 }])
-                    )
-                );
-            }
-            Ok(json!({"ok":true,"output":result.stdout}))
-        }
+        methods::GIT_STATUS => status(parse(params)?).await,
+        methods::GIT_LOG => log(parse(params)?).await,
+        methods::GIT_DIFF => diff(parse(params)?).await,
+        methods::GIT_NUMSTAT => numstat_files(parse(params)?).await,
+        methods::GIT_COMMIT_DIFF => commit_diff(parse(params)?).await,
+        methods::GIT_DISCARD => discard(parse(params)?).await,
+        methods::GIT_STAGE => stage(parse(params)?, true).await,
+        methods::GIT_UNSTAGE => stage(parse(params)?, false).await,
+        methods::GIT_COMMIT => commit(parse(params)?).await,
+        methods::GIT_PULL => pull(parse(params)?).await,
+        methods::GIT_PUSH => push(parse(params)?).await,
         _ => bail!("unknown git operation"),
     }
+}
+
+/// `{ cwd }`: `git.status`, `git.push`, `git.pull`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Repo {
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<String>,
+}
+/// `git.log { cwd, limit? }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Log {
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    limit: Option<i64>,
+}
+/// `git.diff { cwd, path?, staged?, untracked? }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Diff {
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    path: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    staged: Option<bool>,
+    #[serde(deserialize_with = "lenient")]
+    untracked: Option<bool>,
+}
+/// `git.numstat { cwd, staged? }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Numstat {
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    staged: Option<bool>,
+}
+/// `git.commitDiff { cwd, hash, path? }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct CommitDiff {
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    hash: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    path: Option<String>,
+}
+/// `{ cwd, path? }`: `git.stage`, `git.unstage`, `git.discard`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct FileTarget {
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    path: Option<String>,
+}
+/// `git.commit { cwd, message }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Commit {
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    message: Option<String>,
+}
+
+/// The requested directory, canonical, and the root of its repository.
+async fn repository(cwd: &Option<String>) -> Result<(PathBuf, PathBuf)> {
+    let cwd = paths::canonicalize(Path::new(cwd.as_deref().unwrap_or("")))?;
+    let root = root(&cwd).await?;
+    Ok((cwd, root))
+}
+
+/// `git.status`.
+async fn status(params: Repo) -> Result<Value> {
+    let (_, root) = repository(&params.cwd).await?;
+    let result = run(
+        &root,
+        &args(&[
+            "status",
+            "--porcelain",
+            "-z",
+            "--branch",
+            "--untracked-files=all",
+        ]),
+    )
+    .await?;
+    if !result.ok {
+        return Err(read_error(&result, "git status failed"));
+    }
+    let (header, body) = if result.stdout.starts_with("## ") {
+        result
+            .stdout
+            .split_once('\0')
+            .unwrap_or((&result.stdout, ""))
+    } else {
+        ("", result.stdout.as_str())
+    };
+    let (upstream, ahead, behind) = branch_header(header);
+    let branch = header_branch(header);
+    Ok(
+        json!({"branch":branch,"files":porcelain(body),"upstream":upstream,"ahead":ahead,"behind":behind,"root":root}),
+    )
+}
+
+/// `git.log`: the newest commits (5 by default, at most 50).
+async fn log(params: Log) -> Result<Value> {
+    let (_, root) = repository(&params.cwd).await?;
+    let limit = params
+        .limit
+        .filter(|n| *n > 0)
+        .unwrap_or(5)
+        .min(50)
+        .to_string();
+    let result = run(
+        &root,
+        &args(&["log", "-n", &limit, "--pretty=format:%h%x00%s%x00%at"]),
+    )
+    .await?;
+    let commits: Vec<_> = if !result.ok {
+        vec![]
+    } else {
+        log_rows(&result.stdout)
+    };
+    Ok(json!({"commits":commits}))
+}
+
+/// `git.diff`: the working tree's (or the index's) diff, of one path or the
+/// whole tree, or an untracked file's whole content.
+async fn diff(params: Diff) -> Result<Value> {
+    let (_, root) = repository(&params.cwd).await?;
+    let path = params.path.as_deref().unwrap_or("");
+    let untracked = params.untracked.unwrap_or(false);
+    let mut argv = args(&["-c", "core.quotepath=false", "diff"]);
+    if untracked {
+        if path.is_empty() {
+            bail!("untracked diff requires a path");
+        }
+        if path.ends_with(['/', '\\']) {
+            bail!("untracked diff path is a directory");
+        }
+        argv.extend(args(&["--no-index", "--", "/dev/null"]));
+        argv.push(operand(&root, path)?);
+    } else {
+        if params.staged.unwrap_or(false) {
+            argv.push("--staged".into());
+        }
+        if !path.is_empty() {
+            argv.push("--".into());
+            argv.push(operand(&root, path)?);
+        }
+    }
+    let result = run(&root, &argv).await?;
+    if !result.ok && !(untracked && !result.stdout.is_empty()) {
+        return Err(read_error(&result, "git diff failed"));
+    }
+    Ok(json!({"diff":result.stdout}))
+}
+
+/// `git.numstat`: added and removed lines per file.
+async fn numstat_files(params: Numstat) -> Result<Value> {
+    let (_, root) = repository(&params.cwd).await?;
+    let mut argv = args(&["-c", "core.quotepath=false", "diff", "--numstat"]);
+    if params.staged.unwrap_or(false) {
+        argv.push("--staged".into());
+    }
+    let result = run(&root, &argv).await?;
+    if !result.ok {
+        return Err(read_error(&result, "git diff failed"));
+    }
+    Ok(json!({"files":numstat(&result.stdout)}))
+}
+
+/// `git.commitDiff`: one commit's patch, of one path or all of it.
+async fn commit_diff(params: CommitDiff) -> Result<Value> {
+    let (_, root) = repository(&params.cwd).await?;
+    let path = params.path.as_deref().unwrap_or("");
+    let hash = params.hash.as_deref().unwrap_or("").trim();
+    if !(4..=40).contains(&hash.len()) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("not a commit hash");
+    }
+    let mut argv = args(&["show", "--format=", "--patch", hash]);
+    if !path.is_empty() {
+        argv.push("--".into());
+        argv.push(operand(&root, path)?);
+    }
+    let result = run(&root, &argv).await?;
+    if !result.ok {
+        return Err(read_error(&result, "git show failed"));
+    }
+    Ok(json!({"diff":result.stdout}))
+}
+
+/// `git.discard`: one file's unstaged changes, never a folder or the whole
+/// tree: a tracked file returns to what the index holds (staged work is
+/// kept), and an untracked file is deleted. Nothing else is touched.
+async fn discard(params: FileTarget) -> Result<Value> {
+    let (_, root) = repository(&params.cwd).await?;
+    let path = params.path.as_deref().unwrap_or("");
+    if path.is_empty() {
+        bail!("discard requires a file path");
+    }
+    let target = operand(&root, path)?;
+    if root.join(&target).is_dir() {
+        bail!("discard takes one file, not a folder");
+    }
+    let status = run(
+        &root,
+        &args(&[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            &target,
+        ]),
+    )
+    .await?;
+    if !status.ok {
+        return Err(read_error(&status, "git status failed"));
+    }
+    let argv = match status.stdout.split('\0').next().unwrap_or("") {
+        "" => bail!("nothing to discard in {target}"),
+        entry if entry.starts_with("??") => args(&["clean", "-f", "-q", "--", &target]),
+        _ => args(&["restore", "--worktree", "--", &target]),
+    };
+    let result = run(&root, &argv).await?;
+    if !result.ok {
+        bail!(
+            "{}",
+            format_action_error(
+                &format!("{}\n{}", result.stderr, result.stdout),
+                "git discard failed"
+            )
+        );
+    }
+    Ok(json!({"ok":true,"output":result.stdout}))
+}
+
+/// `git.stage` (`add`) or `git.unstage` (`unstage`): one path, or else the
+/// requested directory.
+async fn stage(params: FileTarget, add: bool) -> Result<Value> {
+    let (cwd, root) = repository(&params.cwd).await?;
+    let path = params.path.as_deref().unwrap_or("");
+    let target = if path.is_empty() {
+        let relative = cwd
+            .strip_prefix(&root)
+            .map_err(|_| anyhow!("cwd is outside repository"))?;
+        if relative.as_os_str().is_empty() {
+            ".".into()
+        } else {
+            relative.to_string_lossy().into_owned()
+        }
+    } else {
+        operand(&root, path)?
+    };
+    let mut argv = if add {
+        args(&["add", "-A", "--"])
+    } else {
+        args(&["reset", "-q", "HEAD", "--"])
+    };
+    argv.push(target);
+    act(&root, argv).await
+}
+
+/// `git.commit`.
+async fn commit(params: Commit) -> Result<Value> {
+    let (_, root) = repository(&params.cwd).await?;
+    let message = params.message.as_deref().unwrap_or("");
+    if message.trim().is_empty() {
+        bail!("empty commit message");
+    }
+    act(&root, args(&["commit", "-m", message])).await
+}
+
+/// `git.pull`: fast-forward only, never a merge commit, never an editor.
+async fn pull(params: Repo) -> Result<Value> {
+    let (_, root) = repository(&params.cwd).await?;
+    act(&root, args(&["pull", "--ff-only"])).await
+}
+
+/// `git.push`. A branch with no upstream yet (an agent's new worktree
+/// branch) is published and tracked on its first push, as
+/// `push -u <remote> <branch>`, instead of failing.
+async fn push(params: Repo) -> Result<Value> {
+    let (_, root) = repository(&params.cwd).await?;
+    act(&root, args(&["-c", "push.autoSetupRemote=true", "push"])).await
+}
+
+/// Run one changing git command, with a readable error when it fails.
+async fn act(root: &Path, argv: Vec<String>) -> Result<Value> {
+    let result = run(root, &argv).await?;
+    if !result.ok {
+        bail!(
+            "{}",
+            format_action_error(
+                &format!("{}\n{}", result.stderr, result.stdout),
+                &format!("git {} failed", argv[if argv[0] == "-c" { 2 } else { 0 }])
+            )
+        );
+    }
+    Ok(json!({"ok":true,"output":result.stdout}))
 }
 pub fn format_action_error(raw: &str, fallback: &str) -> String {
     let message = raw.trim();

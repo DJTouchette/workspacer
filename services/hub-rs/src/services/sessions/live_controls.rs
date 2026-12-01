@@ -2,14 +2,17 @@
 mod confirmation;
 mod handoff;
 pub(crate) mod summary;
+use crate::runtime::params::lenient;
 use crate::services::launch::agent_lifecycle::Lifecycle;
 use crate::services::sessions::row::SessionRow;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
 pub(crate) use confirmation::ConfirmedControls;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
+use workspacer_kernel::{SessionId, methods};
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -23,6 +26,75 @@ fn segment(id: &str) -> Result<()> {
         "invalid sessionId"
     );
     Ok(())
+}
+/// The session a method names, `""` when absent or not text.
+fn session(id: &Option<SessionId>) -> &str {
+    id.as_ref().map_or("", SessionId::as_str)
+}
+/// No parameters (anything sent is ignored).
+#[derive(Deserialize)]
+struct NoParams {}
+/// `{ sessionId }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Target {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+}
+/// `sessions.history { cursor?, limit?, query?, cwd? }`, checked by
+/// [`history_query`].
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct History {
+    cursor: Value,
+    limit: Value,
+    query: Value,
+    cwd: Value,
+}
+/// `claude.setPermissionMode { sessionId, mode }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct SetPermissionMode {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    mode: Option<String>,
+}
+/// `claude.setEffort { sessionId, effort }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct SetEffort {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    effort: Option<String>,
+}
+/// `claude.setModel { sessionId, model?, modelIdentity?, contextWindow?, effort? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct SetModel {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    model: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    model_identity: Option<String>,
+    /// A positive integer, checked by [`model_payload`].
+    context_window: Value,
+    #[serde(deserialize_with = "lenient")]
+    effort: Option<String>,
+}
+impl SetModel {
+    fn model(&self) -> &str {
+        self.model.as_deref().unwrap_or("")
+    }
+    fn model_identity(&self) -> &str {
+        self.model_identity.as_deref().unwrap_or("")
+    }
+    /// The effort level, trimmed.
+    fn effort(&self) -> &str {
+        self.effort.as_deref().unwrap_or("").trim()
+    }
 }
 fn failed(error: impl std::fmt::Display) -> Value {
     json!({"ok":false,"error":error.to_string()})
@@ -189,110 +261,104 @@ impl Controls {
                 .unwrap_or_default()
         }
     }
-    async fn call(&self, method: &str, p: Value) -> Result<Value> {
-        if method == "sessions.recent" {
-            let mut raw = self
-                .request("GET", "/sessions?include_archived=true".into(), None)
-                .await
-                .unwrap_or(json!([]));
-            // Older sessions come from the permanent history store: claudemon
-            // drops stopped rows from memory after seven days, History keeps
-            // them. In-memory rows win (they carry live state).
-            if let (Some(rows), Ok(page)) = (
-                raw.as_array_mut(),
-                self.request("GET", format!("/history?limit={RECENT_HISTORY_PAGE}"), None)
-                    .await,
-            ) {
-                let known: std::collections::BTreeSet<String> = rows
-                    .iter()
-                    .filter_map(|row| row["session_id"].as_str().map(str::to_owned))
-                    .collect();
-                rows.extend(
-                    page["sessions"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|row| {
-                            row["session_id"]
-                                .as_str()
-                                .is_some_and(|id| !known.contains(id))
-                        })
-                        .map(recent_history_row),
-                );
-            }
-            let name = self.namer();
-            let mut rows = recent(&raw, |id, cwd| name(id, cwd));
-            self.stamp_parents(rows.as_array_mut().into_iter().flatten());
-            return Ok(rows);
-        }
-        if method == "sessions.history" {
-            let query = history_query(&p)?;
-            let page = self
-                .request("GET", format!("/history{query}"), None)
-                .await?;
-            let name = self.namer();
-            let (hidden, sidebar) = match &self.open {
-                Some(open) => (open.hidden_ids(), open.ids()),
-                None => Default::default(),
-            };
-            let live = self.rows.read().unwrap().clone();
-            let mut sessions: Vec<Value> = page["sessions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|row| history_row(row, &name, &hidden, &sidebar, &live))
+    /// `sessions.recent`: the daemon's rows, then older ones from History.
+    async fn recent(&self, _: NoParams) -> Result<Value> {
+        let mut raw = self
+            .request("GET", "/sessions?include_archived=true".into(), None)
+            .await
+            .unwrap_or(json!([]));
+        // Older sessions come from the permanent history store: claudemon
+        // drops stopped rows from memory after seven days, History keeps
+        // them. In-memory rows win (they carry live state).
+        if let (Some(rows), Ok(page)) = (
+            raw.as_array_mut(),
+            self.request("GET", format!("/history?limit={RECENT_HISTORY_PAGE}"), None)
+                .await,
+        ) {
+            let known: std::collections::BTreeSet<String> = rows
+                .iter()
+                .filter_map(|row| row["session_id"].as_str().map(str::to_owned))
                 .collect();
-            self.stamp_parents(sessions.iter_mut());
-            let mut reply = json!({ "sessions": sessions });
-            if let Some(next) = page["next"].as_str().filter(|s| !s.is_empty()) {
-                reply["next"] = next.into();
-            }
-            return Ok(reply);
+            rows.extend(
+                page["sessions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|row| {
+                        row["session_id"]
+                            .as_str()
+                            .is_some_and(|id| !known.contains(id))
+                    })
+                    .map(recent_history_row),
+            );
         }
-        if method == "sessions.forget" {
-            let id = text(&p, "sessionId");
-            segment(id)?;
-            let receipt = match self
-                .request("POST", format!("/sessions/{id}/forget"), Some(json!({})))
-                .await
-            {
-                Ok(receipt) => receipt,
-                Err(error) => {
-                    let status = error
-                        .downcast_ref::<claudemon::daemon::embedded::CommandRejected>()
-                        .map(|rejected| rejected.status);
-                    match status {
-                        Some(409) => bail!(
-                            "This session is still running; stop it before deleting it from History"
-                        ),
-                        Some(404) => bail!("History has no session {id}"),
-                        _ => return Err(error),
-                    }
-                }
-            };
-            // Deleted for good: no sidebar or archive entry may keep naming it.
-            if let Some(open) = self.open.clone() {
-                let owned = id.to_owned();
-                tokio::task::spawn_blocking(move || open.forget_history(&owned)).await??;
-            }
-            return Ok(json!({
-                "ok": true,
-                "sessionId": id,
-                "transcriptCopyRemoved": receipt["transcript_copy_removed"] == true,
-            }));
+        let name = self.namer();
+        let mut rows = recent(&raw, |id, cwd| name(id, cwd));
+        self.stamp_parents(rows.as_array_mut().into_iter().flatten());
+        Ok(rows)
+    }
+    /// `sessions.history`: one page of the permanent history store.
+    async fn history(&self, params: History) -> Result<Value> {
+        let query = history_query(&params)?;
+        let page = self
+            .request("GET", format!("/history{query}"), None)
+            .await?;
+        let name = self.namer();
+        let (hidden, sidebar) = match &self.open {
+            Some(open) => (open.hidden_ids(), open.ids()),
+            None => Default::default(),
+        };
+        let live = self.rows.read().unwrap().clone();
+        let mut sessions: Vec<Value> = page["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| history_row(row, &name, &hidden, &sidebar, &live))
+            .collect();
+        self.stamp_parents(sessions.iter_mut());
+        let mut reply = json!({ "sessions": sessions });
+        if let Some(next) = page["next"].as_str().filter(|s| !s.is_empty()) {
+            reply["next"] = next.into();
         }
-        let id = text(&p, "sessionId");
-        if method == "claude.setEffort" && (id.is_empty() || text(&p, "effort").trim().is_empty()) {
-            return Ok(failed("requires a session and an effort level"));
-        }
-        if method == "claude.setModel"
-            && text(&p, "model").is_empty()
-            && text(&p, "modelIdentity").is_empty()
-            && p["contextWindow"].is_null()
-            && text(&p, "effort").trim().is_empty()
+        Ok(reply)
+    }
+    /// `sessions.forget`: delete a stopped session from History for good.
+    async fn forget(&self, params: Target) -> Result<Value> {
+        let id = session(&params.session_id);
+        segment(id)?;
+        let receipt = match self
+            .request("POST", format!("/sessions/{id}/forget"), Some(json!({})))
+            .await
         {
-            bail!("claude.setModel requires {{ sessionId, model and/or effort }}");
+            Ok(receipt) => receipt,
+            Err(error) => {
+                let status = error
+                    .downcast_ref::<claudemon::daemon::embedded::CommandRejected>()
+                    .map(|rejected| rejected.status);
+                match status {
+                    Some(409) => bail!(
+                        "This session is still running; stop it before deleting it from History"
+                    ),
+                    Some(404) => bail!("History has no session {id}"),
+                    _ => return Err(error),
+                }
+            }
+        };
+        // Deleted for good: no sidebar or archive entry may keep naming it.
+        if let Some(open) = self.open.clone() {
+            let owned = id.to_owned();
+            tokio::task::spawn_blocking(move || open.forget_history(&owned)).await??;
         }
+        return Ok(json!({
+            "ok": true,
+            "sessionId": id,
+            "transcriptCopyRemoved": receipt["transcript_copy_removed"] == true,
+        }));
+    }
+    /// What a live switch acts from: the session's launch generation and
+    /// the confirmation stamp of its current row. The id must be one safe
+    /// path segment.
+    fn live(&self, id: &str) -> Result<(String, Option<u64>)> {
         segment(id)?;
         let generation = self.generation(id);
         let stamp = self
@@ -301,105 +367,140 @@ impl Controls {
             .unwrap()
             .get(id)
             .and_then(|row| self.confirmed.observe(row));
-        match method {
-            "claude.setPermissionMode" => {
-                let mode = text(&p, "mode");
-                anyhow::ensure!(
-                    !mode.is_empty(),
-                    "claude.setPermissionMode requires {{ sessionId, mode }}"
-                );
-                match self
-                    .request(
-                        "POST",
-                        format!("/sessions/{id}/permission-mode"),
-                        Some(json!({"mode":mode})),
+        Ok((generation, stamp))
+    }
+    /// `claude.setPermissionMode`.
+    async fn set_permission_mode(&self, params: SetPermissionMode) -> Result<Value> {
+        let id = session(&params.session_id);
+        let (generation, stamp) = self.live(id)?;
+        let mode = params.mode.as_deref().unwrap_or("");
+        anyhow::ensure!(
+            !mode.is_empty(),
+            "claude.setPermissionMode requires {{ sessionId, mode }}"
+        );
+        match self
+            .request(
+                "POST",
+                format!("/sessions/{id}/permission-mode"),
+                Some(json!({"mode":mode})),
+            )
+            .await
+        {
+            Err(error) => Ok(failed(error)),
+            Ok(reply) => {
+                let mode = reply["mode"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(mode);
+                let bookkeeping = self
+                    .note(
+                        id,
+                        &generation,
+                        stamp,
+                        json!({"settings":{"permissionMode":mode},"livePermissionMode":mode}),
                     )
-                    .await
-                {
-                    Err(error) => Ok(failed(error)),
-                    Ok(reply) => {
-                        let mode = reply["mode"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(mode);
-                        let bookkeeping=self.note(id,&generation,stamp,json!({"settings":{"permissionMode":mode},"livePermissionMode":mode})).await;
-                        Ok(acknowledged(json!({"ok":true,"mode":mode}), bookkeeping))
-                    }
-                }
-            }
-            "claude.setEffort" => {
-                let effort = text(&p, "effort").trim();
-                if effort.is_empty() {
-                    return Ok(failed("requires a session and an effort level"));
-                }
-                let (provider, transport) = self.provider_transport(id).await;
-                let response = self
-                    .engine
-                    .request(effort_command(&provider, &transport, id, effort))
                     .await;
-                match response {
-                    Err(error) => Ok(failed(error)),
-                    Ok(value) if value["ok"] == false => {
-                        Ok(failed("this session can't take input right now (ended)"))
-                    }
-                    Ok(_) => {
-                        let bookkeeping = self
-                            .note(
-                                id,
-                                &generation,
-                                stamp,
-                                json!({"settings":{"effort":effort}}),
-                            )
-                            .await;
-                        Ok(acknowledged(
-                            json!({"ok":true,"effort":effort}),
-                            bookkeeping,
-                        ))
-                    }
-                }
+                Ok(acknowledged(json!({"ok":true,"mode":mode}), bookkeeping))
             }
-            "claude.setModel" => {
-                let provider = self.provider(id).await;
-                let payload = match model_payload(&provider, &p) {
-                    Ok(payload) => payload,
-                    Err(error) => return Ok(failed(error)),
-                };
-                match self
-                    .request(
-                        "POST",
-                        format!("/sessions/{id}/model"),
-                        Some(payload.clone()),
-                    )
-                    .await
-                {
-                    Err(error) => Ok(failed(error)),
-                    Ok(reply) => {
-                        let (result, patch) =
-                            model_receipt(&reply, &payload, text(&p, "effort").trim());
-                        Ok(match patch {
-                            Some(patch) => {
-                                acknowledged(result, self.note(id, &generation, stamp, patch).await)
-                            }
-                            None => result,
-                        })
-                    }
-                }
-            }
-            "claude.handoffBrief" => Ok(
-                match self
-                    .request("POST", format!("/sessions/{id}/handoff"), Some(json!({})))
-                    .await
-                {
-                    Ok(reply) => {
-                        json!({"ok":true,"markdown":reply["markdown"],"path":reply["path"]})
-                    }
-                    Err(error) => failed(error),
-                },
-            ),
-            "claude.handoffAgentBrief" => self.agent_brief(id).await,
-            "claude.handoffSummaryBrief" => self.summary_brief(id).await,
-            _ => bail!("unknown live control"),
         }
+    }
+    /// `claude.setEffort`.
+    async fn set_effort(&self, params: SetEffort) -> Result<Value> {
+        let id = session(&params.session_id);
+        let effort = params.effort.as_deref().unwrap_or("").trim();
+        if id.is_empty() || effort.is_empty() {
+            return Ok(failed("requires a session and an effort level"));
+        }
+        let (generation, stamp) = self.live(id)?;
+        let (provider, transport) = self.provider_transport(id).await;
+        let response = self
+            .engine
+            .request(effort_command(&provider, &transport, id, effort))
+            .await;
+        match response {
+            Err(error) => Ok(failed(error)),
+            Ok(value) if value["ok"] == false => {
+                Ok(failed("this session can't take input right now (ended)"))
+            }
+            Ok(_) => {
+                let bookkeeping = self
+                    .note(
+                        id,
+                        &generation,
+                        stamp,
+                        json!({"settings":{"effort":effort}}),
+                    )
+                    .await;
+                Ok(acknowledged(
+                    json!({"ok":true,"effort":effort}),
+                    bookkeeping,
+                ))
+            }
+        }
+    }
+    /// `claude.setModel`.
+    async fn set_model(&self, params: SetModel) -> Result<Value> {
+        let id = session(&params.session_id);
+        if params.model().is_empty()
+            && params.model_identity().is_empty()
+            && params.context_window.is_null()
+            && params.effort().is_empty()
+        {
+            bail!("claude.setModel requires {{ sessionId, model and/or effort }}");
+        }
+        let (generation, stamp) = self.live(id)?;
+        let provider = self.provider(id).await;
+        let payload = match model_payload(&provider, &params) {
+            Ok(payload) => payload,
+            Err(error) => return Ok(failed(error)),
+        };
+        match self
+            .request(
+                "POST",
+                format!("/sessions/{id}/model"),
+                Some(payload.clone()),
+            )
+            .await
+        {
+            Err(error) => Ok(failed(error)),
+            Ok(reply) => {
+                let (result, patch) = model_receipt(&reply, &payload, params.effort());
+                Ok(match patch {
+                    Some(patch) => {
+                        acknowledged(result, self.note(id, &generation, stamp, patch).await)
+                    }
+                    None => result,
+                })
+            }
+        }
+    }
+    /// `claude.handoffBrief`: the daemon's own digest of the session.
+    async fn handoff_brief(&self, params: Target) -> Result<Value> {
+        let id = session(&params.session_id);
+        self.live(id)?;
+        Ok(
+            match self
+                .request("POST", format!("/sessions/{id}/handoff"), Some(json!({})))
+                .await
+            {
+                Ok(reply) => {
+                    json!({"ok":true,"markdown":reply["markdown"],"path":reply["path"]})
+                }
+                Err(error) => failed(error),
+            },
+        )
+    }
+    /// `claude.handoffAgentBrief`.
+    async fn handoff_agent_brief(&self, params: Target) -> Result<Value> {
+        let id = session(&params.session_id);
+        self.live(id)?;
+        self.agent_brief(id).await
+    }
+    /// `claude.handoffSummaryBrief`.
+    async fn handoff_summary_brief(&self, params: Target) -> Result<Value> {
+        let id = session(&params.session_id);
+        self.live(id)?;
+        self.summary_brief(id).await
     }
     async fn agent_brief(&self, id: &str) -> Result<Value> {
         handoff::authored(
@@ -557,22 +658,22 @@ fn owner_selection(reply: &Value, payload: &Value) -> Option<Value> {
     }
     Some(selection)
 }
-fn model_payload(provider: &str, p: &Value) -> Result<Value> {
-    let model = text(p, "model");
-    let identity = text(p, "modelIdentity");
-    let effort = text(p, "effort").trim();
+fn model_payload(provider: &str, p: &SetModel) -> Result<Value> {
+    let model = p.model();
+    let identity = p.model_identity();
+    let effort = p.effort();
     if model.trim().is_empty()
         && identity.trim().is_empty()
-        && p["contextWindow"].is_null()
+        && p.context_window.is_null()
         && effort.is_empty()
     {
         bail!("empty-model")
     }
-    let window = if p["contextWindow"].is_null() {
+    let window = if p.context_window.is_null() {
         None
     } else {
         Some(
-            p["contextWindow"]
+            p.context_window
                 .as_u64()
                 .filter(|v| *v > 0)
                 .ok_or_else(|| anyhow::anyhow!("invalid-context-window"))?,
@@ -624,16 +725,16 @@ fn recent_history_row(row: &Value) -> Value {
 }
 
 /// `sessions.history` params as claudemon's `/history` query string.
-fn history_query(p: &Value) -> Result<String> {
+fn history_query(p: &History) -> Result<String> {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
-    let optional = |key: &str| -> Result<Option<&str>> {
-        match &p[key] {
+    fn optional<'a>(value: &'a Value, key: &str) -> Result<Option<&'a str>> {
+        match value {
             Value::Null => Ok(None),
             Value::String(value) => Ok(Some(value.as_str())),
             _ => bail!("sessions.history: {key} must be text"),
         }
-    };
-    if let Some(cursor) = optional("cursor")?.filter(|s| !s.is_empty()) {
+    }
+    if let Some(cursor) = optional(&p.cursor, "cursor")?.filter(|s| !s.is_empty()) {
         let (at, id) = cursor
             .split_once(':')
             .ok_or_else(|| anyhow::anyhow!("sessions.history: invalid cursor"))?;
@@ -646,7 +747,7 @@ fn history_query(p: &Value) -> Result<String> {
         );
         query.append_pair("before", cursor);
     }
-    match &p["limit"] {
+    match &p.limit {
         Value::Null => {}
         value => {
             let limit = value
@@ -658,8 +759,8 @@ fn history_query(p: &Value) -> Result<String> {
             query.append_pair("limit", &limit.to_string());
         }
     }
-    for (key, wire, max) in [("query", "q", 200), ("cwd", "cwd", 4096)] {
-        if let Some(value) = optional(key)?.filter(|s| !s.is_empty()) {
+    for (value, key, wire, max) in [(&p.query, "query", "q", 200), (&p.cwd, "cwd", "cwd", 4096)] {
+        if let Some(value) = optional(value, key)?.filter(|s| !s.is_empty()) {
             anyhow::ensure!(
                 value.len() <= max && !value.chars().any(char::is_control),
                 "sessions.history: invalid {key}"
@@ -778,6 +879,21 @@ fn recent(raw: &Value, name: impl Fn(&str, &str) -> String) -> Value {
     rows.sort_by_key(|r| std::cmp::Reverse(r["updatedAt"].as_i64().unwrap_or(0)));
     json!(rows)
 }
+/// Register one live-control method as a typed handler.
+#[track_caller]
+fn route<P, F, Fut>(
+    registrar: &mut crate::Registrar,
+    method: &'static str,
+    service: &Arc<Controls>,
+    handler: F,
+) where
+    P: DeserializeOwned + Send + 'static,
+    F: Fn(Arc<Controls>, P) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value>> + Send + 'static,
+{
+    let service = service.clone();
+    registrar.typed(method, move |_, params| handler(service.clone(), params));
+}
 pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::services::Services) {
     let Some(engine) = services.host.engine.clone() else {
         return;
@@ -793,41 +909,83 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
         config: services.host.config_dir.clone().unwrap_or_default(),
         utilities: services.provider_utilities.clone(),
     });
-    for method in [
-        "claude.setModel",
-        "claude.setEffort",
-        "claude.setPermissionMode",
-        "claude.handoffBrief",
-        "claude.handoffAgentBrief",
-        "claude.handoffSummaryBrief",
-        "sessions.recent",
-        "sessions.history",
-        "sessions.forget",
-    ] {
-        let service = service.clone();
-        registrar.handler(method, move |_, params| {
-            let service = service.clone();
-            async move { service.call(method, params).await }
-        });
-    }
+    route(
+        registrar,
+        methods::CLAUDE_SET_MODEL,
+        &service,
+        |s, p| async move { s.set_model(p).await },
+    );
+    route(
+        registrar,
+        methods::CLAUDE_SET_EFFORT,
+        &service,
+        |s, p| async move { s.set_effort(p).await },
+    );
+    route(
+        registrar,
+        methods::CLAUDE_SET_PERMISSION_MODE,
+        &service,
+        |s, p| async move { s.set_permission_mode(p).await },
+    );
+    route(
+        registrar,
+        methods::CLAUDE_HANDOFF_BRIEF,
+        &service,
+        |s, p| async move { s.handoff_brief(p).await },
+    );
+    route(
+        registrar,
+        methods::CLAUDE_HANDOFF_AGENT_BRIEF,
+        &service,
+        |s, p| async move { s.handoff_agent_brief(p).await },
+    );
+    route(
+        registrar,
+        methods::CLAUDE_HANDOFF_SUMMARY_BRIEF,
+        &service,
+        |s, p| async move { s.handoff_summary_brief(p).await },
+    );
+    route(
+        registrar,
+        methods::SESSIONS_RECENT,
+        &service,
+        |s, p| async move { s.recent(p).await },
+    );
+    route(
+        registrar,
+        methods::SESSIONS_HISTORY,
+        &service,
+        |s, p| async move { s.history(p).await },
+    );
+    route(
+        registrar,
+        methods::SESSIONS_FORGET,
+        &service,
+        |s, p| async move { s.forget(p).await },
+    );
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Options;
+    use crate::runtime::params::parse;
     #[test]
     fn canonical_live_selection_does_not_default_codex_window_or_send_empty_model() {
         assert_eq!(
-            model_payload("codex", &json!({"effort":" high "})).unwrap(),
+            model_payload("codex", &parse(json!({"effort":" high "})).unwrap()).unwrap(),
             json!({"effort":"high"})
         );
         assert_eq!(
-            model_payload("claude", &json!({"model":"opus[1m]"})).unwrap(),
+            model_payload("claude", &parse(json!({"model":"opus[1m]"})).unwrap()).unwrap(),
             json!({"model":"opus[1m]","model_identity":"opus","context_window":1_000_000})
         );
-        assert!(model_payload("claude", &json!({"model":" "})).is_err());
+        assert!(model_payload("claude", &parse(json!({"model":" "})).unwrap()).is_err());
         assert!(
-            model_payload("claude", &json!({"model":"opus","modelIdentity":"sonnet"})).is_err()
+            model_payload(
+                "claude",
+                &parse(json!({"model":"opus","modelIdentity":"sonnet"})).unwrap()
+            )
+            .is_err()
         );
     }
     #[test]
@@ -851,10 +1009,14 @@ mod tests {
             Some(json!({"model":"request"}))
         );
         for invalid in ["opus\n/help", "opus\u{001b}[201~/help"] {
-            assert!(model_payload("claude", &json!({"model":invalid})).is_err());
+            assert!(model_payload("claude", &parse(json!({"model":invalid})).unwrap()).is_err());
         }
         assert_eq!(
-            model_payload("claude", &json!({"model":"opus","effort":"  \t "})).unwrap(),
+            model_payload(
+                "claude",
+                &parse(json!({"model":"opus","effort":"  \t "})).unwrap()
+            )
+            .unwrap(),
             json!({"model":"opus","model_identity":"opus"})
         );
     }
@@ -1008,31 +1170,23 @@ mod tests {
             utilities: None,
         };
         for invalid in ["../../outside".to_owned(), String::new(), "a".repeat(129)] {
-            for method in ["claude.handoffAgentBrief", "claude.handoffSummaryBrief"] {
-                assert!(
-                    controls
-                        .call(method, json!({"sessionId":invalid.clone()}))
-                        .await
-                        .is_err()
-                );
-            }
+            let target = || parse(json!({"sessionId":invalid.clone()}));
+            assert!(controls.handoff_agent_brief(target()?).await.is_err());
+            assert!(controls.handoff_summary_brief(target()?).await.is_err());
         }
         // No conversation: nothing to summarize, and no model is asked.
         let unknown = controls
-            .call("claude.handoffSummaryBrief", json!({"sessionId":"unknown"}))
+            .handoff_summary_brief(parse(json!({"sessionId":"unknown"}))?)
             .await?;
         assert_eq!(unknown["ok"], false, "{unknown}");
         assert!(
             !dir.path().join(".workspacer/handoffs").exists(),
             "invalid session identity must be refused before preparing a target"
         );
-        assert_eq!(
-            controls.call("claude.setEffort", json!({})).await?["ok"],
-            false
-        );
+        assert_eq!(controls.set_effort(parse(json!({}))?).await?["ok"], false);
         assert!(
             controls
-                .call("claude.setModel", json!({"sessionId":"manual"}))
+                .set_model(parse(json!({"sessionId":"manual"}))?)
                 .await
                 .is_err()
         );
@@ -1062,7 +1216,7 @@ mod tests {
             }
         };
         parented("manual");
-        let own = controls.call("sessions.recent", json!({})).await?;
+        let own = controls.recent(parse(json!({}))?).await?;
         assert!(
             own.as_array()
                 .unwrap()
@@ -1072,10 +1226,7 @@ mod tests {
         );
         parented("boss");
         let history = controls
-            .call(
-                "sessions.recent",
-                json!({"limit":0,"cwd":"ignored-caller-path"}),
-            )
+            .recent(parse(json!({"limit":0,"cwd":"ignored-caller-path"}))?)
             .await?;
         let manual = history
             .as_array()
@@ -1091,7 +1242,7 @@ mod tests {
             dir.path().join("tui-names.json"),
             serde_json::to_vec(&json!({cwd:"Renamed project"}))?,
         )?;
-        let history = controls.call("sessions.recent", json!({})).await?;
+        let history = controls.recent(parse(json!({}))?).await?;
         assert_eq!(
             history
                 .as_array()
@@ -1181,19 +1332,23 @@ mod tests {
 mod history_tests {
     use super::*;
     use crate::Options;
+    use crate::runtime::params::parse;
 
     #[test]
     fn history_params_map_to_the_daemon_query_and_reject_bad_input() {
-        assert_eq!(history_query(&json!({})).unwrap(), "");
+        assert_eq!(history_query(&parse(json!({})).unwrap()).unwrap(), "");
         assert_eq!(
             history_query(
-                &json!({"cursor":"1700000000:abc-1","limit":25,"query":"fix bug","cwd":"/w/x"})
+                &parse(
+                    json!({"cursor":"1700000000:abc-1","limit":25,"query":"fix bug","cwd":"/w/x"})
+                )
+                .unwrap()
             )
             .unwrap(),
             "?before=1700000000%3Aabc-1&limit=25&q=fix+bug&cwd=%2Fw%2Fx"
         );
         assert_eq!(
-            history_query(&json!({"cursor":"","query":"","cwd":null})).unwrap(),
+            history_query(&parse(json!({"cursor":"","query":"","cwd":null})).unwrap()).unwrap(),
             ""
         );
         for bad in [
@@ -1207,7 +1362,10 @@ mod history_tests {
             json!({"query":"x".repeat(201)}),
             json!({"cwd":7}),
         ] {
-            assert!(history_query(&bad).is_err(), "{bad}");
+            assert!(
+                history_query(&parse(bad.clone()).unwrap()).is_err(),
+                "{bad}"
+            );
         }
     }
 
@@ -1328,7 +1486,7 @@ mod history_tests {
         }
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let page = controls.call("sessions.history", json!({})).await?;
+                let page = controls.history(parse(json!({}))?).await?;
                 let ids: Vec<&str> = page["sessions"]
                     .as_array()
                     .unwrap()
@@ -1352,7 +1510,7 @@ mod history_tests {
         )?;
         archive.set(json!({"sessionId":"done","archived":true}))?;
         open.set(json!({"sessionId":"live","open":true}))?;
-        let page = controls.call("sessions.history", json!({})).await?;
+        let page = controls.history(parse(json!({}))?).await?;
         let row = |id: &str| {
             page["sessions"]
                 .as_array()
@@ -1375,13 +1533,11 @@ mod history_tests {
         );
 
         // Paging: one row per page, then the cursor reaches the other.
-        let first = controls
-            .call("sessions.history", json!({"limit":1}))
-            .await?;
+        let first = controls.history(parse(json!({"limit":1}))?).await?;
         assert_eq!(first["sessions"].as_array().unwrap().len(), 1);
         let cursor = first["next"].as_str().unwrap().to_owned();
         let second = controls
-            .call("sessions.history", json!({"limit":1,"cursor":cursor}))
+            .history(parse(json!({"limit":1,"cursor":cursor}))?)
             .await?;
         assert_eq!(second["sessions"].as_array().unwrap().len(), 1);
         assert_ne!(
@@ -1389,21 +1545,14 @@ mod history_tests {
             second["sessions"][0]["sessionId"]
         );
         // Search passes through to the store.
-        let found = controls
-            .call("sessions.history", json!({"query":"don"}))
-            .await?;
+        let found = controls.history(parse(json!({"query":"don"}))?).await?;
         let found: Vec<&Value> = found["sessions"].as_array().unwrap().iter().collect();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["sessionId"], "done");
-        assert!(
-            controls
-                .call("sessions.history", json!({"limit":0}))
-                .await
-                .is_err()
-        );
+        assert!(controls.history(parse(json!({"limit":0}))?).await.is_err());
 
         // Recents still list the live in-memory row.
-        let recent = controls.call("sessions.recent", json!({})).await?;
+        let recent = controls.recent(parse(json!({}))?).await?;
         assert!(
             recent
                 .as_array()
@@ -1414,7 +1563,7 @@ mod history_tests {
 
         // Forget: a live session is refused with a clear reason.
         let refused = controls
-            .call("sessions.forget", json!({"sessionId":"live"}))
+            .forget(parse(json!({"sessionId":"live"}))?)
             .await
             .unwrap_err()
             .to_string();
@@ -1422,14 +1571,12 @@ mod history_tests {
         assert!(open.ids().contains("live"));
         // A stopped one is deleted from History, the sidebar and the archive.
         open.set(json!({"sessionId":"done","open":true})).ok();
-        let receipt = controls
-            .call("sessions.forget", json!({"sessionId":"done"}))
-            .await?;
+        let receipt = controls.forget(parse(json!({"sessionId":"done"}))?).await?;
         assert_eq!(receipt["ok"], true);
         assert_eq!(receipt["sessionId"], "done");
         assert!(archive.get()["archived"].get("done").is_none());
         assert!(!open.ids().contains("done"));
-        let page = controls.call("sessions.history", json!({})).await?;
+        let page = controls.history(parse(json!({}))?).await?;
         assert!(
             page["sessions"]
                 .as_array()
@@ -1438,14 +1585,14 @@ mod history_tests {
                 .all(|r| r["sessionId"] != "done")
         );
         let unknown = controls
-            .call("sessions.forget", json!({"sessionId":"done"}))
+            .forget(parse(json!({"sessionId":"done"}))?)
             .await
             .unwrap_err()
             .to_string();
         assert!(unknown.contains("no session"), "{unknown}");
         assert!(
             controls
-                .call("sessions.forget", json!({"sessionId":"../x"}))
+                .forget(parse(json!({"sessionId":"../x"}))?)
                 .await
                 .is_err()
         );

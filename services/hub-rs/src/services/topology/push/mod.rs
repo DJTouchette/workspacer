@@ -14,6 +14,20 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use workspacer_kernel::methods;
+/// No parameters (anything sent is ignored).
+#[derive(Deserialize)]
+struct NoParams {}
+/// `push.revoke { endpoint? , tokenId? }`: drop the subscriptions at an
+/// endpoint or of a paired token.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Revoke {
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    endpoint: Option<String>,
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    token_id: Option<String>,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
@@ -223,9 +237,9 @@ impl Manager {
             .collect();
         json!({"subscriptions":rows.iter().map(|row|json!({"endpoint":row.endpoint,"tokenId":row.token_id,"scope":row.scope,"created":row.created.as_deref().unwrap_or("0001-01-01T00:00:00Z"),"revoked":!row.token_id.is_empty()&&!(self.valid)(&row.token_id)})).collect::<Vec<_>>()})
     }
-    fn revoke(&self, params: Value) -> Result<Value> {
-        let endpoint = params["endpoint"].as_str().unwrap_or("");
-        let token = params["tokenId"].as_str().unwrap_or("");
+    fn revoke(&self, params: Revoke) -> Result<Value> {
+        let endpoint = params.endpoint.as_deref().unwrap_or("");
+        let token = params.token_id.as_deref().unwrap_or("");
         anyhow::ensure!(
             !endpoint.is_empty() || !token.is_empty(),
             "push.revoke requires endpoint or tokenId"
@@ -303,38 +317,43 @@ impl Manager {
         )
     }
     fn handlers(self: &Arc<Self>, registrar: &mut crate::Registrar) {
-        for method in [
-            "push.key",
-            "push.subscribe",
-            "push.list",
-            "push.revoke",
-            "push.test",
-        ] {
-            let service = self.clone();
-            registrar.handler(method, move |caller, params| {
-                let service = service.clone();
-                async move {
-                    match method {
-                        "push.key" => Ok(json!({"publicKey":service.keys.public_key})),
-                        "push.subscribe" => service.subscribe(caller, params),
-                        "push.list" => Ok(service.list()),
-                        "push.revoke" => service.revoke(params),
-                        _ => {
-                            service
-                                .broadcast(Notification {
-                                    kind: Kind::Test,
-                                    title: "Workspacer".into(),
-                                    body: "Test notification — push is working".into(),
-                                    detail: String::new(),
-                                    session: String::new(),
-                                    ran_for: 0,
-                                })
-                                .await
-                        }
-                    }
-                }
-            });
-        }
+        let service = self.clone();
+        registrar.typed(methods::PUSH_KEY, move |_, _: NoParams| {
+            let key = service.keys.public_key.clone();
+            async move { Ok(json!({"publicKey":key})) }
+        });
+        // The subscription is parsed strictly, as `Subscription` itself.
+        let service = self.clone();
+        registrar.handler(methods::PUSH_SUBSCRIBE, move |caller, params| {
+            let result = service.subscribe(caller, params);
+            async move { result }
+        });
+        let service = self.clone();
+        registrar.typed(methods::PUSH_LIST, move |_, _: NoParams| {
+            let list = service.list();
+            async move { Ok(list) }
+        });
+        let service = self.clone();
+        registrar.typed(methods::PUSH_REVOKE, move |_, params: Revoke| {
+            let result = service.revoke(params);
+            async move { result }
+        });
+        let service = self.clone();
+        registrar.typed(methods::PUSH_TEST, move |_, _: NoParams| {
+            let service = service.clone();
+            async move {
+                service
+                    .broadcast(Notification {
+                        kind: Kind::Test,
+                        title: "Workspacer".into(),
+                        body: "Test notification — push is working".into(),
+                        detail: String::new(),
+                        session: String::new(),
+                        ran_for: 0,
+                    })
+                    .await
+            }
+        });
     }
     pub fn stop(&self) {
         self.stop.send_replace(true);

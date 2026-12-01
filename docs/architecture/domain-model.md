@@ -501,11 +501,31 @@ small PRs that keep tests green.
   for tests; nothing on the bus goes through it. Work-queue handlers still
   take their `Value` where a domain parser already validates it
   (`queue.submit`, `queue.setConfig`, `projects.setLink`, `queue.targets`).
-  Still string-dispatched: the session service's Codex extras, message
-  queue and pull-request link families (`service/codex.rs`, `queue.rs`,
-  `pull_requests.rs`), `live_controls`, `accounts::profiles`,
-  `shell::ui_assets`, `workspace::{git, files, pull_requests}` and
-  `fleet::briefs`.
+
+  *Status (step 19, second half):* the rest now register one handler per
+  method too: the session service's Codex extras, message queue and
+  pull-request links (`service/codex.rs`, `queue.rs`, `pull_requests.rs`,
+  through the same `handlers::route`), `live_controls` (including
+  `sessions.recent/history/forget`), `accounts::profiles`,
+  `shell::ui_assets`, `config.*`, `workspace::{git, files, pull_requests}`,
+  `fleet::briefs`, plugin management, web push, remote dispatch
+  (capabilities, replay, paired targets), nodes, provider relay, file
+  watches, diagnose/provider readiness, project groups and the library.
+  `runtime::params::present` tells an absent field from an explicit `null`
+  where a handler did (`tokenBudget`, `force`, profile `weight`,
+  `pluginId`). Raw-parameter checks that ran before any field was read stay
+  in front of the typed parse (`git` field spelling, the `fs.*` object
+  check, the session `params::validate`). Handlers still take their `Value`
+  where a domain parser validates the whole object (`push.subscribe`,
+  `agents.dispatchPrepare`, `fleet.selectDispatchModel`, `config.save`,
+  `projectGroups.*`, `library.*`, `fs.watch/unwatch`). Thin
+  `call(method, params)` routers remain for tests only: `profiles`,
+  `files`, `git` and `briefs` (integration tests call them), beside the
+  earlier `stores`, `jobs`, `terminals` and remote pairing ones. Fleet's
+  replacement journal (launches, pending metadata and signatures, active
+  and manual admissions) and the task store's freshness map are keyed by
+  `SessionId`. Still keyed by method name: `analytics.summary/recent`
+  (the method selects the store query).
 
 ### Engine
 
@@ -581,8 +601,7 @@ different phases can run in parallel unless they are marked *after*.
 18. Split `Options` into `Registrar` and `Services`; add `FleetHooks` and
     `SnapshotEnricher`. Done.
 19. Convert the string-`match` services to typed per-method handlers.
-    Done for sessions, stores, work queue, jobs, terminals and remote admin
-    (see §6 for what remains).
+    Done (see §6 for the `Value` handlers and test routers that remain).
 20. Add a typed `SessionSnapshot` view over the session-row map, then
     replace the storage. The view (`SessionRow`, rows keyed by `SessionId`)
     and its contract test are done; the storage is still `Value`.

@@ -572,7 +572,10 @@ pub(crate) fn install(
         .caller
         .clone()
         .map(|caller| tokio::spawn(caller.run()));
-    for method in ["providerRelay.status", "providerRelay.resume"] {
+    for (method, resume) in [
+        ("providerRelay.status", false),
+        ("providerRelay.resume", true),
+    ] {
         let relay = relay.clone();
         registrar.handler(method, move |caller, _| {
             let relay = relay.clone();
@@ -581,7 +584,7 @@ pub(crate) fn install(
                     caller.authenticated_host,
                     "provider relay administration requires the actual host"
                 );
-                if method == "providerRelay.resume" {
+                if resume {
                     relay.resume();
                 }
                 Ok(relay.status())

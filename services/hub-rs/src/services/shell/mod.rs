@@ -22,6 +22,7 @@ use crate::{
     services::{Services, namespaces::Context},
 };
 use std::sync::Arc;
+use workspacer_kernel::methods;
 
 /// Registers the app shell: the shared layout (with a data directory), and on
 /// a configured hub the notification fallback, stores, the shared config file,
@@ -84,49 +85,93 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
 
 /// `config.*` and the owner-only `desktop.saveConfig` over the shared file.
 fn install_config(registrar: &mut Registrar, config: Arc<config::Config>) {
-    for method in [
-        "config.get",
-        "config.reload",
-        "config.getPath",
-        "config.save",
-        "desktop.saveConfig",
-    ] {
-        let service = config.clone();
-        registrar.handler(method, move |caller, params| {
-            let service = service.clone();
-            async move {
-                // File locking and fsync run off the executor. These operations
-                // are bounded and do not interrupt the bus's read loop.
-                tokio::task::spawn_blocking(move || match method {
-                    "config.get" => Ok(service.get()),
-                    "config.reload" => Ok(service.reload()),
-                    "config.getPath" => Ok(serde_json::json!(service.path())),
-                    "desktop.saveConfig" if caller.authenticated_host => {
-                        let partial = params
-                            .get("partial")
-                            .filter(|p| p.is_object())
-                            .cloned()
-                            .ok_or_else(|| {
-                                anyhow::anyhow!("Configuration patch must be an object")
-                            })?;
-                        service.save(partial, true)
-                    }
-                    "desktop.saveConfig" => anyhow::bail!(
-                        "desktop services require the authenticated server owner's connection"
-                    ),
-                    _ => service.save(
-                        if params.is_null() {
-                            serde_json::json!({})
-                        } else {
-                            params
-                        },
-                        false,
-                    ),
-                })
-                .await?
+    blocking(
+        registrar,
+        methods::CONFIG_GET,
+        &config,
+        |c, _, _: NoParams| Ok(c.get()),
+    );
+    blocking(
+        registrar,
+        methods::CONFIG_RELOAD,
+        &config,
+        |c, _, _: NoParams| Ok(c.reload()),
+    );
+    blocking(
+        registrar,
+        methods::CONFIG_GET_PATH,
+        &config,
+        |c, _, _: NoParams| Ok(serde_json::json!(c.path())),
+    );
+    // The patch is the whole parameter object; `null` saves nothing new.
+    let service = config.clone();
+    registrar.handler(methods::CONFIG_SAVE, move |_, params| {
+        let service = service.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                service.save(
+                    if params.is_null() {
+                        serde_json::json!({})
+                    } else {
+                        params
+                    },
+                    false,
+                )
+            })
+            .await?
+        }
+    });
+    blocking(
+        registrar,
+        methods::DESKTOP_SAVE_CONFIG,
+        &config,
+        |c, caller, params: SaveConfig| {
+            if !caller.authenticated_host {
+                anyhow::bail!(
+                    "desktop services require the authenticated server owner's connection"
+                );
             }
-        });
-    }
+            let partial = Some(params.partial)
+                .filter(serde_json::Value::is_object)
+                .ok_or_else(|| anyhow::anyhow!("Configuration patch must be an object"))?;
+            c.save(partial, true)
+        },
+    );
+}
+
+/// No parameters (anything sent is ignored).
+#[derive(serde::Deserialize)]
+struct NoParams {}
+
+/// `desktop.saveConfig { partial }`: the owner's patch.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct SaveConfig {
+    partial: serde_json::Value,
+}
+
+/// Register one `config.*` method as a typed handler. File locking and
+/// fsync run off the executor; these operations are bounded and do not
+/// interrupt the bus's read loop.
+fn blocking<P, F>(
+    registrar: &mut Registrar,
+    method: &'static str,
+    config: &Arc<config::Config>,
+    handler: F,
+) where
+    P: serde::de::DeserializeOwned + Send + 'static,
+    F: Fn(&config::Config, &crate::Caller, P) -> anyhow::Result<serde_json::Value>
+        + Send
+        + Sync
+        + 'static,
+{
+    let config = config.clone();
+    let handler = Arc::new(handler);
+    registrar.typed(method, move |caller: crate::Caller, params: P| {
+        let config = config.clone();
+        let handler = handler.clone();
+        async move { tokio::task::spawn_blocking(move || handler(&config, &caller, params)).await? }
+    });
 }
 
 /// An agent's `notify` call as the `notify.post` event clients show. Only

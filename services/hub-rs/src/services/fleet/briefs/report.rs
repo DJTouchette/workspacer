@@ -201,14 +201,16 @@ fn fact(key: &str, v: &Value) -> Option<String> {
     };
     Some(format!("{key}: {body}"))
 }
-pub fn compose(line: &str, params: &Value, today: &str) -> Result<String> {
+/// A brief line with its session reference (`sessionId`) and the facts of
+/// its `result` object appended.
+pub fn compose(line: &str, session_id: &Value, result: &Value, today: &str) -> Result<String> {
     let line = document::flatten(line);
     if line.is_empty() {
         bail!(
             "brief.append: line must contain your own one-sentence significance; a result alone cannot become a brief entry"
         );
     }
-    let reference = if let Some(raw) = params.get("sessionId").filter(|v| !v.is_null()) {
+    let reference = if let Some(raw) = Some(session_id).filter(|v| !v.is_null()) {
         let raw = raw
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("sessionId must be text"))?;
@@ -221,32 +223,30 @@ pub fn compose(line: &str, params: &Value, today: &str) -> Result<String> {
         String::new()
     };
     let mut facts = Vec::new();
-    if let Some(result) = params.get("result") {
-        if let Some(map) = result.as_object() {
-            let ordered = [
-                "commit",
-                "filesChanged",
-                "checksRun",
-                "caveats",
-                "followUps",
-            ];
-            for key in ordered {
-                if let Some(v) = map.get(key) {
-                    if let Some(f) = fact(key, v) {
-                        facts.push(f);
-                    }
+    if let Some(map) = result.as_object() {
+        let ordered = [
+            "commit",
+            "filesChanged",
+            "checksRun",
+            "caveats",
+            "followUps",
+        ];
+        for key in ordered {
+            if let Some(v) = map.get(key) {
+                if let Some(f) = fact(key, v) {
+                    facts.push(f);
                 }
             }
-            for (key, value) in map {
-                if !ordered.contains(&key.as_str()) {
-                    if let Some(f) = fact(key, value) {
-                        facts.push(f);
-                    }
-                }
-            }
-        } else if !result.is_null() {
-            bail!("brief.append result must be an object");
         }
+        for (key, value) in map {
+            if !ordered.contains(&key.as_str()) {
+                if let Some(f) = fact(key, value) {
+                    facts.push(f);
+                }
+            }
+        }
+    } else if !result.is_null() {
+        bail!("brief.append result must be an object");
     }
     let mut output = if re(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\b").is_match(&line) {
         line

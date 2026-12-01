@@ -16,33 +16,19 @@ fn managed_fonts_keep_family_identity_and_confine_view_assets() {
     std::fs::write(fonts.join("JetBrainsMono-VariableFont[wght].woff"), bytes).unwrap();
     assert_eq!(family("Fira_Code-Regular.ttf"), "Fira Code");
     let read = assets
-        .call(
-            "ui.asset",
-            json!({"kind":"font","file":"JetBrainsMono-VariableFont[wght].woff"}),
-        )
+        .asset("font", &json!("JetBrainsMono-VariableFont[wght].woff"))
         .unwrap();
     assert_eq!(read["family"], "JetBrainsMono");
     assert_eq!(read["dataBase64"], encoded);
     assert_eq!(read["mime"], "font/woff");
-    assert!(
-        assets
-            .call(
-                "ui.asset",
-                json!({"kind":"font","file":"../../tokens.json"})
-            )
-            .is_err()
-    );
+    assert!(assets.asset("font", &json!("../../tokens.json")).is_err());
     #[cfg(unix)]
     {
         let secret = root.path().join("secret.ttf");
         std::fs::write(&secret, "secret").unwrap();
         std::os::unix::fs::symlink(secret, root.path().join(".workspacer/fonts/escape.ttf"))
             .unwrap();
-        assert!(
-            assets
-                .call("ui.asset", json!({"kind":"font","file":"escape.ttf"}))
-                .is_err()
-        );
+        assert!(assets.asset("font", &json!("escape.ttf")).is_err());
     }
 }
 #[test]
@@ -123,32 +109,30 @@ async fn http_icon_cache_uses_response_mime_hash_and_bounded_bytes() {
     let root = tempfile::tempdir().unwrap();
     let assets = Assets::new(root.path().into(), root.path().join("config"));
     let first = assets
-        .download_icon(&json!({"url":format!("http://{address}/image.html")}))
+        .download_icon(Some(&format!("http://{address}/image.html")))
         .await
         .unwrap();
     let second = assets
-        .download_icon(&json!({"url":format!("http://{address}/image.html")}))
+        .download_icon(Some(&format!("http://{address}/image.html")))
         .await
         .unwrap();
     assert_eq!(first, second);
     assert!(first["file"].as_str().unwrap().ends_with(".png"));
     assert_eq!(
-        assets
-            .call("ui.asset", json!({"kind":"icon","file":first["file"]}))
-            .unwrap()["dataBase64"],
+        assets.asset("icon", &first["file"]).unwrap()["dataBase64"],
         base64::engine::general_purpose::STANDARD.encode(b"icon-content")
     );
     for endpoint in ["bad", "huge"] {
         assert!(
             assets
-                .download_icon(&json!({"url":format!("http://{address}/{endpoint}")}))
+                .download_icon(Some(&format!("http://{address}/{endpoint}")))
                 .await
                 .is_err()
         );
     }
     assert!(
         assets
-            .download_icon(&json!({"url":"file:///etc/passwd"}))
+            .download_icon(Some("file:///etc/passwd"))
             .await
             .is_err()
     );

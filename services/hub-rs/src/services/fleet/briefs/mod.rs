@@ -2,17 +2,17 @@
 pub mod document;
 pub mod report;
 use crate::Handle;
+use crate::runtime::params::{lenient, parse};
 use crate::services::{platform::paths, shell::config::atomic_bytes};
 use anyhow::{Result, anyhow, bail};
 use document::{stats, trim};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-fn text<'a>(v: &'a Value, key: &str) -> &'a str {
-    v[key].as_str().unwrap_or("")
-}
+use workspacer_kernel::methods;
 fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
@@ -112,82 +112,91 @@ impl Briefs {
     pub fn new() -> Self {
         Self
     }
+    /// In-process dispatch by bus method name (tests). The bus registers
+    /// each typed handler directly (see [`install`]).
     pub fn call(&self, method: &str, params: Value, rows: &[Value]) -> Result<Value> {
-        self.call_observed(method, params, rows, |_| {})
+        match method {
+            methods::BRIEF_CHECK => self.check(parse(params)?, rows),
+            methods::BRIEF_APPEND => self.append(parse(params)?),
+            methods::BRIEF_ARCHIVE => self.archive(parse(params)?),
+            _ => bail!("unknown brief method"),
+        }
     }
-    fn call_observed(
+    /// `brief.check`: the brief's entries against the live sessions `rows`.
+    fn check(&self, params: Check, rows: &[Value]) -> Result<Value> {
+        let path = confined(&project(&params.project), "brief.md")?;
+        Ok(report::check(
+            &read(&path)?.unwrap_or_default(),
+            rows,
+            &path.to_string_lossy(),
+        ))
+    }
+    /// `brief.append`: one dated line under a section.
+    fn append(&self, params: Append) -> Result<Value> {
+        let project = project(&params.project);
+        let path = confined(&project, "brief.md")?;
+        let section = section(&params.section)?;
+        let date = today();
+        let raw = params
+            .line
+            .as_deref()
+            .ok_or_else(|| anyhow!("brief.append requires line text"))?;
+        let candidate = if !params.session_id.is_null() || !params.result.is_null() {
+            report::compose(raw, &params.session_id, &params.result, &date)?
+        } else {
+            raw.into()
+        };
+        let line = document::normalized(&candidate)?;
+        self.commit(&project, path, section, date, Change::Append(line), |_| {})
+    }
+    /// `brief.archive`: move a section's oldest lines to the archive.
+    fn archive(&self, params: Archive) -> Result<Value> {
+        self.archive_observed(params, |_| {})
+    }
+    fn archive_observed(&self, params: Archive, before_commit: impl FnMut(&Path)) -> Result<Value> {
+        let project = project(&params.project);
+        let path = confined(&project, "brief.md")?;
+        let section = section(&params.section)?;
+        let date = today();
+        let bound = |value: &Value, key: &str| -> Result<Option<usize>> {
+            Some(value)
+                .filter(|v| !v.is_null())
+                .map(|v| {
+                    v.as_f64()
+                        .filter(|n| {
+                            n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n < isize::MAX as f64
+                        })
+                        .map(|n| n as usize)
+                        .ok_or_else(|| anyhow!("{key} must be a whole number, zero or more"))
+                })
+                .transpose()
+        };
+        let (count, keep) = (bound(&params.count, "count")?, bound(&params.keep, "keep")?);
+        if count.is_some() == keep.is_some() {
+            bail!(
+                "brief.archive: give either count (archive this many of the oldest) or keep (leave this many of the newest), and not both"
+            );
+        }
+        let change = Change::Archive { count, keep };
+        self.commit(&project, path, section, date, change, before_commit)
+    }
+    /// Apply `change` to the brief at `path` under its lock, retrying while
+    /// an outside writer changes it underneath.
+    fn commit(
         &self,
-        method: &str,
-        params: Value,
-        rows: &[Value],
+        project: &Path,
+        path: PathBuf,
+        section: String,
+        date: String,
+        change: Change,
         mut before_commit: impl FnMut(&Path),
     ) -> Result<Value> {
-        let project = PathBuf::from(text(&params, "project"));
-        let path = confined(&project, "brief.md")?;
-        if method == "brief.check" {
-            return Ok(report::check(
-                &read(&path)?.unwrap_or_default(),
-                rows,
-                &path.to_string_lossy(),
-            ));
-        }
-        let section = ["Now", "Direction", "Recently", "User"]
-            .into_iter()
-            .find(|s| s.eq_ignore_ascii_case(trim(text(&params, "section"))))
-            .ok_or_else(|| {
-                anyhow!("brief.append: unknown section {:?} — expected one of Now, Direction, Recently, User", text(&params, "section"))
-            })?
-            .to_owned();
-        let date = today();
-        let line = if method == "brief.append" {
-            let raw = params["line"]
-                .as_str()
-                .ok_or_else(|| anyhow!("brief.append requires line text"))?;
-            let candidate = if params.get("sessionId").is_some_and(|v| !v.is_null())
-                || params.get("result").is_some_and(|v| !v.is_null())
-            {
-                report::compose(raw, &params, &date)?
-            } else {
-                raw.into()
-            };
-            Some(document::normalized(&candidate)?)
-        } else {
-            None
-        };
-        let bounds = if method == "brief.archive" {
-            let bound = |key: &str| -> Result<Option<usize>> {
-                params
-                    .get(key)
-                    .filter(|v| !v.is_null())
-                    .map(|v| {
-                        v.as_f64()
-                            .filter(|n| {
-                                n.is_finite()
-                                    && *n >= 0.0
-                                    && n.fract() == 0.0
-                                    && *n < isize::MAX as f64
-                            })
-                            .map(|n| n as usize)
-                            .ok_or_else(|| anyhow!("{key} must be a whole number, zero or more"))
-                    })
-                    .transpose()
-            };
-            let bounds = (bound("count")?, bound("keep")?);
-            if bounds.0.is_some() == bounds.1.is_some() {
-                bail!(
-                    "brief.archive: give either count (archive this many of the oldest) or keep (leave this many of the newest), and not both"
-                );
-            }
-            bounds
-        } else {
-            (None, None)
-        };
-        let archive_path = confined(&project, "brief.archive.md")?;
+        let archive_path = confined(project, "brief.archive.md")?;
         std::fs::create_dir_all(path.parent().unwrap())?;
         let _lock = Lock::take(&path)?;
         // Repeat containment after lock acquisition, before any filesystem mutation.
-        if confined(&project, "brief.md")? != path
-            || confined(&project, "brief.archive.md")? != archive_path
+        if confined(project, "brief.md")? != path
+            || confined(project, "brief.archive.md")? != archive_path
         {
             bail!("brief path changed while waiting for lock");
         }
@@ -196,9 +205,9 @@ impl Briefs {
             let content = before.as_deref().unwrap_or("");
             let mut archive_write = None;
             let mut archived = 0;
-            let next = match method {
-                "brief.append" => document::append(content, &section, line.as_ref().unwrap())?,
-                "brief.archive" => {
+            let next = match &change {
+                Change::Append(line) => document::append(content, &section, line)?,
+                Change::Archive { count, keep } => {
                     if before.is_none() {
                         bail!("brief board: no brief at {}", path.display());
                     }
@@ -207,8 +216,8 @@ impl Briefs {
                         content,
                         old.as_deref().unwrap_or(""),
                         &section,
-                        bounds.0,
-                        bounds.1,
+                        *count,
+                        *keep,
                         &date,
                     )?;
                     archived = n;
@@ -217,7 +226,6 @@ impl Briefs {
                     }
                     next
                 }
-                _ => bail!("unknown brief method"),
             };
             before_commit(&path);
             _lock.assert_owned()?;
@@ -240,18 +248,81 @@ impl Briefs {
             let mut result = stats(&next, &section);
             result["path"] = json!(path);
             result["section"] = json!(section);
-            if method == "brief.append" {
-                result["line"] = json!(line);
-                result["created"] = json!(before.is_none());
-            } else {
-                result["archivePath"] = json!(archive_path);
-                result["archived"] = json!(archived);
-                result["date"] = json!(date);
+            match &change {
+                Change::Append(line) => {
+                    result["line"] = json!(line);
+                    result["created"] = json!(before.is_none());
+                }
+                Change::Archive { .. } => {
+                    result["archivePath"] = json!(archive_path);
+                    result["archived"] = json!(archived);
+                    result["date"] = json!(date);
+                }
             }
             return Ok(result);
         }
         bail!("brief changed during five write attempts; no brief update committed")
     }
+}
+/// What one brief write does.
+enum Change {
+    /// Add this (normalized) line.
+    Append(String),
+    /// Archive the oldest `count`, or all but the newest `keep`.
+    Archive {
+        count: Option<usize>,
+        keep: Option<usize>,
+    },
+}
+/// The project directory a call names (`""` when absent).
+fn project(project: &Option<String>) -> PathBuf {
+    PathBuf::from(project.as_deref().unwrap_or(""))
+}
+/// The section a call names, in its canonical spelling.
+fn section(section: &Option<String>) -> Result<String> {
+    let raw = section.as_deref().unwrap_or("");
+    Ok(["Now", "Direction", "Recently", "User"]
+        .into_iter()
+        .find(|s| s.eq_ignore_ascii_case(trim(raw)))
+        .ok_or_else(|| {
+            anyhow!("brief.append: unknown section {raw:?} — expected one of Now, Direction, Recently, User")
+        })?
+        .to_owned())
+}
+/// `brief.check { project }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Check {
+    #[serde(deserialize_with = "lenient")]
+    project: Option<String>,
+}
+/// `brief.append { project, section, line, sessionId?, result? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Append {
+    #[serde(deserialize_with = "lenient")]
+    project: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    section: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    line: Option<String>,
+    /// Text, checked by `report::compose`.
+    session_id: Value,
+    /// An object, checked by `report::compose`.
+    result: Value,
+}
+/// `brief.archive { project, section, count | keep }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Archive {
+    #[serde(deserialize_with = "lenient")]
+    project: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    section: Option<String>,
+    /// A whole number, checked here.
+    count: Value,
+    /// A whole number, checked here.
+    keep: Value,
 }
 pub(crate) fn install(
     registrar: &mut crate::Registrar,
@@ -264,66 +335,79 @@ pub(crate) fn install(
     // Public snapshots hide unknown/spawning rows for display; a brief's live
     // dispatch check must retain those known rows, as the original store did.
     let owned_sessions = engine.map(|engine| (engine, rows, remote_rows));
-    for method in ["brief.append", "brief.archive", "brief.check"] {
+    let briefs = service.clone();
+    registrar.typed(methods::BRIEF_APPEND, move |_, params: Append| {
+        let briefs = briefs.clone();
+        async move { tokio::task::spawn_blocking(move || briefs.append(params)).await? }
+    });
+    let briefs = service.clone();
+    registrar.typed(methods::BRIEF_ARCHIVE, move |_, params: Archive| {
+        let briefs = briefs.clone();
+        async move { tokio::task::spawn_blocking(move || briefs.archive(params)).await? }
+    });
+    registrar.typed(methods::BRIEF_CHECK, move |_, params: Check| {
         let service = service.clone();
         let hub = hub.clone();
         let owned_sessions = owned_sessions.clone();
-        registrar.handler(method, move |_, params| {
-            let service = service.clone();
-            let hub = hub.clone();
-            let owned_sessions = owned_sessions.clone();
-            async move {
-                let (rows, liveness_available) =
-                    if method == "brief.check" && owned_sessions.is_some() {
-                        let (engine, local, remote) = owned_sessions.unwrap();
-                        let available = matches!(
-                            *engine.status().borrow(),
-                            claudemon::daemon::embedded::Status::Ready(_)
-                        );
-                        let rows = if available {
-                            local
-                                .read()
-                                .unwrap()
-                                .values()
-                                .chain(remote.read().unwrap().values())
-                                .cloned()
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
-                        (rows, available)
-                    } else if method == "brief.check" {
-                        let client = crate::client::Client::connect_service(&hub).await?;
-                        let result = client
-                            .call_with_timeout(
-                                "sessions.snapshots",
-                                json!({}),
-                                std::time::Duration::from_secs(3),
-                            )
-                            .await;
-                        client.close();
-                        match result {
-                            Ok(Value::Array(rows)) => (rows, true),
-                            Ok(_) | Err(_) => (Vec::new(), false),
-                        }
-                    } else {
-                        (Vec::new(), false)
-                    };
-                tokio::task::spawn_blocking(move || {
-                    let result = service.call(method, params, &rows)?;
-                    Ok(if method == "brief.check" && !liveness_available {
-                        report::without_liveness(
-                            result,
-                            "the hub could not read a valid live session source",
-                        )
-                    } else {
-                        result
-                    })
+        async move {
+            let (rows, liveness_available) = live_rows(&hub, owned_sessions).await?;
+            tokio::task::spawn_blocking(move || {
+                let result = service.check(params, &rows)?;
+                Ok(if liveness_available {
+                    result
+                } else {
+                    report::without_liveness(
+                        result,
+                        "the hub could not read a valid live session source",
+                    )
                 })
-                .await?
-            }
-        });
+            })
+            .await?
+        }
+    });
+}
+/// The live sessions a brief check reads, and whether they could be read:
+/// the engine's own rows (local and remote) when this hub owns one, else
+/// the bus's public snapshots.
+async fn live_rows(
+    hub: &Handle,
+    owned_sessions: Option<(
+        claudemon::daemon::embedded::EmbeddedClient,
+        crate::services::Rows,
+        crate::services::Rows,
+    )>,
+) -> Result<(Vec<Value>, bool)> {
+    if let Some((engine, local, remote)) = owned_sessions {
+        let available = matches!(
+            *engine.status().borrow(),
+            claudemon::daemon::embedded::Status::Ready(_)
+        );
+        let rows = if available {
+            local
+                .read()
+                .unwrap()
+                .values()
+                .chain(remote.read().unwrap().values())
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        return Ok((rows, available));
     }
+    let client = crate::client::Client::connect_service(hub).await?;
+    let result = client
+        .call_with_timeout(
+            "sessions.snapshots",
+            json!({}),
+            std::time::Duration::from_secs(3),
+        )
+        .await;
+    client.close();
+    Ok(match result {
+        Ok(Value::Array(rows)) => (rows, true),
+        Ok(_) | Err(_) => (Vec::new(), false),
+    })
 }
 
 #[cfg(test)]
@@ -366,10 +450,8 @@ mod tests {
         let service = Briefs::new();
         let mut attempts = 0;
         let result = service
-            .call_observed(
-                "brief.archive",
-                json!({"project":root.path(),"section":"Now","count":1}),
-                &[],
+            .archive_observed(
+                parse(json!({"project":root.path(),"section":"Now","count":1})).unwrap(),
                 |path| {
                     attempts += 1;
                     if attempts == 1 {

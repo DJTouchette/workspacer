@@ -38,6 +38,16 @@ where
     Ok(serde_json::from_value(value).ok())
 }
 
+/// `deserialize_with` for an `Option<Value>` field that tells a missing field
+/// (`None`, with `#[serde(default)]`) from an explicit `null`
+/// (`Some(Value::Null)`), as `params.get("x")` does.
+pub fn present<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +107,25 @@ mod tests {
                 raw: json!([1]),
             }
         );
+    }
+
+    #[test]
+    fn present_tells_a_missing_field_from_null() {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Budget {
+            #[serde(deserialize_with = "present")]
+            budget: Option<Value>,
+        }
+        for (params, expected) in [
+            (json!({}), None),
+            (json!(null), None),
+            (json!({"budget":null}), Some(Value::Null)),
+            (json!({"budget":"x"}), Some(json!("x"))),
+        ] {
+            let budget: Budget = parse(params.clone()).unwrap();
+            assert_eq!(budget.budget, expected, "{params}");
+            assert_eq!(budget.budget.as_ref(), params.get("budget"), "{params}");
+        }
     }
 }

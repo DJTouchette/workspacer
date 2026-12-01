@@ -160,7 +160,7 @@ async fn preferences_revocation_proof_and_test_accounting_use_one_bounded_transp
     );
     assert_eq!(manager.list()["subscriptions"][0]["revoked"], true);
     manager
-        .revoke(json!({"endpoint":second["endpoint"]}))
+        .revoke(crate::runtime::params::parse(json!({"endpoint":second["endpoint"]})).unwrap())
         .unwrap();
     assert!(
         manager.list()["subscriptions"]

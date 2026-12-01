@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
 };
+use workspacer_kernel::{events, methods};
 const SECRET: &str = "__WKS_SECRET__";
 const KINDS: &[&str] = &["prompt", "skill", "agent", "mcp", "command", "dispatch"];
 pub struct Library {
@@ -653,6 +654,37 @@ impl Library {
         Ok(selected)
     }
 }
+/// Register one `library.*` method. It runs off the async runtime; a change
+/// (`announce` names the hub) is announced as `library.changed`.
+fn route(
+    registrar: &mut crate::Registrar,
+    method: &'static str,
+    service: &std::sync::Arc<Library>,
+    announce: Option<&crate::Handle>,
+    handler: fn(&Library, &Value) -> Result<Value>,
+) {
+    let service = service.clone();
+    let hub = announce.cloned();
+    registrar.handler(method, move |_, params| {
+        let service = service.clone();
+        let hub = hub.clone();
+        async move {
+            let result = tokio::task::spawn_blocking(move || handler(&service, &params)).await??;
+            if let Some(hub) = hub
+                && let Err(error) = hub
+                    .publish_wait(crate::protocol::Event::new(
+                        events::LIBRARY_CHANGED,
+                        "brain",
+                        json!({}),
+                    ))
+                    .await
+            {
+                eprintln!("library mutation committed but change notification failed: {error}");
+            }
+            Ok(result)
+        }
+    });
+}
 /// Registers `library.*` and returns the watcher the runtime runs.
 pub(crate) fn install(
     registrar: &mut crate::Registrar,
@@ -664,37 +696,29 @@ pub(crate) fn install(
     let service = std::sync::Arc::new(Library::new(directory));
     let watcher =
         crate::services::workspace::library_watch::Watcher::new(service.clone(), rows, has_engine);
-    for method in ["library.list", "library.save", "library.remove"] {
-        let service = service.clone();
-        let hub = hub.clone();
-        registrar.handler(method, move |_, params| {
-            let service = service.clone();
-            let hub = hub.clone();
-            async move {
-                let result = tokio::task::spawn_blocking(move || match method {
-                    "library.list" => service.list(&params),
-                    "library.save" => service.save(&params),
-                    _ => service.remove(&params),
-                })
-                .await??;
-                if method != "library.list" {
-                    if let Err(error) = hub
-                        .publish_wait(crate::protocol::Event::new(
-                            "library.changed",
-                            "brain",
-                            json!({}),
-                        ))
-                        .await
-                    {
-                        eprintln!(
-                            "library mutation committed but change notification failed: {error}"
-                        );
-                    }
-                }
-                Ok(result)
-            }
-        });
-    }
+    // Each method validates its own parameter object, so the handlers take
+    // it as sent.
+    route(
+        registrar,
+        methods::LIBRARY_LIST,
+        &service,
+        None,
+        Library::list,
+    );
+    route(
+        registrar,
+        methods::LIBRARY_SAVE,
+        &service,
+        Some(&hub),
+        Library::save,
+    );
+    route(
+        registrar,
+        methods::LIBRARY_REMOVE,
+        &service,
+        Some(&hub),
+        Library::remove,
+    );
     watcher
 }
 

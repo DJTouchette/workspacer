@@ -245,7 +245,7 @@ impl TaskStore {
                 for task in &mut state.tasks{
                     let Some(a)=task["attempts"].as_array_mut().unwrap().iter_mut().find(|a|a["sessionId"]==id && a["executionTarget"]!="paired")else{continue;};
                     let lifecycle=if s["status"]=="ended"{"ended"}else if !s["pendingApproval"].is_null()&&s["pendingApproval"]!=false||s["pendingQuestions"].as_array().is_some_and(|a|!a.is_empty())||s["pendingQuestions"]["length"].as_u64().unwrap_or(0)>0{"needs-decision"}else if s["status"]=="starting"{"starting"}else if s["ambientState"]=="idle"{"idle"}else{"running"};
-                    a["observedAt"]=at.clone().into();a["stale"]=false.into();a["live"]=(s["status"]!="ended").into();a["lifecycle"]=lifecycle.into();fresh.push((id.to_string(),at.clone()));
+                    a["observedAt"]=at.clone().into();a["stale"]=false.into();a["live"]=(s["status"]!="ended").into();a["lifecycle"]=lifecycle.into();fresh.push((SessionId::from(id),at.clone()));
                     if s["status"]=="ended"{if a.get("endedAt").is_none(){a["endedAt"]=at.clone().into();}}else{remove(a,"endedAt");}
                     if let Ok(start)=chrono::DateTime::parse_from_rfc3339(text(&a["acceptedAt"])){a["metrics"]["wallMs"]=(chrono::Utc::now().signed_duration_since(start).num_milliseconds().max(0)).into();}
                     let sl=&s["statusLine"];let usage=&s["usage"];
@@ -262,8 +262,8 @@ impl TaskStore {
             }Ok(fresh)
         })?;
         for (id, _) in &fresh {
-            if let Some(snapshot) = snapshots.iter().find(|s| s["sessionId"] == *id) {
-                observed.insert(id.clone(), snapshot.clone());
+            if let Some(snapshot) = snapshots.iter().find(|s| s["sessionId"] == id.as_str()) {
+                observed.insert(id.to_string(), snapshot.clone());
             }
         }
         self.fresh.lock().unwrap().extend(fresh);

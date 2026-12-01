@@ -14,8 +14,21 @@ use std::{
     },
     time::Duration,
 };
+use workspacer_kernel::methods;
 /// Non-cloneable admission issued only after the receiver durably consumes a
 /// credential-bound lease. Dropping it never makes the lease reusable.
+/// No parameters (anything sent is ignored).
+#[derive(Deserialize)]
+struct NoParams {}
+/// `agents.dispatchReplay { dispatchId, ackedSeq? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Replay {
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    dispatch_id: Option<String>,
+    /// A sequence number, checked by [`Receiver::replay`].
+    acked_seq: Value,
+}
 pub struct RemoteAdmission {
     session: String,
     dispatch: String,
@@ -422,9 +435,12 @@ impl Receiver {
             Ok(false)
         }
     }
-    pub async fn replay(&self, caller: &Caller, params: Value) -> Result<Value> {
-        let id = params["dispatchId"]
-            .as_str()
+    /// `agents.dispatchReplay`: the last event of a dispatch this connection
+    /// owns, or the acknowledgement of its terminal event.
+    pub(crate) async fn replay(&self, caller: &Caller, params: Replay) -> Result<Value> {
+        let id = params
+            .dispatch_id
+            .as_deref()
             .filter(|id| valid_id(id))
             .ok_or_else(|| anyhow!("dispatchId is malformed"))?;
         if caller.token_id.is_empty() {
@@ -440,8 +456,7 @@ impl Receiver {
         {
             bail!("dispatch unavailable for this connection")
         }
-        if let Some(seq) = params
-            .get("ackedSeq")
+        if let Some(seq) = Some(&params.acked_seq)
             .filter(|seq| !seq.is_null())
             .map(|seq| {
                 seq.as_u64()
@@ -541,39 +556,42 @@ impl Receiver {
     /// `native`: this hub's spawn coordinator runs the workers, so readiness
     /// also waits for its launch path.
     pub(crate) fn handlers(self: &Arc<Self>, registrar: &mut crate::Registrar, native: bool) {
-        for method in [
-            "fleet.dispatchCapabilities",
-            "agents.dispatchPrepare",
-            "agents.dispatchReplay",
-        ] {
-            let service = self.clone();
-            registrar.handler(method, move |caller, params| {
+        let service = self.clone();
+        registrar.typed(
+            methods::FLEET_DISPATCH_CAPABILITIES,
+            move |caller: crate::Caller, _: NoParams| {
                 let service = service.clone();
                 async move {
-                    match method {
-                        "fleet.dispatchCapabilities" => {
-                            let mut caps = service.execution.capabilities().await?;
-                            caps.scope = caller.scope.clone();
-                            if native && service.hub.health().await?["launchReady"] != true {
-                                caps.executes = false;
-                                caps.unsupported_reason = Some(
-                                    "Execution runtime is not ready to accept workers.".into(),
-                                );
-                            }
-                            if caller.scope != "operator" || !caller.plugin_id.is_empty() {
-                                caps.executes = false;
-                                caps.unsupported_reason = Some(
-                                    "The paired credential does not authorize worker execution."
-                                        .into(),
-                                );
-                            }
-                            Ok(serde_json::to_value(caps)?)
-                        }
-                        "agents.dispatchPrepare" => service.prepare(caller, params).await,
-                        _ => service.replay(&caller, params).await,
+                    let mut caps = service.execution.capabilities().await?;
+                    caps.scope = caller.scope.clone();
+                    if native && service.hub.health().await?["launchReady"] != true {
+                        caps.executes = false;
+                        caps.unsupported_reason =
+                            Some("Execution runtime is not ready to accept workers.".into());
                     }
+                    if caller.scope != "operator" || !caller.plugin_id.is_empty() {
+                        caps.executes = false;
+                        caps.unsupported_reason = Some(
+                            "The paired credential does not authorize worker execution.".into(),
+                        );
+                    }
+                    Ok(caps)
                 }
-            });
-        }
+            },
+        );
+        // A dispatch is parsed strictly, as `Prepare` itself.
+        let service = self.clone();
+        registrar.handler(methods::AGENTS_DISPATCH_PREPARE, move |caller, params| {
+            let service = service.clone();
+            async move { service.prepare(caller, params).await }
+        });
+        let service = self.clone();
+        registrar.typed(
+            methods::AGENTS_DISPATCH_REPLAY,
+            move |caller: crate::Caller, params: Replay| {
+                let service = service.clone();
+                async move { service.replay(&caller, params).await }
+            },
+        );
     }
 }

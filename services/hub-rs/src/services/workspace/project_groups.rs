@@ -21,6 +21,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use workspacer_kernel::{events, methods};
 
 pub const FILE: &str = "project-groups.json";
 const VERSION: u64 = 1;
@@ -415,38 +416,67 @@ fn icon(params: &Value) -> Result<Option<String>> {
 
 pub(crate) fn install(registrar: &mut crate::Registrar, config_dir: PathBuf, hub: crate::Handle) {
     let service = Arc::new(ProjectGroups::new(config_dir.join(FILE)));
-    for method in [
-        "projectGroups.list",
-        "projectGroups.save",
-        "projectGroups.remove",
-    ] {
+    // Each method validates its own parameter object (unknown keys refused),
+    // so the handlers take it as sent.
+    route(
+        registrar,
+        methods::PROJECT_GROUPS_LIST,
+        &service,
+        &hub,
+        |s, p| s.list(&p).map(|r| (r, None)),
+    );
+    route(
+        registrar,
+        methods::PROJECT_GROUPS_SAVE,
+        &service,
+        &hub,
+        |s, p| s.save(&p).map(|(r, n)| (r, Some(n))),
+    );
+    route(
+        registrar,
+        methods::PROJECT_GROUPS_REMOVE,
+        &service,
+        &hub,
+        |s, p| s.remove(&p).map(|(r, n)| (r, Some(n))),
+    );
+}
+
+/// A project-groups method: its result and, after a committed change, the
+/// new revision.
+type Handler = fn(&ProjectGroups, Value) -> Result<(Value, Option<u64>)>;
+
+/// Register one project-groups method. It runs off the async runtime and
+/// answers with its result and, when it committed a change, the new revision,
+/// which `projectGroups.changed` announces.
+fn route(
+    registrar: &mut crate::Registrar,
+    method: &'static str,
+    service: &Arc<ProjectGroups>,
+    hub: &crate::Handle,
+    handler: Handler,
+) {
+    let service = service.clone();
+    let hub = hub.clone();
+    registrar.handler(method, move |_caller, params| {
         let service = service.clone();
         let hub = hub.clone();
-        registrar.handler(method, move |_caller, params| {
-            let service = service.clone();
-            let hub = hub.clone();
-            async move {
-                let (result, changed) = tokio::task::spawn_blocking(move || match method {
-                    "projectGroups.list" => service.list(&params).map(|r| (r, None)),
-                    "projectGroups.save" => service.save(&params).map(|(r, n)| (r, Some(n))),
-                    _ => service.remove(&params).map(|(r, n)| (r, Some(n))),
-                })
-                .await??;
-                if let Some(revision) = changed
-                    && let Err(error) = hub
-                        .publish_wait(crate::protocol::Event::new(
-                            "projectGroups.changed",
-                            "brain",
-                            json!({"revision": revision}),
-                        ))
-                        .await
-                {
-                    eprintln!("project groups change committed but notification failed: {error}");
-                }
-                Ok(result)
+        async move {
+            let (result, changed) =
+                tokio::task::spawn_blocking(move || handler(&service, params)).await??;
+            if let Some(revision) = changed
+                && let Err(error) = hub
+                    .publish_wait(crate::protocol::Event::new(
+                        events::PROJECT_GROUPS_CHANGED,
+                        "brain",
+                        json!({"revision": revision}),
+                    ))
+                    .await
+            {
+                eprintln!("project groups change committed but notification failed: {error}");
             }
-        });
-    }
+            Ok(result)
+        }
+    });
 }
 
 #[cfg(test)]

@@ -138,6 +138,89 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
         service,
         Sessions::set_fast_mode,
     );
+    // Codex extras (`codex`).
+    route(registrar, methods::AGENTS_REVIEW, service, Sessions::review);
+    route(
+        registrar,
+        methods::AGENTS_SET_GOAL,
+        service,
+        Sessions::set_goal,
+    );
+    route(
+        registrar,
+        methods::AGENTS_CLEAR_GOAL,
+        service,
+        Sessions::clear_goal,
+    );
+    route(
+        registrar,
+        methods::AGENTS_WINDOWS_SANDBOX_SETUP,
+        service,
+        Sessions::windows_sandbox_setup,
+    );
+    route(registrar, methods::AGENTS_RENAME, service, Sessions::rename);
+    // Pull request links (`pull_requests`).
+    route(
+        registrar,
+        methods::PR_LINK,
+        service,
+        Sessions::link_pull_request,
+    );
+    route(
+        registrar,
+        methods::PR_UNLINK,
+        service,
+        Sessions::unlink_pull_request,
+    );
+    route(
+        registrar,
+        methods::PR_SESSION,
+        service,
+        Sessions::pull_request_link,
+    );
+    // The message queue (`queue`).
+    route(
+        registrar,
+        methods::SESSIONS_QUEUE_ADD,
+        service,
+        Sessions::queue_add,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_QUEUE_UPDATE,
+        service,
+        Sessions::queue_update,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_QUEUE_REMOVE,
+        service,
+        Sessions::queue_remove,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_QUEUE_MOVE,
+        service,
+        Sessions::queue_move,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_QUEUE_SEND_NOW,
+        service,
+        Sessions::queue_send_now,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_QUEUE_CLEAR,
+        service,
+        Sessions::queue_clear,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_QUEUE_RESUME,
+        service,
+        Sessions::queue_resume,
+    );
 }
 
 /// The session id a method names, as one safe URL path segment.

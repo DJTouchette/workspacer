@@ -24,16 +24,19 @@ pub(crate) mod model;
 pub(crate) mod remote;
 
 use crate::Registrar;
+use crate::runtime::params::lenient;
 use anyhow::{Result, anyhow, bail};
 use credentials::Credentials;
 use model::{Comment, PullRequest, Threads};
 use remote::{Kind, PrRef, Repo};
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     future::Future,
     path::{Path, PathBuf},
     sync::Arc,
 };
+use workspacer_kernel::methods;
 
 /// What every hosted git service offers for pull requests.
 pub(crate) trait GitProvider: Send + Sync {
@@ -317,92 +320,172 @@ impl Service {
         json!([github, azure])
     }
 
-    async fn call(&self, method: &str, params: Value) -> Result<Value> {
-        match method {
-            "pr.providers" => Ok(self.providers().await),
-            "pr.detect" => Ok(self.detect(&cwd(&params)?).await?.wire()),
-            "pr.forBranch" => {
-                let (detected, found) = self.for_cwd(&cwd(&params)?).await?;
-                Ok(json!({"detected": detected.wire(), "pullRequest": found}))
-            }
-            _ => {
-                let pr = self.parse(text(&params, "url")?, hint(&params)?)?;
-                match method {
-                    "pr.get" => Ok(json!(self.pull_request(&pr).await?)),
-                    "pr.threads" => {
-                        let threads = self.threads(&pr).await?;
-                        let mut value = json!(threads);
-                        value["unresolved"] = json!(threads.unresolved());
-                        Ok(value)
-                    }
-                    "pr.reply" => Ok(json!(
-                        self.reply(&pr, text(&params, "threadId")?, body(&params)?)
-                            .await?
-                    )),
-                    "pr.comment" => Ok(json!(self.comment(&pr, body(&params)?).await?)),
-                    "pr.resolve" => {
-                        let resolved = params["resolved"]
-                            .as_bool()
-                            .ok_or_else(|| anyhow!("resolved must be true or false"))?;
-                        self.set_resolved(&pr, text(&params, "threadId")?, resolved)
-                            .await?;
-                        Ok(json!({"ok": true}))
-                    }
-                    _ => bail!("unknown pull request method {method}"),
-                }
-            }
-        }
+    /// `pr.detect`: the repository and provider of a working directory.
+    async fn detect_cwd(self: Arc<Self>, params: Cwd) -> Result<Value> {
+        Ok(self.detect(&cwd(&params.cwd)?).await?.wire())
     }
+
+    /// `pr.forBranch`: the open pull request of a working directory's branch.
+    async fn for_branch(self: Arc<Self>, params: Cwd) -> Result<Value> {
+        let (detected, found) = self.for_cwd(&cwd(&params.cwd)?).await?;
+        Ok(json!({"detected": detected.wire(), "pullRequest": found}))
+    }
+
+    /// `pr.get`.
+    async fn get(self: Arc<Self>, params: PullRequestCall) -> Result<Value> {
+        let pr = params.pull_request(&self)?;
+        Ok(json!(self.pull_request(&pr).await?))
+    }
+
+    /// `pr.threads`: the review threads, with the count still unresolved.
+    async fn review_threads(self: Arc<Self>, params: PullRequestCall) -> Result<Value> {
+        let pr = params.pull_request(&self)?;
+        let threads = self.threads(&pr).await?;
+        let mut value = json!(threads);
+        value["unresolved"] = json!(threads.unresolved());
+        Ok(value)
+    }
+
+    /// `pr.reply`: answer one thread.
+    async fn reply_to(self: Arc<Self>, params: PullRequestCall) -> Result<Value> {
+        let pr = params.pull_request(&self)?;
+        Ok(json!(
+            self.reply(
+                &pr,
+                required(&params.thread_id, "threadId")?,
+                body(&params.body)?
+            )
+            .await?
+        ))
+    }
+
+    /// `pr.comment`: a top-level comment.
+    async fn comment_on(self: Arc<Self>, params: PullRequestCall) -> Result<Value> {
+        let pr = params.pull_request(&self)?;
+        Ok(json!(self.comment(&pr, body(&params.body)?).await?))
+    }
+
+    /// `pr.resolve`: resolve or reopen one thread.
+    async fn resolve(self: Arc<Self>, params: PullRequestCall) -> Result<Value> {
+        let pr = params.pull_request(&self)?;
+        let resolved = params
+            .resolved
+            .ok_or_else(|| anyhow!("resolved must be true or false"))?;
+        self.set_resolved(&pr, required(&params.thread_id, "threadId")?, resolved)
+            .await?;
+        Ok(json!({"ok": true}))
+    }
+}
+
+/// Register one pull request method as a typed handler.
+fn route<P, F, Fut>(
+    registrar: &mut Registrar,
+    method: &'static str,
+    service: &Arc<Service>,
+    handler: F,
+) where
+    P: DeserializeOwned + Send + 'static,
+    F: Fn(Arc<Service>, P) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value>> + Send + 'static,
+{
+    let service = service.clone();
+    registrar.typed(method, move |_, params| handler(service.clone(), params));
 }
 
 pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
-    for method in [
-        "pr.providers",
-        "pr.detect",
-        "pr.forBranch",
-        "pr.get",
-        "pr.threads",
-        "pr.reply",
-        "pr.comment",
-        "pr.resolve",
-    ] {
-        let service = service.clone();
-        registrar.handler(method, move |_, params| {
-            let service = service.clone();
-            async move { service.call(method, params).await }
-        });
+    route(
+        registrar,
+        methods::PR_PROVIDERS,
+        &service,
+        |s, _: NoParams| async move { Ok(s.providers().await) },
+    );
+    route(registrar, methods::PR_DETECT, &service, Service::detect_cwd);
+    route(
+        registrar,
+        methods::PR_FOR_BRANCH,
+        &service,
+        Service::for_branch,
+    );
+    route(registrar, methods::PR_GET, &service, Service::get);
+    route(
+        registrar,
+        methods::PR_THREADS,
+        &service,
+        Service::review_threads,
+    );
+    route(registrar, methods::PR_REPLY, &service, Service::reply_to);
+    route(
+        registrar,
+        methods::PR_COMMENT,
+        &service,
+        Service::comment_on,
+    );
+    route(registrar, methods::PR_RESOLVE, &service, Service::resolve);
+}
+
+/// No parameters (anything sent is ignored).
+#[derive(Deserialize)]
+struct NoParams {}
+
+/// `{ cwd }`: `pr.detect`, `pr.forBranch`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Cwd {
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<String>,
+}
+
+/// `{ url, provider?, … }`: a method on one pull request. `pr.reply` adds
+/// `threadId` and `body`, `pr.comment` adds `body`, `pr.resolve` adds
+/// `threadId` and `resolved`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct PullRequestCall {
+    #[serde(deserialize_with = "lenient")]
+    url: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    provider: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    thread_id: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    body: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    resolved: Option<bool>,
+}
+
+impl PullRequestCall {
+    /// The pull request `url` names, read with the `provider` hint.
+    fn pull_request(&self, service: &Service) -> Result<PrRef> {
+        let url = required(&self.url, "url")?;
+        let hint = match self.provider.as_deref() {
+            None => None,
+            Some(id) => Some(Kind::from_id(id).ok_or_else(|| anyhow!("unknown provider {id}"))?),
+        };
+        service.parse(url, hint)
     }
 }
 
-fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
-    params[key]
-        .as_str()
+/// A required text parameter, trimmed.
+fn required<'a>(value: &'a Option<String>, key: &str) -> Result<&'a str> {
+    value
+        .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .ok_or_else(|| anyhow!("{key} is required"))
 }
 
-fn body(params: &Value) -> Result<&str> {
-    let body = text(params, "body")?;
+fn body(body: &Option<String>) -> Result<&str> {
+    let body = required(body, "body")?;
     if body.len() > 64 * 1024 {
         bail!("comment is too long");
     }
     Ok(body)
 }
 
-fn hint(params: &Value) -> Result<Option<Kind>> {
-    match params["provider"].as_str() {
-        None => Ok(None),
-        Some(id) => Kind::from_id(id)
-            .map(Some)
-            .ok_or_else(|| anyhow!("unknown provider {id}")),
-    }
-}
-
 /// An ambient host path: canonicalized once, and that spelling is what git
 /// runs in.
-fn cwd(params: &Value) -> Result<PathBuf> {
-    let path = PathBuf::from(text(params, "cwd")?);
+fn cwd(cwd: &Option<String>) -> Result<PathBuf> {
+    let path = PathBuf::from(required(cwd, "cwd")?);
     if !path.is_absolute() {
         bail!("cwd must be an absolute directory");
     }
