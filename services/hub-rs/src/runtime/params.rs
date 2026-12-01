@@ -108,4 +108,24 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn present_tells_a_missing_field_from_null() {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Budget {
+            #[serde(deserialize_with = "present")]
+            budget: Option<Value>,
+        }
+        for (params, expected) in [
+            (json!({}), None),
+            (json!(null), None),
+            (json!({"budget":null}), Some(Value::Null)),
+            (json!({"budget":"x"}), Some(json!("x"))),
+        ] {
+            let budget: Budget = parse(params.clone()).unwrap();
+            assert_eq!(budget.budget, expected, "{params}");
+            assert_eq!(budget.budget.as_ref(), params.get("budget"), "{params}");
+        }
+    }
 }
