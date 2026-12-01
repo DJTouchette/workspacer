@@ -118,9 +118,13 @@ impl Manifest {
                 .iter()
                 .filter_map(Value::as_str)
                 .filter_map(|method| method.split('.').next())
+                .chain(crate::retired_methods::namespaces().iter().copied())
                 .map(str::to_owned)
                 .collect()
         });
+        // Current namespaces, and those an earlier release used (`claude`,
+        // `desktop`, `layouts`, `agent`, ...): a plugin claiming one could
+        // answer calls older clients, jobs or prompts still make there.
         if reserved.contains(self.id.split('.').next().unwrap_or("")) {
             bail!("plugin cannot claim a core/provider namespace");
         }

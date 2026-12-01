@@ -3,9 +3,14 @@
 //! The table is `renamedMethods` and `droppedMethods` of
 //! `contracts/backend-capabilities.json`, compiled in. Stored data that names a
 //! method (a job's `call` action or context step) outlives a rename, so it is
-//! read through [`current`] instead of being invoked as written.
+//! read through [`current`] instead of being invoked as written; a plugin
+//! manifest may not claim a namespace one of these names used
+//! ([`namespaces`]).
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
 
 /// What became of a method name this hub no longer answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +92,23 @@ pub fn is_current(method: &str) -> bool {
     workspacer_kernel::vocabulary::ALL_METHODS.contains(&method)
 }
 
+/// Event namespaces earlier releases published and this one renamed
+/// (`agent.*` became `sessions.*`, `notify.post` became
+/// `notifications.posted`). The method tables cannot name them.
+const RETIRED_EVENT_NAMESPACES: &[&str] = &["agent", "notify"];
+
+/// Every namespace a retired method or event used.
+pub fn namespaces() -> &'static BTreeSet<&'static str> {
+    static NAMESPACES: OnceLock<BTreeSet<&'static str>> = OnceLock::new();
+    NAMESPACES.get_or_init(|| {
+        table()
+            .keys()
+            .filter_map(|method| method.split('.').next())
+            .chain(RETIRED_EVENT_NAMESPACES.iter().copied())
+            .collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +137,26 @@ mod tests {
                 !is_current(old) || lookup(old).is_none(),
                 "{old}: {retired:?}"
             );
+        }
+    }
+    #[test]
+    fn retired_namespaces_cover_the_old_families() {
+        for namespace in [
+            "claude",
+            "desktop",
+            "providers",
+            "layouts",
+            "host",
+            "brief",
+            "replay",
+            "projects",
+            "agents",
+            "agent",
+            "fleetWorkflows",
+            "pr",
+            "notify",
+        ] {
+            assert!(namespaces().contains(namespace), "{namespace}");
         }
     }
 }

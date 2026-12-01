@@ -89,6 +89,38 @@ fn manifests_reject_namespace_secrets_and_ui_escapes() {
         );
     }
 }
+#[test]
+fn manifests_cannot_claim_current_or_retired_core_namespaces() {
+    let claim = |id: &str| {
+        serde_json::from_value::<Manifest>(json!({"id":id,"apiVersion":"1"}))
+            .unwrap()
+            .validate()
+    };
+    for id in [
+        "sessions",
+        "launch.extra",
+        "claude",
+        "desktop",
+        "providers",
+        "layouts",
+        "host",
+        "brief",
+        "replay",
+        "projects",
+        "agents",
+        "agent",
+        "fleetWorkflows",
+        "pr",
+        "notify",
+        "claude.helper",
+    ] {
+        let error = claim(id).unwrap_err().to_string();
+        assert!(error.contains("namespace"), "{id}: {error}");
+    }
+    for id in ["example.clock", "workspacer.editor", "claudeish", "hostess"] {
+        assert!(claim(id).is_ok(), "{id}");
+    }
+}
 #[tokio::test]
 async fn lifecycle_revokes_panes_and_disabled_identities_and_preserves_token() {
     let dir = tempfile::tempdir().unwrap();
