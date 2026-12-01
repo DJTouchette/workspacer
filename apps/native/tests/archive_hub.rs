@@ -5,8 +5,8 @@
 use std::{sync::Arc, time::Duration};
 use wks_native::{
     controller::{Command, Controller, View},
+    embedded::{EmbeddedBackend, Mode, RustOptions},
     features::{Request, archive_contains},
-    host::{Mode, NativeHost, RustOptions},
 };
 
 async fn until(controller: &Controller, what: &str, check: impl Fn(&View) -> bool) -> Arc<View> {
@@ -24,12 +24,12 @@ async fn until(controller: &Controller, what: &str, check: impl Fn(&View) -> boo
     .unwrap_or_else(|_| panic!("{what} never happened"))
 }
 
-async fn start(root: &std::path::Path) -> (NativeHost, Controller) {
+async fn start(root: &std::path::Path) -> (EmbeddedBackend, Controller) {
     let mut options = RustOptions::isolated(root.join("state")).unwrap();
     options.home_dir = root.join("home");
     std::fs::create_dir_all(&options.home_dir).unwrap();
     options.usage_poll_on_boot = Some(false);
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()

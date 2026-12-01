@@ -5,8 +5,8 @@
 use std::{sync::Arc, time::Duration};
 use wks_native::{
     controller::{Command, Controller, View},
+    embedded::{EmbeddedBackend, Mode, RustOptions},
     features::{HostAction, LinkAction, Request, RequestState},
-    host::{Mode, NativeHost, RustOptions},
     hosts::{self, Snapshot, Support},
     project_links,
 };
@@ -47,7 +47,7 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
     std::fs::create_dir(&options.home_dir).unwrap();
     options.usage_poll_on_boot = Some(false);
 
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()

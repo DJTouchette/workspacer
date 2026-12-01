@@ -7,7 +7,7 @@ related_paths:
   - "services/hub-rs/assets/web/**"
   - "apps/native/src/remote.rs"
   - "apps/native/src/ui/remote.rs"
-  - "apps/native/src/host/rust_local.rs"
+  - "apps/native/src/embedded/rust_local.rs"
   - "services/hub-rs/assets/web/m-next/**"
   - "services/hub-rs/src/server/web.rs"
   - "services/hub-rs/src/services/kept_sessions.rs"
@@ -31,7 +31,7 @@ serve these is retired.
 serves it from the bundled `web/` directory. The native app's packages do not
 include the web client: its embedded hub serves `/app` only when
 `WORKSPACER_WEBAPP_DIR` or a `web` folder beside the binary holds a built
-client (`webapp_directory` in `apps/native/src/host/rust_local.rs`). Without
+client (`webapp_directory` in `apps/native/src/embedded/rust_local.rs`). Without
 one, `/app` returns 404 with an explanation and `/m` still works.
 
 In the native app, sharing is set up from Settings → Remote: Tailscale Serve

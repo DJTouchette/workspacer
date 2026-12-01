@@ -30,7 +30,7 @@ machines.
 ### Listeners of the embedded backend
 
 `--local` starts the hub, the MCP facade and the claudemon engine inside the
-app's process (`apps/native/src/host/rust_local.rs`,
+app's process (`apps/native/src/embedded/rust_local.rs`,
 `services/hub-rs/src/backend.rs`). It opens loopback TCP listeners:
 
 - the **bus** (`/bus` WebSocket, plus the web routes), on `127.0.0.1`. A first
@@ -206,7 +206,7 @@ Known limits:
 
 ## Electron import
 
-`apps/native/src/host/electron_import.rs`.
+`apps/native/src/embedded/electron_import.rs`.
 
 - Runs at startup, before the backend opens the store: automatically for a
   default install with no data, with `--import-electron`, or when Settings →

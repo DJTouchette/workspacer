@@ -1,4 +1,7 @@
-//! Lifetime owner for the native backend. GPUI never enters this Tokio runtime.
+//! The Embedded Backend: lifetime owner for the backend native runs itself
+//! (the hub plus session engine with `--local`, the fixture hub with `--demo`)
+//! or the connection to a remote hub. GPUI never enters this Tokio runtime.
+//! Not to be confused with [`crate::hosts`] (machines that run sessions).
 use crate::{
     backend::Backend,
     bus::Config,
@@ -86,14 +89,16 @@ async fn verify_connection_refused(
     }
 }
 
-pub struct NativeHost {
+/// Owns the backend runtime on its own OS thread (was `NativeHost`): start it
+/// with a [`Mode`], read its [`Status`], and drop it for a joined shutdown.
+pub struct EmbeddedBackend {
     controller: Controller,
     status: watch::Receiver<Status>,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<Result<()>>>,
 }
 
-impl NativeHost {
+impl EmbeddedBackend {
     /// Starts without a Tokio runtime on the caller (usually the UI thread).
     pub fn start(mode: Mode) -> Result<Self> {
         let (controller, commands, views) = Controller::channels();
@@ -187,7 +192,7 @@ impl NativeHost {
     }
 }
 
-impl Drop for NativeHost {
+impl Drop for EmbeddedBackend {
     fn drop(&mut self) {
         self.request_shutdown();
     }
@@ -289,7 +294,7 @@ mod tests {
         ));
         std::fs::write(&path, "fixture: a file cannot be a config directory").unwrap();
         let database = path.with_extension("db");
-        let host = NativeHost::start(Mode::Rust(RustOptions {
+        let host = EmbeddedBackend::start(Mode::Rust(RustOptions {
             config_dir: path.clone(),
             database: database.clone(),
             data_dir: path.with_extension("hub"),
@@ -330,7 +335,7 @@ mod tests {
 
     #[test]
     fn backend_starts_without_ui_tokio_context_and_stops_without_a_window() {
-        let host = NativeHost::start(Mode::Demo).unwrap();
+        let host = EmbeddedBackend::start(Mode::Demo).unwrap();
         let controller = host.controller();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !controller.views.borrow().connected {

@@ -356,14 +356,14 @@ async fn rust_probe(directory: std::path::PathBuf) -> Result<()> {
     use std::time::Duration;
     use wks_native::{
         controller::Command as BackendCommand,
-        host::{Mode, NativeHost, RustOptions},
+        embedded::{EmbeddedBackend, Mode, RustOptions},
         launch::CatalogKey,
     };
     let mut options = RustOptions::isolated(directory)?;
     options.home_dir = options.config_dir.parent().unwrap().join("probe-home");
     std::fs::create_dir_all(&options.home_dir)?;
     options.usage_poll_on_boot = Some(false);
-    let host = NativeHost::start(Mode::Rust(options))?;
+    let host = EmbeddedBackend::start(Mode::Rust(options))?;
     let controller = host.controller();
     let mut views = controller.views.clone();
     let mut owned_listeners = Vec::new();
@@ -390,7 +390,7 @@ async fn rust_probe(directory: std::path::PathBuf) -> Result<()> {
     host.shutdown()
         .await
         .context("Rust owned backend failed to join shutdown")?;
-    wks_native::host::verify_owned_listeners_released(&owned_listeners).await?;
+    wks_native::embedded::verify_owned_listeners_released(&owned_listeners).await?;
     let mut report = probe?;
     report["ports_released"] = true.into();
     report["checked_ports"] = owned_listeners.len().into();

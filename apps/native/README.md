@@ -411,7 +411,7 @@ a current build renames that folder (`src/data_dir.rs`):
 Nothing is merged and nothing is deleted. Device-local settings (session
 names, archives, bookmarks) are filed under a scope key that still contains
 the preview path, on purpose, so they stay attached to the same install after
-the rename (`RustOptions::settings_scope` in `src/host/rust_local.rs`).
+the rename (`RustOptions::settings_scope` in `src/embedded/rust_local.rs`).
 
 ### One running copy
 

@@ -14,7 +14,7 @@ use wks_native::appearance::{Appearance, preference_path};
 use wks_native::navigation::{Settings, settings_path};
 use wks_native::{
     bus::Config,
-    host::{Mode, NativeHost},
+    embedded::{EmbeddedBackend, Mode},
 };
 
 #[derive(Parser)]
@@ -83,7 +83,7 @@ fn token_path() -> Option<PathBuf> {
 }
 
 struct BackendLifetime {
-    host: Option<NativeHost>,
+    host: Option<EmbeddedBackend>,
     stopped: Option<Result<()>>,
 }
 
@@ -191,7 +191,7 @@ async fn termination_signals(tx: async_channel::Sender<()>) -> std::io::Result<(
 fn log_to_file(data_dir: Option<PathBuf>) {
     use tracing_subscriber::EnvFilter;
     let Some(directory) =
-        data_dir.or_else(|| wks_native::host::RustOptions::default_directory().ok())
+        data_dir.or_else(|| wks_native::embedded::RustOptions::default_directory().ok())
     else {
         return;
     };
@@ -352,19 +352,21 @@ fn main() -> Result<()> {
         );
         let directory = match &args.rust_local_dir {
             Some(directory) => directory.clone(),
-            None => wks_native::host::RustOptions::default_directory()?,
+            None => wks_native::embedded::RustOptions::default_directory()?,
         };
         let default_install = args.rust_local_dir.is_none();
-        let mut options = wks_native::host::RustOptions::isolated(directory)?;
+        let mut options = wks_native::embedded::RustOptions::isolated(directory)?;
         options.claude_hooks = !args.no_claude_hooks;
-        options.preferred_mcp_port = default_install.then_some(wks_native::host::DEFAULT_MCP_PORT);
-        options.preferred_hub_port = default_install.then_some(wks_native::host::DEFAULT_HUB_PORT);
+        options.preferred_mcp_port =
+            default_install.then_some(wks_native::embedded::DEFAULT_MCP_PORT);
+        options.preferred_hub_port =
+            default_install.then_some(wks_native::embedded::DEFAULT_HUB_PORT);
         options.electron_import = {
-            use wks_native::host::electron_import::ElectronImport;
+            use wks_native::embedded::electron_import::ElectronImport;
             match (args.import_electron, default_install) {
                 (true, _) => ElectronImport::Force,
                 (false, true)
-                    if wks_native::host::electron_import::take_request(&options.directory) =>
+                    if wks_native::embedded::electron_import::take_request(&options.directory) =>
                 {
                     ElectronImport::Requested
                 }
@@ -458,7 +460,7 @@ fn main() -> Result<()> {
     #[cfg(feature = "rust-hub")]
     let electron_offer = match &mode {
         Mode::Rust(options) if args.rust_local_dir.is_none() => {
-            wks_native::host::electron_import::offer(&options.directory)
+            wks_native::embedded::electron_import::offer(&options.directory)
                 .map(|imported| (options.directory.clone(), imported))
         }
         _ => None,
@@ -485,7 +487,7 @@ fn main() -> Result<()> {
     };
     #[cfg(not(feature = "rust-hub"))]
     let raise_requests: Option<async_channel::Receiver<()>> = None;
-    let host = NativeHost::start(mode)?;
+    let host = EmbeddedBackend::start(mode)?;
     let controller = host.controller();
     let backend = Rc::new(RefCell::new(BackendLifetime {
         host: Some(host),
@@ -591,11 +593,11 @@ fn main() -> Result<()> {
 #[cfg(all(test, feature = "ui-tests"))]
 mod lifetime_tests {
     use super::*;
-    use wks_native::host::Status;
+    use wks_native::embedded::Status;
 
     #[gpui::test]
     fn app_quit_joins_backend_without_waiting_for_run_to_return(cx: &mut gpui::TestAppContext) {
-        let host = NativeHost::start(Mode::Demo).unwrap();
+        let host = EmbeddedBackend::start(Mode::Demo).unwrap();
         let status = host.status();
         let backend = Rc::new(RefCell::new(BackendLifetime {
             host: Some(host),

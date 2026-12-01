@@ -5,8 +5,8 @@ use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use wks_native::{
     controller::{Command, Controller, View},
+    embedded::{EmbeddedBackend, Mode, RustOptions},
     features::{JobAction, Request, RequestState},
-    host::{Mode, NativeHost, RustOptions},
     jobs,
 };
 
@@ -60,7 +60,7 @@ async fn jobs_view_reads_and_owner_writes_round_trip_through_the_hub() {
     )
     .unwrap();
 
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()

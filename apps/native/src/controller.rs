@@ -750,7 +750,7 @@ impl Controller {
     }
 
     /// Attach within an existing runtime (protocol tests and headless harness).
-    /// The desktop uses NativeHost to own its runtime off the UI thread.
+    /// The desktop uses EmbeddedBackend to own its runtime off the UI thread.
     pub fn start(config: Config) -> Self {
         let (controller, incoming, updates) = Self::channels();
         tokio::spawn(async move {
