@@ -2,17 +2,20 @@
 //! view-scoped, whereas downloading a project icon is an authenticated owner
 //! operation.
 use crate::Registrar;
+use crate::runtime::params::lenient;
 use crate::services::{
     platform::paths, shell::config::atomic_bytes, workspace::files::bounded_bytes,
 };
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use workspacer_kernel::methods;
 const FONT_LIMIT: usize = 12 * 1024 * 1024;
 fn font(name: &str) -> bool {
     regex::Regex::new(r"(?i)\.(ttf|otf|woff2?)$")
@@ -63,53 +66,47 @@ impl Assets {
             icons: config.join("project-icons"),
         }
     }
-    pub fn call(&self, method: &str, params: Value) -> Result<Value> {
-        match method {
-            "ui.asset" => {
-                let name = basename(&params["file"])?;
-                let kind = params["kind"].as_str().unwrap_or("");
-                let (root, limit) = match kind {
-                    "font" if font(name) => (&self.fonts, FONT_LIMIT),
-                    "icon"
-                        if regex::Regex::new(
-                            r"^[a-f0-9]{32}\.(png|jpg|gif|webp|svg|ico|avif)$",
-                        )
-                        .unwrap()
-                        .is_match(name) =>
-                    {
-                        (&self.icons, 2 * 1024 * 1024)
-                    }
-                    _ => bail!("Unknown UI asset kind or invalid filename"),
-                };
-                let path = paths::selected_path(root, name)?;
-                let bytes = bounded_bytes(&path, limit)?;
-                let mime = if kind == "font" {
-                    format!(
-                        "font/{}",
-                        Path::new(name)
-                            .extension()
-                            .unwrap()
-                            .to_string_lossy()
-                            .to_ascii_lowercase()
-                    )
-                } else {
-                    crate::services::sessions::image_preview::mime(Path::new(name))
-                        .unwrap()
-                        .into()
-                };
-                let mut out = json!({"dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes),"mime":mime});
-                if kind == "font" {
-                    out["family"] = json!(family(name));
-                }
-                Ok(out)
+    /// `ui.asset { kind, file }`: one managed font or project icon, as
+    /// base64. `file` must be one filename of that kind.
+    pub fn asset(&self, kind: &str, file: &Value) -> Result<Value> {
+        let name = basename(file)?;
+        let (root, limit) = match kind {
+            "font" if font(name) => (&self.fonts, FONT_LIMIT),
+            "icon"
+                if regex::Regex::new(r"^[a-f0-9]{32}\.(png|jpg|gif|webp|svg|ico|avif)$")
+                    .unwrap()
+                    .is_match(name) =>
+            {
+                (&self.icons, 2 * 1024 * 1024)
             }
-            _ => bail!("unknown UI asset method"),
+            _ => bail!("Unknown UI asset kind or invalid filename"),
+        };
+        let path = paths::selected_path(root, name)?;
+        let bytes = bounded_bytes(&path, limit)?;
+        let mime = if kind == "font" {
+            format!(
+                "font/{}",
+                Path::new(name)
+                    .extension()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+            )
+        } else {
+            crate::services::sessions::image_preview::mime(Path::new(name))
+                .unwrap()
+                .into()
+        };
+        let mut out = json!({"dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes),"mime":mime});
+        if kind == "font" {
+            out["family"] = json!(family(name));
         }
+        Ok(out)
     }
-    pub async fn download_icon(&self, input: &Value) -> Result<Value> {
-        let raw = input["url"]
-            .as_str()
-            .ok_or_else(|| anyhow!("Invalid icon URL"))?;
+    /// `desktop.downloadProjectIcon { url }`: fetch an image into the
+    /// content-addressed icon store.
+    pub async fn download_icon(&self, url: Option<&str>) -> Result<Value> {
+        let raw = url.ok_or_else(|| anyhow!("Invalid icon URL"))?;
         let url = url::Url::parse(raw.trim())?;
         if !matches!(url.scheme(), "http" | "https") {
             bail!("Only http and https URLs can be downloaded");
@@ -177,19 +174,39 @@ impl Assets {
         Ok(json!({"ok":true,"file":file}))
     }
 }
+/// `ui.asset { kind, file }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Asset {
+    #[serde(deserialize_with = "lenient")]
+    kind: Option<String>,
+    /// One filename, checked by `basename`.
+    file: Value,
+}
+/// `desktop.downloadProjectIcon { url }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct DownloadIcon {
+    #[serde(deserialize_with = "lenient")]
+    url: Option<String>,
+}
 pub(crate) fn install(registrar: &mut Registrar, home: PathBuf, config: PathBuf) {
     let service = Arc::new(Assets::new(home, config));
-    for method in ["ui.asset", "desktop.downloadProjectIcon"] {
-        let service = service.clone();
-        registrar.handler(method, move |_, params| {
+    let assets = service.clone();
+    registrar.typed(methods::UI_ASSET, move |_, params: Asset| {
+        let assets = assets.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                assets.asset(params.kind.as_deref().unwrap_or(""), &params.file)
+            })
+            .await?
+        }
+    });
+    registrar.typed(
+        "desktop.downloadProjectIcon",
+        move |_, params: DownloadIcon| {
             let service = service.clone();
-            async move {
-                if method == "desktop.downloadProjectIcon" {
-                    service.download_icon(&params).await
-                } else {
-                    tokio::task::spawn_blocking(move || service.call(method, params)).await?
-                }
-            }
-        });
-    }
+            async move { service.download_icon(params.url.as_deref()).await }
+        },
+    );
 }
