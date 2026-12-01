@@ -90,7 +90,7 @@
         "services/hub/internal/limits/rust_contract_test.go": "c1de99ef34e0231ebf9186b05fe7217ce7ff86e284cc2a93a7933eacaf584b26",
         "services/hub/internal/limits/window.go": "cea8791656213cfdf086a74fdb8bcd7ba158e84ead80fae715b95d7a5fb72aba"
       },
-      "fixtureSha256": "b55b822025cc3f0b272cc84242a547d5e05924963547ee4330e7469ceedc00b0",
+      "fixtureSha256": "04e852c115c8c2077ff12cbe16ede0c54c942ffb54f12140be0f7abd2dabdd83",
       "caseFloors": {
         "cases": 31
       },
@@ -110,7 +110,7 @@
         "services/hub/internal/limits/rust_contract_test.go": "c1de99ef34e0231ebf9186b05fe7217ce7ff86e284cc2a93a7933eacaf584b26",
         "services/hub/internal/limits/window.go": "cea8791656213cfdf086a74fdb8bcd7ba158e84ead80fae715b95d7a5fb72aba"
       },
-      "fixtureSha256": "501ddd93dfc7e03185ddea0c9c1beb12df393c86b8014aa2f2556a74c5e1d0d7",
+      "fixtureSha256": "3e42b673579dc471cc3c818010dca422a754b03de9d62ebf5456a7a275ef66f6",
       "caseFloors": {
         "cases": 30
       },
