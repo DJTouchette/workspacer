@@ -2,7 +2,7 @@
 //! (`claude.keepWarm`), worktree artifact cleanup (`agents.artifactCleanup`),
 //! Fleet workers' access, the Fleet Manager's provider and the hub's startup
 //! checks. The hub runs all of them, so they are its shared settings, read
-//! and verified on readback like child access (see `features::hub_settings`).
+//! and verified on readback like child access (see `wks_native::shell::hub_settings`).
 use super::*;
 use gpui_component::{Disableable, switch::Switch};
 use serde_json::{Value, json};

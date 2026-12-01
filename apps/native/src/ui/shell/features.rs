@@ -1331,7 +1331,7 @@ impl Workspace {
                 None,
             ))
             .when(
-                self.view.may_call("pr.threads") || self.view.may_call("pr.forBranch"),
+                self.view.may_call(methods::PR_THREADS) || self.view.may_call(methods::PR_FOR_BRANCH),
                 |d| {
                     let linked = s.pull_request.is_some();
                     let text = match &s.pull_request {
