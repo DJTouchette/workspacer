@@ -69,7 +69,7 @@ installed. The webview is only the config screen.
    ┌───────────────────────────── rules-engine plugin ──────────────────────────┐
    │  sidecar (Go, always-on)                          webview (editor, on-open) │
    │  • WS client → hub bus                             • lists / edits rules     │
-   │  • subscribes agent.* ui.* ...                     • GET/POST sidecar /rules │
+   │  • subscribes sessions.* ui.* ...                  • GET/POST sidecar /rules │
    │  • evaluates rules on each event                   • served by the sidecar   │
    │  • actions: call capability / publish command /                              │
    │             HTTP webhook / emit event                                        │
@@ -93,7 +93,7 @@ Open one WebSocket to `ws://127.0.0.1:7895/bus`. Exchange JSON frames.
 
 **Client → hub:**
 ```jsonc
-{ "op": "subscribe",   "topics": ["agent.*", "ui.*"] }
+{ "op": "subscribe",   "topics": ["sessions.*", "ui.*"] }
 { "op": "unsubscribe", "topics": ["ui.*"] }
 { "op": "publish",     "event": { "type": "command.focus_agent", "source": "rules-engine", "data": { "sessionId": "…" } } }
 { "op": "call",        "id": "c1", "method": "notifications.post", "params": { "title": "…", "body": "…" } }
@@ -103,14 +103,14 @@ Open one WebSocket to `ws://127.0.0.1:7895/bus`. Exchange JSON frames.
 **Hub → client:**
 ```jsonc
 { "op": "hello" }
-{ "op": "subscribed", "topics": ["agent.*","ui.*"] }
+{ "op": "subscribed", "topics": ["sessions.*","ui.*"] }
 { "op": "event",  "event": { "id":"ev-12", "type":"sessions.stateChanged", "source":"claudemon", "time":"…", "data":{…} } }
 { "op": "result", "id": "c1", "result": { … } }      // reply to your call
 { "op": "error",  "id": "c1", "error": "no provider for notifications.post" }
 ```
 
 - **Event envelope:** `{ id, type, source, time, data }`. The hub stamps `id`/`time`.
-- **Topic patterns:** exact (`sessions.stateChanged`), namespace wildcard (`agent.*`),
+- **Topic patterns:** exact (`sessions.stateChanged`), namespace wildcard (`sessions.*`),
   or `*` (everything).
 - **Calls** are request/reply correlated by your chosen `id`. For fire-and-forget
   actions you can ignore the `result`. Capabilities are provided by the Electron
@@ -179,7 +179,7 @@ this event-driven; noted in §12.)
 
   // TRIGGER
   "when": {
-    "event": "sessions.stateChanged",        // event type, or a wildcard like "agent.*"
+    "event": "sessions.stateChanged",        // event type, or a wildcard like "sessions.*"
     "match": { "mode": "approval" },        // shallow equality on event.data (AND of all keys)
     "where": [                              // optional richer conditions (AND)
       { "path": "data.cwd", "op": "contains", "value": "worky" }
@@ -300,7 +300,7 @@ Notes:
 2. HTTP server: `GET /health`, `GET /rules`, `PUT /rules` (replace list), static
    files from `web/` at `/`.
 3. Bus client (coder/websocket): connect to `ws://127.0.0.1:7895/bus`, on open send
-   `subscribe {topics:["agent.*","ui.*","command.*"]}`, reconnect with backoff.
+   `subscribe {topics:["sessions.*","ui.*","command.*"]}`, reconnect with backoff.
 4. Rule engine: load rules, the eval loop (§7), action runner (§6), template
    interpolation, cooldown/once state. A `call(method, params)` helper that sends a
    `call` frame with a fresh id and (optionally) waits for the `result` by id.

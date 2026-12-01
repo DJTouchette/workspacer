@@ -73,7 +73,7 @@ dedicated rename PRs listed in §7.
 | Canonical term | Meaning | Avoid |
 |---|---|---|
 | **Session status** | `Starting`, `Idle` (engine `Input`), `Responding`, `AwaitingApproval`, `AwaitingAnswer`, `Stopped`, plus the hub overlays `Paused` (stopped and in the open set) and `Archived`. One enum in the kernel. | `state: String`, `mode` (keep `SessionMode` inside the engine only) |
-| **Spawn** | Create a new Session (`agents.spawn`). | `create`, `start`, `launch` for the act |
+| **Spawn** | Create a new Session (`launch.spawn`). | `create`, `start`, `launch` for the act |
 | **Launch** | The UI flow and parameters that assemble a Spawn (provider, model, effort, permission, host). | |
 | **Resume** | Restart a Stopped Session. | `open` for this |
 | **Pending request** | What blocks a Session on a person: an **Approval** (tool permission), a **Question**, or an **Elicitation** (MCP server form). Identified by `PendingRequestId`. | `card` outside UI code; `type Card = Option<String>` |
@@ -352,6 +352,46 @@ Three exceptions, because the other side can run a different version:
 | `app.getCwd` | `fs.cwd` | MCP |
 | events `agent.*`, `agent.state_changed`, `projects.linksChanged`, `notify.post` | `sessions.*`, `sessions.stateChanged`, `projectLinks.changed`, `notifications.posted` | all subscribers |
 
+**Done: Sessions, Fleet and Launch (part 1 of step 16).** One commit per
+family; every in-tree caller moved with it.
+
+| Old | New |
+|---|---|
+| `agents.sendMessage/rename/close/review/setGoal/clearGoal/windowsSandboxSetup/orphans/reparent` | `sessions.*` (same verb) |
+| `agents.list` | merged into `sessions.snapshots` (same handler, same rows) |
+| `agents.notifyWhen`, `agents.reportProgress` | `fleet.notifyWhen`, `fleet.reportProgress` (Fleet owns them) |
+| `claude.approve/answer/signal/compact/revert/rewindFiles/setModel/setEffort/setPermissionMode/setFastMode/mcpReconnect/gate/sessionsForDir` | `sessions.*` (same verb, no collision) |
+| `agents.spawn`, `agents.fork` | `launch.spawn`, `launch.fork` |
+| `claude.handoffBrief/handoffAgentBrief/handoffSummaryBrief` | `launch.*` (same verb) |
+| `claude.listModels`, `providers.listModels` | one handler, `launch.models` |
+| `providers.checkAll` | `launch.providers` |
+| events `agent.snapshot`, `agent.state_changed`, `agent.statusline`, `agent.conversation.<id>` | `sessions.snapshot`, `sessions.stateChanged`, `sessions.statusline`, `sessions.conversation.<id>` |
+
+Decisions taken on the way:
+
+- `launch.models` dispatches on `provider`. Absent or `claude`, it answers
+  Claude's alias catalog object (what `claude.listModels` returned); any
+  other provider, that Provider CLI's model rows for `cwd` (what
+  `providers.listModels` returned, which refused `claude`). The two shapes
+  stay: native, the phone and the routing sampler read both today.
+- The handoff briefs are `launch.*` but the session live controls still
+  compose them, so they are Sessions exceptions in `services::namespaces`
+  until the composition moves into Launch.
+- Kept: `agents.dispatchPrepare`, `agents.dispatchReplay` and the
+  `agent.dispatch.*` events (hub-to-hub). `agents.summarizeStatus` is not
+  renamed yet: no Rust handler serves it (the MCP status summary falls back
+  without it).
+- Federation forwards `sessions.*` and `agent.dispatch.*` instead of
+  `agent.*`, and remote dispatch asks a peer for `launch.spawn`; peers and
+  Fly Nodes need this build (there is no protocol version bump yet).
+- The surface contract records each rename in `renamedMethods` and each
+  merge as a `droppedMethods` entry with `mergedInto`;
+  `tools/capability-source-check` carries the policy decisions and original
+  bindings over to the new names. Two generated assets keep old names
+  because their source is the frozen Electron app:
+  `assets/library-starters.json` (a plugin-writing prompt) and the captured
+  `contracts/hub-bus-cases.json` corpus.
+
 ### 5b. Deletions (Electron-only)
 
 These 48 methods have no caller in native, the TUI, the phone client, MCP,
@@ -621,6 +661,7 @@ different phases can run in parallel unless they are marked *after*.
     registration.
 16. Apply the §5a renames, one namespace per PR, updating every in-tree
     caller. Regenerate `hub-vocabulary.json` and the kernel consts.
+    Sessions, Fleet and Launch (with their events) are done (§5a).
 
 **Phase 5: hub contexts and god objects**
 17. Move `services/*` into context folders, one context per PR.

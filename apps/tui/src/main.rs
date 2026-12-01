@@ -156,7 +156,7 @@ async fn main() -> Result<()> {
                 events::SESSIONS_SNAPSHOT.into(),
                 events::SESSIONS_STATUSLINE.into(),
                 format!("{}*", events::PTY_BYTES_PREFIX),
-                // Federation: peer hubs' lifecycle. Their agent.* events arrive
+                // Federation: peer hubs' lifecycle. Their sessions.* events arrive
                 // on the subscriptions above, hub-stamped on the envelope.
                 "hub.peer.*".into(),
                 // Remote worker nodes: follow a wake without polling. The hub

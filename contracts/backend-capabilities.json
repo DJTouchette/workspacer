@@ -411,11 +411,11 @@
     },
     "pr.link": {
       "authority": "sessions.rename",
-      "reason": "Rust session pull-request link: like agents.rename, a hub-owned session-state mutation. sessionId is validated as one segment and must name a local session; url must parse as a GitHub or Azure DevOps pull request URL; source is the closed enum user|agent and an agent cannot replace a user's choice. The link is persisted in the hub's own pr-links.json and the session's agent.snapshot is republished with pullRequest; one read-only provider fetch fills in details."
+      "reason": "Rust session pull-request link: like sessions.rename, a hub-owned session-state mutation. sessionId is validated as one segment and must name a local session; url must parse as a GitHub or Azure DevOps pull request URL; source is the closed enum user|agent and an agent cannot replace a user's choice. The link is persisted in the hub's own pr-links.json and the session's agent.snapshot is republished with pullRequest; one read-only provider fetch fills in details."
     },
     "pr.unlink": {
       "authority": "sessions.rename",
-      "reason": "Rust session pull-request unlink: like agents.rename, a hub-owned session-state mutation. sessionId is validated as one segment; the hub records an explicit unlink in its own pr-links.json and republishes that session's agent.snapshot. No path, argv, URL or provider access."
+      "reason": "Rust session pull-request unlink: like sessions.rename, a hub-owned session-state mutation. sessionId is validated as one segment; the hub records an explicit unlink in its own pr-links.json and republishes that session's agent.snapshot. No path, argv, URL or provider access."
     },
     "pr.session": {
       "authority": "sessions.snapshot",

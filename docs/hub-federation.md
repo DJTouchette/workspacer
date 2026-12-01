@@ -268,7 +268,8 @@ brings them back live, with no loss of layout state across the gap.
 
 ### Phase 5 — Audit the "every session is local" assumption
 
-Everywhere that consumes `agent.*` events.
+Everywhere that consumes `agent.*` events (the session feed is `sessions.*`
+today).
 
 Path-bearing capabilities operate on the machine that answers the call. A peer
 session's `cwd` is meaningless on the local machine, so
@@ -313,7 +314,7 @@ capabilities that cannot act on its machine are hidden rather than failing.
 
 ## Known limitation: a peer's remote nodes are invisible
 
-Federation forwards only `agent.*`, `workflow.*` and (for the host work
+Federation forwards only `sessions.*`, `agent.dispatch.*`, `workflow.*` and (for the host work
 queue, `docs/host-work-queue.md`) `host.*` and `queue.*` (`FORWARD_TOPICS` in
 `services/hub-rs/src/federation.rs`), and no
 client issues a qualified `hub:<peer>/nodes.list` call to a peer hub. A remote

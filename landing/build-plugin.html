@@ -490,7 +490,7 @@ const wks = connect();
 <h2>the bus protocol</h2>
 <p>Webviews should reach for the injected <code>window.workspacer</code> SDK (see <a href="#first">your first plugin</a>) rather than these raw frames, but this is the protocol it speaks under the hood, and the one a sidecar (or the <code>wks.js</code> twin above) talks directly. Whether webview or sidecar, a plugin is just another client on the hub bus. It opens one bidirectional WebSocket to the hub's bus, <code>ws://127.0.0.1:7895/bus?token=&lt;busToken&gt;</code> by default (webviews get the token in the pane URL as <code>?busToken=</code>; sidecars get theirs in <code>HUB_TOKEN</code> and the address in <code>HUB_URL</code>, which is the one to trust, since the native app's hub is not on <code>7895</code>) and exchanges JSON frames. Publish and subscribe share the same pipe. Four ops matter:</p>
 <pre><code>// subscribe to events (topics you declared in "consumes")
-ws.send(JSON.stringify({ op: 'subscribe', topics: ['agent.*', 'ui.*'] }));
+ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.*', 'ui.*'] }));
 
 // publish an event (a type you declared in "emits")
 ws.send(JSON.stringify({ op: 'publish',
@@ -560,7 +560,7 @@ wks.provide('myorg.jira.search', async (params) =&gt; {
 <li><code>fs.changed</code>, a file you're watching changed (paired with the <code>fs.watch</code> capability).</li>
 <li><code>sidecar.*</code> / <code>plugin.*</code>, plugin supervisor and lifecycle state (these back the health colors in the Electron app's Plugins Manager).</li>
 </ul>
-<p>Subscribing to a namespace (<code>agent.*</code>, <code>ui.*</code>, <code>sidecar.*</code>) is the easy way to catch a whole family without listing each type.</p>
+<p>Subscribing to a namespace (<code>sessions.*</code>, <code>ui.*</code>, <code>sidecar.*</code>) is the easy way to catch a whole family without listing each type.</p>
 <h3>emit: events you publish</h3>
 <ul>
 <li><strong>Your own namespaced events</strong>, anything under your plugin's namespace, e.g. <code>example.hello.tick</code>. Declare each type (or a <code>myplugin.*</code> wildcard) in <code>emits</code>. Other plugins can <code>consume</code> them.</li>

@@ -401,7 +401,7 @@ Webviews should reach for the injected `window.workspacer` SDK (see your first p
 
 ```js
 // subscribe to events (topics you declared in "consumes")
-ws.send(JSON.stringify({ op: 'subscribe', topics: ['agent.*', 'ui.*'] }));
+ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.*', 'ui.*'] }));
 
 // publish an event (a type you declared in "emits")
 ws.send(JSON.stringify({ op: 'publish',
@@ -492,7 +492,7 @@ Events are fire-and-forget pub/sub (state changes, lifecycle, UI activity). Decl
 - `fs.changed`, a file you're watching changed (paired with the `fs.watch` capability).
 - `sidecar.*` / `plugin.*`, plugin supervisor and lifecycle state (these back the health colors in the Electron app's Plugins Manager).
 
-Subscribing to a namespace (`agent.*`, `ui.*`, `sidecar.*`) is the easy way to catch a whole family without listing each type.
+Subscribing to a namespace (`sessions.*`, `ui.*`, `sidecar.*`) is the easy way to catch a whole family without listing each type.
 
 ### emit: events you publish
 

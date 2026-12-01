@@ -1,6 +1,6 @@
 //! Federated fleet state: remote sessions that live on peer hubs.
 //!
-//! The local hub republishes peer hubs' `agent.*` events with the peer's name
+//! The local hub republishes peer hubs' `sessions.*` events with the peer's name
 //! stamped on the event ENVELOPE (`hub: "<peer>"`; payload untouched, absent =
 //! local), publishes `hub.peer.connected` / `hub.peer.disconnected` lifecycle
 //! events, and routes qualified capability calls (`hub:<peer>/<method>`) over
