@@ -1195,12 +1195,10 @@ async fn run_driver(
         .permission_mode
         .as_deref()
         .and_then(map_permission_mode)
-        .unwrap_or_else(|| {
-            if cfg.yolo {
-                ("auto", true, "bypassPermissions")
-            } else {
-                ("default", false, "default")
-            }
+        .unwrap_or(if cfg.yolo {
+            ("auto", true, "bypassPermissions")
+        } else {
+            ("default", false, "default")
         });
     yolo_live.store(initial_mode.1 || cfg.yolo, Ordering::Relaxed);
     store.set_observed_permission_mode(&session_id, initial_mode.2);
