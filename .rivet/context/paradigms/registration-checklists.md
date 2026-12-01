@@ -2,6 +2,8 @@
 title: Registration checklists
 tags: [checklist, bus-method, capspec, contracts, plugins, notifications]
 related_paths:
+  - "services/hub-rs/src/services/namespaces.rs"
+  - "services/hub-rs/src/services/mod.rs"
   - "services/hub/internal/capspec/capspec.go"
   - "services/hub/internal/capspec/composition.go"
   - "services/hub/internal/authtoken/authtoken.go"
@@ -17,8 +19,11 @@ last_reviewed: 2026-09-26
 ## New bus method
 
 1. Register it in each intended provider and dispatch switch. In hub-rs,
-   `Options::handler` panics if the method already has a handler (both sites
-   named). Use `fallback_handler` for a default another owner may supply
+   register it from the owning context's `install`
+   (`services/hub-rs/src/services/<context>/mod.rs`): its namespace must
+   belong to that context in `services/hub-rs/src/services/namespaces.rs`,
+   or `headless_completeness` fails. `Options::handler` panics if the method
+   already has a handler (both sites named). Use `fallback_handler` for a default another owner may supply
    first, and `replace_handler` only for a deliberate override, saying why.
 2. Add it to `services/hub-rs/assets/hub-vocabulary.json`, classify it in
    `tests/fixtures/authorization-compositions.json` and regenerate the kernel

@@ -9,6 +9,7 @@ related_paths:
   - "apps/desktop/src/renderer/src/backend/desktopServices.ts"
   - "services/hub-rs/src/backend.rs"
   - "services/hub-rs/src/services/mod.rs"
+  - "services/hub-rs/src/services/shell/mod.rs"
   - "services/hub-rs/src/services/topology/host_chores.rs"
   - "services/hub-rs/src/services/usage/keep_warm.rs"
   - "services/hub-rs/src/services/workspace/worktrees/artifact_cleanup_scheduler.rs"
@@ -51,7 +52,7 @@ Without a configuration directory neither starts.
 
 When no host has registered `notifications.post`, the Rust services install a
 handler that validates the documented fields and publishes them as a
-`notify.post` event (`notification_event` in `services/mod.rs`), the topic
+`notify.post` event (`notification_event` in `services/shell/mod.rs`), the topic
 jobs already use. Attached clients decide how to show it; the native app shows
 a notice and, in the background, an OS notification. With no client attached
 the notification is only logged.

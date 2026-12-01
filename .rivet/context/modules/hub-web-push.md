@@ -19,7 +19,7 @@ Current identity/subscription ownership and RPCs are in
 `services/hub-rs/src/services/topology/push/mod.rs`; `crypto.rs` and `watch.rs` own
 validation/encryption and observed transition handling. The shipping service
 worker is `services/hub-rs/assets/web/sw.js`. Run Rust library tests filtered
-by `services::push` for local contract coverage; they do not establish delivery
+by `services::topology::push` for local contract coverage; they do not establish delivery
 through a real phone service. The Go paths and test command below are retained
 historical pointers, not current source ownership or build requirements.
 
@@ -35,7 +35,7 @@ The hub must remain running to send notifications; the installed `/m` client
 can be closed because its service worker receives Web Push independently of
 the application's bus socket.
 
-The Rust hub (`services/hub-rs/src/services/push`) registers `push.key`,
+The Rust hub (`services/hub-rs/src/services/topology/push`) registers `push.key`,
 `push.subscribe`, `push.test`, `push.list`, and `push.revoke` (`push.unsubscribe`
 had no caller and was removed; `push.revoke` removes a subscription). Subscriptions
 record the bus caller's token fingerprint and scope through `RPCSubscribeAs`.

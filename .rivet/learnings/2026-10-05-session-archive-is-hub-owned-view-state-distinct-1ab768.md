@@ -14,7 +14,7 @@ promoted: false
 # Session archive is hub-owned view state, distinct from claudemon's archived flag
 
 ## Observation
-User archive lives in hub-rs services/session_archive.rs: <data_dir>/session-archive.json {version, archived:{sessionId: archivedAtMs}}, bus methods sessionArchive.get (view+triage) / sessionArchive.set (triage+operator; view refused), hub-published topic sessionArchive.changed (open-by-decision, never federated). It is NOT claudemon's row field archived (stopped + idle >7d), which snapshotLiveness/agentStatusSummaryRuntime read as not-live; overloading that would mark live archived sessions dead. Native previously kept archives only in native-settings.json per connection, and the web /app sidebar lists layout cards auto-adopted from live snapshots, so a native archive could never reach the web.
+User archive lives in hub-rs services/sessions/session_archive.rs: <data_dir>/session-archive.json {version, archived:{sessionId: archivedAtMs}}, bus methods sessionArchive.get (view+triage) / sessionArchive.set (triage+operator; view refused), hub-published topic sessionArchive.changed (open-by-decision, never federated). It is NOT claudemon's row field archived (stopped + idle >7d), which snapshotLiveness/agentStatusSummaryRuntime read as not-live; overloading that would mark live archived sessions dead. Native previously kept archives only in native-settings.json per connection, and the web /app sidebar lists layout cards auto-adopted from live snapshots, so a native archive could never reach the web.
 
 ## Impact
 Any client that hides sessions must read the hub document (get on every connect, apply events version-guarded, first read after connect taken as-is) or archives diverge again; archive must never call stop/close/signal.

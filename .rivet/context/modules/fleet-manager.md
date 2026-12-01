@@ -161,7 +161,7 @@ lineage (launch metadata, worker parents, owner redirects, wake signatures).
 Starting a replacement was an Electron board feature and is gone with it: the
 Rust hub has no `ReplacementService` and no bus method that starts, binds or
 resolves a handoff. Because only that board could finish one, startup
-(`ReplacementState::settle_abandoned`, called from `services::install` once the
+(`ReplacementState::settle_abandoned`, called from `fleet::install` once the
 task store is open) settles every operation an older build left open: where
 task ownership moved, or an interrupted transfer can still be completed, the
 successor owns the fleet; otherwise the handoff is cancelled and the source

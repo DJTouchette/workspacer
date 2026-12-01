@@ -961,8 +961,8 @@ assertion a failure rather than a note.
 Current Rust policy and window tests run without that historical checkout:
 
 ```sh
-cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::routing
-cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::limits
+cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::usage::routing
+cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::usage::limits
 ```
 
 The full hub suite additionally exercises admission through real registered

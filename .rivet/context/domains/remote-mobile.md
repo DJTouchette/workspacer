@@ -185,7 +185,7 @@ notifications in both clients holds two subscriptions. Push prefs are shared
 with `/m` (`pushPrefs`).
 
 Paused sessions come from the host: `sessions.kept` (view/triage, hub-local,
-`services/kept_sessions.rs`) reads the native client's
+`services/sessions/kept_sessions.rs`) reads the native client's
 `<XDG_CONFIG_HOME|~/.config|%APPDATA%>/workspacer/native-settings.json`
 `kept_open` (all hub scopes merged; ids that are not this hub's never resolve)
 and the client reads aged-out kept rows by id with `sessions.snapshot`. A

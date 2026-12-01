@@ -123,7 +123,7 @@ Agents and hub services can ask the window to do things. All of it goes through
 - **Notifications** (`notify.post`, from an agent's `notify` tool or from hub
   services such as a proposed or failed job): the hub forwards only the
   documented string and boolean fields
-  (`notification_event` in `services/hub-rs/src/services/mod.rs`). The window
+  (`notification_event` in `services/hub-rs/src/services/shell/mod.rs`). The window
   shows the text as a notice, and as an OS notification when the window is not
   active and the request is not `silent`/`inAppOnly`. A click can only select
   the named session. The `url`, `paneType` and `paneSection` fields are not

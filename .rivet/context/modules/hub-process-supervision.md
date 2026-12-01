@@ -17,7 +17,7 @@ last_reviewed: 2026-09-30
 ## Current Rust ownership
 
 Plugin sidecars use `services/hub-rs/src/plugins/supervisor.rs` and
-`windows_job.rs`; bounded command execution uses `services/owned_process.rs`.
+`windows_job.rs`; bounded command execution uses `services/platform/owned_process.rs`.
 `cli/parent.rs` owns declared-parent/stdin monitoring, and `backend.rs` owns
 embedded shutdown. Standalone services no longer run a sibling Go brain child.
 Electron's `daemonUtils.ts` remains a separate real process owner. Current

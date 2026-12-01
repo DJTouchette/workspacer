@@ -30,7 +30,7 @@ complete list.
 | **One concept, many names** | A session is `agents.*` in bus methods, `sessionId` in every param, the `agent.snapshot` event, and "worker" in fleet code. Provider-agnostic live controls sit under `claude.*` and are also used for Codex (`claude.setPermissionMode`, `claude.revert`, `claude.setEffort`). |
 | **One name, many concepts** | **queue:** session message queue (`sessions.queue*`) vs host work queue (`queue.*`). **worker:** a child session (`progress.rs`, `wakes.rs`) vs a remote machine (`nodes/`, `provider_relay/`) vs the native controller's reducer (`controller.rs:859`). **harness:** provider CLI (`harness_binaries.rs`) vs fake dev hub (`native/src/harness.rs`). **host:** the embedded backend owner (`native/src/host.rs`) vs a machine (`hosts.rs`). **window:** context window, usage window, `ConversationWindow`, UI window. **task:** plan step, background task, dispatch record (`TaskStore`), manager-request receipt. **engine:** claudemon, `LaunchEngine`, `keep_warm::Engine`. **Card / Receipt / Limits / Handoff:** each has 2–6 unrelated types. |
 | **Same method under two names** | `config.save` / `desktop.saveConfig`, `claude.profiles.*` / `desktop.claudeProfiles*`, `claude.listModels` / `providers.listModels`, `agents.list` / `sessions.snapshots`, `fleetWorkflows.request` / `desktop.fleetWorkflowRequest`. |
-| **`sessions.*` is a homonym** | `sessions.list/load/save/delete` (`hub-rs services/stores.rs:98`) manage saved *layout presets*, not sessions. Five modules register `sessions.*` methods. |
+| **`sessions.*` is a homonym** | `sessions.list/load/save/delete` (`hub-rs services/shell/stores.rs:98`) manage saved *layout presets*, not sessions. Five modules register `sessions.*` methods. |
 | **`desktop.*` is a junk drawer** | 37 methods named after the Electron caller rather than a domain: pricing, profiles, worktrees, briefs, fleet review, manager requests, config, diagnostics. |
 | **No types for identity** | No `SessionId`/`HostName`/`ProfileId`. Hub-rs has about 171 `["sessionId"]` index sites. Session rows are `BTreeMap<String, Value>` (`runtime.rs:109`). Native `Session` has `state`, `provider` and `transport` as `String`. |
 | **Domain types double as wire types** | claudemon `SessionState` is the state machine, the SQLite row and the published snapshot, kept apart only by serde attributes. Hub-rs reads it back as untyped JSON (`agent_lifecycle.rs:523`). No schema exists for the snapshot. |
@@ -231,10 +231,21 @@ services/
   workspace/  topology/ shell/   platform/ (config, paths, atomic_persist, owned_process, state_paths)
 ```
 
+Done (step 17): the folders exist, `services/mod.rs` installs them in
+data-flow order, and each context's `mod.rs` names what it owns and has one
+`install` (Fleet also has a handler-free `prepare` that opens replacement
+state). `Options::enter`/`leave` record which context registered each
+method; `services/namespaces.rs` maps every namespace to its owner and lists
+today's misplaced methods as exceptions, and `headless_completeness` fails on
+a registration outside that table. Native's `services::models` and
+`services::machine_power` paths are re-exported.
+
 Each context exposes one `install(&mut Registrar)`. The `Registrar` is a thin
 wrapper over `Options::handler` and:
 
-- **rejects** a method outside the context's namespace list;
+- **rejects** a method outside the context's namespace list (today a test,
+  `every_registered_method_belongs_to_the_context_that_installed_it`, over
+  the exceptions in `services/namespaces.rs`);
 - **panics** on duplicate registration. Done (step 15): `Options::handler`
   panics naming both sites; `fallback_handler` installs a default only if no
   owner registered first, and `replace_handler` is the explicit override.
@@ -411,7 +422,7 @@ small PRs that keep tests green.
   - a `Registrar`, which handles registration, namespace ownership and the
     duplicate check;
   - a `Services` struct, built once and given to each context's `install`.
-- **`services/sessions.rs`** depends directly on 16 sibling modules.
+- **`services/sessions/service.rs`** depends directly on 16 sibling modules.
   - Its fleet reach-ins (wakes, manager replacements, task store, fleet
     review, workflow artifacts) go behind a `FleetHooks` trait owned by
     Fleet, so Sessions no longer depends on the Fleet implementation.

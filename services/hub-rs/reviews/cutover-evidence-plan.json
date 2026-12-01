@@ -391,7 +391,7 @@
       "existingEvidence": [
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/provider_relay",
-        "services/hub-rs/src/services/remote_dispatch",
+        "services/hub-rs/src/services/topology/remote_dispatch",
         "services/hub-rs/tests/worker_results.rs",
         "services/hub-rs/tests/local_spawn.rs",
         "deploy/fly/rust/boot-rehearsal.sh"

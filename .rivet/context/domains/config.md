@@ -143,6 +143,6 @@ one successful config-service test covers every mirror. From `apps/desktop`,
 `npx vitest run src/main/services/configService.test.ts` exercises the TS writer;
 from the repository root, `cargo test --manifest-path services/hub-rs/Cargo.toml
 --test config` exercises its Rust counterpart, and the library's
-`services::config` tests cover write failure and concurrent-save seams.
+`services::shell::config` tests cover write failure and concurrent-save seams.
 Source-changing work also needs generator drift/type checks and
 renderer patch/save tests.
