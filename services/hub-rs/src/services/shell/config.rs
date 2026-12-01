@@ -235,6 +235,9 @@ struct State {
     blocked: bool,
     stamp: Option<(SystemTime, u64)>,
     broken: Vec<u8>,
+    /// What the directory held before this process wrote into it; only the
+    /// first load reads it.
+    before: Option<crate::state_loss::Snapshot>,
 }
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let m = fs::metadata(path).ok()?;
@@ -258,12 +261,20 @@ impl std::error::Error for SelectionConflict {}
 
 impl Config {
     pub fn open(path: PathBuf) -> Self {
+        Self::open_after(path, None)
+    }
+    /// Open with what the directory held before this process wrote into it
+    /// (see [`crate::Options::config_dir_before_start`]), so a fresh start's
+    /// own identity and lock files never read as an established install
+    /// whose config.yaml went missing.
+    pub fn open_after(path: PathBuf, before: Option<crate::state_loss::Snapshot>) -> Self {
         let mut state = State {
             current: defaults(),
             loaded: false,
             blocked: false,
             stamp: None,
             broken: vec![],
+            before,
         };
         refresh(&path, &mut state);
         Self {
@@ -413,7 +424,12 @@ fn refresh(path: &Path, state: &mut State) {
                 state.blocked = true;
             } else {
                 if let (Some(directory), Some(name)) = (path.parent(), path.file_name())
-                    && crate::state_loss::suspected(directory, name)
+                    && crate::state_loss::suspected_before(
+                        state.before.as_ref(),
+                        directory,
+                        name,
+                        &[],
+                    )
                 {
                     eprintln!(
                         "STATE LOSS: {} is missing, but {} still holds the rest of this install. Reseeding factory defaults — projects, agents.binaries, transport, budgets and keybindings are all back to their shipped values, and this process will run on them. If the file is recoverable (a backup, or a volume that failed to mount), restore it and restart before anything writes over the seed.",

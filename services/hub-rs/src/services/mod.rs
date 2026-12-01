@@ -139,9 +139,12 @@ impl Services {
         });
 
         // Shell: the shared config.yaml, the layout and provider utilities.
-        let config = configured
-            .as_ref()
-            .map(|directory| Arc::new(shell::config::Config::open(directory.join("config.yaml"))));
+        let config = configured.as_ref().map(|directory| {
+            Arc::new(shell::config::Config::open_after(
+                directory.join("config.yaml"),
+                host.config_dir_before_start.take(),
+            ))
+        });
         let layout = host.data_dir.as_ref().map(|directory| {
             Arc::new(shell::layout::Layout::open(
                 Some(directory.join("layout.json")),

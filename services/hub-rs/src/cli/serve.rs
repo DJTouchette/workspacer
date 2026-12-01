@@ -225,6 +225,8 @@ pub(super) async fn run(
         })
         .transpose()?;
     let plan = plan_serve(args, serve)?;
+    // Before this start writes its identity, locks or stores into it.
+    let config_before = crate::state_loss::Snapshot::take(&plan.config);
     preflight(&plan)?;
     if let Some(notice) = super::webapp_dir_notice(
         serve.webapp_dir.as_deref(),
@@ -241,11 +243,12 @@ pub(super) async fn run(
         args.credential()?
     };
     let token = if supplied.is_empty() {
-        super::load_or_create_host_token(
+        super::load_or_create_host_token_after(
             &plan.config,
             serve.allow_new_token.unwrap_or_else(|| {
                 std::env::var("WORKSPACER_ALLOW_NEW_TOKEN").is_ok_and(|v| v == "1")
             }),
+            &config_before,
         )?
     } else {
         supplied
@@ -300,6 +303,7 @@ pub(super) async fn run(
     options.mcp_listen = plan.mcp;
     options.token = token.clone();
     options.config_dir = Some(plan.config.clone());
+    options.config_dir_before_start = Some(config_before);
     options.scoped_tokens = Some(args.tokens_path()?);
     let hub_state = serve.data_dir.clone().unwrap_or_else(|| {
         super::config_directory()

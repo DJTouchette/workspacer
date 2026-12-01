@@ -22,7 +22,7 @@ pub use runtime::{Caller, Connection, Handle, Hub, Options, Registrar, Status};
 
 pub mod provider_relay;
 
-pub(crate) mod state_loss;
+pub mod state_loss;
 
 /// Build-level cutover milestone; live readiness is reported separately.
 pub const MIGRATION_COMPLETE: bool = true;

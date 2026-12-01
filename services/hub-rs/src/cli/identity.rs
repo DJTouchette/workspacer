@@ -32,6 +32,20 @@ pub fn config_directory() -> Result<PathBuf> {
     }))
 }
 pub fn load_or_create_host_token(directory: &Path, allow_new: bool) -> Result<String> {
+    load_or_create_host_token_after(
+        directory,
+        allow_new,
+        &crate::state_loss::Snapshot::take(directory),
+    )
+}
+/// As [`load_or_create_host_token`], judging a missing token against what the
+/// directory held before this process wrote into it (`before`), not against
+/// files this same start has written since.
+pub fn load_or_create_host_token_after(
+    directory: &Path,
+    allow_new: bool,
+    before: &crate::state_loss::Snapshot,
+) -> Result<String> {
     std::fs::create_dir_all(directory)?;
     let _lock = auth::StoreLock::take(&directory.join(".remote-token"))?;
     let path = directory.join("remote-token");
@@ -44,7 +58,8 @@ pub fn load_or_create_host_token(directory: &Path, allow_new: bool) -> Result<St
     // Preserve the CLI's read-error refusal; the diagnostic helper itself
     // follows legacy Suspected's missing/unreadable-root -> false contract.
     std::fs::read_dir(directory)?;
-    let previous = crate::state_loss::suspected_ignoring(
+    let previous = crate::state_loss::suspected_before(
+        Some(before),
         directory,
         std::ffi::OsStr::new("remote-token"),
         &[std::ffi::OsStr::new(".remote-token.lock")],

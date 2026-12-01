@@ -564,6 +564,53 @@ fn first_load_warns_about_missing_established_config_but_seeds_both_cases() {
     }
 }
 
+/// The real start order: local integrations write the pairing identity (and
+/// its lock) into the config directory, then the hub's config store loads for
+/// the first time. Only state from before this start is evidence of loss.
+#[test]
+fn a_fresh_start_writes_identity_before_config_without_crying_state_loss() {
+    const CHILD: &str = "WORKSPACER_CONFIG_LOSS_START_ROOT";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let root = std::path::PathBuf::from(root);
+        let mut options = workspacer_hub::Options::default();
+        options.config_dir = Some(root.join("config"));
+        options.data_dir = Some(root.join("hub"));
+        workspacer_hub::backend::configure_local_integrations(&mut options).unwrap();
+        assert!(root.join("config/remote-token").is_file());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let hub = workspacer_hub::Hub::start(options).unwrap();
+            hub.ready().await.unwrap();
+            hub.shutdown().unwrap();
+        });
+        assert!(root.join("config/config.yaml").is_file());
+        return;
+    }
+    for established in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        if established {
+            let config = root.path().join("config");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(config.join("remote-token"), "fixture\n").unwrap();
+            std::fs::write(config.join("tokens.json"), "[]").unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_fresh_start_writes_identity_before_config_without_crying_state_loss",
+                "--nocapture",
+            ])
+            .env(CHILD, root.path())
+            .env("HOME", root.path())
+            .env("XDG_CONFIG_HOME", root.path().join("xdg"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(stderr.contains("STATE LOSS"), established, "{stderr}");
+    }
+}
+
 #[test]
 fn owner_config_save_still_requires_the_workflow_selection_api() {
     let mut current = defaults();
