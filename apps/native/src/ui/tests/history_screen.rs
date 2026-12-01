@@ -90,7 +90,13 @@ fn history_fixture(
             this.open_feature(Screen::Recent, window, cx);
         })
     });
-    request_state(&workspace, &mut visual, Request::Recent, 1, recent_rows());
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Sessions(SessionsRequest::Recent),
+        1,
+        recent_rows(),
+    );
     (workspace, visual, commands)
 }
 
@@ -368,7 +374,13 @@ fn history_groups_fold_and_show_more_instead_of_truncating(cx: &mut TestAppConte
             this.open_feature(Screen::Recent, window, cx);
         })
     });
-    request_state(&workspace, &mut visual, Request::Recent, 1, json!(rows));
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Sessions(SessionsRequest::Recent),
+        1,
+        json!(rows),
+    );
     // Tall enough for every row once the group shows them all.
     visual.simulate_resize(size(px(1000.), px(1400.)));
     visual.run_until_parked();
@@ -442,7 +454,13 @@ fn history_nests_sessions_under_the_parent_listed_with_them(cx: &mut TestAppCont
             row["parentSessionId"] = json!("s1");
         }
     }
-    request_state(&workspace, &mut visual, Request::Recent, 2, rows);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Sessions(SessionsRequest::Recent),
+        2,
+        rows,
+    );
     let shape = workspace.read_with(&visual, |this, cx| {
         this.recent_page(cx).groups[0]
             .entries

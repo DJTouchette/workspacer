@@ -7,7 +7,9 @@
 //! checked through the workspace's own state.
 use super::*;
 use serde_json::Value;
-use wks_native::features::{Request, RequestState};
+use wks_native::requests::Policy;
+use wks_native::requests::RequestState;
+use wks_native::requests::SessionsRequest;
 
 fn open_doc(cleanup: Option<Value>) -> wks_native::sessions::sets::OpenSet {
     let mut doc = serde_json::json!({"version":3,"open":{"a":1},"ended":{"a":2}});
@@ -62,7 +64,7 @@ fn click(visual: &mut VisualTestContext, selector: &str) {
     visual.run_until_parked();
 }
 
-fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Request> {
+fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<ContextRequest> {
     std::iter::from_fn(|| commands.try_recv().ok())
         .filter_map(|c| match c {
             Command::Request(request) => Some(request),
@@ -71,7 +73,7 @@ fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Request>
         .collect()
 }
 
-fn reply(view: &mut View, key: &'static str, number: u64, request: Request, value: Value) {
+fn reply(view: &mut View, key: &'static str, number: u64, request: ContextRequest, value: Value) {
     assert_eq!(key, request.key());
     view.put_request(RequestState {
         number,
@@ -134,21 +136,21 @@ fn banner_actions_send_the_hub_calls(cx: &mut TestAppContext) {
     click(&mut visual, "cleanup-all");
     assert!(matches!(
         &requests(&mut commands)[..],
-        [Request::CleanupSessions {
+        [ContextRequest::Sessions(SessionsRequest::CleanupSessions {
             older_than_ms: None
-        }]
+        })]
     ));
     click(&mut visual, "cleanup-older");
     assert!(matches!(
         &requests(&mut commands)[..],
-        [Request::CleanupSessions {
+        [ContextRequest::Sessions(SessionsRequest::CleanupSessions {
             older_than_ms: Some(86_400_000)
-        }]
+        })]
     ));
     click(&mut visual, "cleanup-snooze");
     assert!(matches!(
         &requests(&mut commands)[..],
-        [Request::SnoozeCleanup]
+        [ContextRequest::Sessions(SessionsRequest::SnoozeCleanup)]
     ));
 
     // While an action is on its way the prompt steps aside.
@@ -157,7 +159,7 @@ fn banner_actions_send_the_hub_calls(cx: &mut TestAppContext) {
         "session-snooze",
         RequestState {
             number: 9,
-            request: Request::SnoozeCleanup,
+            request: SessionsRequest::SnoozeCleanup.into(),
             loading: true,
             value: Arc::new(Value::Null),
             error: None,
@@ -183,9 +185,9 @@ fn undo_restores_exactly_the_ids_the_hub_hid(cx: &mut TestAppContext) {
         &mut view,
         "session-cleanup",
         4,
-        Request::CleanupSessions {
+        ContextRequest::Sessions(SessionsRequest::CleanupSessions {
             older_than_ms: None,
-        },
+        }),
         serde_json::json!({"hidden":["x","y","z"]}),
     );
     show(&workspace, &mut visual, view.clone());
@@ -198,7 +200,9 @@ fn undo_restores_exactly_the_ids_the_hub_hid(cx: &mut TestAppContext) {
 
     click(&mut visual, "cleanup-undo-button");
     match &requests(&mut commands)[..] {
-        [Request::UndoCleanup { sessions }] => assert_eq!(sessions, &["x", "y", "z"]),
+        [ContextRequest::Sessions(SessionsRequest::UndoCleanup { sessions })] => {
+            assert_eq!(sessions, &["x", "y", "z"])
+        }
         other => panic!("expected one undo, got {other:?}"),
     }
     assert_eq!(undo_ids(&workspace, &visual), None);
@@ -215,9 +219,9 @@ fn the_undo_lapses_and_an_empty_cleanup_offers_none(cx: &mut TestAppContext) {
         &mut view,
         "session-cleanup",
         1,
-        Request::CleanupSessions {
+        ContextRequest::Sessions(SessionsRequest::CleanupSessions {
             older_than_ms: Some(86_400_000),
-        },
+        }),
         serde_json::json!({"hidden":[]}),
     );
     show(&workspace, &mut visual, view);
@@ -229,9 +233,9 @@ fn the_undo_lapses_and_an_empty_cleanup_offers_none(cx: &mut TestAppContext) {
         &mut view,
         "session-cleanup",
         2,
-        Request::CleanupSessions {
+        ContextRequest::Sessions(SessionsRequest::CleanupSessions {
             older_than_ms: None,
-        },
+        }),
         serde_json::json!({"hidden":["x"]}),
     );
     show(&workspace, &mut visual, view);
@@ -251,9 +255,10 @@ fn a_failed_cleanup_says_so_and_keeps_the_prompt(cx: &mut TestAppContext) {
     let mut view = base(suggested(23));
     view.sessions.cleanup = (RequestState {
         number: 1,
-        request: Request::CleanupSessions {
+        request: SessionsRequest::CleanupSessions {
             older_than_ms: None,
-        },
+        }
+        .into(),
         loading: false,
         value: Arc::new(Value::Null),
         error: Some("hub unavailable".into()),

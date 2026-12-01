@@ -1,7 +1,8 @@
 //! Archiving: hides a session (shared through the hub's archive where it has
 //! one, kept on this device where it does not) and ends its live agent.
 use super::*;
-use wks_native::features::Request;
+use wks_native::requests::ContextRequest;
+use wks_native::requests::SessionsRequest;
 
 impl Workspace {
     /// Hidden from the normal list. The hub's shared archive (so web and
@@ -40,10 +41,12 @@ impl Workspace {
         }
         match self
             .controller
-            .command(Command::Request(Request::SetArchive {
-                session: id.into(),
-                archived,
-            })) {
+            .command(Command::Request(ContextRequest::Sessions(
+                SessionsRequest::SetArchive {
+                    session: id.into(),
+                    archived,
+                },
+            ))) {
             Ok(()) => {
                 self.extras.archive_inflight.insert(id.into(), archived);
             }
@@ -227,7 +230,9 @@ impl Workspace {
         }
         if let Err(error) = self
             .controller
-            .command(Command::Request(Request::EndSession { session: id.into() }))
+            .command(Command::Request(ContextRequest::Sessions(
+                SessionsRequest::EndSession { session: id.into() },
+            )))
         {
             self.extras.notice = format!("Could not end the session's agent: {error}");
         }

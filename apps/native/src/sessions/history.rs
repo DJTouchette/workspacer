@@ -16,8 +16,31 @@
 //!
 //! Anything else is grouped by its own folder. Groups and their rows are
 //! ordered by most recent activity.
+use serde_json::{Value, json};
+
 use crate::sessions::session::Session;
 use crate::workspace::projects::{self, KnownProject, Source, WorktreeRepo};
+
+/// Rows one `sessions.history` read asks for.
+pub const HISTORY_PAGE: u32 = 200;
+
+/// A `sessions.history` reply as the page holds it:
+/// `{history: true, query, cursor, sessions, next}`. `None` for anything
+/// that is not one (an `{ok:false}` result, a missing `sessions` array).
+pub fn history_page(page: Value, query: &str, cursor: Option<&str>) -> Option<Value> {
+    let sessions = page.get("sessions")?.as_array()?.clone();
+    let next = page
+        .get("next")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    Some(json!({
+        "history": true,
+        "query": query,
+        "cursor": cursor,
+        "sessions": sessions,
+        "next": next,
+    }))
+}
 
 /// One history row as the screen shows it.
 #[derive(Clone, Debug, Default, PartialEq)]

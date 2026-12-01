@@ -164,7 +164,7 @@ impl Workspace {
                         continue;
                     }
                     self.show_screen(Screen::Changes, window, cx);
-                    self.request(wks_native::features::Request::Changes { cwd }, cx);
+                    self.request(wks_native::requests::WorkspaceRequest::Changes { cwd }, cx);
                 }
                 Effect::Spawn { cwd, claude } => {
                     if self.demo {

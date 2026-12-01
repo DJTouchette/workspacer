@@ -6,18 +6,25 @@ use std::{sync::Arc, time::Duration};
 use wks_native::{
     controller::{Command, Controller, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
-    features::{JobAction, Request, Slot},
+    fleet::requests::JobAction,
     fleet::{
         jobs,
         state::{JobList, RunList},
     },
+    requests::{FleetRequest, Policy, Slot},
 };
 
-async fn run<T>(controller: &Controller, request: Request, slot: fn(&View) -> &Slot<T>) -> Slot<T> {
+async fn run<T>(
+    controller: &Controller,
+    request: FleetRequest,
+    slot: fn(&View) -> &Slot<T, FleetRequest>,
+) -> Slot<T, FleetRequest> {
     let key = request.key();
     let mut views = controller.views.clone();
     let before = slot(&views.borrow()).number;
-    controller.command(Command::Request(request)).unwrap();
+    controller
+        .command(Command::Request(request.into()))
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let view: Arc<View> = views.borrow_and_update().clone();
@@ -32,14 +39,14 @@ async fn run<T>(controller: &Controller, request: Request, slot: fn(&View) -> &S
     .unwrap_or_else(|_| panic!("{key} never completed"))
 }
 
-fn job_rows(slot: &Slot<JobList>) -> Vec<jobs::Job> {
+fn job_rows(slot: &Slot<JobList, FleetRequest>) -> Vec<jobs::Job> {
     slot.value
         .as_deref()
         .map(|l| l.0.clone())
         .unwrap_or_default()
 }
 
-fn run_rows(slot: &Slot<RunList>) -> Vec<jobs::Run> {
+fn run_rows(slot: &Slot<RunList, FleetRequest>) -> Vec<jobs::Run> {
     slot.value
         .as_deref()
         .map(|l| l.0.clone())
@@ -90,7 +97,7 @@ async fn jobs_view_reads_and_owner_writes_round_trip_through_the_hub() {
     .await
     .unwrap();
 
-    let listed = run(&controller, Request::Jobs, |v| &v.fleet.jobs).await;
+    let listed = run(&controller, FleetRequest::Jobs, |v| &v.fleet.jobs).await;
     assert_eq!(listed.error, None);
     let rows = job_rows(&listed);
     assert_eq!(rows.len(), 2);
@@ -98,7 +105,7 @@ async fn jobs_view_reads_and_owner_writes_round_trip_through_the_hub() {
 
     let approved = run(
         &controller,
-        Request::JobAction(JobAction::Save(rows[0].approval())),
+        FleetRequest::JobAction(JobAction::Save(rows[0].approval())),
         |v| &v.fleet.job_action,
     )
     .await;
@@ -114,16 +121,18 @@ async fn jobs_view_reads_and_owner_writes_round_trip_through_the_hub() {
 
     let started = run(
         &controller,
-        Request::JobAction(JobAction::Run("job".into())),
+        FleetRequest::JobAction(JobAction::Run("job".into())),
         |v| &v.fleet.job_action,
     )
     .await;
     assert_eq!(started.error, None);
     let history = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let state = run(&controller, Request::JobHistory { id: "job".into() }, |v| {
-                &v.fleet.history
-            })
+            let state = run(
+                &controller,
+                FleetRequest::JobHistory { id: "job".into() },
+                |v| &v.fleet.history,
+            )
             .await;
             let runs = run_rows(&state);
             if !runs.is_empty() {
@@ -136,12 +145,12 @@ async fn jobs_view_reads_and_owner_writes_round_trip_through_the_hub() {
     .unwrap();
     assert_eq!(history[0].label(), "ok");
     // Every job's runs together, each saying which job it was.
-    let all = run_rows(&run(&controller, Request::JobRuns, |v| &v.fleet.runs).await);
+    let all = run_rows(&run(&controller, FleetRequest::JobRuns, |v| &v.fleet.runs).await);
     assert_eq!(all.first().map(|r| r.job_id.as_str()), Some("job"));
 
     let paused = run(
         &controller,
-        Request::JobAction(JobAction::Save(rows[0].with_enabled(false))),
+        FleetRequest::JobAction(JobAction::Save(rows[0].with_enabled(false))),
         |v| &v.fleet.job_action,
     )
     .await;
@@ -149,7 +158,7 @@ async fn jobs_view_reads_and_owner_writes_round_trip_through_the_hub() {
 
     let removed = run(
         &controller,
-        Request::JobAction(JobAction::Remove("job".into())),
+        FleetRequest::JobAction(JobAction::Remove("job".into())),
         |v| &v.fleet.job_action,
     )
     .await;

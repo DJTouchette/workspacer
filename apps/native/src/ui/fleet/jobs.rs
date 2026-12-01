@@ -9,8 +9,9 @@
 //! last runs so a failing job stands out without opening it.
 use super::*;
 use wks_native::conversation::timing::now_ms;
-use wks_native::features::{JobAction, Request};
 use wks_native::fleet::jobs::{self, Job, Run};
+use wks_native::fleet::requests::JobAction;
+use wks_native::requests::FleetRequest;
 
 pub(in crate::ui) const JOBS_DESCRIPTION: &str =
     "Work the hub runs on a schedule, even while this window is closed.";
@@ -41,7 +42,7 @@ impl Workspace {
 
     fn job_action(&mut self, action: JobAction, cx: &mut Context<Self>) {
         self.extras.job_confirm_remove = None;
-        self.request(Request::JobAction(action), cx);
+        self.request(FleetRequest::JobAction(action), cx);
     }
 
     fn toggle_job(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -50,7 +51,7 @@ impl Workspace {
             self.extras.job_expanded = None;
         } else {
             self.extras.job_expanded = Some(id.to_owned());
-            self.request(Request::JobHistory { id: id.to_owned() }, cx);
+            self.request(FleetRequest::JobHistory { id: id.to_owned() }, cx);
         }
         cx.notify();
     }
@@ -151,8 +152,8 @@ impl Workspace {
                     .debug_selector(|| "jobs-retry".into())
                     .when(connected, |d| {
                         d.on_click(cx.listener(|this, _, _, cx| {
-                            this.request(Request::Jobs, cx);
-                            this.request(Request::JobRuns, cx);
+                            this.request(FleetRequest::Jobs, cx);
+                            this.request(FleetRequest::JobRuns, cx);
                         }))
                     }),
             ),
@@ -209,7 +210,7 @@ impl Workspace {
                         if this.extras.job_runs_tab != runs_tab {
                             this.extras.job_runs_tab = runs_tab;
                             if runs_tab {
-                                this.request(Request::JobRuns, cx);
+                                this.request(FleetRequest::JobRuns, cx);
                             }
                             cx.notify();
                         }
@@ -987,7 +988,7 @@ impl Workspace {
     fn job_history(&self, id: &str) -> Div {
         let p = self.palette();
         let state = Some(&self.view.fleet.history).filter(
-            |s| matches!(&s.request, Some(Request::JobHistory { id: asked }) if asked == id),
+            |s| matches!(&s.request, Some(FleetRequest::JobHistory { id: asked }) if asked == id),
         );
         let caption = |text: &'static str| {
             div()

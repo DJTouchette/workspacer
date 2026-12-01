@@ -8,9 +8,10 @@ use super::*;
 use crate::ui::workspace::projects;
 use gpui::AnyElement;
 use wks_native::{
-    features::Request,
     kernel::Provider,
     launch::handoff::{self, Brief, Stage},
+    requests::ContextRequest,
+    requests::LaunchRequest,
 };
 
 impl Workspace {
@@ -134,7 +135,7 @@ impl Workspace {
         self.load_models(false, cx);
         // Installed check only: no test request to the provider.
         self.request(
-            Request::Setup {
+            LaunchRequest::Setup {
                 provider: target,
                 check: false,
             },
@@ -223,7 +224,7 @@ impl Workspace {
     /// unknown (not checked, failed, or an older hub), which never blocks.
     fn handoff_detection(&self, target: &Provider) -> (bool, Option<bool>) {
         let setup = self.view.requests.get("setup").filter(
-            |state| matches!(&state.request, Request::Setup { provider, .. } if provider == target),
+            |state| matches!(&state.request, ContextRequest::Launch(LaunchRequest::Setup { provider, .. }) if provider == target),
         );
         let found = setup.filter(|state| !state.loading).and_then(|state| {
             state.value["installed"]
@@ -641,6 +642,7 @@ impl Workspace {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext, size};
+    use wks_native::requests::WorkspaceRequest;
     use wks_native::{
         controller::SpawnReceipt,
         launch::Permission,
@@ -692,12 +694,14 @@ mod tests {
                 c,
                 Command::LoadModels { .. }
                     | Command::Request(
-                        Request::Setup { check: false, .. }
-                            | Request::Projects
-                            | Request::ProjectGroups
-                            | Request::InspectProject { .. }
-                            | Request::BrowseFolders { .. }
-                            | Request::ProjectIcons { .. }
+                        wks_native::requests::ContextRequest::Launch(LaunchRequest::Setup {
+                            check: false,
+                            ..
+                        }) | ContextRequest::Workspace(WorkspaceRequest::Projects)
+                            | ContextRequest::Workspace(WorkspaceRequest::ProjectGroups)
+                            | ContextRequest::Workspace(WorkspaceRequest::InspectProject { .. })
+                            | ContextRequest::Workspace(WorkspaceRequest::BrowseFolders { .. })
+                            | ContextRequest::Workspace(WorkspaceRequest::ProjectIcons { .. })
                     )
             )
         })
@@ -774,7 +778,7 @@ mod tests {
         click_title_action(&workspace, &mut visual, "open-handoff");
         let seen: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
         assert!(seen.iter().any(|c| matches!(c,
-            Command::Request(Request::Setup { provider, check: false }) if provider == "codex")));
+            Command::Request(wks_native::requests::ContextRequest::Launch(LaunchRequest::Setup { provider, check: false })) if provider == "codex")));
         workspace.read_with(&visual, |this, cx| {
             assert_eq!(this.screen, Screen::Handoff);
             assert_eq!(this.provider, "codex");
@@ -947,12 +951,13 @@ mod tests {
                 let mut next = view(vec![source("claude")]);
                 next.requests.insert(
                     "setup",
-                    wks_native::features::RequestState {
+                    wks_native::requests::RequestState {
                         number: 1,
-                        request: Request::Setup {
+                        request: LaunchRequest::Setup {
                             provider: "codex".into(),
                             check: false,
-                        },
+                        }
+                        .into(),
                         loading: false,
                         value: Arc::new(serde_json::json!({
                             "installed":[{"provider":"codex","found":false}]
@@ -993,7 +998,7 @@ mod tests {
         visual.run_until_parked();
         let seen: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
         assert!(seen.iter().any(|c| matches!(c,
-            Command::Request(Request::Setup { provider, check: false }) if provider == "claude")));
+            Command::Request(wks_native::requests::ContextRequest::Launch(LaunchRequest::Setup { provider, check: false })) if provider == "claude")));
         workspace.read_with(&visual, |this, _| {
             assert_eq!(this.screen, Screen::Handoff);
             assert_eq!(this.provider, "claude");

@@ -10,10 +10,13 @@ use super::*;
 use crate::ui::fleet::jobs;
 use crate::ui::workspace::projects;
 use wks_native::conversation::timing::now_ms;
-use wks_native::features::{HostAction, Request};
+use wks_native::requests::ContextRequest;
+use wks_native::requests::TopologyRequest;
+use wks_native::requests::WorkspaceRequest;
 use wks_native::topology::hosts::{
     self, Card, HostChoice, Item, QueueLimits, Resources, Snapshot, State, Support,
 };
+use wks_native::topology::requests::HostAction;
 
 pub(in crate::ui) const HOSTS_DESCRIPTION: &str =
     "What each machine has free, and the work waiting for it.";
@@ -33,10 +36,13 @@ impl Workspace {
     /// the page stays open.
     pub(in crate::ui) fn open_hosts(&mut self, cx: &mut Context<Self>) {
         self.command(Command::WatchHosts(true), cx);
-        self.request(Request::Hosts, cx);
+        self.request(TopologyRequest::Hosts, cx);
         // Project links are not polled: the matrix asks every peer, and
         // `projects.linksChanged` re-reads it.
-        self.command(Command::Request(Request::ProjectLinks), cx);
+        self.command(
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::ProjectLinks)),
+            cx,
+        );
         if self.extras.hosts_poll.is_some() {
             return;
         }
@@ -54,7 +60,10 @@ impl Workspace {
                         {
                             // Not `request`: that clears the page's notice
                             // (a launch's confirmation).
-                            this.command(Command::Request(Request::Hosts), cx);
+                            this.command(
+                                Command::Request(ContextRequest::Topology(TopologyRequest::Hosts)),
+                                cx,
+                            );
                         }
                         open
                     })
@@ -94,7 +103,7 @@ impl Workspace {
             if state.error.is_none()
                 && !self.extras.launch_host_cwd_picked
                 && let HostChoice::Peer(peer) = &self.extras.launch_host
-                && let Some(Request::QueueTargets { cwd: Some(cwd), .. }) = &state.request
+                && let Some(TopologyRequest::QueueTargets { cwd: Some(cwd), .. }) = &state.request
                 && !cwd.is_empty()
                 && *cwd == self.projects.cwd
                 && let Some(resolved) = state
@@ -129,7 +138,10 @@ impl Workspace {
             && let Some(state) = next.topology.host_action.status()
             && !state.loading
             && state.number > self.extras.limits_after
-            && matches!(state.request, Request::HostAction(HostAction::SetConfig(_)))
+            && matches!(
+                state.request,
+                TopologyRequest::HostAction(HostAction::SetConfig(_))
+            )
         {
             self.extras.limits_sent = false;
             match state.error {
@@ -151,7 +163,7 @@ impl Workspace {
                 Some(error) => self.spawn_error = error.clone(),
                 None => {
                     let best = matches!(&state.request,
-                        Some(Request::QueueSubmit(params)) if params["host"] == "any");
+                        Some(TopologyRequest::QueueSubmit(params)) if params["host"] == "any");
                     let line = state
                         .value
                         .as_deref()
@@ -209,7 +221,7 @@ impl Workspace {
             .filter(|s| {
                 matches!(
                     s.request,
-                    Some(Request::HostAction(HostAction::Cancel { .. }))
+                    Some(TopologyRequest::HostAction(HostAction::Cancel { .. }))
                 )
             })
             .filter(|s| !s.loading)
@@ -531,7 +543,7 @@ impl Workspace {
                     .when(can_cancel, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
                             this.request(
-                                Request::HostAction(HostAction::Cancel {
+                                TopologyRequest::HostAction(HostAction::Cancel {
                                     id: id.clone(),
                                     host: host.clone(),
                                 }),
@@ -571,7 +583,10 @@ impl Workspace {
                 self.extras.limits_error.clear();
                 self.extras.limits_sent = true;
                 self.extras.limits_after = self.view.topology.host_action.number;
-                self.request(Request::HostAction(HostAction::SetConfig(patch)), cx);
+                self.request(
+                    TopologyRequest::HostAction(HostAction::SetConfig(patch)),
+                    cx,
+                );
             }
             Ok(None) => {
                 self.extras.limits_open = false;

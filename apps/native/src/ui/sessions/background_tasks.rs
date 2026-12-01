@@ -17,7 +17,8 @@ use crate::ui::shell::portrait;
 use chrome::{Tone, interactive_control};
 use gpui::{AnyElement, ListHorizontalSizingBehavior, ScrollStrategy, ScrollWheelEvent, deferred};
 use gpui_component::tooltip::Tooltip;
-use wks_native::features::Request;
+use wks_native::requests::ContextRequest;
+use wks_native::requests::SessionsRequest;
 use wks_native::sessions::background_tasks::{self as bg, Kind, Log, Source};
 
 /// Same slide as the file viewer.
@@ -192,14 +193,14 @@ impl Workspace {
         if log.done || self.tasks.failed.is_some() || !self.view.shell.connected {
             return;
         }
-        let request = Request::TaskOutput {
+        let request = SessionsRequest::TaskOutput {
             session: log.session.clone(),
             task: log.task.clone(),
             source: log.source,
             offset: log.next_offset,
         };
         // Not `request()`: a once-a-second read must not clear notices.
-        self.command(Command::Request(request), cx);
+        self.command(Command::Request(request.into()), cx);
     }
 
     fn ensure_task_clock(&mut self, cx: &mut Context<Self>) {
@@ -257,12 +258,12 @@ impl Workspace {
             self.tasks.applied = state.number;
             if let (
                 Some(log),
-                Request::TaskOutput {
+                ContextRequest::Sessions(SessionsRequest::TaskOutput {
                     session,
                     task,
                     source,
                     ..
-                },
+                }),
             ) = (&mut self.tasks.log, &state.request)
                 && log.session == *session
                 && log.task == *task
@@ -285,7 +286,7 @@ impl Workspace {
             && state.number > self.tasks.stop_seen
         {
             self.tasks.stop_seen = state.number;
-            if matches!(&state.request, Request::TaskStop { session, .. } if *session == self.tasks.session)
+            if matches!(&state.request, ContextRequest::Sessions(SessionsRequest::TaskStop { session, .. }) if *session == self.tasks.session)
             {
                 self.tasks.notice = Some(match &state.error {
                     Some(error) => (
@@ -347,10 +348,10 @@ impl Workspace {
         self.tasks.confirm_stop = None;
         self.tasks.notice = Some(("Stopping…".into(), Tone::Loading));
         self.command(
-            Command::Request(Request::TaskStop {
+            Command::Request(ContextRequest::Sessions(SessionsRequest::TaskStop {
                 session: self.tasks.session.clone(),
                 task: task.to_owned(),
-            }),
+            })),
             cx,
         );
         cx.notify();

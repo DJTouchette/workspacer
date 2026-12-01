@@ -19,6 +19,10 @@ pub use crate::launch::state::SpawnReceipt;
 pub use crate::sessions::state::{ActionReceipt, ArchiveReceipt, ChildTarget, PendingMessage};
 pub use crate::workspace::state::ProjectTouchReceipt;
 
+use crate::requests::{
+    AnySlot, ContextRequest, ConversationRequest, LaunchRequest, Policy, RequestState,
+    SessionsRequest, Status, TopologyRequest, WorkspaceRequest,
+};
 use crate::{
     conversation::transcript::ConversationSnapshot,
     conversation::transcript::Delta,
@@ -365,7 +369,7 @@ pub enum Command {
     ResumePowerPause(u64),
     Select(SessionId),
     OpenRecent(Box<Session>),
-    Request(crate::features::Request),
+    Request(ContextRequest),
     Act {
         session: SessionId,
         action: Action,
@@ -405,7 +409,7 @@ pub struct View {
     pub workspace: crate::workspace::state::WorkspaceState,
     pub topology: crate::topology::state::TopologyState,
     pub shell: crate::shell::state::ShellState,
-    pub requests: BTreeMap<&'static str, crate::features::RequestState>,
+    pub requests: BTreeMap<&'static str, RequestState>,
 }
 
 impl View {
@@ -427,13 +431,10 @@ impl View {
 
     /// Where request `key` stands, whether its slot is typed (on a context's
     /// slice) or still keyed in [`Self::requests`].
-    pub fn status(&self, key: &str) -> Option<crate::features::Status<'_>> {
+    pub fn status(&self, key: &str) -> Option<Status<'_>> {
         match self.slot(key) {
             Some(slot) => slot.status(),
-            None => self
-                .requests
-                .get(key)
-                .map(crate::features::RequestState::status),
+            None => self.requests.get(key).map(|state| state.status().erased()),
         }
     }
 
@@ -444,7 +445,7 @@ impl View {
 
     /// Hold `state` in its request's slot, typed or keyed, as the controller
     /// does when a request finishes (tests and fixtures build views this way).
-    pub fn put_request(&mut self, state: crate::features::RequestState) {
+    pub fn put_request(&mut self, state: RequestState) {
         let key = state.request.key();
         if matches!(key, "projects" | "project-save" | "project-touch") && state.error.is_none() {
             self.workspace
@@ -459,7 +460,7 @@ impl View {
     }
 
     /// The typed slot for request `key`, on whichever slice owns it.
-    fn slot(&self, key: &str) -> Option<&dyn crate::features::AnySlot> {
+    fn slot(&self, key: &str) -> Option<&dyn AnySlot> {
         None.or_else(|| self.fleet.slot(key))
             .or_else(|| self.topology.slot(key))
             .or_else(|| self.workspace.slot(key))
@@ -469,7 +470,7 @@ impl View {
     }
 
     /// [`Self::slot`], to drive.
-    fn slot_mut(&mut self, key: &str) -> Option<&mut dyn crate::features::AnySlot> {
+    fn slot_mut(&mut self, key: &str) -> Option<&mut dyn AnySlot> {
         None.or(self.fleet.slot_mut(key))
             .or(self.topology.slot_mut(key))
             .or(self.workspace.slot_mut(key))
@@ -771,7 +772,7 @@ impl Controller {
 enum Completion {
     /// (epoch, selection, the `beforeSeq` asked for, the page).
     Older(u64, u64, u64, Result<Value>),
-    Request(u64, u64, crate::features::Request, Result<Value>),
+    Request(u64, u64, ContextRequest, Result<Value>),
     Models(u64, u64, Result<Vec<crate::launch::ModelChoice>>),
     /// The Claude catalog read at connect: its (alias, label) version guesses.
     ModelSeed(u64, Result<Vec<(String, String)>>),
@@ -1054,9 +1055,11 @@ impl ControllerLoop {
             Command::Request(request) => {
                 // Project changes made elsewhere are watched once projects
                 // have been read.
-                use crate::features::Request as R;
                 let groups = !self.groups_watch
-                    && matches!(request, R::ProjectGroups)
+                    && matches!(
+                        request,
+                        ContextRequest::Workspace(WorkspaceRequest::ProjectGroups)
+                    )
                     && self.view.may_call(methods::PROJECT_GROUPS_LIST);
                 self.request(request);
                 self.groups_watch |= groups;
@@ -1282,8 +1285,10 @@ impl ControllerLoop {
         });
     }
 
-    fn request(&mut self, request: crate::features::Request) {
-        if let crate::features::Request::SubagentHistory { session, agent } = &request
+    fn request(&mut self, request: impl Into<ContextRequest>) {
+        let request = request.into();
+        if let ContextRequest::Conversation(ConversationRequest::SubagentHistory { session, agent }) =
+            &request
             && (self.view.sessions.selected.as_ref() != Some(session)
                 || !self.sessions.get(session).is_some_and(|parent| {
                     parent.subagents.as_array().is_some_and(|children| {
@@ -1301,53 +1306,28 @@ impl ControllerLoop {
             return;
         }
         let key = request.key();
-        // A write already on its way cannot be recalled: superseding it would
-        // report "superseded" for a change the hub may still apply.
-        if matches!(
-            key,
-            "upload"
-                | "project-save"
-                | "file-save"
-                | "job-action"
-                | "host-action"
-                | "link-action"
-                | "queue-submit"
-                | "project-group-save"
-                | "project-group-remove"
-                | "task-stop"
-                | "git-action"
-                | "fork"
-                | "rewind-files"
-                | "pr-link"
-                | "pr-action"
-                | "session-cleanup"
-                | "session-snooze"
-                | "session-undo"
-                | "session-forget"
-                | "provider-cli-update-claude"
-                | "provider-cli-update-codex"
-                | "provider-cli-update-antigravity"
-        ) && self.view.status(key).is_some_and(|s| {
-            // A rewind PREVIEW changes nothing: a newer one (another message,
-            // or a retry) supersedes it. Only a real rewind is never recalled.
-            s.loading
-                && !matches!(
-                    &s.request,
-                    crate::features::Request::RewindFiles { preview: true, .. }
-                )
-        }) {
+        let in_flight = self.view.slot(key).map_or_else(
+            || {
+                self.view
+                    .requests
+                    .get(key)
+                    .map(|s| (s.loading, Some(s.request.clone()), s.error.is_some()))
+            },
+            |slot| {
+                slot.status()
+                    .map(|s| (s.loading, slot.request(), s.error.is_some()))
+            },
+        );
+        // A write already on its way cannot be recalled (see
+        // `Policy::never_superseded`).
+        if let Some((true, Some(before), _)) = &in_flight
+            && before.never_superseded()
+        {
             return;
         }
         self.action_number += 1;
         let number = self.action_number;
-        // Each accepted touch keeps its own job. Jobs queue on the shared
-        // per-hub FIFO transaction lock; never cancel an acknowledged launch's
-        // recency update merely because another launch used the same slot.
-        // Seen marks queue too: opening one session never recalls another's.
-        let queued = matches!(
-            key,
-            "project-touch" | "archive-set" | "session-end" | "session-seen"
-        );
+        let queued = request.queued();
         if !queued && let Some(abort) = self.request_aborts.remove(key) {
             abort.abort();
         }
@@ -1355,28 +1335,8 @@ impl ControllerLoop {
         if !queued {
             self.request_aborts.insert(key, abort);
         }
-        // Re-checking the same folder keeps the last answer up (the New Agent
-        // form asks on every open) instead of blanking it to a spinner.
-        let keep = self.view.status(key).is_some_and(|before| {
-            match (&request, before.request) {
-                (
-                    crate::features::Request::InspectProject { path },
-                    crate::features::Request::InspectProject { path: was },
-                ) => path == was && before.error.is_none(),
-                // A refresh of the same pull request keeps its threads on screen.
-                (
-                    crate::features::Request::PrThreads { url },
-                    crate::features::Request::PrThreads { url: was },
-                ) => url == was,
-                // Hosts' launch targets and project links stay on screen while a
-                // re-read (another folder, a refresh, a link change) is running.
-                (
-                    crate::features::Request::QueueTargets { .. }
-                    | crate::features::Request::ProjectLinks,
-                    _,
-                ) => before.error.is_none(),
-                _ => false,
-            }
+        let keep = in_flight.is_some_and(|(_, before, failed)| {
+            before.is_some_and(|before| request.keeps(&before, failed))
         });
         match self.view.slot_mut(key) {
             Some(slot) => slot.begin(number, request.clone(), keep),
@@ -1387,7 +1347,7 @@ impl ControllerLoop {
                 };
                 self.view.requests.insert(
                     key,
-                    crate::features::RequestState {
+                    RequestState {
                         number,
                         request: request.clone(),
                         loading: true,
@@ -1969,20 +1929,20 @@ impl ControllerLoop {
                 self.fetch_model_seed();
                 // Re-read the shared archive on every connect: changes made by
                 // another client while this one was away have no replay.
-                self.request(crate::features::Request::Archive);
+                self.request(SessionsRequest::Archive);
                 // The same for the shared open set, which says what is Paused.
-                self.request(crate::features::Request::OpenSessions);
+                self.request(SessionsRequest::OpenSessions);
                 // And the finished-turn marks another client may have cleared.
-                self.request(crate::features::Request::Unseen);
+                self.request(SessionsRequest::Unseen);
                 // Where a launch could run: the New Agent host picker shows
                 // only when this hub answers (older hubs have no queue).
-                self.request(crate::features::Request::QueueTargets {
+                self.request(TopologyRequest::QueueTargets {
                     provider: None,
                     cwd: None,
                 });
                 if self.hosts_watch {
-                    self.request(crate::features::Request::Hosts);
-                    self.request(crate::features::Request::ProjectLinks);
+                    self.request(TopologyRequest::Hosts);
+                    self.request(WorkspaceRequest::ProjectLinks);
                 }
                 let child = self.view.sessions.child.clone();
                 self.select(self.view.sessions.selected.clone()).await;
@@ -2012,7 +1972,7 @@ impl ControllerLoop {
                 // links are about its own projects): re-read the matrix.
                 if topic == events::PROJECTS_LINKS_CHANGED {
                     if self.hosts_watch && hub.as_deref().is_none_or(str::is_empty) {
-                        self.request(crate::features::Request::ProjectLinks);
+                        self.request(WorkspaceRequest::ProjectLinks);
                     }
                     return;
                 }
@@ -2048,7 +2008,7 @@ impl ControllerLoop {
                     self.apply_archive(&data);
                 } else if topic == events::PROJECT_GROUPS_CHANGED {
                     if self.view.status("project-groups").is_some() {
-                        self.request(crate::features::Request::ProjectGroups);
+                        self.request(WorkspaceRequest::ProjectGroups);
                     }
                 } else if topic == events::SESSION_OPEN_CHANGED {
                     self.apply_open(&data);
@@ -2304,7 +2264,7 @@ impl ControllerLoop {
                                 && !text.trim().is_empty()
                                 && text.len() <= 65536
                                 && !images.is_empty()
-                                && images.len() <= crate::features::MAX_IMAGES
+                                && images.len() <= crate::sessions::attachments::MAX_IMAGES
                                 && s.takes_images()
                         }
                         Action::Queue(op) => op.text().is_none_or(|text| {
@@ -2514,7 +2474,7 @@ impl ControllerLoop {
             Completion::Request(epoch, number, request, result) => {
                 let key = request.key();
                 if epoch != self.epoch
-                    || (!matches!(key, "project-touch" | "archive-set")
+                    || (!request.settles_out_of_order()
                         && self.view.status(key).is_none_or(|s| s.number != number))
                 {
                     return;
@@ -2550,25 +2510,26 @@ impl ControllerLoop {
                 }
                 // A saved or removed link changes what the matrix resolves.
                 if key == "link-action" && error.is_none() && self.hosts_watch {
-                    self.request(crate::features::Request::ProjectLinks);
+                    self.request(WorkspaceRequest::ProjectLinks);
                 }
                 // An older page joins the list it was asked for; one asked
                 // for a list since replaced (a refresh) is dropped.
-                if let crate::features::Request::HistoryPage {
+                if let ContextRequest::Sessions(SessionsRequest::HistoryPage {
                     cursor: Some(cursor),
                     ..
-                } = &request
+                }) = &request
                     && error.is_none()
                 {
                     self.append_history(cursor, &value);
                 }
-                if let crate::features::Request::ForgetSession { session } = &request
+                if let ContextRequest::Sessions(SessionsRequest::ForgetSession { session }) =
+                    &request
                     && error.is_none()
                 {
                     self.forget_history_row(session);
                 }
                 // A fork opens as soon as the hub has made it.
-                if let crate::features::Request::Fork { session, label, .. } = &request
+                if let ContextRequest::Launch(LaunchRequest::Fork { session, label, .. }) = &request
                     && error.is_none()
                     && let Some(id) = value["sessionId"].as_str().map(SessionId::from)
                 {
@@ -2592,7 +2553,9 @@ impl ControllerLoop {
                     self.select(Some(id)).await;
                     self.fetch_fleet();
                 }
-                if let crate::features::Request::SetArchive { session, archived } = &request {
+                if let ContextRequest::Sessions(SessionsRequest::SetArchive { session, archived }) =
+                    &request
+                {
                     self.view
                         .sessions
                         .archive_receipts
@@ -2606,7 +2569,9 @@ impl ControllerLoop {
                         self.view.sessions.archive_receipts.pop_front();
                     }
                 }
-                if let crate::features::Request::TouchProject { path, at } = &request {
+                if let ContextRequest::Workspace(WorkspaceRequest::TouchProject { path, at }) =
+                    &request
+                {
                     self.view
                         .workspace
                         .touch_receipts
@@ -2625,7 +2590,7 @@ impl ControllerLoop {
                     None => {
                         self.view.requests.insert(
                             key,
-                            crate::features::RequestState {
+                            RequestState {
                                 number,
                                 request,
                                 loading: false,

@@ -9,8 +9,10 @@ use crate::ui::shell::settings;
 use gpui_component::{Disableable, select::SelectEvent, switch::Switch};
 use launch::PickerItem;
 use serde_json::Value;
-use wks_native::features::{Request, TitleChange};
 use wks_native::kernel::Provider;
+use wks_native::requests::ContextRequest;
+use wks_native::requests::SessionsRequest;
+use wks_native::sessions::titles::TitleChange;
 
 /// Native catalogs (and the provider choices) cover these harnesses.
 use launch::HARNESSES;
@@ -84,7 +86,9 @@ impl Workspace {
     fn title_model(&self) -> String {
         let harness = self.title_harness();
         self.title_value()
-            .map(|v| wks_native::features::effective_title_model(v, &Provider::from(harness)))
+            .map(|v| {
+                wks_native::sessions::titles::effective_title_model(v, &Provider::from(harness))
+            })
             .unwrap_or_default()
     }
 
@@ -101,7 +105,7 @@ impl Workspace {
             return;
         }
         if !self.view.loading("titles") {
-            self.request(Request::Titles { set: None }, cx);
+            self.request(SessionsRequest::Titles { set: None }, cx);
         }
         self.load_title_models(false, cx);
     }
@@ -119,7 +123,7 @@ impl Workspace {
     fn change_titles(&mut self, change: TitleChange, cx: &mut Context<Self>) {
         if let Some(state) = self.view.requests.get("titles")
             && state.loading
-            && matches!(&state.request, Request::Titles { set: Some(sent) } if *sent == change)
+            && matches!(&state.request, ContextRequest::Sessions(SessionsRequest::Titles { set: Some(sent) }) if *sent == change)
         {
             return;
         }
@@ -130,7 +134,7 @@ impl Workspace {
         }
         self.extras.title_sent = Some(change.clone());
         self.extras.title_sent_after = self.extras.titles_receipt + 1;
-        self.request(Request::Titles { set: Some(change) }, cx);
+        self.request(SessionsRequest::Titles { set: Some(change) }, cx);
     }
 
     /// Keep the dropdown on the edited harness's catalog and saved choice.

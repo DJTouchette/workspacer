@@ -1285,7 +1285,9 @@ fn an_error_notice_offers_diagnose(cx: &mut TestAppContext) {
     visual.simulate_click(at, gpui::Modifiers::default());
     visual.run_until_parked();
     let sent = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(wks_native::features::Request::Diagnose(subject)) => Some(subject),
+        Command::Request(wks_native::requests::ContextRequest::Shell(
+            wks_native::requests::ShellRequest::Diagnose(subject),
+        )) => Some(subject),
         _ => None,
     });
     let subject = sent.expect("the notice is sent to the hub");

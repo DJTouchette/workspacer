@@ -10,10 +10,13 @@ use super::*;
 use gpui::{AnyElement, KeyDownEvent, ListHorizontalSizingBehavior, StyledText};
 use gpui_component::Sizable;
 use std::collections::BTreeSet;
+use wks_native::requests::ContextRequest;
 use wks_native::{
     conversation::diff::{self, Kind},
     conversation::links,
-    features::{GitAction, Request, RequestState},
+    requests::RequestState,
+    requests::WorkspaceRequest,
+    workspace::requests::GitAction,
 };
 
 const EXPLORER_WIDTH: f32 = 300.;
@@ -117,7 +120,7 @@ impl Workspace {
         let state = self.view.requests.get("changes");
         let cwd = state
             .and_then(|state| match &state.request {
-                Request::Changes { cwd } => Some(cwd.clone()),
+                ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }) => Some(cwd.clone()),
                 _ => None,
             })
             .or_else(|| self.selected_session().map(|s| s.cwd.clone()))?;
@@ -154,7 +157,7 @@ impl Workspace {
         if self.git_busy() {
             return;
         }
-        self.request(Request::Git(action), cx);
+        self.request(WorkspaceRequest::Git(action), cx);
     }
 
     fn commit_staged(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -193,7 +196,7 @@ impl Workspace {
             .scroll
             .scroll_to_item(0, gpui::ScrollStrategy::Top);
         self.request(
-            Request::Diff {
+            WorkspaceRequest::Diff {
                 cwd,
                 path: change.path.clone(),
                 staged,
@@ -218,7 +221,7 @@ impl Workspace {
         self.review.commit = Some(hash.to_owned());
         if self.review.mode == Mode::Commits {
             if let Some((cwd, _)) = self.review_paths() {
-                self.request(Request::Log { cwd }, cx);
+                self.request(WorkspaceRequest::Log { cwd }, cx);
             }
             self.show_commit(hash, cx);
         } else {
@@ -237,7 +240,7 @@ impl Workspace {
             .scroll
             .scroll_to_item(0, gpui::ScrollStrategy::Top);
         self.request(
-            Request::CommitDiff {
+            WorkspaceRequest::CommitDiff {
                 cwd,
                 hash: hash.to_owned(),
             },
@@ -258,7 +261,7 @@ impl Workspace {
         match mode {
             Mode::Files => self.explore(&root, cx),
             Mode::Commits => {
-                self.request(Request::Log { cwd }, cx);
+                self.request(WorkspaceRequest::Log { cwd }, cx);
                 if let Some(hash) = self.review.commit.clone() {
                     self.show_commit(&hash, cx);
                 }
@@ -306,7 +309,7 @@ impl Workspace {
             return;
         }
         self.review.action_seen = state.number;
-        let Request::Git(action) = state.request.clone() else {
+        let ContextRequest::Workspace(WorkspaceRequest::Git(action)) = state.request.clone() else {
             return;
         };
         let ok = state.error.is_none();
@@ -318,9 +321,9 @@ impl Workspace {
             )
             && self.review.mode == Mode::Commits
         {
-            self.request(Request::Log { cwd: cwd.clone() }, cx);
+            self.request(WorkspaceRequest::Log { cwd: cwd.clone() }, cx);
         }
-        self.request(Request::Changes { cwd }, cx);
+        self.request(WorkspaceRequest::Changes { cwd }, cx);
         if !ok {
             return;
         }
@@ -366,9 +369,9 @@ impl Workspace {
             return;
         };
         if self.review.mode == Mode::Commits {
-            self.request(Request::Log { cwd: cwd.clone() }, cx);
+            self.request(WorkspaceRequest::Log { cwd: cwd.clone() }, cx);
         }
-        self.request(Request::Changes { cwd }, cx);
+        self.request(WorkspaceRequest::Changes { cwd }, cx);
     }
 
     /// When the change list arrives, show the first change's diff (or keep
@@ -385,7 +388,7 @@ impl Workspace {
             return;
         }
         self.review.seen = state.number;
-        let Request::Changes { cwd } = &state.request else {
+        let ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }) = &state.request else {
             return;
         };
         let value = state.value.clone();
@@ -422,7 +425,9 @@ impl Workspace {
                     .requests
                     .get("diff")
                     .and_then(|d| match &d.request {
-                        Request::Diff { path, staged, .. } if path == &change.path => Some(*staged),
+                        ContextRequest::Workspace(WorkspaceRequest::Diff {
+                            path, staged, ..
+                        }) if path == &change.path => Some(*staged),
                         _ => None,
                     });
                 self.show_diff(&change, staged, cx)
@@ -496,9 +501,9 @@ impl Workspace {
                     )
                     .when(self.view.shell.connected, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
-                            this.request(Request::Changes { cwd: cwd.clone() }, cx);
+                            this.request(WorkspaceRequest::Changes { cwd: cwd.clone() }, cx);
                             if this.review.mode == Mode::Commits {
-                                this.request(Request::Log { cwd: cwd.clone() }, cx);
+                                this.request(WorkspaceRequest::Log { cwd: cwd.clone() }, cx);
                             }
                             if let Some((_, root)) = this.review_paths()
                                 && this.review.mode == Mode::Files
@@ -782,11 +787,14 @@ impl Workspace {
             .view
             .requests
             .get("diff")
-            .filter(|s| matches!(&s.request, Request::Diff { path, .. } if path == &selected))
+            .filter(|s| matches!(&s.request, ContextRequest::Workspace(WorkspaceRequest::Diff { path, .. }) if path == &selected))
             .cloned();
         let staged_view = matches!(
             state.as_ref().map(|s| &s.request),
-            Some(Request::Diff { staged: true, .. })
+            Some(ContextRequest::Workspace(WorkspaceRequest::Diff {
+                staged: true,
+                ..
+            }))
         );
         let parsed = self.parsed_diff(state.as_ref(), cx);
         let (name, dir) = match selected.rsplit_once(['/', '\\']) {
@@ -996,7 +1004,7 @@ impl Workspace {
             .view
             .requests
             .get("diff")
-            .filter(|s| matches!(&s.request, Request::CommitDiff { hash: h, .. } if h == &hash))
+            .filter(|s| matches!(&s.request, ContextRequest::Workspace(WorkspaceRequest::CommitDiff { hash: h, .. }) if h == &hash))
             .cloned();
         let parsed = self.parsed_diff(state.as_ref(), cx);
         let header = self
@@ -1355,7 +1363,11 @@ impl Workspace {
         };
         let push_cwd = cwd.clone();
         let committing = self.view.requests.get("git-action").is_some_and(|s| {
-            s.loading && matches!(s.request, Request::Git(GitAction::Commit { .. }))
+            s.loading
+                && matches!(
+                    s.request,
+                    ContextRequest::Workspace(WorkspaceRequest::Git(GitAction::Commit { .. }))
+                )
         });
         let composer = div()
             .p_2()

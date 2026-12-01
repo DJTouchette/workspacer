@@ -1,10 +1,11 @@
 //! Compact child rows stay with their dispatch; provider transcripts stay parent scoped.
 use super::*;
 use gpui_component::tooltip::Tooltip;
+use wks_native::requests::ContextRequest;
 use wks_native::{
     conversation::transcript::Row,
-    features::Request,
     kernel::Provider,
+    requests::ConversationRequest,
     sessions::child_agents::{ChildAgent, ChildAgents},
 };
 
@@ -312,7 +313,7 @@ impl Workspace {
                                 this.child_ui.page = 0;
                                 this.child_ui.closed = None;
                                 this.request(
-                                    Request::SubagentHistory {
+                                    ConversationRequest::SubagentHistory {
                                         session: owner.as_str().into(),
                                         agent: child_id.as_str().into(),
                                     },
@@ -419,7 +420,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let p = self.palette();
-        let Some(state)=self.view.requests.get("subagent-history").filter(|s|matches!(&s.request,Request::SubagentHistory{session,agent:target} if session==parent && target==agent)).cloned() else{return div().into_any_element();};
+        let Some(state)=self.view.requests.get("subagent-history").filter(|s|matches!(&s.request,ContextRequest::Conversation(ConversationRequest::SubagentHistory{session,agent:target}) if session==parent && target==agent)).cloned() else{return div().into_any_element();};
         if self.child_ui.closed == Some(state.number) {
             return div()
                 .debug_selector(|| "closed-child-transcript".into())
@@ -481,7 +482,7 @@ impl Workspace {
                             |d| {
                                 d.on_click(cx.listener(move |this, _, _, cx| {
                                     this.request(
-                                        Request::SubagentHistory {
+                                        ConversationRequest::SubagentHistory {
                                             session: owner.as_str().into(),
                                             agent: target.as_str().into(),
                                         },

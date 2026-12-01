@@ -3,7 +3,7 @@
 //! refresh never cancels a Serve change that is still running.
 use super::*;
 use gpui_component::{Disableable, switch::Switch};
-use wks_native::features::Request;
+use wks_native::requests::TopologyRequest;
 use wks_native::topology::remote::{Action as RemoteAction, Remote, SCOPES};
 
 /// Settings-local choices that are not worth persisting.
@@ -35,7 +35,7 @@ impl Workspace {
 
     pub(in crate::ui) fn refresh_remote(&mut self, cx: &mut Context<Self>) {
         if !self.view.topology.remote_action.is_loading() {
-            self.request(Request::Remote, cx);
+            self.request(TopologyRequest::Remote, cx);
         }
     }
 
@@ -45,7 +45,7 @@ impl Workspace {
         }
         self.remote.confirm_revoke = None;
         self.remote.confirm_reset = false;
-        self.request(Request::RemoteAction(action), cx);
+        self.request(TopologyRequest::RemoteAction(action), cx);
     }
 
     fn note(&self, text: impl Into<SharedString>, color: u32) -> Div {

@@ -155,7 +155,10 @@ fn enter_sends_setting_swaps_send_and_newline_in_the_composer_only(cx: &mut Test
 #[gpui::test]
 fn draft_images_preview_as_thumbnails_and_stay_removable(cx: &mut TestAppContext) {
     use base64::Engine;
-    use wks_native::features::{Request, RequestState};
+    use wks_native::requests::SessionsRequest;
+
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let shot = "/hub/uploads/a/Screenshot.png";
     visual.update(|window, cx| {
@@ -174,7 +177,9 @@ fn draft_images_preview_as_thumbnails_and_stay_removable(cx: &mut TestAppContext
     visual.run_until_parked();
     let mut requested = None;
     while let Ok(command) = commands.try_recv() {
-        if let Command::Request(Request::Previews { paths }) = command {
+        if let Command::Request(ContextRequest::Sessions(SessionsRequest::Previews { paths })) =
+            command
+        {
             requested = Some(paths);
         }
     }
@@ -201,9 +206,10 @@ fn draft_images_preview_as_thumbnails_and_stay_removable(cx: &mut TestAppContext
         "previews",
         RequestState {
             number: 1,
-            request: Request::Previews {
+            request: SessionsRequest::Previews {
                 paths: vec![shot.into()],
-            },
+            }
+            .into(),
             loading: false,
             value: Arc::new(serde_json::json!({
                 shot: {"width":4,"height":3,"dataUrl":format!("data:image/png;base64,{data}")}
@@ -733,7 +739,9 @@ fn secondary_views_preserve_drafts_and_only_request_reads(cx: &mut TestAppContex
     });
     assert!(matches!(
         commands.try_recv().unwrap(),
-        Command::Request(wks_native::features::Request::Changes { .. })
+        Command::Request(wks_native::requests::ContextRequest::Workspace(
+            wks_native::requests::WorkspaceRequest::Changes { .. }
+        ))
     ));
     assert!(commands.try_recv().is_err());
 }
@@ -1015,9 +1023,10 @@ fn stream_sessions_send_small_images_as_images_and_refuse_to_queue_them(cx: &mut
                 );
             }
             this.extras.attachment_sizes.insert(shot.into(), 1_000);
-            this.extras
-                .attachment_sizes
-                .insert(big.into(), wks_native::features::MAX_IMAGE_BYTES + 1);
+            this.extras.attachment_sizes.insert(
+                big.into(),
+                wks_native::sessions::attachments::MAX_IMAGE_BYTES + 1,
+            );
             cx.notify();
         })
     });

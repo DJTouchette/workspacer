@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sha2::Digest;
 use std::{cmp::Ordering, path::PathBuf};
 
+pub const RELEASES_URL: &str = "https://github.com/DJTouchette/workspacer/releases";
 const REPO_API: &str = "https://api.github.com/repos/DJTouchette/workspacer/releases";
 const RELEASE_DOWNLOADS: &str = "https://github.com/DJTouchette/workspacer/releases/download/";
 /// Current installer name first; the pre-0.170 preview name stays accepted so
@@ -741,6 +742,31 @@ pub fn take_outcome(state_dir: &std::path::Path) -> Option<Value> {
     }
     let _ = std::fs::rename(&path, state_dir.join(SEEN_FILE));
     Some(value)
+}
+
+/// The installer records the release independently of Cargo's crate version.
+pub fn installed_version() -> String {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|p| p.join("build-stamp.json")))
+                // In a macOS app bundle, codesign treats everything in
+                // Contents/MacOS as code, so the stamp sits in Resources.
+                .map(|p| {
+                    let bundled = p.parent().map(|d| d.join("../Resources/build-stamp.json"));
+                    match bundled {
+                        Some(b) if cfg!(target_os = "macos") && !p.exists() && b.exists() => b,
+                        _ => p,
+                    }
+                })
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|v| v["version"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| format!("{} (development build)", env!("CARGO_PKG_VERSION")))
+        })
+        .clone()
 }
 
 #[cfg(test)]

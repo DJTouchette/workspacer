@@ -4,10 +4,11 @@
 //! the shells the hub's host has, refused when it is not a login shell, and
 //! is what the next agent terminal actually runs.
 use std::{sync::Arc, time::Duration};
+use wks_native::requests::ContextRequest;
 use wks_native::{
     controller::{Command, Controller, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
-    features::Request,
+    requests::SessionsRequest,
     sessions::terminal::{self, Status},
 };
 
@@ -31,14 +32,16 @@ async fn until(
 }
 
 /// Issue a request and wait for its own settled state.
-async fn settle(controller: &Controller, request: Request) -> Arc<View> {
+async fn settle(controller: &Controller, request: impl Into<ContextRequest>) -> Arc<View> {
     let before = controller
         .views
         .borrow()
         .requests
         .get("terminal-shell")
         .map_or(0, |s| s.number);
-    controller.command(Command::Request(request)).unwrap();
+    controller
+        .command(Command::Request(request.into()))
+        .unwrap();
     until(controller, "terminal-shell request", |v| {
         v.requests
             .get("terminal-shell")
@@ -77,7 +80,7 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
     until(&controller, "connected", |v| v.shell.connected).await;
 
     // Read: nothing configured yet, and the host's own shells are offered.
-    let read = settle(&controller, Request::TerminalShell { set: None }).await;
+    let read = settle(&controller, SessionsRequest::TerminalShell { set: None }).await;
     let state = &read.requests["terminal-shell"];
     assert!(state.error.is_none(), "{:?}", state.error);
     assert_eq!(state.value["shell"], "");
@@ -94,7 +97,7 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
     // Save /bin/sh (always an allowed login shell), verified on readback.
     let saved = settle(
         &controller,
-        Request::TerminalShell {
+        SessionsRequest::TerminalShell {
             set: Some("/bin/sh".into()),
         },
     )
@@ -154,7 +157,7 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
     std::fs::write(&sneaky, "#!/bin/sh\necho ran\n").unwrap();
     let saved = settle(
         &controller,
-        Request::TerminalShell {
+        SessionsRequest::TerminalShell {
             set: Some(sneaky.to_string_lossy().into_owned()),
         },
     )
@@ -181,7 +184,7 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
     // The choice lives in the hub's shared config, so it outlasts the hub.
     let kept = settle(
         &controller,
-        Request::TerminalShell {
+        SessionsRequest::TerminalShell {
             set: Some("/bin/sh".into()),
         },
     )
@@ -195,7 +198,7 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         .unwrap();
     let controller = host.controller();
     until(&controller, "reconnected", |v| v.shell.connected).await;
-    let reread = settle(&controller, Request::TerminalShell { set: None }).await;
+    let reread = settle(&controller, SessionsRequest::TerminalShell { set: None }).await;
     assert_eq!(reread.requests["terminal-shell"].value["shell"], "/bin/sh");
     host.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&root);

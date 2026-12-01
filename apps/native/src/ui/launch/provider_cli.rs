@@ -5,9 +5,11 @@
 //! to be on this machine, and Update runs only on a click.
 use super::*;
 use serde_json::Value;
+use wks_native::requests::ContextRequest;
 use wks_native::{
-    features::{Request, provider_cli_update_key},
     launch::provider_cli::{self as bins, PROVIDERS},
+    launch::requests::provider_cli_update_key,
+    requests::LaunchRequest,
 };
 
 impl Workspace {
@@ -16,7 +18,7 @@ impl Workspace {
         if self.demo || !self.view.shell.connected || self.view.loading("provider-clis") {
             return;
         }
-        self.request(Request::ProviderClis { set: None }, cx);
+        self.request(LaunchRequest::ProviderClis { set: None }, cx);
     }
 
     fn provider_cli_row(&self, provider: &str) -> Option<&Value> {
@@ -74,7 +76,7 @@ impl Workspace {
             return;
         }
         self.request(
-            Request::ProviderClis {
+            LaunchRequest::ProviderClis {
                 set: Some((provider.to_owned(), typed)),
             },
             cx,
@@ -94,9 +96,9 @@ impl Workspace {
         {
             self.extras.provider_clis_receipt = state.number;
             let wrote = match &state.request {
-                Request::ProviderClis {
+                ContextRequest::Launch(LaunchRequest::ProviderClis {
                     set: Some((provider, _)),
-                } => Some(provider.clone()),
+                }) => Some(provider.clone()),
                 _ => None,
             };
             match (&state.error, wrote) {
@@ -147,7 +149,7 @@ impl Workspace {
                     .insert(key, state.number);
                 // Read the versions again after an update.
                 if !self.view.loading("provider-clis") {
-                    self.request(Request::ProviderClis { set: None }, cx);
+                    self.request(LaunchRequest::ProviderClis { set: None }, cx);
                 }
             }
         }
@@ -157,7 +159,10 @@ impl Workspace {
         let state = self.view.requests.get("provider-clis");
         if let Some(state) = state.filter(|s| !s.loading)
             && let Some(error) = &state.error
-            && matches!(state.request, Request::ProviderClis { set: None })
+            && matches!(
+                state.request,
+                ContextRequest::Launch(LaunchRequest::ProviderClis { set: None })
+            )
         {
             return Some((
                 format!("Couldn't read the provider CLIs: {error}"),
@@ -316,7 +321,7 @@ impl Workspace {
             return;
         }
         self.request(
-            Request::ProviderCliUpdate {
+            LaunchRequest::ProviderCliUpdate {
                 provider: provider.to_owned(),
             },
             cx,

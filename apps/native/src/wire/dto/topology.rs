@@ -1,7 +1,7 @@
 //! Topology replies read into the Topology slice's slots.
 use serde_json::Value;
 
-use crate::features::Reply;
+use crate::requests::Reply;
 use crate::topology::hosts::{self, Snapshot, Targets};
 use crate::topology::remote::Remote;
 use crate::topology::state::Submitted;

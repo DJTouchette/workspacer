@@ -9,7 +9,8 @@
 use super::*;
 use gpui::AnyElement;
 use std::collections::{BTreeSet, VecDeque};
-use wks_native::features::Request;
+use wks_native::requests::ContextRequest;
+use wks_native::requests::WorkspaceRequest;
 
 /// Rows a tree draws before it says the rest are hidden.
 const MAX_ROWS: usize = 4_000;
@@ -219,10 +220,10 @@ impl Workspace {
             self.explorer.inflight = Some(path.clone());
             let include_ignored = self.explorer.show_ignored;
             self.command(
-                Command::Request(Request::ListDir {
+                Command::Request(ContextRequest::Workspace(WorkspaceRequest::ListDir {
                     path,
                     include_ignored,
-                }),
+                })),
                 cx,
             );
         }
@@ -235,10 +236,10 @@ impl Workspace {
             && state.number > self.explorer.seen
         {
             self.explorer.seen = state.number;
-            if let Request::ListDir {
+            if let ContextRequest::Workspace(WorkspaceRequest::ListDir {
                 path,
                 include_ignored,
-            } = &state.request
+            }) = &state.request
             {
                 // A listing made under the other ignore setting is stale.
                 let current = *include_ignored == self.explorer.show_ignored;

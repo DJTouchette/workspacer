@@ -671,7 +671,7 @@ impl Fixture {
                 self.config["agents"][key] = enabled.clone();
             }
         }
-        // Settings → Background and the Fleet rows (`features::HubChange`).
+        // Settings → Background and the Fleet rows (`shell::hub_settings::HubChange`).
         for (section, key) in [
             ("agents", "fleetFullAccess"),
             ("agents", "managerProvider"),

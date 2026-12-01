@@ -4,8 +4,9 @@
 use super::*;
 use chrome::Tone;
 use gpui::{AnyElement, ClipboardItem, FontWeight, relative};
-use wks_native::features::Request;
 use wks_native::kernel::methods;
+use wks_native::requests::ContextRequest;
+use wks_native::requests::ShellRequest;
 use wks_native::shell::diagnose::{self, Subject};
 
 impl Workspace {
@@ -21,12 +22,15 @@ impl Workspace {
             return;
         }
         let in_flight = self.view.requests.get("diagnose").is_some_and(|s| {
-            s.loading && matches!(&s.request, Request::Diagnose(sent) if *sent == subject)
+            s.loading && matches!(&s.request, ContextRequest::Shell(ShellRequest::Diagnose(sent)) if *sent == subject)
         });
         self.extras.diagnosis = Some(subject.clone());
         if !in_flight {
             // Not `request`: that clears the page notice being diagnosed.
-            self.command(Command::Request(Request::Diagnose(subject)), cx);
+            self.command(
+                Command::Request(ContextRequest::Shell(ShellRequest::Diagnose(subject))),
+                cx,
+            );
         }
         cx.notify();
     }
@@ -89,7 +93,7 @@ impl Workspace {
             .view
             .requests
             .get("diagnose")
-            .filter(|s| matches!(&s.request, Request::Diagnose(sent) if *sent == subject));
+            .filter(|s| matches!(&s.request, ContextRequest::Shell(ShellRequest::Diagnose(sent)) if *sent == subject));
         let answer: Option<Result<diagnose::Diagnosis, String>> = match state {
             None => None,
             Some(s) if s.loading => None,
@@ -121,7 +125,12 @@ impl Workspace {
                     let subject = subject.clone();
                     self.quiet_button("diagnosis-retry", "Try again", IconName::Redo, true)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.command(Command::Request(Request::Diagnose(subject.clone())), cx)
+                            this.command(
+                                Command::Request(ContextRequest::Shell(ShellRequest::Diagnose(
+                                    subject.clone(),
+                                ))),
+                                cx,
+                            )
                         }))
                 })
                 .into_any_element(),

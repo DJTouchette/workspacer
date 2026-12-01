@@ -4,7 +4,10 @@
 //! starting an agent here.
 use super::*;
 use serde_json::json;
-use wks_native::features::{HostAction, Request};
+use wks_native::requests::ContextRequest;
+use wks_native::requests::TopologyRequest;
+use wks_native::requests::WorkspaceRequest;
+use wks_native::topology::requests::HostAction;
 
 fn resources(host: &str, open: bool) -> serde_json::Value {
     json!({"host": host, "sampledAt": 1,
@@ -64,13 +67,21 @@ fn hosts_page_lists_each_host_and_cancels_queued_work(cx: &mut TestAppContext) {
     let sent = effects(&mut commands);
     assert!(sent.iter().any(|c| matches!(c, Command::WatchHosts(true))));
     assert!(
-        sent.iter()
-            .any(|c| matches!(c, Command::Request(Request::Hosts))),
+        sent.iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Topology(TopologyRequest::Hosts))
+        )),
         "opening the page reads the hosts"
     );
     // Tall enough for every card without scrolling.
     visual.simulate_resize(size(px(1000.), px(1800.)));
-    request_state(&workspace, &mut visual, Request::Hosts, 1, snapshot());
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Topology(TopologyRequest::Hosts),
+        1,
+        snapshot(),
+    );
     for selector in [
         "host-card-0",
         "host-card-1",
@@ -87,13 +98,13 @@ fn hosts_page_lists_each_host_and_cancels_queued_work(cx: &mut TestAppContext) {
     click(&mut visual, "queue-cancel-1-0");
     assert!(effects(&mut commands).iter().any(|c| matches!(
         c,
-        Command::Request(Request::HostAction(HostAction::Cancel { id, host }))
+        Command::Request(ContextRequest::Topology(TopologyRequest::HostAction(HostAction::Cancel { id, host })))
             if id == "q_peer" && host == "gpu-box"
     )));
     click(&mut visual, "queue-cancel-0-1");
     assert!(effects(&mut commands).iter().any(|c| matches!(
         c,
-        Command::Request(Request::HostAction(HostAction::Cancel { id, host }))
+        Command::Request(ContextRequest::Topology(TopologyRequest::HostAction(HostAction::Cancel { id, host })))
             if id == "q_wait" && host == "local"
     )));
 
@@ -109,7 +120,9 @@ fn hosts_page_lists_each_host_and_cancels_queued_work(cx: &mut TestAppContext) {
     let patch = effects(&mut commands)
         .into_iter()
         .find_map(|c| match c {
-            Command::Request(Request::HostAction(HostAction::SetConfig(patch))) => Some(patch),
+            Command::Request(ContextRequest::Topology(TopologyRequest::HostAction(
+                HostAction::SetConfig(patch),
+            ))) => Some(patch),
             _ => None,
         })
         .expect("save sends queue.setConfig");
@@ -117,8 +130,8 @@ fn hosts_page_lists_each_host_and_cancels_queued_work(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.topology.host_action = (wks_native::features::RequestState {
-                request: Request::HostAction(HostAction::SetConfig(patch.clone())),
+            view.topology.host_action = (wks_native::requests::RequestState {
+                request: TopologyRequest::HostAction(HostAction::SetConfig(patch.clone())).into(),
                 number: 9,
                 loading: false,
                 error: Some("queue.setConfig requires the server owner".into()),
@@ -147,7 +160,7 @@ fn an_older_hub_says_the_queue_is_not_supported(cx: &mut TestAppContext) {
     request_state(
         &workspace,
         &mut visual,
-        Request::Hosts,
+        ContextRequest::Topology(TopologyRequest::Hosts),
         1,
         json!({"resources": missing("host.resources"), "list": missing("queue.list"),
             "targets": missing("queue.targets"), "config": missing("queue.config")}),
@@ -175,10 +188,10 @@ fn a_launch_on_a_peer_submits_to_its_queue_and_opens_hosts(cx: &mut TestAppConte
     request_state(
         &workspace,
         &mut visual,
-        Request::QueueTargets {
+        ContextRequest::Topology(TopologyRequest::QueueTargets {
             provider: None,
             cwd: None,
-        },
+        }),
         1,
         targets(),
     );
@@ -213,7 +226,9 @@ fn a_launch_on_a_peer_submits_to_its_queue_and_opens_hosts(cx: &mut TestAppConte
     let params = sent
         .into_iter()
         .find_map(|c| match c {
-            Command::Request(Request::QueueSubmit(params)) => Some(params),
+            Command::Request(ContextRequest::Topology(TopologyRequest::QueueSubmit(params))) => {
+                Some(params)
+            }
             _ => None,
         })
         .expect("a peer launch submits to the queue");
@@ -227,7 +242,7 @@ fn a_launch_on_a_peer_submits_to_its_queue_and_opens_hosts(cx: &mut TestAppConte
     request_state(
         &workspace,
         &mut visual,
-        Request::QueueSubmit(params),
+        ContextRequest::Topology(TopologyRequest::QueueSubmit(params)),
         2,
         json!({"host": "gpu-box", "item": {"id": "q_new", "state": "queued", "kind": "spawn"}}),
     );
@@ -236,11 +251,10 @@ fn a_launch_on_a_peer_submits_to_its_queue_and_opens_hosts(cx: &mut TestAppConte
         assert_eq!(this.screen, Screen::Hosts);
         assert_eq!(this.extras.notice, "Queued on gpu-box as q_new.");
     });
-    assert!(
-        effects(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::Hosts)))
-    );
+    assert!(effects(&mut commands).iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Topology(TopologyRequest::Hosts))
+    )));
 }
 
 #[gpui::test]
@@ -259,10 +273,10 @@ fn this_machine_still_spawns_directly_unless_queued(cx: &mut TestAppContext) {
     request_state(
         &workspace,
         &mut visual,
-        Request::QueueTargets {
+        ContextRequest::Topology(TopologyRequest::QueueTargets {
             provider: None,
             cwd: None,
-        },
+        }),
         1,
         targets(),
     );
@@ -273,11 +287,10 @@ fn this_machine_still_spawns_directly_unless_queued(cx: &mut TestAppContext) {
         sent.iter()
             .any(|c| matches!(c, Command::Create(r) if r.cwd == "/work/alpha"))
     );
-    assert!(
-        !sent
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::QueueSubmit(_))))
-    );
+    assert!(!sent.iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Topology(TopologyRequest::QueueSubmit(_)))
+    )));
 
     // "Queue if busy" sends the same launch through this hub's queue.
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
@@ -296,10 +309,10 @@ fn this_machine_still_spawns_directly_unless_queued(cx: &mut TestAppContext) {
     request_state(
         &workspace,
         &mut visual,
-        Request::QueueTargets {
+        ContextRequest::Topology(TopologyRequest::QueueTargets {
             provider: None,
             cwd: None,
-        },
+        }),
         1,
         targets(),
     );
@@ -310,7 +323,7 @@ fn this_machine_still_spawns_directly_unless_queued(cx: &mut TestAppContext) {
     assert!(!sent.iter().any(|c| matches!(c, Command::Create(_))));
     assert!(sent.iter().any(|c| matches!(
         c,
-        Command::Request(Request::QueueSubmit(p))
+        Command::Request(ContextRequest::Topology(TopologyRequest::QueueSubmit(p)))
             if p["host"] == "local" && p["spawn"]["cwd"] == "/work/alpha"
     )));
 }
@@ -344,7 +357,7 @@ fn link_matrix() -> serde_json::Value {
 
 #[gpui::test]
 fn hosts_projects_link_matrix_accepts_chooses_and_unlinks(cx: &mut TestAppContext) {
-    use wks_native::features::LinkAction;
+    use wks_native::workspace::requests::LinkAction;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -356,19 +369,26 @@ fn hosts_projects_link_matrix_accepts_chooses_and_unlinks(cx: &mut TestAppContex
     click(&mut visual, "nav-menu");
     click(&mut visual, "nav-hosts");
     assert!(
-        effects(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::ProjectLinks))),
+        effects(&mut commands).iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::ProjectLinks))
+        )),
         "opening Hosts reads the project links"
     );
     visual.simulate_resize(size(px(1200.), px(3200.)));
-    request_state(&workspace, &mut visual, Request::Hosts, 1, snapshot());
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Topology(TopologyRequest::Hosts),
+        1,
+        snapshot(),
+    );
     // Still loading: the section says so under the host cards.
     assert!(visual.debug_bounds("projects-section").is_some());
     request_state(
         &workspace,
         &mut visual,
-        Request::ProjectLinks,
+        ContextRequest::Workspace(WorkspaceRequest::ProjectLinks),
         2,
         link_matrix(),
     );
@@ -396,7 +416,7 @@ fn hosts_projects_link_matrix_accepts_chooses_and_unlinks(cx: &mut TestAppContex
     assert!(
         effects(&mut commands)
             .iter()
-            .any(|c| matches!(c, Command::Request(Request::LinkAction(a))
+            .any(|c| matches!(c, Command::Request(ContextRequest::Workspace(WorkspaceRequest::LinkAction(a)))
                 if *a == set("/work/app", "mac", "/Users/dj/app"))),
         "Accept saves the suggestion with projects.setLink"
     );
@@ -404,7 +424,7 @@ fn hosts_projects_link_matrix_accepts_chooses_and_unlinks(cx: &mut TestAppContex
     click(&mut visual, "link-unlink-1-0");
     assert!(effects(&mut commands).iter().any(|c| matches!(
         c,
-        Command::Request(Request::LinkAction(LinkAction::Remove { local_path, peer }))
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::LinkAction(LinkAction::Remove { local_path, peer })))
             if local_path == "/work/web" && peer == "gpu-box"
     )));
 
@@ -412,12 +432,10 @@ fn hosts_projects_link_matrix_accepts_chooses_and_unlinks(cx: &mut TestAppContex
     click(&mut visual, "link-choose-0-1");
     assert!(visual.debug_bounds("link-choices-0-1").is_some());
     click(&mut visual, "link-choice-0-1-1");
-    assert!(
-        effects(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::LinkAction(a))
-            if *a == set("/work/app", "mac", "/Users/dj/other")))
-    );
+    assert!(effects(&mut commands).iter().any(
+        |c| matches!(c, Command::Request(ContextRequest::Workspace(WorkspaceRequest::LinkAction(a)))
+            if *a == set("/work/app", "mac", "/Users/dj/other"))
+    ));
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
             this.extras.link_choose, None,
@@ -433,8 +451,9 @@ fn hosts_projects_link_matrix_accepts_chooses_and_unlinks(cx: &mut TestAppContex
             let mut view = (*this.view).clone();
             view.requests.insert(
                 "link-action",
-                wks_native::features::RequestState {
-                    request: Request::LinkAction(set("/work/app", "mac", "/Users/dj/app")),
+                wks_native::requests::RequestState {
+                    request: WorkspaceRequest::LinkAction(set("/work/app", "mac", "/Users/dj/app"))
+                        .into(),
                     number: 9,
                     loading: false,
                     error: Some("projects.setLink requires the server owner".into()),
@@ -453,7 +472,7 @@ fn hosts_projects_link_matrix_accepts_chooses_and_unlinks(cx: &mut TestAppContex
     request_state(
         &workspace,
         &mut visual,
-        Request::ProjectLinks,
+        ContextRequest::Workspace(WorkspaceRequest::ProjectLinks),
         10,
         json!({"matrix": missing("projects.linkMatrix"), "links": missing("projects.links")}),
     );
@@ -483,7 +502,7 @@ fn resolved_targets(suggest: bool) -> serde_json::Value {
 
 #[gpui::test]
 fn a_peer_launch_preselects_the_linked_folder_and_links_a_suggestion(cx: &mut TestAppContext) {
-    use wks_native::features::LinkAction;
+    use wks_native::workspace::requests::LinkAction;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1000.), px(1200.)));
     visual.update(|window, cx| {
@@ -498,10 +517,10 @@ fn a_peer_launch_preselects_the_linked_folder_and_links_a_suggestion(cx: &mut Te
     request_state(
         &workspace,
         &mut visual,
-        Request::QueueTargets {
+        ContextRequest::Topology(TopologyRequest::QueueTargets {
             provider: None,
             cwd: None,
-        },
+        }),
         1,
         targets(),
     );
@@ -511,11 +530,15 @@ fn a_peer_launch_preselects_the_linked_folder_and_links_a_suggestion(cx: &mut Te
     let asked = effects(&mut commands)
         .into_iter()
         .find_map(|c| match c {
-            Command::Request(r @ Request::QueueTargets { .. }) => Some(r),
+            Command::Request(
+                r @ ContextRequest::Topology(TopologyRequest::QueueTargets { .. }),
+            ) => Some(r),
             _ => None,
         })
         .expect("a peer choice re-reads the targets for the local project");
-    assert!(matches!(&asked, Request::QueueTargets { cwd: Some(cwd), .. } if cwd == "/work/alpha"));
+    assert!(
+        matches!(&asked, ContextRequest::Topology(TopologyRequest::QueueTargets { cwd: Some(cwd), .. }) if cwd == "/work/alpha")
+    );
 
     request_state(
         &workspace,
@@ -544,7 +567,7 @@ fn a_peer_launch_preselects_the_linked_folder_and_links_a_suggestion(cx: &mut Te
     let link = effects(&mut commands)
         .into_iter()
         .find_map(|c| match c {
-            Command::Request(Request::LinkAction(a)) => Some(a),
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::LinkAction(a))) => Some(a),
             _ => None,
         })
         .expect("Link & use saves the link");
@@ -559,7 +582,7 @@ fn a_peer_launch_preselects_the_linked_folder_and_links_a_suggestion(cx: &mut Te
     request_state(
         &workspace,
         &mut visual,
-        Request::LinkAction(link),
+        ContextRequest::Workspace(WorkspaceRequest::LinkAction(link)),
         5,
         json!({"links": [{"localPath": "/work/alpha", "peer": "gpu-box", "peerPath": "/srv/api"}]}),
     );
@@ -570,7 +593,7 @@ fn a_peer_launch_preselects_the_linked_folder_and_links_a_suggestion(cx: &mut Te
     assert!(
         effects(&mut commands).iter().any(|c| matches!(
             c,
-            Command::Request(Request::QueueTargets { cwd: Some(cwd), .. }) if cwd == "/work/alpha"
+            Command::Request(ContextRequest::Topology(TopologyRequest::QueueTargets { cwd: Some(cwd), .. })) if cwd == "/work/alpha"
         )),
         "the targets are re-read so the peer reports the link"
     );
@@ -589,7 +612,9 @@ fn a_peer_launch_preselects_the_linked_folder_and_links_a_suggestion(cx: &mut Te
     let params = effects(&mut commands)
         .into_iter()
         .find_map(|c| match c {
-            Command::Request(Request::QueueSubmit(params)) => Some(params),
+            Command::Request(ContextRequest::Topology(TopologyRequest::QueueSubmit(params))) => {
+                Some(params)
+            }
             _ => None,
         })
         .expect("Best fit submits to the queue");
@@ -598,7 +623,7 @@ fn a_peer_launch_preselects_the_linked_folder_and_links_a_suggestion(cx: &mut Te
     request_state(
         &workspace,
         &mut visual,
-        Request::QueueSubmit(params),
+        ContextRequest::Topology(TopologyRequest::QueueSubmit(params)),
         6,
         json!({"host": "gpu-box", "item": {"id": "q_best", "state": "queued", "kind": "spawn",
             "spawn": {"provider": "claude", "cwd": "/srv/api"},

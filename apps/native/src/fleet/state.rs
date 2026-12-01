@@ -1,17 +1,17 @@
 //! The Fleet slice of the published view: Jobs and their Runs.
-use crate::features::Slot;
 use crate::fleet::jobs::{Job, Run};
+use crate::requests::{FleetRequest, Slot};
 
 #[derive(Clone, Debug, Default)]
 pub struct FleetState {
     /// `jobs.list`.
-    pub jobs: Slot<JobList>,
+    pub jobs: Slot<JobList, FleetRequest>,
     /// A job write, answered with the refreshed list.
-    pub job_action: Slot<JobList>,
+    pub job_action: Slot<JobList, FleetRequest>,
     /// Every job's runs (`jobs.runs`), newest first.
-    pub runs: Slot<RunList>,
+    pub runs: Slot<RunList, FleetRequest>,
     /// One job's runs (`jobs.history`); its request names the job.
-    pub history: Slot<RunList>,
+    pub history: Slot<RunList, FleetRequest>,
 }
 
 crate::typed_slots!(FleetState {

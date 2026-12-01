@@ -7,8 +7,8 @@ use std::{
 };
 
 use crate::controller::Action;
-use crate::features::Slot;
 use crate::kernel::{AgentId, SessionId};
+use crate::requests::{SessionsRequest, Slot};
 use crate::sessions::{
     session::Session,
     sets::{ArchiveSet, OpenSet, UnseenSet},
@@ -45,9 +45,9 @@ pub struct SessionsState {
     /// Shell output waiting for the window (shared, not snapshotted).
     pub terminal_feed: Arc<terminal::Feed>,
     /// The latest "hide ended sessions": which sessions the hub hid.
-    pub cleanup: Slot<HiddenSessions>,
+    pub cleanup: Slot<HiddenSessions, SessionsRequest>,
     /// The latest attachment upload; its request names the session.
-    pub upload: Slot<Uploaded>,
+    pub upload: Slot<Uploaded, SessionsRequest>,
 }
 
 /// The sessions a cleanup hid (`sessionOpen.cleanup`'s `hidden`).

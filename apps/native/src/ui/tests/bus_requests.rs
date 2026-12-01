@@ -267,7 +267,7 @@ fn focus_bus_request_preserves_pinned_window_and_reviews_keep_explicit_cwd(
         Command::ConsumeUiRequest(2)
     ));
     assert!(
-        matches!(commands.try_recv().unwrap(),Command::Request(wks_native::features::Request::Changes{cwd}) if cwd=="/different/project")
+        matches!(commands.try_recv().unwrap(),Command::Request(wks_native::requests::ContextRequest::Workspace(wks_native::requests::WorkspaceRequest::Changes{cwd})) if cwd=="/different/project")
     );
     assert!(commands.try_recv().is_err());
 }

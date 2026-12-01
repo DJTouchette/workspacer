@@ -183,14 +183,20 @@ impl Workspace {
             && self.view.shell.connected
             && !self.view.shell.child_access.is_loading()
         {
-            self.request(wks_native::features::Request::ChildAccess { set: None }, cx);
+            self.request(
+                wks_native::requests::ShellRequest::ChildAccess { set: None },
+                cx,
+            );
         }
         if screen == Screen::Settings
             && !self.demo
             && self.view.shell.connected
             && !self.view.shell.job_access.is_loading()
         {
-            self.request(wks_native::features::Request::JobAccess { set: None }, cx);
+            self.request(
+                wks_native::requests::ShellRequest::JobAccess { set: None },
+                cx,
+            );
         }
         // Settings and the Session page's MCP card both show this switch.
         if matches!(screen, Screen::Settings | Screen::Session)
@@ -198,14 +204,20 @@ impl Workspace {
             && self.view.shell.connected
             && !self.view.shell.external_mcp.is_loading()
         {
-            self.request(wks_native::features::Request::ExternalMcp { set: None }, cx);
+            self.request(
+                wks_native::requests::ShellRequest::ExternalMcp { set: None },
+                cx,
+            );
         }
         if screen == Screen::Settings
             && !self.demo
             && self.view.shell.connected
             && !self.view.loading("hub-settings")
         {
-            self.request(wks_native::features::Request::HubSettings { set: None }, cx);
+            self.request(
+                wks_native::requests::ShellRequest::HubSettings { set: None },
+                cx,
+            );
         }
         if screen == Screen::Settings {
             self.load_terminal_shell(cx);

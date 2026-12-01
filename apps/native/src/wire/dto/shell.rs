@@ -2,7 +2,7 @@
 //! settings.
 use serde_json::Value;
 
-use crate::features::Reply;
+use crate::requests::Reply;
 use crate::shell::state::{ChildAccess, ExternalMcp, JobAccess};
 
 /// `agents.childAccess`; a missing flag is off.

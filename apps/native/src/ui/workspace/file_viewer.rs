@@ -20,7 +20,9 @@ use gpui_component::text::{LinkClickFn, TextViewHandle};
 use std::collections::BTreeSet;
 use wks_native::{
     conversation::links::{self, DocumentLink, FileKind, FileTarget, Link},
-    features::{Request, RequestState},
+    requests::ContextRequest,
+    requests::RequestState,
+    requests::WorkspaceRequest,
 };
 
 const KEY: &str = "file-preview";
@@ -241,7 +243,11 @@ impl PreviewPane {
     /// The file shown; `None` for an editor opened on a folder only.
     fn target(&self) -> Option<&FileTarget> {
         match &self.state.request {
-            Request::FilePreview { target, .. } if self.state.number != 0 => Some(target),
+            ContextRequest::Workspace(WorkspaceRequest::FilePreview { target, .. })
+                if self.state.number != 0 =>
+            {
+                Some(target)
+            }
             _ => None,
         }
     }
@@ -284,7 +290,7 @@ impl PreviewPane {
 
     fn session(&self) -> &str {
         match &self.state.request {
-            Request::FilePreview { session, .. } => session,
+            ContextRequest::Workspace(WorkspaceRequest::FilePreview { session, .. }) => session,
             _ => "",
         }
     }
@@ -408,7 +414,7 @@ impl PreviewPane {
                         // Deferred: the workspace is delivering this file.
                         cx.defer(move |cx| {
                             let _ = workspace.update(cx, |ws, cx| {
-                                ws.request(Request::DocumentImages { paths }, cx)
+                                ws.request(WorkspaceRequest::DocumentImages { paths }, cx)
                             });
                         });
                     }
@@ -472,7 +478,8 @@ impl PreviewPane {
 
     /// Pictures the shown document asked for have been read.
     pub(in crate::ui) fn receive_pictures(&mut self, state: &RequestState, cx: &mut Context<Self>) {
-        let Request::DocumentImages { paths } = &state.request else {
+        let ContextRequest::Workspace(WorkspaceRequest::DocumentImages { paths }) = &state.request
+        else {
             return;
         };
         if state.loading
@@ -765,7 +772,8 @@ impl PreviewPane {
         let Some(ticket) = &self.saving else {
             return;
         };
-        let Request::SaveFile { path, .. } = &state.request else {
+        let ContextRequest::Workspace(WorkspaceRequest::SaveFile { path, .. }) = &state.request
+        else {
             return;
         };
         if state.loading || state.number <= ticket.after || path != &ticket.path {
@@ -1685,7 +1693,10 @@ impl Render for PreviewPane {
                 Pending::CloseWindow => "before quitting".into(),
                 Pending::FinishUpdate => "before installing the update".into(),
                 Pending::Replace => match self.deferred.as_ref().map(|s| &s.request) {
-                    Some(Request::FilePreview { target, .. }) => {
+                    Some(ContextRequest::Workspace(WorkspaceRequest::FilePreview {
+                        target,
+                        ..
+                    })) => {
                         format!("before opening {} from the chat", target.name())
                     }
                     _ => "before opening another file".into(),
@@ -1978,13 +1989,15 @@ impl Workspace {
         }
         let after = current.map_or(0, |s| s.number);
         self.controller
-            .command(Command::Request(Request::SaveFile {
-                session: session.to_owned(),
-                path: path.to_owned(),
-                contents,
-                base,
-                force,
-            }))
+            .command(Command::Request(
+                wks_native::requests::ContextRequest::Workspace(WorkspaceRequest::SaveFile {
+                    session: session.to_owned(),
+                    path: path.to_owned(),
+                    contents,
+                    base,
+                    force,
+                }),
+            ))
             .map_err(|e| e.to_string())?;
         cx.notify();
         Ok(after)
@@ -2023,7 +2036,7 @@ impl Workspace {
         }
         let state = RequestState {
             number: 0,
-            request: Request::FilePreview {
+            request: WorkspaceRequest::FilePreview {
                 session: session.to_owned(),
                 target: FileTarget {
                     path: root.clone(),
@@ -2031,7 +2044,8 @@ impl Workspace {
                     column: None,
                     kind: FileKind::Text,
                 },
-            },
+            }
+            .into(),
             loading: false,
             value: Arc::new(serde_json::Value::Null),
             error: None,
@@ -2171,7 +2185,7 @@ impl Workspace {
             return Err("Reconnect to the hub to open files.".into());
         }
         self.request(
-            Request::FilePreview {
+            WorkspaceRequest::FilePreview {
                 session: owner.into(),
                 target,
             },
@@ -2207,10 +2221,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let dismissed = self.chat.dismissed.get(KEY).copied().unwrap_or(0);
-        let incoming = next
-            .requests
-            .get(KEY)
-            .filter(|s| s.number > dismissed && matches!(s.request, Request::FilePreview { .. }));
+        let incoming = next.requests.get(KEY).filter(|s| {
+            s.number > dismissed
+                && matches!(
+                    s.request,
+                    ContextRequest::Workspace(WorkspaceRequest::FilePreview { .. })
+                )
+        });
         // A popped-out window destroyed without a close request (killed by
         // the window system) docks its content back instead of swallowing
         // every later file.
@@ -2631,7 +2648,9 @@ fn open_popout(
     snapshot: Snapshot,
     cx: &mut App,
 ) -> anyhow::Result<OpenedPopout> {
-    let Request::FilePreview { target, .. } = &snapshot.state.request else {
+    let ContextRequest::Workspace(WorkspaceRequest::FilePreview { target, .. }) =
+        &snapshot.state.request
+    else {
         anyhow::bail!("nothing to show");
     };
     let name = if snapshot.state.number == 0 {

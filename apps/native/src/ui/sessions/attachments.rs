@@ -1,7 +1,8 @@
 //! Draft attachments: picking and pasting files, their upload to the hub,
 //! and the chips and thumbnails above the composer.
 use super::*;
-use wks_native::features::{AttachmentSource, Request};
+use wks_native::requests::SessionsRequest;
+use wks_native::sessions::attachments::AttachmentSource;
 
 /// A draft attachment: name, hub path, and its thumbnail (`None` loading,
 /// `Some(None)` unavailable or not an image).
@@ -22,7 +23,7 @@ impl Workspace {
             self.extras.upload_receipt = state.number;
             if let Some(error) = &state.error {
                 self.extras.notice = format!("Attachment failed: {error}");
-            } else if let Some(Request::Upload { session, .. }) = &state.request
+            } else if let Some(SessionsRequest::Upload { session, .. }) = &state.request
                 && let Some(file) = state.value.as_deref()
                 && let Some(name) = &file.name
             {
@@ -92,7 +93,7 @@ impl Workspace {
                 Ok(Ok(Some(paths))) => {
                     if let Some(path) = paths.first() {
                         this.request(
-                            Request::Upload {
+                            SessionsRequest::Upload {
                                 session: session.to_string(),
                                 source: AttachmentSource::File(path.clone()),
                             },
@@ -140,14 +141,15 @@ impl Workspace {
                             }
                         }
                     );
-                    if image.bytes().len() > wks_native::features::MAX_ATTACHMENT_BYTES {
+                    if image.bytes().len() > wks_native::sessions::attachments::MAX_ATTACHMENT_BYTES
+                    {
                         self.extras.notice =
                             "Screenshot exceeds 8 MiB. Save a smaller image and attach it.".into();
                         cx.notify();
                         return true;
                     }
                     self.request(
-                        Request::Upload {
+                        SessionsRequest::Upload {
                             session: session.to_string(),
                             source: AttachmentSource::Image {
                                 name,
@@ -163,7 +165,7 @@ impl Workspace {
         #[cfg(target_os = "windows")]
         {
             self.request(
-                Request::Upload {
+                SessionsRequest::Upload {
                     session,
                     source: AttachmentSource::WindowsClipboard,
                 },
@@ -208,7 +210,7 @@ impl Workspace {
             })
         };
         let uploading = self.uploading()
-            && matches!(&self.view.sessions.upload.request, Some(Request::Upload { session, .. })
+            && matches!(&self.view.sessions.upload.request, Some(SessionsRequest::Upload { session, .. })
                     if self.view.is_selected(session));
         div()
             .flex()
@@ -328,8 +330,8 @@ impl Workspace {
     /// [`MAX_IMAGES_TOTAL`] together. Every
     /// other attachment travels as a path marker in [`Self::attachment_text`].
     ///
-    /// [`MAX_IMAGES`]: wks_native::features::MAX_IMAGES
-    /// [`MAX_IMAGES_TOTAL`]: wks_native::features::MAX_IMAGES_TOTAL
+    /// [`MAX_IMAGES`]: wks_native::sessions::attachments::MAX_IMAGES
+    /// [`MAX_IMAGES_TOTAL`]: wks_native::sessions::attachments::MAX_IMAGES_TOTAL
     pub(in crate::ui) fn attachment_images(&self, id: &str) -> Vec<String> {
         let takes = self
             .view
@@ -352,15 +354,18 @@ impl Workspace {
                 (matches!(
                     ext.as_deref(),
                     Some("png" | "jpg" | "jpeg" | "gif" | "webp")
-                ) && size <= wks_native::features::MAX_IMAGE_BYTES)
+                ) && size <= wks_native::sessions::attachments::MAX_IMAGE_BYTES)
                     .then_some((path, size))
             })
             .scan(0u64, |total, (path, size)| {
                 *total += size;
-                Some((path, *total <= wks_native::features::MAX_IMAGES_TOTAL))
+                Some((
+                    path,
+                    *total <= wks_native::sessions::attachments::MAX_IMAGES_TOTAL,
+                ))
             })
             .filter(|(_, fits)| *fits)
-            .take(wks_native::features::MAX_IMAGES)
+            .take(wks_native::sessions::attachments::MAX_IMAGES)
             .map(|(path, _)| path.clone())
             .collect()
     }

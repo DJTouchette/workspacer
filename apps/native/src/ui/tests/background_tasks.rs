@@ -1,7 +1,7 @@
 //! Background tasks: the title-bar chip, the task list, a following log,
 //! agents opening as their own chat, and a confirmed stop.
 use super::*;
-use wks_native::features::RequestState;
+use wks_native::requests::RequestState;
 
 fn task_rows() -> serde_json::Value {
     serde_json::json!([
@@ -40,12 +40,12 @@ fn drain(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Command> {
 
 fn log_request(commands: &[Command]) -> Option<Option<u64>> {
     commands.iter().find_map(|c| match c {
-        Command::Request(Request::TaskOutput {
+        Command::Request(ContextRequest::Sessions(SessionsRequest::TaskOutput {
             session,
             task,
             offset,
             ..
-        }) if session == "a" && task == "sh1" => Some(*offset),
+        })) if session == "a" && task == "sh1" => Some(*offset),
         _ => None,
     })
 }
@@ -63,12 +63,13 @@ fn log_answer(
         "task-output",
         RequestState {
             number,
-            request: Request::TaskOutput {
+            request: SessionsRequest::TaskOutput {
                 session: "a".into(),
                 task: "sh1".into(),
                 source: wks_native::sessions::background_tasks::Source::Task,
                 offset,
-            },
+            }
+            .into(),
             loading: false,
             value: Arc::new(value),
             error: None,
@@ -190,7 +191,10 @@ fn a_redirected_shell_follows_its_log_file_and_can_switch_back(cx: &mut TestAppC
     drain(&mut commands);
     let source = |commands: &[Command]| {
         commands.iter().find_map(|c| match c {
-            Command::Request(Request::TaskOutput { source, .. }) => Some(*source),
+            Command::Request(ContextRequest::Sessions(SessionsRequest::TaskOutput {
+                source,
+                ..
+            })) => Some(*source),
             _ => None,
         })
     };
@@ -261,16 +265,17 @@ fn stopping_asks_first_and_sends_the_task_stop(cx: &mut TestAppContext) {
     click(&mut visual, "task-stop-sh1");
     let none = drain(&mut commands);
     assert!(
-        !none
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::TaskStop { .. }))),
+        !none.iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Sessions(SessionsRequest::TaskStop { .. }))
+        )),
         "the first click only asks"
     );
     click(&mut visual, "task-stop-confirm-sh1");
     let issued = drain(&mut commands);
     assert!(
         issued.iter().any(|c| matches!(c,
-            Command::Request(Request::TaskStop { session, task }) if session == "a" && task == "sh1")),
+            Command::Request(ContextRequest::Sessions(SessionsRequest::TaskStop { session, task })) if session == "a" && task == "sh1")),
         "expected command not issued"
     );
     // The stop's answer surfaces as a notice in the panel.
@@ -279,10 +284,11 @@ fn stopping_asks_first_and_sends_the_task_stop(cx: &mut TestAppContext) {
         "task-stop",
         RequestState {
             number: 9,
-            request: Request::TaskStop {
+            request: SessionsRequest::TaskStop {
                 session: "a".into(),
                 task: "sh1".into(),
-            },
+            }
+            .into(),
             loading: false,
             value: Arc::new(serde_json::json!({"ok":true})),
             error: None,
@@ -317,7 +323,7 @@ fn diagnosis_answer(
         "diagnose",
         RequestState {
             number: 9,
-            request: Request::Diagnose(subject),
+            request: ShellRequest::Diagnose(subject).into(),
             loading: false,
             value: Arc::new(value),
             error: None,
@@ -353,7 +359,9 @@ fn diagnose_sends_the_open_log_and_offers_an_issue_for_our_bugs(cx: &mut TestApp
     let subject = drain(&mut commands)
         .into_iter()
         .find_map(|c| match c {
-            Command::Request(Request::Diagnose(subject)) => Some(subject),
+            Command::Request(ContextRequest::Shell(ShellRequest::Diagnose(subject))) => {
+                Some(subject)
+            }
             _ => None,
         })
         .expect("Diagnose asks the hub");

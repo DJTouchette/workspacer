@@ -2,7 +2,8 @@
 //! Projects page's cards and editor, and the sidebar filter for a whole
 //! project.
 use super::*;
-use wks_native::features::Request;
+use wks_native::requests::ContextRequest;
+use wks_native::requests::WorkspaceRequest;
 
 fn groups(revision: u64) -> serde_json::Value {
     serde_json::json!({"revision": revision, "groups": [
@@ -50,11 +51,19 @@ fn open_projects(
     visual.run_until_parked();
     let sent = effects(commands);
     assert!(
-        sent.iter()
-            .any(|c| matches!(c, Command::Request(Request::ProjectGroups))),
+        sent.iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::ProjectGroups))
+        )),
         "Projects reads the groups with the registry"
     );
-    request_state(workspace, visual, Request::ProjectGroups, 1, groups(1));
+    request_state(
+        workspace,
+        visual,
+        ContextRequest::Workspace(WorkspaceRequest::ProjectGroups),
+        1,
+        groups(1),
+    );
 }
 
 #[gpui::test]
@@ -87,11 +96,12 @@ fn a_new_project_is_named_given_folders_and_saved_with_the_revision(cx: &mut Tes
 
     // Nothing is sent while the draft is not a project yet.
     click(&mut visual, "project-group-save");
-    assert!(
-        !effects(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::SaveProjectGroup { .. })))
-    );
+    assert!(!effects(&mut commands).iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::SaveProjectGroup { .. }
+        ))
+    )));
     workspace.read_with(&visual, |this, _| {
         assert!(this.extras.group_error.contains("name"));
     });
@@ -118,7 +128,9 @@ fn a_new_project_is_named_given_folders_and_saved_with_the_revision(cx: &mut Tes
     let params = effects(&mut commands)
         .into_iter()
         .find_map(|c| match c {
-            Command::Request(Request::SaveProjectGroup { params }) => Some(params),
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProjectGroup {
+                params,
+            })) => Some(params),
             _ => None,
         })
         .expect("Save sends the project");
@@ -133,7 +145,7 @@ fn a_new_project_is_named_given_folders_and_saved_with_the_revision(cx: &mut Tes
     request_state(
         &workspace,
         &mut visual,
-        Request::SaveProjectGroup { params },
+        ContextRequest::Workspace(WorkspaceRequest::SaveProjectGroup { params }),
         5,
         saved,
     );
@@ -153,7 +165,9 @@ fn a_refused_save_keeps_the_editor_open_and_deleting_asks_twice(cx: &mut TestApp
     let params = effects(&mut commands)
         .into_iter()
         .find_map(|c| match c {
-            Command::Request(Request::SaveProjectGroup { params }) => Some(params),
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProjectGroup {
+                params,
+            })) => Some(params),
             _ => None,
         })
         .unwrap();
@@ -161,8 +175,8 @@ fn a_refused_save_keeps_the_editor_open_and_deleting_asks_twice(cx: &mut TestApp
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.workspace.group_save = (wks_native::features::RequestState {
-                request: Request::SaveProjectGroup { params },
+            view.workspace.group_save = (wks_native::requests::RequestState {
+                request: WorkspaceRequest::SaveProjectGroup { params }.into(),
                 number: 6,
                 loading: false,
                 error: Some("conflict: revision 1 is not 3".into()),
@@ -182,15 +196,16 @@ fn a_refused_save_keeps_the_editor_open_and_deleting_asks_twice(cx: &mut TestApp
     });
 
     click(&mut visual, "project-group-delete");
-    assert!(
-        !effects(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::RemoveProjectGroup { .. })))
-    );
+    assert!(!effects(&mut commands).iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::RemoveProjectGroup { .. }
+        ))
+    )));
     click(&mut visual, "project-group-delete");
     assert!(effects(&mut commands).iter().any(|c| matches!(
         c,
-        Command::Request(Request::RemoveProjectGroup { id, revision: 1 }) if id == "p_acme"
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::RemoveProjectGroup { id, revision: 1 })) if id == "p_acme"
     )));
 }
 

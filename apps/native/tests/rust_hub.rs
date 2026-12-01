@@ -197,7 +197,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     use wks_native::{
         controller::{Command, View},
         embedded::{EmbeddedBackend, Mode, RustOptions},
-        features::Request,
+        requests::WorkspaceRequest,
         sessions::terminal::{self, Status},
     };
     let root = std::env::temp_dir().join(format!(
@@ -261,10 +261,12 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     // Explorer listings: ignored entries only on request; `.git` never.
     let list = |include_ignored| {
         controller
-            .command(Command::Request(Request::ListDir {
-                path: project_str.clone(),
-                include_ignored,
-            }))
+            .command(Command::Request(
+                wks_native::requests::ContextRequest::Workspace(WorkspaceRequest::ListDir {
+                    path: project_str.clone(),
+                    include_ignored,
+                }),
+            ))
             .unwrap()
     };
     let names = |view: &View| -> Vec<String> {
@@ -302,13 +304,15 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         .into_owned();
     let save = |contents: &str, base: &str, force: bool| {
         controller
-            .command(Command::Request(Request::SaveFile {
-                session: String::new(),
-                path: file.clone(),
-                contents: contents.into(),
-                base: base.into(),
-                force,
-            }))
+            .command(Command::Request(
+                wks_native::requests::ContextRequest::Workspace(WorkspaceRequest::SaveFile {
+                    session: String::new(),
+                    path: file.clone(),
+                    contents: contents.into(),
+                    base: base.into(),
+                    force,
+                }),
+            ))
             .unwrap()
     };
     let mut last = 0;

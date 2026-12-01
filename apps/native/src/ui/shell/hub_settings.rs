@@ -6,10 +6,14 @@
 use super::*;
 use gpui_component::{Disableable, switch::Switch};
 use serde_json::{Value, json};
-use wks_native::features::{
-    DIAGNOSE_CLAUDE_MODELS, DIAGNOSE_PROVIDERS, HubChange, KEEP_WARM_PROVIDERS, MANAGER_PROVIDERS,
-    Request, shift_daily_at,
-};
+use wks_native::requests::ContextRequest;
+use wks_native::requests::ShellRequest;
+use wks_native::shell::hub_settings::DIAGNOSE_CLAUDE_MODELS;
+use wks_native::shell::hub_settings::DIAGNOSE_PROVIDERS;
+use wks_native::shell::hub_settings::HubChange;
+use wks_native::shell::hub_settings::KEEP_WARM_PROVIDERS;
+use wks_native::shell::hub_settings::MANAGER_PROVIDERS;
+use wks_native::shell::hub_settings::shift_daily_at;
 
 const INTERVALS: [f64; 6] = [1., 2., 3., 5., 8., 12.];
 const MIN_AGES: [f64; 4] = [1., 2., 6., 24.];
@@ -61,7 +65,7 @@ impl Workspace {
         if !self.hub_writable() {
             return;
         }
-        self.request(Request::HubSettings { set: Some(change) }, cx);
+        self.request(ShellRequest::HubSettings { set: Some(change) }, cx);
     }
 
     /// The status for one group: a failed write shows only under the group
@@ -72,7 +76,7 @@ impl Workspace {
             && let Some(error) = &state.error
         {
             let mine = match &state.request {
-                Request::HubSettings { set: Some(change) } => {
+                ContextRequest::Shell(ShellRequest::HubSettings { set: Some(change) }) => {
                     prefixes.iter().any(|p| change.pointer.starts_with(p))
                 }
                 // A failed read leaves every group unknown.

@@ -9,7 +9,9 @@ use wks_native::{
     conversation::presentation::{self as content, AssistantBlock, CardAction, FileChange},
     conversation::reading::Anchor,
     conversation::transcript::Row,
-    features::Request,
+    requests::ContextRequest,
+    requests::SessionsRequest,
+    requests::WorkspaceRequest,
 };
 
 #[derive(Default)]
@@ -93,7 +95,7 @@ impl Workspace {
         {
             self.chat.preview_number = state.number;
             self.chat.preview_inflight = false;
-            if let Request::Previews { paths } = &state.request {
+            if let ContextRequest::Sessions(SessionsRequest::Previews { paths }) = &state.request {
                 for path in paths {
                     let value = &state.value[path];
                     let image = value["dataUrl"].as_str().and_then(|url| {
@@ -147,7 +149,8 @@ impl Workspace {
             .filter(|s| !s.loading && s.number > self.chat.capture_number)
         {
             self.chat.capture_number = state.number;
-            if let Request::TurnChanges { session, turn, cwd } = &state.request
+            if let ContextRequest::Workspace(WorkspaceRequest::TurnChanges { session, turn, cwd }) =
+                &state.request
                 && let Some(frozen) = self.chat.frozen.get_mut(&format!("{session}\0{turn}"))
                 && state.error.is_none()
             {
@@ -227,7 +230,7 @@ impl Workspace {
                             self.chat.frozen.remove(&key);
                         }
                         self.request(
-                            Request::TurnChanges {
+                            WorkspaceRequest::TurnChanges {
                                 session: id.to_string(),
                                 turn,
                                 cwd: new.unwrap().cwd.clone(),
@@ -276,10 +279,11 @@ impl Workspace {
                 }
                 let paths = this.chat.wanted.iter().take(8).cloned().collect::<Vec<_>>();
                 if !paths.is_empty() {
-                    match this
-                        .controller
-                        .command(Command::Request(Request::Previews { paths }))
-                    {
+                    match this.controller.command(Command::Request(
+                        wks_native::requests::ContextRequest::Sessions(SessionsRequest::Previews {
+                            paths,
+                        }),
+                    )) {
                         Ok(()) => this.chat.preview_inflight = true,
                         Err(error) => this.local_notice = error.to_string(),
                     }
@@ -1461,7 +1465,7 @@ impl Workspace {
                 }
             }
             CardAction::ViewDiff { path, .. } => self.request(
-                Request::CardDiff {
+                WorkspaceRequest::CardDiff {
                     session: owner.into(),
                     path: path.clone(),
                 },
@@ -1562,7 +1566,8 @@ impl Workspace {
             .requests
             .get("card-diff")
             .filter(|s| self.chat.dismissed.get("card-diff") != Some(&s.number))
-            && let Request::CardDiff { session, .. } = &state.request
+            && let ContextRequest::Workspace(WorkspaceRequest::CardDiff { session, .. }) =
+                &state.request
             && self.view.is_selected(session)
         {
             body = body.child(self.close_preview("card-diff", state.number, cx));

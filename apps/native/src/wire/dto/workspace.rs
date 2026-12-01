@@ -2,7 +2,7 @@
 //! [`crate::workspace::projects::Registry`].
 use serde_json::Value;
 
-use crate::features::Reply;
+use crate::requests::Reply;
 use crate::workspace::project_groups::{self, Groups};
 use crate::workspace::project_links;
 use crate::workspace::projects::{

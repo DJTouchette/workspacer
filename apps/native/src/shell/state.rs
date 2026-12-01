@@ -2,7 +2,7 @@
 //! power pauses, the notice line, UI requests and the caller's access tier.
 use std::sync::Arc;
 
-use crate::features::Slot;
+use crate::requests::{ShellRequest, Slot};
 use crate::shell::ui_requests;
 
 #[derive(Clone, Debug, Default)]
@@ -21,11 +21,11 @@ pub struct ShellState {
     /// still refuses what the caller may not do.
     pub methods: Option<Arc<Vec<String>>>,
     /// Whether child agents (and fleet workers) run with full access.
-    pub child_access: Slot<ChildAccess>,
+    pub child_access: Slot<ChildAccess, ShellRequest>,
     /// Whether scheduled jobs' agents run with full access.
-    pub job_access: Slot<JobAccess>,
+    pub job_access: Slot<JobAccess, ShellRequest>,
     /// Whether agents ignore MCP servers configured outside Workspacer.
-    pub external_mcp: Slot<ExternalMcp>,
+    pub external_mcp: Slot<ExternalMcp, ShellRequest>,
 }
 
 /// The hub's child-agent access setting (`childFullAccess`,

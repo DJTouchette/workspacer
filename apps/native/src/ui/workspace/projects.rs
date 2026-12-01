@@ -3,7 +3,8 @@
 //! summary of the chosen project and a hub-side folder browser.
 use super::*;
 use gpui_component::input::{MoveDown, MoveUp};
-use wks_native::features::Request;
+use wks_native::requests::ContextRequest;
+use wks_native::requests::WorkspaceRequest;
 use wks_native::workspace::projects::{
     self, GitSettings, Identity, Inspection, KnownProject, Patch, Source,
 };
@@ -239,7 +240,7 @@ impl Workspace {
         if self.view.loading("projects") {
             return;
         }
-        self.request(Request::Projects, cx);
+        self.request(WorkspaceRequest::Projects, cx);
         self.load_project_groups(cx);
     }
 
@@ -252,13 +253,14 @@ impl Workspace {
             return;
         }
         let path = self.projects.cwd.clone();
-        self.request(Request::InspectProject { path }, cx);
+        self.request(WorkspaceRequest::InspectProject { path }, cx);
     }
 
     /// The hub's latest word on the chosen folder, if it is about that folder.
     pub(in crate::ui) fn inspection(&self) -> Option<Result<Inspection, String>> {
         let state = self.view.requests.get("project-inspect")?;
-        let Request::InspectProject { path } = &state.request else {
+        let ContextRequest::Workspace(WorkspaceRequest::InspectProject { path }) = &state.request
+        else {
             return None;
         };
         // A re-check of the same folder carries the previous answer.
@@ -275,7 +277,7 @@ impl Workspace {
         self.view.requests.get("project-inspect").is_some_and(|s| {
             s.loading
                 && s.value.is_null()
-                && matches!(&s.request, Request::InspectProject { path } if path == &self.projects.cwd)
+                && matches!(&s.request, ContextRequest::Workspace(WorkspaceRequest::InspectProject { path }) if path == &self.projects.cwd)
         })
     }
 
@@ -428,7 +430,7 @@ impl Workspace {
         self.projects.notice.clear();
         self.projects.fallback = None;
         self.request(
-            Request::SaveProject {
+            WorkspaceRequest::SaveProject {
                 path,
                 change: Patch::Pin(pinned),
             },
@@ -450,7 +452,7 @@ impl Workspace {
                 }
                 self.projects.notice.clear();
                 self.request(
-                    Request::SaveProject {
+                    WorkspaceRequest::SaveProject {
                         path: project.path.clone(),
                         change: Patch::Remove,
                     },
@@ -503,7 +505,7 @@ impl Workspace {
         }
         self.projects.picker_open = true;
         self.projects.browsing = true;
-        self.request(Request::BrowseFolders { path }, cx);
+        self.request(WorkspaceRequest::BrowseFolders { path }, cx);
         cx.notify();
     }
 
@@ -543,7 +545,9 @@ impl Workspace {
             && state.number > self.projects.icon_receipt
         {
             self.projects.icon_receipt = state.number;
-            if let Request::ProjectIcons { files } = &state.request {
+            if let ContextRequest::Workspace(WorkspaceRequest::ProjectIcons { files }) =
+                &state.request
+            {
                 for file in files {
                     let image = state.value[file]["png"]
                         .as_str()
@@ -558,12 +562,14 @@ impl Workspace {
                 }
             }
         }
-        if let Some(state) = next.status("project-save")
+        if let Some(state) = next.requests.get("project-save").map(|s| s.status())
             && !state.loading
             && state.number > self.projects.save_receipt
         {
             self.projects.save_receipt = state.number;
-            if let Request::SaveProject { path, change } = state.request {
+            if let ContextRequest::Workspace(WorkspaceRequest::SaveProject { path, change }) =
+                state.request
+            {
                 match (state.error, change) {
                     (Some(error), Patch::Pin(true)) => {
                         self.projects.notice = format!("Couldn't pin on the hub: {error}");
@@ -685,7 +691,7 @@ impl Workspace {
             .take(16)
             .collect();
         if !files.is_empty() {
-            self.request(Request::ProjectIcons { files }, cx);
+            self.request(WorkspaceRequest::ProjectIcons { files }, cx);
         }
     }
 
@@ -737,8 +743,8 @@ impl Workspace {
         let remote = input(&git_base.remote, "origin", window, cx);
         // What the hub sees in the folder, and whether its CLIs are signed in.
         if self.view.shell.connected && !self.demo {
-            self.request(Request::PrDetect { cwd: path.clone() }, cx);
-            self.request(Request::PrProviders, cx);
+            self.request(WorkspaceRequest::PrDetect { cwd: path.clone() }, cx);
+            self.request(WorkspaceRequest::PrProviders, cx);
         }
         self.projects.editor = Some(IdentityEditor {
             path,
@@ -827,7 +833,7 @@ impl Workspace {
         } else {
             "Saving…".into()
         };
-        self.request(Request::SaveProject { path, change }, cx);
+        self.request(WorkspaceRequest::SaveProject { path, change }, cx);
         cx.notify();
     }
 
@@ -1727,7 +1733,7 @@ impl Workspace {
             .view
             .requests
             .get("pr-detect")
-            .filter(|s| matches!(&s.request, Request::PrDetect { cwd } if *cwd == editor.path));
+            .filter(|s| matches!(&s.request, ContextRequest::Workspace(WorkspaceRequest::PrDetect { cwd }) if *cwd == editor.path));
         let detected_line = detected.map(|state| {
             if state.loading {
                 "Reading the repository's remotes…".to_owned()

@@ -2,7 +2,7 @@
 //! Settings → About card, the sidebar "Update" pill, and the installer
 //! handoff once a verified download lands.
 use super::*;
-use wks_native::features::Request;
+use wks_native::requests::ShellRequest;
 
 /// First check shortly after launch, then this often.
 const RECHECK: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
@@ -27,7 +27,7 @@ impl Workspace {
                     .update(cx, |this, cx| {
                         let downloading = this.view.loading("update-download");
                         if !downloading {
-                            this.request(Request::Updates, cx);
+                            this.request(ShellRequest::Updates, cx);
                         }
                     })
                     .is_err();
@@ -170,7 +170,7 @@ impl Workspace {
     /// Settings → About: channel, versions, status and actions.
     pub(in crate::ui) fn render_update_card(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let installed = wks_native::features::installed_version();
+        let installed = wks_native::shell::updates::installed_version();
         let channel = wks_native::shell::updates::Channel::of(&installed);
         let checking = self.view.loading("updates");
         let downloading = self.view.loading("update-download");
@@ -186,7 +186,7 @@ impl Workspace {
         let release_url = status
             .as_ref()
             .and_then(|s| s["release_url"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| wks_native::features::RELEASES_URL.to_owned());
+            .unwrap_or_else(|| wks_native::shell::updates::RELEASES_URL.to_owned());
         // Where the app cannot install the update itself, Download fetches
         // this platform's package directly.
         let download_url = status
@@ -268,7 +268,7 @@ impl Workspace {
                                     if this.extras.update_installer.is_some() {
                                         this.install_update(window, cx);
                                     } else if let Some(asset) = asset.clone() {
-                                        this.request(Request::DownloadUpdate { asset }, cx);
+                                        this.request(ShellRequest::DownloadUpdate { asset }, cx);
                                     }
                                 }))
                             }),
@@ -286,7 +286,9 @@ impl Workspace {
                         )
                         .when(!checking && !downloading, |d| {
                             d.on_click(
-                                cx.listener(|this, _, _, cx| this.request(Request::Updates, cx)),
+                                cx.listener(|this, _, _, cx| {
+                                    this.request(ShellRequest::Updates, cx)
+                                }),
                             )
                         }),
                     )

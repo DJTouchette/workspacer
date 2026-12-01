@@ -2,7 +2,7 @@
 //! recency updates.
 use std::{collections::VecDeque, sync::Arc};
 
-use crate::features::Slot;
+use crate::requests::{Slot, WorkspaceRequest};
 use crate::workspace::project_groups::Groups;
 use crate::workspace::project_links;
 use crate::workspace::projects::Registry;
@@ -13,18 +13,18 @@ pub struct WorkspaceState {
     /// Latest successful snapshot survives replacement/loading of request slots.
     registry: Option<Arc<Registry>>,
     /// `projectGroups.list`.
-    pub groups: Slot<Groups>,
+    pub groups: Slot<Groups, WorkspaceRequest>,
     /// A project save, answered with the refreshed list.
-    pub group_save: Slot<Groups>,
+    pub group_save: Slot<Groups, WorkspaceRequest>,
     /// A project removal, answered with the refreshed list.
-    pub group_remove: Slot<Groups>,
+    pub group_remove: Slot<Groups, WorkspaceRequest>,
     /// Project links and the matrix the Hosts page draws; kept on screen
     /// while a re-read runs.
-    pub links: Slot<project_links::Snapshot>,
+    pub links: Slot<project_links::Snapshot, WorkspaceRequest>,
     /// A pull request's review threads; its request names the URL.
-    pub pr_threads: Slot<Threads>,
+    pub pr_threads: Slot<Threads, WorkspaceRequest>,
     /// A reply, comment or resolution, answered with the refreshed threads.
-    pub pr_action: Slot<Threads>,
+    pub pr_action: Slot<Threads, WorkspaceRequest>,
     /// Last 128 completed touches; pending touches are never evicted or coalesced.
     pub touch_receipts: VecDeque<ProjectTouchReceipt>,
 }

@@ -9,9 +9,11 @@ use crate::ui::workspace::pull_request;
 use gpui::AnyElement;
 use gpui_component::tooltip::Tooltip;
 use wks_native::kernel::methods;
+use wks_native::requests::ContextRequest;
 use wks_native::{
     conversation::transcript::Row,
-    features::Request,
+    requests::LaunchRequest,
+    requests::SessionsRequest,
     sessions::codex_extras::{GoalChange, ReviewTarget},
     sessions::session_controls::{GoBack, Rewind, refusal, usable_uuid},
 };
@@ -388,7 +390,7 @@ impl Workspace {
         };
         action.applied = apply;
         action.asked_at = std::time::Instant::now();
-        let request = Request::RewindFiles {
+        let request = SessionsRequest::RewindFiles {
             session: action.session.clone(),
             message: action.uuid.clone(),
             preview: !apply,
@@ -478,7 +480,7 @@ impl Workspace {
         Some(match action.kind {
             MessageActionKind::Rewind => {
                 let state = self.view.requests.get("rewind-files").filter(|s| {
-                    matches!(&s.request, Request::RewindFiles { session, message, preview }
+                    matches!(&s.request, ContextRequest::Sessions(SessionsRequest::RewindFiles { session, message, preview })
                         if *session == action.session && *message == action.uuid
                             && *preview != action.applied)
                 });
@@ -497,7 +499,14 @@ impl Workspace {
                 };
                 let late = action.asked_at.elapsed() >= REWIND_WAIT;
                 let other_real = self.view.requests.get("rewind-files").is_some_and(|s| {
-                    s.loading && matches!(&s.request, Request::RewindFiles { preview: false, .. })
+                    s.loading
+                        && matches!(
+                            &s.request,
+                            ContextRequest::Sessions(SessionsRequest::RewindFiles {
+                                preview: false,
+                                ..
+                            })
+                        )
                 });
                 let buttons = |retry_too: bool, close: &'static str| {
                     div()
@@ -683,7 +692,7 @@ impl Workspace {
                                 .when(enabled && !forking, |d| {
                                     d.on_click(cx.listener(move |this, _, _, cx| {
                                         this.request(
-                                            Request::Fork {
+                                            LaunchRequest::Fork {
                                                 session: session.clone(),
                                                 at: Some(uuid.clone()),
                                                 label: None,
@@ -719,7 +728,7 @@ impl Workspace {
         let live = self.view.shell.connected && !s.stopped();
         let can_compact = live && !self.view.shell.busy && !s.compacting;
         let forking = self.view.requests.get("fork").filter(|state| {
-            matches!(&state.request, Request::Fork { session, at: None, .. } if *session == s.id)
+            matches!(&state.request, ContextRequest::Launch(LaunchRequest::Fork { session, at: None, .. }) if *session == s.id)
         });
         let history = match (s.compaction_count, s.last_compact_at) {
             (0, _) => None,
@@ -820,7 +829,7 @@ impl Workspace {
                                     .when(enabled, |d| {
                                         d.on_click(cx.listener(move |this, _, _, cx| {
                                             this.request(
-                                                Request::Fork {
+                                                LaunchRequest::Fork {
                                                     session: id.to_string(),
                                                     at: None,
                                                     label: None,

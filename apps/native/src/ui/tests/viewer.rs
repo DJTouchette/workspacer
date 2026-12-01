@@ -36,11 +36,12 @@ fn file_viewer_contains_keys_over_a_nonempty_draft(cx: &mut TestAppContext) {
                 let mut view = (*this.view).clone();
                 view.requests.insert(
                     "file-preview",
-                    wks_native::features::RequestState {
-                        request: wks_native::features::Request::FilePreview {
+                    wks_native::requests::RequestState {
+                        request: wks_native::requests::WorkspaceRequest::FilePreview {
                             session: "a".into(),
                             target,
-                        },
+                        }
+                        .into(),
                         number,
                         loading,
                         error,
@@ -214,7 +215,9 @@ const GUIDE: &str = "[Library source](../src/lib.rs:3)\n\n# Guide\n\n\
 fn next_command(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Option<Command> {
     loop {
         match commands.try_recv().ok()? {
-            Command::Request(wks_native::features::Request::DocumentImages { .. }) => continue,
+            Command::Request(ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::DocumentImages { .. },
+            )) => continue,
             command => return Some(command),
         }
     }
@@ -224,9 +227,9 @@ fn preview_request(
     commands: &mut tokio::sync::mpsc::Receiver<Command>,
 ) -> Option<(String, wks_native::conversation::links::FileTarget)> {
     match next_command(commands)? {
-        Command::Request(wks_native::features::Request::FilePreview { session, target }) => {
-            Some((session, target))
-        }
+        Command::Request(ContextRequest::Workspace(
+            wks_native::requests::WorkspaceRequest::FilePreview { session, target },
+        )) => Some((session, target)),
         _ => panic!("unexpected command instead of a file preview"),
     }
 }
@@ -1238,7 +1241,8 @@ fn editor_text(pane: &Entity<file_viewer::PreviewPane>, visual: &VisualTestConte
 
 #[gpui::test]
 fn editor_saves_through_the_hub_and_never_drops_unsaved_edits(cx: &mut TestAppContext) {
-    use wks_native::features::Request;
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -1275,13 +1279,13 @@ fn editor_saves_through_the_hub_and_never_drops_unsaved_edits(cx: &mut TestAppCo
     let save =
         |commands: &mut tokio::sync::mpsc::Receiver<Command>| match effects(commands).as_slice() {
             [
-                Command::Request(Request::SaveFile {
+                Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveFile {
                     path,
                     contents,
                     base,
                     force,
                     session,
-                }),
+                })),
             ] => {
                 assert_eq!((path.as_str(), session.as_str()), ("/repo/src/lib.rs", "a"));
                 (contents.clone(), base.clone(), *force)
@@ -1292,7 +1296,7 @@ fn editor_saves_through_the_hub_and_never_drops_unsaved_edits(cx: &mut TestAppCo
         save(&mut commands),
         ("Xone\n".into(), "one\n".into(), false)
     );
-    let save_request = |contents: &str, base: &str, force: bool| Request::SaveFile {
+    let save_request = |contents: &str, base: &str, force: bool| WorkspaceRequest::SaveFile {
         session: "a".into(),
         path: "/repo/src/lib.rs".into(),
         contents: contents.into(),
@@ -1302,7 +1306,7 @@ fn editor_saves_through_the_hub_and_never_drops_unsaved_edits(cx: &mut TestAppCo
     request_state(
         &workspace,
         &mut visual,
-        save_request("Xone\n", "one\n", false),
+        save_request("Xone\n", "one\n", false).into(),
         5,
         serde_json::json!({"saved": true, "contents": "Xone\n"}),
     );
@@ -1325,7 +1329,7 @@ fn editor_saves_through_the_hub_and_never_drops_unsaved_edits(cx: &mut TestAppCo
     request_state(
         &workspace,
         &mut visual,
-        save_request(&edited, "Xone\n", false),
+        save_request(&edited, "Xone\n", false).into(),
         6,
         serde_json::json!({"saved": false, "conflict": "changed", "current": "theirs\n"}),
     );
@@ -1336,7 +1340,7 @@ fn editor_saves_through_the_hub_and_never_drops_unsaved_edits(cx: &mut TestAppCo
     request_state(
         &workspace,
         &mut visual,
-        save_request(&edited, "Xone\n", true),
+        save_request(&edited, "Xone\n", true).into(),
         7,
         serde_json::json!({"saved": true, "contents": edited.clone()}),
     );
@@ -1352,7 +1356,7 @@ fn editor_saves_through_the_hub_and_never_drops_unsaved_edits(cx: &mut TestAppCo
     request_state(
         &workspace,
         &mut visual,
-        save_request(&contents, &base, false),
+        save_request(&contents, &base, false).into(),
         8,
         serde_json::json!({"saved": false, "conflict": "changed", "current": "disk\n"}),
     );
@@ -1424,7 +1428,8 @@ fn editor_saves_through_the_hub_and_never_drops_unsaved_edits(cx: &mut TestAppCo
 
 #[gpui::test]
 fn editor_explorer_lists_the_session_folder_and_opens_files(cx: &mut TestAppContext) {
-    use wks_native::features::Request;
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -1438,10 +1443,10 @@ fn editor_explorer_lists_the_session_folder_and_opens_files(cx: &mut TestAppCont
     let listing =
         |commands: &mut tokio::sync::mpsc::Receiver<Command>| match effects(commands).as_slice() {
             [
-                Command::Request(Request::ListDir {
+                Command::Request(ContextRequest::Workspace(WorkspaceRequest::ListDir {
                     path,
                     include_ignored,
-                }),
+                })),
             ] => (path.clone(), *include_ignored),
             other => panic!("expected one listing, got {} commands", other.len()),
         };
@@ -1455,10 +1460,10 @@ fn editor_explorer_lists_the_session_folder_and_opens_files(cx: &mut TestAppCont
     request_state(
         &workspace,
         &mut visual,
-        Request::ListDir {
+        ContextRequest::Workspace(WorkspaceRequest::ListDir {
             path: "/work/proj".into(),
             include_ignored: false,
-        },
+        }),
         1,
         serde_json::json!({"entries": [
             {"name": "src", "path": "/work/proj/src", "isDir": true},
@@ -1475,10 +1480,10 @@ fn editor_explorer_lists_the_session_folder_and_opens_files(cx: &mut TestAppCont
     request_state(
         &workspace,
         &mut visual,
-        Request::ListDir {
+        ContextRequest::Workspace(WorkspaceRequest::ListDir {
             path: "/work/proj/src".into(),
             include_ignored: false,
-        },
+        }),
         2,
         serde_json::json!({"entries": [
             {"name": "lib.rs", "path": "/work/proj/src/lib.rs", "isDir": false},
@@ -1486,7 +1491,12 @@ fn editor_explorer_lists_the_session_folder_and_opens_files(cx: &mut TestAppCont
     );
     click(&mut visual, "file-viewer-tree-row-lib.rs");
     match effects(&mut commands).as_slice() {
-        [Command::Request(Request::FilePreview { session, target })] => {
+        [
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::FilePreview {
+                session,
+                target,
+            })),
+        ] => {
             assert_eq!(
                 (session.as_str(), target.path.as_str()),
                 ("a", "/work/proj/src/lib.rs")
@@ -1502,7 +1512,8 @@ fn editor_explorer_lists_the_session_folder_and_opens_files(cx: &mut TestAppCont
 
 #[gpui::test]
 fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppContext) {
-    use wks_native::features::Request;
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1400.), px(800.)));
     visual.update(|window, cx| {
@@ -1515,13 +1526,13 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
     });
     visual.run_until_parked();
     assert!(matches!(effects(&mut commands).as_slice(),
-        [Command::Request(Request::Changes { cwd })] if cwd == "/repo/sub"));
+        [Command::Request(ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }))] if cwd == "/repo/sub"));
     request_state(
         &workspace,
         &mut visual,
-        Request::Changes {
+        ContextRequest::Workspace(WorkspaceRequest::Changes {
             cwd: "/repo/sub".into(),
-        },
+        }),
         1,
         serde_json::json!({"branch": "main", "root": "/repo", "files": [
             {"path": "src/lib.rs", "staged": " ", "unstaged": "M"},
@@ -1532,12 +1543,12 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
     let diff =
         |commands: &mut tokio::sync::mpsc::Receiver<Command>| match effects(commands).as_slice() {
             [
-                Command::Request(Request::Diff {
+                Command::Request(ContextRequest::Workspace(WorkspaceRequest::Diff {
                     cwd,
                     path,
                     staged,
                     untracked,
-                }),
+                })),
             ] => {
                 assert_eq!(cwd, "/repo/sub");
                 (path.clone(), *staged, *untracked)
@@ -1548,12 +1559,12 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
     request_state(
         &workspace,
         &mut visual,
-        Request::Diff {
+        ContextRequest::Workspace(WorkspaceRequest::Diff {
             cwd: "/repo/sub".into(),
             path: "src/lib.rs".into(),
             staged: false,
             untracked: false,
-        },
+        }),
         2,
         serde_json::json!({"diff": "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n keep\n-old\n+new\n"}),
     );
@@ -1570,7 +1581,12 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
     // Its source opens in the editor, resolved under the repository root.
     click(&mut visual, "review-open-file");
     match effects(&mut commands).as_slice() {
-        [Command::Request(Request::FilePreview { target, .. })] => {
+        [
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::FilePreview {
+                target,
+                ..
+            })),
+        ] => {
             assert_eq!(target.path, "/repo/new.txt")
         }
         other => panic!("expected a file read, got {} commands", other.len()),
@@ -1579,14 +1595,14 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
     // in the editor.
     click(&mut visual, "review-mode-all");
     assert!(matches!(effects(&mut commands).as_slice(),
-        [Command::Request(Request::ListDir { path, .. })] if path == "/repo"));
+        [Command::Request(ContextRequest::Workspace(WorkspaceRequest::ListDir { path, .. }))] if path == "/repo"));
     request_state(
         &workspace,
         &mut visual,
-        Request::ListDir {
+        ContextRequest::Workspace(WorkspaceRequest::ListDir {
             path: "/repo".into(),
             include_ignored: false,
-        },
+        }),
         3,
         serde_json::json!({"entries": [
             {"name": "src", "path": "/repo/src", "isDir": true, "tracked": true},
@@ -1615,7 +1631,12 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
     }
     click(&mut visual, "review-tree-row-README.md");
     match effects(&mut commands).as_slice() {
-        [Command::Request(Request::FilePreview { target, .. })] => {
+        [
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::FilePreview {
+                target,
+                ..
+            })),
+        ] => {
             assert_eq!(target.path, "/repo/README.md")
         }
         other => panic!("expected a file read, got {} commands", other.len()),
@@ -1624,7 +1645,9 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
 
 #[gpui::test]
 fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
-    use wks_native::features::{GitAction, Request};
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
+    use wks_native::workspace::requests::GitAction;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1400.), px(800.)));
     visual.update(|window, cx| {
@@ -1645,9 +1668,9 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
         request_state(
             workspace,
             visual,
-            Request::Changes {
+            ContextRequest::Workspace(WorkspaceRequest::Changes {
                 cwd: "/repo/sub".into(),
-            },
+            }),
             number,
             serde_json::json!({"branch": "main", "upstream": "origin/main", "ahead": ahead,
                 "behind": 0, "root": "/repo", "files": files}),
@@ -1666,7 +1689,9 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
     effects(&mut commands);
     let git =
         |commands: &mut tokio::sync::mpsc::Receiver<Command>| match effects(commands).as_slice() {
-            [Command::Request(Request::Git(action))] => action.clone(),
+            [Command::Request(ContextRequest::Workspace(WorkspaceRequest::Git(action)))] => {
+                action.clone()
+            }
             other => panic!("expected one git write, got {} commands", other.len()),
         };
     // A row's own button stages it, without also opening its diff.
@@ -1688,12 +1713,12 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
     request_state(
         &workspace,
         &mut visual,
-        Request::Git(stage),
+        ContextRequest::Workspace(WorkspaceRequest::Git(stage)),
         2,
         serde_json::json!({"ok": true}),
     );
     assert!(matches!(effects(&mut commands).as_slice(),
-        [Command::Request(Request::Changes { cwd })] if cwd == "/repo/sub"));
+        [Command::Request(ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }))] if cwd == "/repo/sub"));
     status(
         3,
         serde_json::json!([
@@ -1725,13 +1750,15 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
     request_state(
         &workspace,
         &mut visual,
-        Request::Git(commit),
+        ContextRequest::Workspace(WorkspaceRequest::Git(commit)),
         4,
         serde_json::json!({"ok": true, "output": "[main abc1234] Restore the workspace"}),
     );
     assert!(matches!(
         effects(&mut commands).as_slice(),
-        [Command::Request(Request::Changes { .. })]
+        [Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::Changes { .. }
+        ))]
     ));
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.extras.commit_message.read(cx).value().as_ref(), "");
@@ -1751,13 +1778,13 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
     // Commits: the log, and a commit's patch in the diff panel.
     click(&mut visual, "review-mode-commits");
     assert!(matches!(effects(&mut commands).as_slice(),
-        [Command::Request(Request::Log { cwd })] if cwd == "/repo/sub"));
+        [Command::Request(ContextRequest::Workspace(WorkspaceRequest::Log { cwd }))] if cwd == "/repo/sub"));
     request_state(
         &workspace,
         &mut visual,
-        Request::Log {
+        ContextRequest::Workspace(WorkspaceRequest::Log {
             cwd: "/repo/sub".into(),
-        },
+        }),
         6,
         serde_json::json!({"commits": [
             {"hash": "abc1234", "subject": "Restore the workspace", "authoredAt": 1_700_000_000},
@@ -1767,14 +1794,14 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("review-commit-def5678").is_some());
     click(&mut visual, "review-commit-abc1234");
     assert!(matches!(effects(&mut commands).as_slice(),
-        [Command::Request(Request::CommitDiff { hash, .. })] if hash == "abc1234"));
+        [Command::Request(ContextRequest::Workspace(WorkspaceRequest::CommitDiff { hash, .. }))] if hash == "abc1234"));
     request_state(
         &workspace,
         &mut visual,
-        Request::CommitDiff {
+        ContextRequest::Workspace(WorkspaceRequest::CommitDiff {
             cwd: "/repo/sub".into(),
             hash: "abc1234".into(),
-        },
+        }),
         7,
         serde_json::json!({"diff": "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-old\n+new\n"}),
     );
@@ -1794,7 +1821,8 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn review_rereads_changes_when_the_reviewed_agent_finishes_a_turn(cx: &mut TestAppContext) {
-    use wks_native::features::Request;
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let set_state = |visual: &mut VisualTestContext, id: &str, value: &str| {
         let (id, value) = (id.to_owned(), value.to_owned());
@@ -1825,7 +1853,7 @@ fn review_rereads_changes_when_the_reviewed_agent_finishes_a_turn(cx: &mut TestA
     assert!(effects(&mut commands).is_empty());
     set_state(&mut visual, "a", "input");
     assert!(matches!(effects(&mut commands).as_slice(),
-        [Command::Request(Request::Changes { cwd })] if cwd == "/repo"));
+        [Command::Request(ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }))] if cwd == "/repo"));
     // Off the Review screen, a finished turn reads nothing.
     set_state(&mut visual, "a", "responding");
     visual.update(|window, cx| {
@@ -1835,16 +1863,17 @@ fn review_rereads_changes_when_the_reviewed_agent_finishes_a_turn(cx: &mut TestA
     });
     effects(&mut commands);
     set_state(&mut visual, "a", "input");
-    assert!(
-        !effects(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::Changes { .. })))
-    );
+    assert!(!effects(&mut commands).iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::Changes { .. }))
+    )));
 }
 
 #[gpui::test]
 fn review_pulls_when_behind_and_discards_only_after_a_second_click(cx: &mut TestAppContext) {
-    use wks_native::features::{GitAction, Request};
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
+    use wks_native::workspace::requests::GitAction;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1400.), px(800.)));
     visual.update(|window, cx| {
@@ -1860,9 +1889,9 @@ fn review_pulls_when_behind_and_discards_only_after_a_second_click(cx: &mut Test
     request_state(
         &workspace,
         &mut visual,
-        Request::Changes {
+        ContextRequest::Workspace(WorkspaceRequest::Changes {
             cwd: "/repo".into(),
-        },
+        }),
         1,
         serde_json::json!({"branch": "main", "upstream": "origin/main", "ahead": 0,
         "behind": 2, "root": "/repo", "files": [
@@ -1873,7 +1902,9 @@ fn review_pulls_when_behind_and_discards_only_after_a_second_click(cx: &mut Test
     effects(&mut commands);
     let git =
         |commands: &mut tokio::sync::mpsc::Receiver<Command>| match effects(commands).as_slice() {
-            [Command::Request(Request::Git(action))] => action.clone(),
+            [Command::Request(ContextRequest::Workspace(WorkspaceRequest::Git(action)))] => {
+                action.clone()
+            }
             other => panic!("expected one git write, got {} commands", other.len()),
         };
     click(&mut visual, "review-pull");
@@ -1903,13 +1934,15 @@ fn review_pulls_when_behind_and_discards_only_after_a_second_click(cx: &mut Test
     request_state(
         &workspace,
         &mut visual,
-        Request::Git(discard),
+        ContextRequest::Workspace(WorkspaceRequest::Git(discard)),
         2,
         serde_json::json!({"ok": true}),
     );
     assert!(matches!(
         effects(&mut commands).as_slice(),
-        [Command::Request(Request::Changes { .. })]
+        [Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::Changes { .. }
+        ))]
     ));
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.extras.notice, "Discarded changes to src/lib.rs.")
@@ -2266,7 +2299,9 @@ fn previews_render_front_matter_and_footnotes_and_follow_headings_across_files(
 
 #[gpui::test]
 fn a_documents_own_pictures_are_read_from_the_session_and_drawn_inline(cx: &mut TestAppContext) {
-    use wks_native::features::{Request, RequestState};
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
+    use wks_native::requests::WorkspaceRequest;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -2288,7 +2323,9 @@ fn a_documents_own_pictures_are_read_from_the_session_and_drawn_inline(cx: &mut 
     let asked: Vec<Vec<String>> = effects(&mut commands)
         .into_iter()
         .filter_map(|c| match c {
-            Command::Request(Request::DocumentImages { paths }) => Some(paths),
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::DocumentImages {
+                paths,
+            })) => Some(paths),
             _ => None,
         })
         .collect();
@@ -2315,7 +2352,7 @@ fn a_documents_own_pictures_are_read_from_the_session_and_drawn_inline(cx: &mut 
                 view.requests.insert(
                     "document-images",
                     RequestState {
-                        request: Request::DocumentImages { paths },
+                        request: WorkspaceRequest::DocumentImages { paths }.into(),
                         number,
                         loading: false,
                         error: None,

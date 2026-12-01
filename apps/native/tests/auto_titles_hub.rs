@@ -7,7 +7,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use wks_native::{
     controller::{Command, Controller, NewSession, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
-    features::Request,
+    requests::SessionsRequest,
 };
 
 async fn until(
@@ -143,7 +143,9 @@ async fn unnamed_native_launch_is_titled_by_the_hub_with_the_configured_model() 
     // History (the hub's sessions.history page, or sessions.recent on an
     // older hub) names it the same way.
     controller
-        .command(Command::Request(Request::Recent))
+        .command(Command::Request(
+            wks_native::requests::ContextRequest::Sessions(SessionsRequest::Recent),
+        ))
         .unwrap();
     until(&controller, "history row", |v| {
         v.requests.get("recent").is_some_and(|s| {

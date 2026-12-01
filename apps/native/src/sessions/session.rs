@@ -271,8 +271,48 @@ impl Session {
     }
 }
 
+/// Notification transitions, never historical state inferred on initial connection.
+pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str> {
+    if new.approval.is_some() && new.approval != old.approval {
+        Some("Approval needed")
+    } else if new.questions.is_some() && new.questions != old.questions {
+        Some("Your answer is needed")
+    } else if matches!(
+        old.mode_str(),
+        "working" | "thinking" | "running" | "responding" | "tool" | "executing"
+    ) && matches!(new.mode_str(), "idle" | "done" | "input")
+    {
+        Some("Work completed")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attention_only_notifies_new_decisions_and_completed_work() {
+        let old = Session {
+            mode: Some("working".into()),
+            ..Default::default()
+        };
+        let new = Session {
+            mode: Some("idle".into()),
+            ..Default::default()
+        };
+        assert_eq!(attention_transition(&old, &new), Some("Work completed"));
+        assert_eq!(attention_transition(&new, &new), None);
+        let approval = Session {
+            approval: Some(json!({"tool":"Read"})),
+            ..new
+        };
+        assert_eq!(
+            attention_transition(&old, &approval),
+            Some("Approval needed")
+        );
+        assert_eq!(attention_transition(&approval, &approval), None);
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -200,9 +200,9 @@ fn bare_paths_in_chat_text_and_code_open_as_files(cx: &mut TestAppContext) {
         visual.run_until_parked();
         let previews: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
             .filter_map(|command| match command {
-                Command::Request(wks_native::features::Request::FilePreview { target, .. }) => {
-                    Some((target.path, target.line))
-                }
+                Command::Request(wks_native::requests::ContextRequest::Workspace(
+                    wks_native::requests::WorkspaceRequest::FilePreview { target, .. },
+                )) => Some((target.path, target.line)),
                 _ => None,
             })
             .collect();
@@ -252,9 +252,9 @@ fn a_streaming_message_links_its_latest_text(cx: &mut TestAppContext) {
     visual.run_until_parked();
     let previews: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
         .filter_map(|command| match command {
-            Command::Request(wks_native::features::Request::FilePreview { target, .. }) => {
-                Some(target.path)
-            }
+            Command::Request(wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::FilePreview { target, .. },
+            )) => Some(target.path),
             _ => None,
         })
         .collect();
@@ -302,9 +302,9 @@ fn locations_in_tool_output_open_in_the_tool_working_directory(cx: &mut TestAppC
     visual.run_until_parked();
     let previews: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
         .filter_map(|command| match command {
-            Command::Request(wks_native::features::Request::FilePreview { target, .. }) => {
-                Some((target.path, target.line, target.column))
-            }
+            Command::Request(wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::FilePreview { target, .. },
+            )) => Some((target.path, target.line, target.column)),
             _ => None,
         })
         .collect();
@@ -381,7 +381,9 @@ fn hovering_a_path_names_it_and_right_click_offers_a_menu(cx: &mut TestAppContex
     assert!(
         !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
             c,
-            Command::Request(wks_native::features::Request::FilePreview { .. })
+            Command::Request(wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::FilePreview { .. }
+            ))
         )),
         "a right-click never opens the file"
     );
@@ -416,7 +418,9 @@ fn hovering_a_path_names_it_and_right_click_offers_a_menu(cx: &mut TestAppContex
     assert!(
         std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
             c,
-            Command::Request(wks_native::features::Request::FilePreview { .. })
+            Command::Request(wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::FilePreview { .. }
+            ))
         ))
     );
     visual.simulate_mouse_down(
@@ -453,7 +457,9 @@ fn hovering_a_path_names_it_and_right_click_offers_a_menu(cx: &mut TestAppContex
     assert!(
         !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
             c,
-            Command::Request(wks_native::features::Request::FilePreview { .. })
+            Command::Request(wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::FilePreview { .. }
+            ))
         )),
         "the click that closes the menu opens nothing"
     );
@@ -528,7 +534,7 @@ fn commit_hashes_open_changes_and_references_open_the_linked_repository(cx: &mut
     assert!(
         std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
             c,
-            Command::Request(wks_native::features::Request::CommitDiff { ref hash, .. })
+            Command::Request(wks_native::requests::ContextRequest::Workspace(wks_native::requests::WorkspaceRequest::CommitDiff { ref hash, .. }))
                 if hash == "9a1b2c3"
         )),
         "the commit's patch is requested"
@@ -579,7 +585,9 @@ fn markdown_file_link_requests_preview_and_shows_the_result(cx: &mut TestAppCont
     );
     visual.run_until_parked();
     let request = commands.try_recv().expect("file click issues a request");
-    let Command::Request(wks_native::features::Request::FilePreview { session, target }) = request
+    let Command::Request(wks_native::requests::ContextRequest::Workspace(
+        wks_native::requests::WorkspaceRequest::FilePreview { session, target },
+    )) = request
     else {
         panic!("file click must request a native preview");
     };
@@ -592,8 +600,8 @@ fn markdown_file_link_requests_preview_and_shows_the_result(cx: &mut TestAppCont
         move |window: &mut Window, cx: &mut App| {
             workspace.update(cx, |this, cx| {
                 let mut view = (*this.view).clone();
-                view.requests.insert("file-preview", wks_native::features::RequestState {
-                    request: wks_native::features::Request::FilePreview { session, target },
+                view.requests.insert("file-preview", wks_native::requests::RequestState {
+                    request: wks_native::requests::WorkspaceRequest::FilePreview { session, target }.into(),
                     number, loading, error,
                     value: Arc::new(serde_json::json!({"contents":(1..=40).map(|i| format!("line {i}\n")).collect::<String>(),"size":290})),
                 });
@@ -741,8 +749,9 @@ fn chat_links_route_web_refused_and_image_targets(cx: &mut TestAppContext) {
         request = commands.try_recv().ok();
         request.is_some()
     });
-    let Some(Command::Request(wks_native::features::Request::FilePreview { session, target })) =
-        request
+    let Some(Command::Request(wks_native::requests::ContextRequest::Workspace(
+        wks_native::requests::WorkspaceRequest::FilePreview { session, target },
+    ))) = request
     else {
         panic!("image click must request a native preview");
     };
@@ -764,8 +773,12 @@ fn chat_links_route_web_refused_and_image_targets(cx: &mut TestAppContext) {
             let mut view = (*this.view).clone();
             view.requests.insert(
                 "file-preview",
-                wks_native::features::RequestState {
-                    request: wks_native::features::Request::FilePreview { session, target },
+                wks_native::requests::RequestState {
+                    request: wks_native::requests::WorkspaceRequest::FilePreview {
+                        session,
+                        target,
+                    }
+                    .into(),
                     number: 1,
                     loading: false,
                     error: None,
@@ -924,8 +937,9 @@ fn html_card_links_route_from_raw_fence_through_sanitizer(cx: &mut TestAppContex
         request = commands.try_recv().ok();
         request.is_some()
     });
-    let Some(Command::Request(wks_native::features::Request::FilePreview { session, target })) =
-        request
+    let Some(Command::Request(wks_native::requests::ContextRequest::Workspace(
+        wks_native::requests::WorkspaceRequest::FilePreview { session, target },
+    ))) = request
     else {
         panic!("an HTML file link must request a native preview");
     };
@@ -937,7 +951,9 @@ fn html_card_links_route_from_raw_fence_through_sanitizer(cx: &mut TestAppContex
         request = commands.try_recv().ok();
         request.is_some()
     });
-    let Some(Command::Request(wks_native::features::Request::FilePreview { target, .. })) = request
+    let Some(Command::Request(wks_native::requests::ContextRequest::Workspace(
+        wks_native::requests::WorkspaceRequest::FilePreview { target, .. },
+    ))) = request
     else {
         panic!("an HTML image must request a native preview");
     };

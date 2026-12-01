@@ -7,7 +7,7 @@ use gpui::AnyElement;
 use gpui_component::input::{InputEvent, MoveDown, MoveUp};
 use serde_json::Value;
 use std::collections::HashSet;
-use wks_native::features::Request;
+use wks_native::requests::SessionsRequest;
 use wks_native::sessions::history::{self, Entry, Group, GroupKind};
 use wks_native::workspace::projects;
 
@@ -235,7 +235,7 @@ impl Workspace {
                 let query = this.extras.recent.query.read(cx).value().trim().to_owned();
                 if !query.is_empty() {
                     this.request(
-                        Request::HistoryPage {
+                        SessionsRequest::HistoryPage {
                             query,
                             cursor: None,
                         },
@@ -259,7 +259,7 @@ impl Workspace {
     fn load_older_history(&mut self, cx: &mut Context<Self>) {
         if let Some(cursor) = self.history_next() {
             self.request(
-                Request::HistoryPage {
+                SessionsRequest::HistoryPage {
                     query: String::new(),
                     cursor: Some(cursor),
                 },
@@ -273,7 +273,7 @@ impl Workspace {
         if self.extras.recent.confirm_delete.as_deref() == Some(id) {
             self.extras.recent.confirm_delete = None;
             self.request(
-                Request::ForgetSession {
+                SessionsRequest::ForgetSession {
                     session: id.to_owned(),
                 },
                 cx,

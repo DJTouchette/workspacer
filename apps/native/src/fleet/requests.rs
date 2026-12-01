@@ -1,0 +1,75 @@
+//! The Fleet context's requests: the hub's jobs and their runs.
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+
+use crate::kernel::methods;
+use crate::requests::Policy;
+use crate::wire::backend::Backend;
+
+/// The owner's writes to a job from the Jobs view. Creating and editing jobs
+/// is left to agents; `Save` only ever carries a listed spec with one change
+/// (approved, paused or resumed).
+#[derive(Clone, Debug, PartialEq)]
+pub enum JobAction {
+    Save(Value),
+    Run(String),
+    Remove(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    /// The hub's jobs (`jobs.list`): what the Jobs view shows.
+    Jobs,
+    /// One job's recent runs (`jobs.history`).
+    JobHistory { id: String },
+    /// Every job's recent runs, newest first (`jobs.history` with no id).
+    /// Older hubs refuse it; the view then points at each job's own runs.
+    JobRuns,
+    /// One owner write to a job, answered with the refreshed `jobs.list`.
+    /// Never superseded: a second click while one is in flight is dropped.
+    JobAction(JobAction),
+}
+
+impl Policy for Request {
+    fn key(&self) -> &'static str {
+        match self {
+            Self::Jobs => "jobs",
+            Self::JobHistory { .. } => "job-history",
+            Self::JobRuns => "job-runs",
+            Self::JobAction(_) => "job-action",
+        }
+    }
+
+    fn never_superseded(&self) -> bool {
+        matches!(self, Self::JobAction(_))
+    }
+}
+
+impl Request {
+    /// Make the wire calls that answer this request.
+    pub async fn run(&self, backend: &Backend) -> Result<Value> {
+        match self {
+            Self::Jobs => backend.call(methods::JOBS_LIST, json!({})).await,
+            Self::JobHistory { id } => backend.call(methods::JOBS_HISTORY, json!({"id":id})).await,
+            Self::JobRuns => backend.call(methods::JOBS_HISTORY, json!({})).await,
+            Self::JobAction(action) => {
+                match action {
+                    JobAction::Save(spec) => {
+                        backend.call(methods::JOBS_UPSERT, spec.clone()).await?;
+                    }
+                    JobAction::Remove(id) => {
+                        backend.call(methods::JOBS_REMOVE, json!({"id":id})).await?;
+                    }
+                    JobAction::Run(id) => {
+                        let started = backend.call(methods::JOBS_RUN, json!({"id":id})).await?;
+                        if started["started"] != true {
+                            let reason = started["reason"].as_str().unwrap_or("it did not start");
+                            bail!("The job did not run: {reason}");
+                        }
+                    }
+                }
+                backend.call(methods::JOBS_LIST, json!({})).await
+            }
+        }
+    }
+}

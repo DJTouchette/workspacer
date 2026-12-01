@@ -9,8 +9,15 @@ use crate::ui::workspace::projects;
 use crate::ui::workspace::pull_request;
 use gpui::AnyElement;
 use serde_json::Value;
-use wks_native::features::{Request, attention_transition};
 use wks_native::kernel::{Provider, methods};
+use wks_native::requests::ContextRequest;
+use wks_native::requests::ConversationRequest;
+use wks_native::requests::FleetRequest;
+use wks_native::requests::LaunchRequest;
+use wks_native::requests::SessionsRequest;
+use wks_native::requests::TopologyRequest;
+use wks_native::requests::WorkspaceRequest;
+use wks_native::sessions::session::attention_transition;
 
 const HANDOFF_DESCRIPTION: &str = "Start a new session in this session’s folder with a brief of its work. The handoff message waits in the new session’s composer for you to review and send.";
 const MODEL_DESCRIPTION: &str = "Choose the model, reasoning effort and access for this session.";
@@ -238,7 +245,7 @@ pub(in crate::ui) struct Extras {
     /// Provider, choice and rows the picker was last built for.
     pub title_picker_key: String,
     /// The last change sent, until a newer titles receipt arrives.
-    pub title_sent: Option<wks_native::features::TitleChange>,
+    pub title_sent: Option<wks_native::sessions::titles::TitleChange>,
     pub title_sent_after: u64,
     /// Archive changes sent to the hub and not yet confirmed: shown at once,
     /// settled by the hub's document or by the request's receipt.
@@ -585,9 +592,13 @@ impl Workspace {
             .cloned()
             .unwrap_or_else(|| session.title().into())
     }
-    pub(in crate::ui) fn request(&mut self, request: Request, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn request(
+        &mut self,
+        request: impl Into<ContextRequest>,
+        cx: &mut Context<Self>,
+    ) {
         self.extras.notice.clear();
-        self.command(Command::Request(request), cx);
+        self.command(Command::Request(request.into()), cx);
     }
     pub(in crate::ui) fn open_feature(
         &mut self,
@@ -606,25 +617,25 @@ impl Workspace {
         self.extras.confirm_end = None;
         match screen {
             Screen::Recent => {
-                self.request(Request::Recent, cx);
+                self.request(SessionsRequest::Recent, cx);
                 self.enter_recent(window, cx);
             }
             Screen::Jobs => {
                 self.extras.job_confirm_remove = None;
-                self.request(Request::Jobs, cx);
-                self.request(Request::JobRuns, cx);
+                self.request(FleetRequest::Jobs, cx);
+                self.request(FleetRequest::JobRuns, cx);
             }
             Screen::Hosts => self.open_hosts(cx),
             Screen::Changes => {
                 if let Some(s) = self.selected_session() {
-                    self.request(Request::Changes { cwd: s.cwd.clone() }, cx);
+                    self.request(WorkspaceRequest::Changes { cwd: s.cwd.clone() }, cx);
                 }
             }
             Screen::History => {
                 if let Some(s) = self.selected_session().cloned() {
                     self.extras.history_page = 0;
                     self.request(
-                        Request::History {
+                        ConversationRequest::History {
                             session: s.id.to_string(),
                         },
                         cx,
@@ -641,7 +652,7 @@ impl Workspace {
                 }
             }
             Screen::Setup => self.request(
-                Request::Setup {
+                LaunchRequest::Setup {
                     provider: self.provider.clone(),
                     check: false,
                 },
@@ -902,7 +913,9 @@ impl Workspace {
                     self.view.shell.connected,
                 )
                 .when(self.view.shell.connected, |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| this.request(Request::Recent, cx)))
+                    d.on_click(
+                        cx.listener(|this, _, _, cx| this.request(SessionsRequest::Recent, cx)),
+                    )
                 })
                 .into_any_element(),
             ),
@@ -915,8 +928,8 @@ impl Workspace {
                 )
                 .when(self.view.shell.connected, |d| {
                     d.on_click(cx.listener(|this, _, _, cx| {
-                        this.request(Request::Jobs, cx);
-                        this.request(Request::JobRuns, cx);
+                        this.request(FleetRequest::Jobs, cx);
+                        this.request(FleetRequest::JobRuns, cx);
                     }))
                 })
                 .into_any_element(),
@@ -930,7 +943,9 @@ impl Workspace {
                 )
                 .debug_selector(|| "hosts-refresh".into())
                 .when(self.view.shell.connected, |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| this.request(Request::Hosts, cx)))
+                    d.on_click(
+                        cx.listener(|this, _, _, cx| this.request(TopologyRequest::Hosts, cx)),
+                    )
                 })
                 .into_any_element(),
             ),
@@ -943,7 +958,7 @@ impl Workspace {
                             d.on_click(cx.listener(|this, _, _, cx| {
                                 let provider = this.provider.clone();
                                 this.request(
-                                    Request::Setup {
+                                    LaunchRequest::Setup {
                                         provider,
                                         check: false,
                                     },
@@ -1711,7 +1726,7 @@ impl Workspace {
             .and_then(|rows| rows.iter().find(|r| r["provider"] == provider.as_str()))
             .and_then(|r| r["found"].as_bool());
         let current = state.is_some_and(|s| {
-            matches!(&s.request, Request::Setup { provider: checked, .. } if *checked == provider)
+            matches!(&s.request, ContextRequest::Launch(LaunchRequest::Setup { provider: checked, .. }) if *checked == provider)
         });
         let checking = busy && current;
         let status = if current && !busy {
@@ -1858,7 +1873,7 @@ impl Workspace {
                     let provider = provider.clone();
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.request(
-                            Request::Setup {
+                            LaunchRequest::Setup {
                                 provider: provider.clone(),
                                 check: true,
                             },
