@@ -1697,6 +1697,14 @@ async fn background_task_list_pid_and_stop_task_round_trip() {
         "the launch result should name the task's output file: {:?}",
         task(&store)
     );
+    // The proof can land after the frames: the shell may reach its redirect
+    // only after the driver read them (see `retry_task_proofs`).
+    #[cfg(target_os = "linux")]
+    assert!(
+        settles(|| task(&store).is_some_and(|t| t.pid.is_some())).await,
+        "the shell's pid is provable on Linux: {:?}",
+        task(&store)
+    );
     assert!(
         settles(|| store.get(sid).is_some_and(|s| s.mode == SessionMode::Input)).await,
         "an ambient background shell must not hold the session busy"
@@ -1752,6 +1760,70 @@ async fn background_task_list_pid_and_stop_task_round_trip() {
         .unwrap();
     assert!(verdict.await.unwrap().is_err());
 
+    store.terminate_managed(sid);
+}
+
+/// A shell that reaches its redirect only after the driver has read the
+/// task's frames (what a loaded machine does to a real CLI) is still proven:
+/// no later frame names the task, so the proof must not hang on one.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_shell_slower_than_its_task_frames_is_still_proven() {
+    let dir =
+        ScratchDir(std::env::temp_dir().join(format!("claudemon-tasks-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let sid = "e2e-slow-shell";
+    let bin = write_task_stub(&dir.0, sid);
+    let script = std::fs::read_to_string(&bin).unwrap();
+    let launch = r#"(echo started; exec sleep 30) > "$out" 2>&1 &"#;
+    assert!(script.contains(launch));
+    std::fs::write(
+        &bin,
+        script.replace(launch, r#"(sleep 1; exec sleep 30 > "$out" 2>&1) &"#),
+    )
+    .unwrap();
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(sid, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: sid.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        },
+    );
+    assert!(settles(|| store.is_managed(sid)).await);
+    assert!(matches!(
+        store.submit_message(sid, "start a server".into()),
+        crate::session::MessageOutcome::Sent
+    ));
+    let task = |s: &SessionStore| {
+        s.get(sid).and_then(|st| {
+            st.background_task_list
+                .iter()
+                .find(|t| t.id == "t1")
+                .cloned()
+        })
+    };
+    assert!(settles(|| task(&store).is_some_and(|t| t.has_output)).await);
+    let pid = settles_value(|| task(&store).and_then(|t| t.pid))
+        .await
+        .expect("the shell is proven once it reaches its redirect");
+    let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    assert!(String::from_utf8_lossy(&cmd).contains("sleep"));
     store.terminate_managed(sid);
 }
 

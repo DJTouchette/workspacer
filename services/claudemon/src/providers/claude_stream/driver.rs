@@ -760,6 +760,7 @@ pub(super) fn observe_background_tasks(store: &SessionStore, session_id: &str, v
         .get("session_id")
         .and_then(Value::as_str)
         .unwrap_or("");
+    let mut unproven = false;
     store.update_background_task_list(session_id, |tasks| {
         let mut changed = false;
         for event in events {
@@ -768,8 +769,86 @@ pub(super) fn observe_background_tasks(store: &SessionStore, session_id: &str, v
         background_tasks::stamp_session(tasks, claude_session);
         if let Some(pid) = provider_pid {
             changed |= prove_task_processes(pid, tasks);
+            unproven = awaiting_proof(tasks);
         }
         changed
+    });
+    if unproven {
+        retry_task_proofs(store, session_id);
+    }
+}
+
+/// A running shell whose output file is named but whose process is not yet
+/// proven. The CLI announces a task right after it forks the shell, and the
+/// shell points its stdout at the file only once it runs: under load the
+/// frame is read first, and with no later frame for that task the pid would
+/// never land (until someone reads its log).
+fn awaiting_proof(tasks: &[background_tasks::BackgroundTask]) -> bool {
+    cfg!(target_os = "linux")
+        && tasks.iter().any(|t| {
+            t.is_running()
+                && t.process.is_none()
+                && t.task_type == "local_bash"
+                && t.output_file.is_some()
+        })
+}
+
+/// Sessions with a proof retry in flight: a burst of task frames starts one.
+static PROOF_RETRIES: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// How long after a task frame its shell's process keeps being looked for.
+const PROOF_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Re-run the proof with a short backoff until every running shell is proven,
+/// the session or task goes, or [`PROOF_RETRY_WINDOW`] passes. The proof
+/// itself is unchanged: this only gives the shell time to reach its redirect.
+fn retry_task_proofs(store: &SessionStore, session_id: &str) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    if !PROOF_RETRIES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(session_id.to_owned())
+    {
+        return;
+    }
+    // Released however the task ends, a runtime shutdown included.
+    struct InFlight(String);
+    impl Drop for InFlight {
+        fn drop(&mut self) {
+            PROOF_RETRIES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.0);
+        }
+    }
+    let store = store.clone();
+    let in_flight = InFlight(session_id.to_owned());
+    runtime.spawn(async move {
+        let session_id = &in_flight.0;
+        let deadline = tokio::time::Instant::now() + PROOF_RETRY_WINDOW;
+        let mut delay = std::time::Duration::from_millis(20);
+        loop {
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(std::time::Duration::from_millis(500));
+            let Some(pid) = store
+                .managed_task_control(session_id)
+                .and_then(|c| c.provider_pid)
+            else {
+                break;
+            };
+            let mut unproven = false;
+            store.update_background_task_list(session_id, |tasks| {
+                let changed = prove_task_processes(pid, tasks);
+                unproven = awaiting_proof(tasks);
+                changed
+            });
+            if !unproven || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+        }
     });
 }
 
