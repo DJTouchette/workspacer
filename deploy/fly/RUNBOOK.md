@@ -1051,6 +1051,18 @@ fly deploy --config deploy/fly/node/fly.toml --app workspacer-node \
 fly machine status <machine_id> --app workspacer-node   # D1's habit, unchanged
 ```
 
+**Build from a checkout as new as the release.** The Dockerfiles in the
+checkout you build from decide which files the artifact must hold. Checkouts
+from before the `/app` web bundle was dropped (commit e60b39a, "fly: stop
+building and serving the /app web bundle") still require `web/index.html` in
+the fetched archive (`WKS_RELEASE_REQUIRE`) and copy a `web/` directory into the
+image. Server archives built since the Electron app was deleted (nightlies, and
+every release after v0.170.0) ship without `web/`, so such a checkout's artifact
+build fails on the missing file. Update the deploy checkout
+before an artifact deploy. If you must keep an older checkout, pin
+`WKS_RELEASE_TAG` to a release that still carries `web/` (v0.170.0 or older)
+instead of `nightly`.
+
 Build args, all optional except the tag: `WKS_RELEASE_TAG` (default `nightly`),
 `WKS_RELEASE_SHA`, `WKS_RELEASE_REPO`, `WKS_RELEASE_ASSET` (pick another
 platform's bundle), `WKS_RELEASE_BASE_URL` (point somewhere other than GitHub).
