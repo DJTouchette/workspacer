@@ -534,15 +534,38 @@ small PRs that keep tests green.
   project inspection and icons, pull request lookups, setup and provider
   CLIs, titles, the terminal shell, hub settings, diagnose and updates,
   besides jobs, hosts, remote access, project groups and links. Slots whose
-  views need only their status hold `requests::Done`. Fourteen
-  status-only requests (the shared archive/open/seen sets and their
-  writes, `session-end`, `session-forget`, the project registry reads and
-  writes, `link-action`, `pr-link`) stay keyed in `View::requests`; their
-  replies are folded into typed slice state by the owning context's
-  `apply`, and views read only their status. `tests/ui_boundary.rs` fails
-  when a non-test file under `ui/` names `serde_json`; four files are
-  allow-listed with a reason (two render `Session` fields still held as
-  JSON).
+  views need only their status hold `requests::Done`. `View::requests` is
+  gone: the fourteen requests it still keyed by name are slots on their
+  slice. The project registry read, save and touch hold the `Registry`
+  snapshot they answered (the slice keeps the newest of all), and a link
+  change the hub's links (`SavedLinks`). Ten stay status-only, each with
+  its reason on the field: the shared archive/open/seen reads and writes
+  (`apply` folds the document into the typed sets), `session-end` and
+  `session-forget` (an acknowledgement; the snapshot or `apply` carries
+  the change) and `pr-link` (the link arrives on the session row).
+  `tests/ui_boundary.rs` fails when a non-test file under `ui/` names
+  `serde_json`. One allowance is left, limited to two lines: the syntax
+  palette builds gpui-component's `ThemeStyle` (private fields, serde only).
+  The pending question card is a `sessions::question_card::QuestionSet`,
+  the subagent inventory a list of `child_agents::Subagent` (both decoded
+  in `wire::dto::session`), and structured result cards parse in
+  `conversation::structured_result`.
+
+  *Status (wire decoding):* the controllers and context requests no longer
+  index reply JSON. Snapshot events laid over a fleet read in flight and
+  the row a launch or fork names before the hub lists it are a typed
+  `wire::dto::session::SessionPatch` (identity, mode, status, cwd and the
+  pending documents `Session::merge` reads). Spawn, fork, shell and PTY
+  receipts name their session through `named_session` (a kernel
+  `SessionId`); action replies (`ActionReply`), `{ok, error}`
+  acknowledgements (`decode::Ack`), conversation page headers, job starts,
+  task-log owners, cleanup receipts, the `agents` config section and file
+  writes are serde structs in `wire::dto`, read with the leniency of
+  indexing a `Value` (`decode::object`, `lenient`, `exactly_true`). The
+  raw `["sessionId"]` reads left in native are the fixture hub's own row
+  store (`dev/fixture_hub`); what remains in the context requests builds
+  outbound parameters. Skills and workflows are still raw inventories on
+  `Session`, and the approval card is still the hub's document.
 - **`features::Request`** (about 75 variants) becomes one enum per context
   (`workspace::Request`, `fleet::Request`, …), each with a `run(&Backend)`
   next to its own wire calls. `Command::Request` wraps a `ContextRequest`
@@ -689,8 +712,14 @@ different phases can run in parallel unless they are marked *after*.
    is done: its app-level maps key on `SessionId`, `ProjectPath` and
    `HostName`, and its wire reads (spawn replies, status lines, the hub
    snapshot head, kept sets, provider rows) are serde structs over kernel
-   types. claudemon's `SessionSnapshot.cwd` is a `ProjectPath`. hub-rs and
-   native still hold status and paths as `String`.
+   types. claudemon's `SessionSnapshot.cwd` is a `ProjectPath`. Native
+   holds a session's `cwd`, the navigation and registry projects and project
+   links as `ProjectPath`, and the hub's `status` as
+   `Session::session_status: Option<SessionStatus>` beside the mode (an
+   `ended` status still holds the mode at `stopped`, so the display reads
+   are unchanged; composing a Display state from mode, status and the
+   paused/starting flags is not done yet). hub-rs still holds status and
+   paths as `String`.
 4. Adopt it in hub-rs at the boundaries (`Caller`, snapshot keys) and in
    claudemon (`SessionState.provider`, `transport`).
 
