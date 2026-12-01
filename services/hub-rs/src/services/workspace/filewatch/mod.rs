@@ -159,22 +159,22 @@ pub(crate) fn install(
         return (None, None);
     }
     let watches = Watches::new();
-    for method in ["fs.watch", "fs.unwatch"] {
-        let service = watches.clone();
-        registrar.handler(method, move |_, params| {
-            let service = service.clone();
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    if method == "fs.watch" {
-                        service.watch(&params, chrono::Utc::now().timestamp_millis())
-                    } else {
-                        service.unwatch(&params)
-                    }
-                })
-                .await?
-            }
-        });
-    }
+    // Both validate their parameter object themselves (`selection`).
+    let service = watches.clone();
+    registrar.handler("fs.watch", move |_, params| {
+        let service = service.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                service.watch(&params, chrono::Utc::now().timestamp_millis())
+            })
+            .await?
+        }
+    });
+    let service = watches.clone();
+    registrar.handler("fs.unwatch", move |_, params| {
+        let service = service.clone();
+        async move { tokio::task::spawn_blocking(move || service.unwatch(&params)).await? }
+    });
     let service = watches.clone();
     let task = tokio::spawn(async move { service.run(hub).await });
     (Some(watches), Some(task))

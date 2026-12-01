@@ -136,19 +136,17 @@ impl Paired {
             active: AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
         });
-        for method in ["fleet.dispatchTargets", "fleet.selectDispatchModel"] {
-            let service = service.clone();
-            registrar.handler(method, move |_, params| {
-                let service = service.clone();
-                async move {
-                    if method == "fleet.dispatchTargets" {
-                        service.targets().await
-                    } else {
-                        service.select(params).await
-                    }
-                }
-            });
-        }
+        let targets = service.clone();
+        registrar.handler("fleet.dispatchTargets", move |_, _| {
+            let service = targets.clone();
+            async move { service.targets().await }
+        });
+        // The selection is parsed by `select` itself.
+        let select = service.clone();
+        registrar.handler("fleet.selectDispatchModel", move |_, params| {
+            let service = select.clone();
+            async move { service.select(params).await }
+        });
         Ok(Some(service))
     }
     async fn capabilities(&self) -> Result<Capabilities> {

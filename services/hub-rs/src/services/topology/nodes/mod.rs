@@ -148,28 +148,27 @@ pub(crate) async fn install(
         },
         publish,
     )?;
-    for method in ["nodes.list", "nodes.wake", "nodes.sleep"] {
-        let service = service.clone();
-        registrar.handler(method, move |caller, params| {
-            let service = service.clone();
-            async move {
-                if method == "nodes.list" {
-                    return Ok(serde_json::to_value(service.list())?);
-                }
-                trusted(method, &caller)?;
-                let id = params["id"].as_str().unwrap_or("").trim();
-                if id.is_empty() {
-                    bail!("node id required")
-                };
-                let view = if method == "nodes.wake" {
-                    service.wake(id).await?
-                } else {
-                    service.sleep(id).await?
-                };
-                Ok(serde_json::to_value(view)?)
-            }
-        });
-    }
+    let nodes = service.clone();
+    registrar.typed("nodes.list", move |_, _: NoParams| {
+        let list = serde_json::to_value(nodes.list());
+        async move { Ok(list?) }
+    });
+    let nodes = service.clone();
+    registrar.typed("nodes.wake", move |caller: Caller, params: NodeTarget| {
+        let nodes = nodes.clone();
+        async move {
+            let id = params.id("nodes.wake", &caller)?;
+            Ok(serde_json::to_value(nodes.wake(&id).await?)?)
+        }
+    });
+    let nodes = service.clone();
+    registrar.typed("nodes.sleep", move |caller: Caller, params: NodeTarget| {
+        let nodes = nodes.clone();
+        async move {
+            let id = params.id("nodes.sleep", &caller)?;
+            Ok(serde_json::to_value(nodes.sleep(&id).await?)?)
+        }
+    });
     // The former launcher installed an empty supervisor when startNodes was
     // dormant. Preserve []/unknown-node answers instead of missing providers.
     if empty {
@@ -187,6 +186,27 @@ pub(crate) async fn install(
         running.run().await
     });
     Ok(Some(Owner { task, service }))
+}
+/// No parameters (anything sent is ignored).
+#[derive(serde::Deserialize)]
+struct NoParams {}
+/// `nodes.wake { id }` / `nodes.sleep { id }`.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct NodeTarget {
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    id: Option<String>,
+}
+impl NodeTarget {
+    /// The node a trusted caller names.
+    fn id(&self, method: &str, caller: &Caller) -> Result<String> {
+        trusted(method, caller)?;
+        let id = self.id.as_deref().unwrap_or("").trim();
+        if id.is_empty() {
+            bail!("node id required")
+        };
+        Ok(id.to_owned())
+    }
 }
 fn trusted(method: &str, caller: &Caller) -> Result<()> {
     if !caller.trusted || !caller.plugin_id.is_empty() {
