@@ -20,8 +20,8 @@ pub use crate::sessions::state::{ActionReceipt, ArchiveReceipt, ChildTarget, Pen
 pub use crate::workspace::state::ProjectTouchReceipt;
 
 use crate::requests::{
-    AnySlot, ContextRequest, ConversationRequest, LaunchRequest, Policy, RequestState,
-    SessionsRequest, Status, TopologyRequest, WorkspaceRequest,
+    AnySlot, ContextRequest, ConversationRequest, FollowUp, Policy, RequestState, SessionsRequest,
+    Settled, Status, TopologyRequest, WorkspaceRequest,
 };
 use crate::{
     conversation::transcript::ConversationSnapshot,
@@ -844,11 +844,6 @@ struct ControllerLoop {
     sessions: BTreeMap<SessionId, Session>,
     in_flight: FuturesUnordered<BoxFuture<'static, Completion>>,
     epoch: u64,
-    archive_resync: bool,
-    /// The next `sessionOpen` document is adopted whatever its version: set
-    /// on connect, since a restarted hub may count versions from zero again.
-    open_resync: bool,
-    unseen_resync: bool,
     selection: u64,
     fleet_pending: bool,
     fleet_overlay: BTreeMap<String, Value>,
@@ -924,9 +919,6 @@ impl ControllerLoop {
             sessions: BTreeMap::new(),
             in_flight: FuturesUnordered::new(),
             epoch: 0,
-            archive_resync: true,
-            open_resync: true,
-            unseen_resync: true,
             selection: 0,
             fleet_pending: false,
             fleet_overlay: BTreeMap::new(),
@@ -1743,104 +1735,42 @@ impl ControllerLoop {
         self.dirty = true;
     }
 
-    /// Adopt a `sessionArchive` document unless an equal or newer one is
-    /// already held (a reply can land after the change event it caused).
-    fn apply_archive(&mut self, data: &Value) {
-        let Ok(set) = crate::wire::dto::session_sets::archive_set(data) else {
-            return;
-        };
-        if self.view.sessions.adopt_archive(set, self.archive_resync) {
-            self.archive_resync = false;
-            self.dirty = true;
-        }
-    }
-
-    /// Adopt a `sessionSeen` document unless an equal or newer one is held,
-    /// like [`Self::apply_archive`].
-    fn apply_unseen(&mut self, data: &Value) {
-        let Ok(set) = crate::wire::dto::session_sets::unseen_set(data) else {
-            return;
-        };
-        if self.view.sessions.adopt_unseen(set, self.unseen_resync) {
-            self.unseen_resync = false;
-            self.dirty = true;
-        }
-    }
-
-    /// Adopt a `sessionOpen` document unless an equal or newer one is held,
-    /// like [`Self::apply_archive`]. Anything that is not the document shape
-    /// (an older hub's error object, say) is ignored.
-    fn apply_open(&mut self, data: &Value) {
-        let Ok(set) = crate::wire::dto::session_sets::open_set(data) else {
-            return;
-        };
-        if self.view.sessions.adopt_open(set, self.open_resync) {
-            self.open_resync = false;
-            self.dirty = true;
-        }
-    }
-
-    /// Fold one older `sessions.history` page into the `recent` list, if
-    /// that list still ends where the page was asked to continue from.
-    fn append_history(&mut self, cursor: &str, page: &Value) {
-        let Some(state) = self.view.requests.get_mut("recent") else {
-            return;
-        };
-        if state.value["history"] != true || state.value["next"].as_str() != Some(cursor) {
-            return;
-        }
-        let mut list = Value::clone(&state.value);
-        let known: BTreeSet<String> = list["sessions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|row| row["sessionId"].as_str().map(str::to_owned))
-            .collect();
-        if let Some(rows) = list["sessions"].as_array_mut() {
-            rows.extend(
-                page["sessions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|row| {
-                        row["sessionId"]
-                            .as_str()
-                            .is_some_and(|id| !known.contains(id))
-                    })
-                    .cloned(),
-            );
-        }
-        list["next"] = page["next"].clone();
-        state.value = Arc::new(list);
-        self.dirty = true;
-    }
-
-    /// A session deleted from history leaves every history list on screen,
-    /// and its stopped sidebar row: the hub has forgotten it too.
-    fn forget_history_row(&mut self, id: &str) {
-        for key in ["recent", "recent-search"] {
-            let Some(state) = self.view.requests.get_mut(key) else {
-                continue;
-            };
-            let mut value = Value::clone(&state.value);
-            let rows = if value.is_array() {
-                value.as_array_mut()
-            } else {
-                value["sessions"].as_array_mut()
-            };
-            if let Some(rows) = rows {
-                let before = rows.len();
-                rows.retain(|row| row["sessionId"].as_str() != Some(id));
-                if rows.len() != before {
-                    state.value = Arc::new(value);
+    /// What a settled request asks of the loop beyond its context's slice.
+    async fn follow_up(&mut self, follow_up: FollowUp) {
+        match follow_up {
+            FollowUp::LinksChanged => {
+                if self.hosts_watch {
+                    self.request(WorkspaceRequest::ProjectLinks);
                 }
             }
+            FollowUp::Forgotten(id) => {
+                if self.sessions.get(id.as_str()).is_some_and(Session::stopped) {
+                    self.sessions.remove(id.as_str());
+                    self.fleet_dirty = true;
+                }
+            }
+            FollowUp::Forked {
+                source,
+                fork: id,
+                label,
+            } => {
+                let source = self.sessions.get(&source).cloned().unwrap_or_default();
+                let row = json!({"sessionId":id,"cwd":source.cwd,"provider":source.provider,
+                    "transport":"stream","mode":"unknown","model":source.model,
+                    "label":label.unwrap_or_default(),
+                    "parentSessionId":source.parent_session_id});
+                if !self.sessions.contains_key(&id) {
+                    self.upsert(&row);
+                    self.fleet_dirty = true;
+                }
+                // Like a spawn: a fleet read served before the hub lists
+                // the fork must not drop it.
+                self.created_row = Some(row);
+                self.view.shell.notice = format!("Forked from {}", source.title());
+                self.select(Some(id)).await;
+                self.fetch_fleet();
+            }
         }
-        if self.sessions.get(id).is_some_and(Session::stopped) {
-            self.sessions.remove(id);
-            self.fleet_dirty = true;
-        }
-        self.dirty = true;
     }
 
     fn upsert(&mut self, data: &Value) {
@@ -1912,9 +1842,7 @@ impl ControllerLoop {
                 crate::launch::model_catalog::forget_alias_guesses();
                 self.connected_at = Instant::now();
                 self.first_replies.clear();
-                self.archive_resync = true;
-                self.open_resync = true;
-                self.unseen_resync = true;
+                self.view.sessions.resync_sets();
                 self.view.shell.connected = true;
                 self.view.shell.methods = self.backend.methods().map(Arc::new);
                 self.view.shell.power_paused = false;
@@ -2005,15 +1933,21 @@ impl ControllerLoop {
                 } else if crate::shell::ui_requests::TOPICS.contains(&topic.as_str()) {
                     self.queue_ui_request(&topic, &data);
                 } else if topic == events::SESSION_ARCHIVE_CHANGED {
-                    self.apply_archive(&data);
+                    if self.view.sessions.adopt_archive_document(&data) {
+                        self.dirty = true;
+                    }
                 } else if topic == events::PROJECT_GROUPS_CHANGED {
                     if self.view.status("project-groups").is_some() {
                         self.request(WorkspaceRequest::ProjectGroups);
                     }
                 } else if topic == events::SESSION_OPEN_CHANGED {
-                    self.apply_open(&data);
+                    if self.view.sessions.adopt_open_document(&data) {
+                        self.dirty = true;
+                    }
                 } else if topic == events::SESSION_SEEN_CHANGED {
-                    self.apply_unseen(&data);
+                    if self.view.sessions.adopt_unseen_document(&data) {
+                        self.dirty = true;
+                    }
                 } else if self.view.sessions.child.is_none()
                     && self.view.sessions.selected.as_ref().is_some_and(|id| {
                         topic == format!("{}{id}", events::AGENT_CONVERSATION_PREFIX)
@@ -2483,108 +2417,12 @@ impl ControllerLoop {
                     Ok(v) => (v, None),
                     Err(e) => (Value::Null, Some(e.to_string())),
                 };
-                let value = Arc::new(value);
-                if matches!(key, "projects" | "project-save" | "project-touch") && error.is_none() {
-                    self.view
-                        .workspace
-                        .adopt_registry(crate::wire::dto::workspace::registry(&value));
-                }
-                if matches!(key, "archive" | "archive-set") && error.is_none() {
-                    self.apply_archive(&value);
-                }
-                // A snooze answers the open document, an undo the archive:
-                // adopt them now rather than waiting for their change events.
-                if matches!(key, "session-open" | "session-snooze") && error.is_none() {
-                    self.apply_open(&value);
-                }
-                if matches!(key, "session-unseen" | "session-seen") && error.is_none() {
-                    self.apply_unseen(&value);
-                }
-                if key == "session-undo" && error.is_none() {
-                    self.apply_archive(&value);
-                }
-                // A fresh Hosts snapshot already shows what events reported.
-                if matches!(key, "hosts" | "host-action") && error.is_none() {
-                    let snapshot = crate::topology::hosts::Snapshot::parse(&value);
-                    self.view.topology.hosts_live.settle(&snapshot);
-                }
-                // A saved or removed link changes what the matrix resolves.
-                if key == "link-action" && error.is_none() && self.hosts_watch {
-                    self.request(WorkspaceRequest::ProjectLinks);
-                }
-                // An older page joins the list it was asked for; one asked
-                // for a list since replaced (a refresh) is dropped.
-                if let ContextRequest::Sessions(SessionsRequest::HistoryPage {
-                    cursor: Some(cursor),
-                    ..
-                }) = &request
-                    && error.is_none()
-                {
-                    self.append_history(cursor, &value);
-                }
-                if let ContextRequest::Sessions(SessionsRequest::ForgetSession { session }) =
-                    &request
-                    && error.is_none()
-                {
-                    self.forget_history_row(session);
-                }
-                // A fork opens as soon as the hub has made it.
-                if let ContextRequest::Launch(LaunchRequest::Fork { session, label, .. }) = &request
-                    && error.is_none()
-                    && let Some(id) = value["sessionId"].as_str().map(SessionId::from)
-                {
-                    let source = self
-                        .sessions
-                        .get(session.as_str())
-                        .cloned()
-                        .unwrap_or_default();
-                    let row = json!({"sessionId":id,"cwd":source.cwd,"provider":source.provider,
-                        "transport":"stream","mode":"unknown","model":source.model,
-                        "label":label.clone().unwrap_or_default(),
-                        "parentSessionId":source.parent_session_id});
-                    if !self.sessions.contains_key(&id) {
-                        self.upsert(&row);
-                        self.fleet_dirty = true;
-                    }
-                    // Like a spawn: a fleet read served before the hub lists
-                    // the fork must not drop it.
-                    self.created_row = Some(row);
-                    self.view.shell.notice = format!("Forked from {}", source.title());
-                    self.select(Some(id)).await;
-                    self.fetch_fleet();
-                }
-                if let ContextRequest::Sessions(SessionsRequest::SetArchive { session, archived }) =
-                    &request
-                {
-                    self.view
-                        .sessions
-                        .archive_receipts
-                        .push_back(ArchiveReceipt {
-                            number,
-                            session: session.clone(),
-                            archived: *archived,
-                            error: error.clone(),
-                        });
-                    if self.view.sessions.archive_receipts.len() > 128 {
-                        self.view.sessions.archive_receipts.pop_front();
-                    }
-                }
-                if let ContextRequest::Workspace(WorkspaceRequest::TouchProject { path, at }) =
-                    &request
-                {
-                    self.view
-                        .workspace
-                        .touch_receipts
-                        .push_back(ProjectTouchReceipt {
-                            number,
-                            path: path.clone(),
-                            at: *at,
-                            error: error.clone(),
-                        });
-                    if self.view.workspace.touch_receipts.len() > 128 {
-                        self.view.workspace.touch_receipts.pop_front();
-                    }
-                }
+                let settled = Settled {
+                    number,
+                    reply: &value,
+                    error: error.as_deref(),
+                };
+                let follow_up = request.apply(&settled, &mut self.view);
                 match self.view.slot_mut(key) {
                     Some(slot) => slot.finish(number, request, &value, error),
                     None => {
@@ -2594,11 +2432,14 @@ impl ControllerLoop {
                                 number,
                                 request,
                                 loading: false,
-                                value,
+                                value: Arc::new(value),
                                 error,
                             },
                         );
                     }
+                }
+                if let Some(follow_up) = follow_up {
+                    self.follow_up(follow_up).await;
                 }
             }
             Completion::Models(epoch, number, result) => {

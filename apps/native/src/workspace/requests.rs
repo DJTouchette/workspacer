@@ -4,9 +4,10 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
 use crate::kernel::methods;
-use crate::requests::Policy;
+use crate::requests::{FollowUp, Policy, Settled};
 use crate::wire::backend::Backend;
 use crate::wire::images::{document_picture, full_image, project_icon};
+use crate::workspace::state::{ProjectTouchReceipt, WorkspaceState};
 
 /// The owner's project-link writes (`projects.setLink` /
 /// `projects.removeLink`), each answered with the hub's `{links}`.
@@ -629,6 +630,39 @@ impl Request {
                 Ok(Value::Object(pictures))
             }
         }
+    }
+}
+
+/// Fold a finished Workspace request into the slice: hold the newest
+/// project registry a read or write returned, keep a receipt for each launch
+/// touch, and report a link change.
+pub fn apply(
+    request: &Request,
+    settled: &Settled<'_>,
+    state: &mut WorkspaceState,
+) -> Option<FollowUp> {
+    if let Request::TouchProject { path, at } = request {
+        state.touch_receipts.push_back(ProjectTouchReceipt {
+            number: settled.number,
+            path: path.clone(),
+            at: *at,
+            error: settled.error.map(str::to_owned),
+        });
+        if state.touch_receipts.len() > 128 {
+            state.touch_receipts.pop_front();
+        }
+    }
+    if !settled.ok() {
+        return None;
+    }
+    match request {
+        Request::Projects | Request::SaveProject { .. } | Request::TouchProject { .. } => {
+            state.adopt_registry(crate::wire::dto::workspace::registry(settled.reply));
+            None
+        }
+        // A saved or removed link changes what the matrix resolves.
+        Request::LinkAction(_) => Some(FollowUp::LinksChanged),
+        _ => None,
     }
 }
 

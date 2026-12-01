@@ -4072,10 +4072,12 @@ async fn history_pages_fall_back_append_and_forget() {
     call.result(json!([{"sessionId":"r1","mode":"stopped"}]))
         .await;
     let v = view(&controller, |v| {
-        v.requests.get("recent").is_some_and(|s| !s.loading)
+        v.sessions.recent.status().is_some_and(|s| !s.loading)
     })
     .await;
-    assert_eq!(v.requests["recent"].value[0]["sessionId"], "r1");
+    let list = v.sessions.recent.ready().unwrap();
+    assert!(!list.paged);
+    assert_eq!(list.rows[0].session.id, "r1");
 
     // A hub with history: the page carries its cursor.
     request(SessionsRequest::Recent);
@@ -4083,12 +4085,13 @@ async fn history_pages_fall_back_append_and_forget() {
     call.result(json!({"sessions":[{"sessionId":"h1"},{"sessionId":"h2"}],"next":"800:h2"}))
         .await;
     let v = view(&controller, |v| {
-        v.requests
-            .get("recent")
-            .is_some_and(|s| !s.loading && s.value["history"] == true)
+        v.sessions.recent.ready().is_some_and(|list| list.paged)
     })
     .await;
-    assert_eq!(v.requests["recent"].value["next"], "800:h2");
+    assert_eq!(
+        v.sessions.recent.ready().unwrap().next.as_deref(),
+        Some("800:h2")
+    );
 
     request(SessionsRequest::HistoryPage {
         query: String::new(),
@@ -4100,12 +4103,16 @@ async fn history_pages_fall_back_append_and_forget() {
     call.result(json!({"sessions":[{"sessionId":"h2"},{"sessionId":"h3"}]}))
         .await;
     let v = view(&controller, |v| {
-        v.requests["recent"].value["sessions"]
-            .as_array()
-            .is_some_and(|rows| rows.len() == 3)
+        v.sessions
+            .recent
+            .ready()
+            .is_some_and(|list| list.rows.len() == 3)
     })
     .await;
-    assert!(v.requests["recent"].value["next"].is_null(), "last page");
+    assert!(
+        v.sessions.recent.ready().unwrap().next.is_none(),
+        "last page"
+    );
 
     // A server search keeps its own slot and says which query it answers.
     request(SessionsRequest::HistoryPage {
@@ -4116,10 +4123,13 @@ async fn history_pages_fall_back_append_and_forget() {
     assert_eq!(call.value["params"], json!({"limit":200,"query":"deploy"}));
     call.result(json!({"sessions":[{"sessionId":"h3"}]})).await;
     let v = view(&controller, |v| {
-        v.requests.get("recent-search").is_some_and(|s| !s.loading)
+        v.sessions
+            .recent_search
+            .status()
+            .is_some_and(|s| !s.loading)
     })
     .await;
-    assert_eq!(v.requests["recent-search"].value["query"], "deploy");
+    assert_eq!(v.sessions.recent_search.ready().unwrap().query, "deploy");
 
     request(SessionsRequest::ForgetSession {
         session: "h3".into(),
@@ -4131,16 +4141,14 @@ async fn history_pages_fall_back_append_and_forget() {
         v.requests.get("session-forget").is_some_and(|s| !s.loading)
     })
     .await;
-    let ids = |key: &str| -> Vec<String> {
-        v.requests[key].value["sessions"]
-            .as_array()
-            .unwrap()
+    let ids = |list: &wks_native::sessions::history::HistoryList| -> Vec<String> {
+        list.rows
             .iter()
-            .map(|r| r["sessionId"].as_str().unwrap().to_owned())
+            .map(|r| r.session.id.as_str().to_owned())
             .collect()
     };
-    assert_eq!(ids("recent"), ["h1", "h2"]);
-    assert!(ids("recent-search").is_empty());
+    assert_eq!(ids(v.sessions.recent.ready().unwrap()), ["h1", "h2"]);
+    assert!(ids(v.sessions.recent_search.ready().unwrap()).is_empty());
 }
 
 /// Projects as groups of folders (docs/features/projects.md): the list

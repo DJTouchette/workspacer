@@ -14,6 +14,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use serde_json::Value;
 
+use crate::controller::View;
+use crate::kernel::SessionId;
 use crate::wire::backend::Backend;
 
 pub use crate::conversation::requests::Request as ConversationRequest;
@@ -140,6 +142,58 @@ context_requests! {
     Workspace(WorkspaceRequest),
     Topology(TopologyRequest),
     Shell(ShellRequest),
+}
+
+/// A finished request as its context's `apply` reads it.
+#[derive(Clone, Copy, Debug)]
+pub struct Settled<'a> {
+    /// The request's number (start order).
+    pub number: u64,
+    /// The hub's reply (`Null` when it failed).
+    pub reply: &'a Value,
+    /// Why it failed.
+    pub error: Option<&'a str>,
+}
+
+impl Settled<'_> {
+    /// The request succeeded.
+    pub fn ok(&self) -> bool {
+        self.error.is_none()
+    }
+}
+
+/// What settling a request asks of the controller loop beyond the owning
+/// context's slice: what only the loop holds (the roster, the selection,
+/// which views are watched).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FollowUp {
+    /// A project link was saved or removed: what the link matrix resolves
+    /// changed.
+    LinksChanged,
+    /// The hub made a fork of `source`: open it.
+    Forked {
+        source: SessionId,
+        fork: SessionId,
+        label: Option<String>,
+    },
+    /// A stopped session was deleted from history; the hub forgot it too.
+    Forgotten(String),
+}
+
+impl ContextRequest {
+    /// Fold a finished request into the slice of the context that owns it,
+    /// before its slot settles; see each context's `requests::apply`.
+    pub fn apply(&self, settled: &Settled<'_>, view: &mut View) -> Option<FollowUp> {
+        match self {
+            Self::Sessions(r) => crate::sessions::requests::apply(r, settled, &mut view.sessions),
+            Self::Launch(r) => crate::launch::requests::apply(r, settled),
+            Self::Workspace(r) => {
+                crate::workspace::requests::apply(r, settled, &mut view.workspace)
+            }
+            Self::Topology(r) => crate::topology::requests::apply(r, settled, &mut view.topology),
+            Self::Conversation(_) | Self::Fleet(_) | Self::Shell(_) => None,
+        }
+    }
 }
 
 /// A context's own request type, as a typed slot stores it.

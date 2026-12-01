@@ -3,7 +3,8 @@
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
-use crate::requests::Policy;
+use crate::requests::{FollowUp, Policy, Settled};
+use crate::topology::state::TopologyState;
 use crate::wire::backend::Backend;
 
 /// The owner's writes from the Hosts view, each answered with a fresh
@@ -99,4 +100,18 @@ impl Request {
             Self::RemoteAction(action) => crate::topology::remote::apply(backend, action).await,
         }
     }
+}
+
+/// Fold a finished Topology request: a fresh Hosts snapshot already shows
+/// what the events since the last one reported.
+pub fn apply(
+    request: &Request,
+    settled: &Settled<'_>,
+    state: &mut TopologyState,
+) -> Option<FollowUp> {
+    if matches!(request, Request::Hosts | Request::HostAction(_)) && settled.ok() {
+        let snapshot = crate::topology::hosts::Snapshot::parse(settled.reply);
+        state.hosts_live.settle(&snapshot);
+    }
+    None
 }

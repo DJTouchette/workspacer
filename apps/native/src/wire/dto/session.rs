@@ -494,3 +494,35 @@ fn inventory_from(value: &Value, skip: usize, fields: &[&str]) -> Value {
             .collect(),
     )
 }
+
+/// A `recent` reply: `sessions.history`'s page (see
+/// [`crate::sessions::history::history_page`]) or an older hub's bare
+/// `sessions.recent` array. Anything else is no answer.
+impl crate::requests::Reply for crate::sessions::history::HistoryList {
+    fn parse(reply: &Value) -> Option<Self> {
+        let rows = reply
+            .as_array()
+            .or_else(|| reply.get("sessions").and_then(Value::as_array))?;
+        let rows = rows
+            .iter()
+            .map(|row| {
+                let mut session = Session::default();
+                merge_session_row(&mut session, row);
+                crate::sessions::history::HistoryRow {
+                    session,
+                    updated_at: row["updatedAt"].as_i64().unwrap_or(0),
+                    hidden: row["hidden"] == true,
+                }
+            })
+            .collect();
+        Some(Self {
+            paged: reply["history"] == true,
+            query: reply["query"].as_str().unwrap_or("").to_owned(),
+            next: reply["next"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            rows,
+        })
+    }
+}

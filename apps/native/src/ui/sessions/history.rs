@@ -5,9 +5,9 @@
 use super::*;
 use gpui::AnyElement;
 use gpui_component::input::{InputEvent, MoveDown, MoveUp};
-use serde_json::Value;
 use std::collections::HashSet;
 use wks_native::requests::SessionsRequest;
+use wks_native::sessions::history::HistoryRow;
 use wks_native::sessions::history::{self, Entry, Group, GroupKind};
 use wks_native::workspace::projects;
 
@@ -104,15 +104,12 @@ impl Workspace {
     /// Whether the hub answered with `sessions.history`, which pages, searches
     /// server-side and can delete. An older hub's `sessions.recent` cannot.
     pub(in crate::ui) fn history_available(&self) -> bool {
-        self.view
-            .requests
-            .get("recent")
-            .is_some_and(|s| s.value["history"] == true)
+        self.view.sessions.history_paged()
     }
 
     /// Whether `id` is hidden: the shared archive once it is known (with any
     /// click still on its way), else what the history row itself said.
-    fn history_hidden(&self, id: &str, row: Option<&Value>) -> bool {
+    fn history_hidden(&self, id: &str, row: Option<&HistoryRow>) -> bool {
         if self.archived(id) {
             return true;
         }
@@ -121,24 +118,26 @@ impl Workspace {
         }
         let row = row.or_else(|| {
             self.view
-                .requests
-                .get("recent")
-                .and_then(|s| history_rows(&s.value))
-                .and_then(|rows| rows.iter().find(|r| r["sessionId"].as_str() == Some(id)))
+                .sessions
+                .recent
+                .value
+                .as_deref()
+                .and_then(|list| list.rows.iter().find(|r| r.session.id == *id))
         });
-        row.is_some_and(|row| row["hidden"] == true)
+        row.is_some_and(|row| row.hidden)
     }
 
     /// The history rows under the All / Hidden toggle, as `history` entries,
     /// plus the ids the hub's own search matched for `query` that the loaded
     /// list does not hold.
     pub(in crate::ui) fn recent_entries(&self, query: &str) -> (Vec<Entry>, HashSet<String>) {
-        let mut rows: Vec<&Value> = self
+        let mut rows: Vec<&HistoryRow> = self
             .view
-            .requests
-            .get("recent")
-            .and_then(|s| history_rows(&s.value))
-            .map(|rows| rows.iter().collect())
+            .sessions
+            .recent
+            .value
+            .as_deref()
+            .map(|list| list.rows.iter().collect())
             .unwrap_or_default();
         // A hub search for exactly this query adds what it found, even rows
         // the loaded pages do not reach and fields this page cannot match.
@@ -146,17 +145,16 @@ impl Workspace {
         if !query.trim().is_empty()
             && let Some(found) = self
                 .view
-                .requests
-                .get("recent-search")
-                .filter(|s| s.value["query"].as_str() == Some(query.trim()))
-                .and_then(|s| history_rows(&s.value))
+                .sessions
+                .recent_search
+                .value
+                .as_deref()
+                .filter(|list| list.query == query.trim())
         {
-            let known: HashSet<&str> = rows
-                .iter()
-                .filter_map(|row| row["sessionId"].as_str())
-                .collect();
-            for row in found {
-                if let Some(id) = row["sessionId"].as_str() {
+            let known: HashSet<&str> = rows.iter().map(|row| row.session.id.as_str()).collect();
+            for row in &found.rows {
+                let id = row.session.id.as_str();
+                if !id.is_empty() {
                     matched.insert(id.to_owned());
                     if !known.contains(id) {
                         rows.push(row);
@@ -169,8 +167,7 @@ impl Workspace {
         let entries = rows
             .into_iter()
             .filter_map(|row| {
-                let mut session = Session::default();
-                wks_native::wire::dto::merge_session_row(&mut session, row);
+                let mut session = row.session.clone();
                 if session.id.is_empty()
                     || self.extras.show_archived
                         && !self.history_hidden(session.id.as_str(), Some(row))
@@ -210,7 +207,7 @@ impl Workspace {
                 }
                 Some(Entry {
                     title: self.session_title(&session),
-                    updated_at: row["updatedAt"].as_i64().unwrap_or(0),
+                    updated_at: row.updated_at,
                     home,
                     depth: 0,
                     session,
@@ -249,11 +246,12 @@ impl Workspace {
     /// The next page of the unfiltered list, when the hub has more.
     pub(in crate::ui) fn history_next(&self) -> Option<String> {
         self.view
-            .requests
-            .get("recent")
-            .filter(|s| s.value["history"] == true)
-            .and_then(|s| s.value["next"].as_str())
-            .map(str::to_owned)
+            .sessions
+            .recent
+            .value
+            .as_deref()
+            .filter(|list| list.paged)
+            .and_then(|list| list.next.clone())
     }
 
     fn load_older_history(&mut self, cx: &mut Context<Self>) {
@@ -420,7 +418,7 @@ impl Workspace {
         let p = self.palette();
         let page = self.recent_page(cx);
         // Until the first answer there is nothing to call empty.
-        let loading = self.view.requests.get("recent").is_none_or(|s| s.loading);
+        let loading = self.view.sessions.recent.status().is_none_or(|s| s.loading);
         let cursor = self
             .extras
             .recent
@@ -1204,14 +1202,6 @@ impl Workspace {
             ]
         }
     }
-}
-
-/// The rows of a `recent` reply: `sessions.history`'s `{sessions}` page or
-/// an older hub's bare `sessions.recent` array.
-fn history_rows(value: &Value) -> Option<&Vec<Value>> {
-    value
-        .as_array()
-        .or_else(|| value.get("sessions").and_then(Value::as_array))
 }
 
 /// Where a row's folder sits relative to its group: empty when it is the

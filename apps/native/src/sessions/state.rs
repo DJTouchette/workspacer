@@ -9,7 +9,10 @@ use std::{
 use crate::controller::Action;
 use crate::kernel::{AgentId, SessionId};
 use crate::requests::{SessionsRequest, Slot};
+use serde_json::Value;
+
 use crate::sessions::{
+    history::HistoryList,
     session::Session,
     sets::{ArchiveSet, OpenSet, UnseenSet},
     terminal,
@@ -48,6 +51,23 @@ pub struct SessionsState {
     pub cleanup: Slot<HiddenSessions, SessionsRequest>,
     /// The latest attachment upload; its request names the session.
     pub upload: Slot<Uploaded, SessionsRequest>,
+    /// Session history, first page (and the older pages folded into it).
+    pub recent: Slot<HistoryList, SessionsRequest>,
+    /// The latest older page asked for; it joins [`Self::recent`].
+    pub recent_more: Slot<HistoryList, SessionsRequest>,
+    /// The hub's own search of history for one query.
+    pub recent_search: Slot<HistoryList, SessionsRequest>,
+    /// Which shared sets were adopted since this connection came up: until
+    /// then the next document is adopted whatever its version, since a
+    /// restarted hub may count versions from zero again.
+    synced: Synced,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Synced {
+    archive: bool,
+    open: bool,
+    unseen: bool,
 }
 
 /// The sessions a cleanup hid (`sessionOpen.cleanup`'s `hidden`).
@@ -67,6 +87,9 @@ pub struct Uploaded {
 crate::typed_slots!(SessionsState {
     "session-cleanup" => cleanup,
     "upload" => upload,
+    "recent" => recent,
+    "recent-more" => recent_more,
+    "recent-search" => recent_search,
 });
 
 impl SessionsState {
@@ -138,6 +161,51 @@ impl SessionsState {
     /// [`Self::adopt_archive`] for the finished-turn marks.
     pub fn adopt_unseen(&mut self, set: UnseenSet, force: bool) -> bool {
         adopt(&mut self.unseen, set, |s| s.version, force)
+    }
+
+    /// A new connection: the next document of each shared set is adopted
+    /// whatever its version.
+    pub fn resync_sets(&mut self) {
+        self.synced = Synced::default();
+    }
+
+    /// Adopt a `sessionArchive` document (a reply or a change event) unless
+    /// an equal or newer one is held; anything that is not the document
+    /// shape is ignored. Returns whether it was adopted.
+    pub fn adopt_archive_document(&mut self, document: &Value) -> bool {
+        let Ok(set) = crate::wire::dto::session_sets::archive_set(document) else {
+            return false;
+        };
+        let adopted = self.adopt_archive(set, !self.synced.archive);
+        self.synced.archive |= adopted;
+        adopted
+    }
+
+    /// [`Self::adopt_archive_document`] for a `sessionOpen` document (an
+    /// older hub's `{ok:false}` never reads as an empty open set).
+    pub fn adopt_open_document(&mut self, document: &Value) -> bool {
+        let Ok(set) = crate::wire::dto::session_sets::open_set(document) else {
+            return false;
+        };
+        let adopted = self.adopt_open(set, !self.synced.open);
+        self.synced.open |= adopted;
+        adopted
+    }
+
+    /// [`Self::adopt_archive_document`] for a `sessionSeen` document.
+    pub fn adopt_unseen_document(&mut self, document: &Value) -> bool {
+        let Ok(set) = crate::wire::dto::session_sets::unseen_set(document) else {
+            return false;
+        };
+        let adopted = self.adopt_unseen(set, !self.synced.unseen);
+        self.synced.unseen |= adopted;
+        adopted
+    }
+
+    /// The loaded history list, when the hub answered with paged
+    /// `sessions.history` (which can search and delete).
+    pub fn history_paged(&self) -> bool {
+        self.recent.value.as_ref().is_some_and(|list| list.paged)
     }
 }
 

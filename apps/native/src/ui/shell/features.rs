@@ -866,10 +866,10 @@ impl Workspace {
     /// The request's loading or error line, toned; empty when settled.
     pub(in crate::ui) fn feature_message(&self, key: &str) -> Div {
         let p = self.palette();
-        match self.view.requests.get(key) {
+        match self.view.status(key) {
             Some(s) if s.loading => chrome::notice_line("Loading…", chrome::Tone::Loading, p),
-            Some(s) => match s.error.as_ref().filter(|e| !e.is_empty()) {
-                Some(error) => chrome::notice_line(error.clone(), chrome::Tone::Error, p),
+            Some(s) => match s.error.filter(|e| !e.is_empty()) {
+                Some(error) => chrome::notice_line(error.to_owned(), chrome::Tone::Error, p),
                 None => div(),
             },
             None => div(),
@@ -1331,7 +1331,8 @@ impl Workspace {
                 None,
             ))
             .when(
-                self.view.may_call(methods::PR_THREADS) || self.view.may_call(methods::PR_FOR_BRANCH),
+                self.view.may_call(methods::PR_THREADS)
+                    || self.view.may_call(methods::PR_FOR_BRANCH),
                 |d| {
                     let linked = s.pull_request.is_some();
                     let text = match &s.pull_request {

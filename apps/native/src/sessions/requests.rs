@@ -6,11 +6,13 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use crate::kernel::methods;
-use crate::requests::Policy;
+use crate::requests::{FollowUp, Policy, Reply, Settled};
 use crate::sessions::attachments::{
     AttachmentSource, MAX_ATTACHMENT_BYTES, normalize_clipboard, thumbnail, validate_attachment,
 };
+use crate::sessions::history::HistoryList;
 use crate::sessions::history::{HISTORY_PAGE, history_page};
+use crate::sessions::state::{ArchiveReceipt, SessionsState};
 use crate::sessions::titles::{TitleChange, title_settings};
 use crate::wire::backend::Backend;
 
@@ -460,6 +462,72 @@ impl Request {
             }
         }
     }
+}
+
+/// Fold a finished Sessions request into the slice: adopt the shared set a
+/// reply carries, join an older history page to the list it continues, and
+/// keep a receipt for each archive change.
+pub fn apply(
+    request: &Request,
+    settled: &Settled<'_>,
+    state: &mut SessionsState,
+) -> Option<FollowUp> {
+    let reply = settled.reply;
+    if let Request::SetArchive { session, archived } = request {
+        state.archive_receipts.push_back(ArchiveReceipt {
+            number: settled.number,
+            session: session.clone(),
+            archived: *archived,
+            error: settled.error.map(str::to_owned),
+        });
+        if state.archive_receipts.len() > 128 {
+            state.archive_receipts.pop_front();
+        }
+    }
+    if !settled.ok() {
+        return None;
+    }
+    match request {
+        // An undo answers the archive, a snooze the open document: adopt
+        // them now rather than waiting for their change events.
+        Request::Archive | Request::SetArchive { .. } | Request::UndoCleanup { .. } => {
+            state.adopt_archive_document(reply);
+        }
+        Request::OpenSessions | Request::SnoozeCleanup => {
+            state.adopt_open_document(reply);
+        }
+        Request::Unseen | Request::MarkSeen { .. } => {
+            state.adopt_unseen_document(reply);
+        }
+        // An older page joins the list it was asked for; one asked for a
+        // list since replaced (a refresh) is dropped.
+        Request::HistoryPage {
+            cursor: Some(cursor),
+            ..
+        } => {
+            if let Some(page) = HistoryList::parse(reply)
+                && let Some(list) = state.recent.value.as_mut()
+                && list.paged
+                && list.next.as_deref() == Some(cursor.as_str())
+            {
+                std::sync::Arc::make_mut(list).append(&page);
+            }
+        }
+        // A session deleted from history leaves every history list on
+        // screen, and its stopped sidebar row.
+        Request::ForgetSession { session } => {
+            for slot in [&mut state.recent, &mut state.recent_search] {
+                if let Some(list) = slot.value.as_mut()
+                    && list.rows.iter().any(|row| row.session.id == *session)
+                {
+                    std::sync::Arc::make_mut(list).forget(session);
+                }
+            }
+            return Some(FollowUp::Forgotten(session.clone()));
+        }
+        _ => {}
+    }
+    None
 }
 
 /// A `sessionArchive` reply, checked to be the document shape (see

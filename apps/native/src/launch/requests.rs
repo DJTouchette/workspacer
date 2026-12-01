@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
 use crate::kernel::{Provider, methods};
-use crate::requests::Policy;
+use crate::requests::{FollowUp, Policy, Settled};
 use crate::wire::backend::Backend;
 
 /// The request key of one provider CLI's Update: one per provider, so updating
@@ -152,5 +152,21 @@ impl Request {
                 Ok(value)
             }
         }
+    }
+}
+
+/// Fold a finished Launch request: a fork opens as soon as the hub has made
+/// it.
+pub fn apply(request: &Request, settled: &Settled<'_>) -> Option<FollowUp> {
+    match request {
+        Request::Fork { session, label, .. } if settled.ok() => {
+            let fork = settled.reply["sessionId"].as_str()?;
+            Some(FollowUp::Forked {
+                source: session.as_str().into(),
+                fork: fork.into(),
+                label: label.clone(),
+            })
+        }
+        _ => None,
     }
 }
