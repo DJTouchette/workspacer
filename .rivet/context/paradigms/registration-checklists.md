@@ -19,12 +19,15 @@ last_reviewed: 2026-09-26
 ## New bus method
 
 1. Register it in each intended provider and dispatch switch. In hub-rs,
-   register it from the owning context's `install`
+   register it from the owning context's `install(&mut Registrar, &Services)`
    (`services/hub-rs/src/services/<context>/mod.rs`): its namespace must
    belong to that context in `services/hub-rs/src/services/namespaces.rs`,
-   or `headless_completeness` fails. `Options::handler` panics if the method
+   or `headless_completeness` fails. `Registrar::handler` panics if the method
    already has a handler (both sites named). Use `fallback_handler` for a default another owner may supply
    first, and `replace_handler` only for a deliberate override, saying why.
+   A service the handler needs from another context comes from `Services`
+   (built once in `Services::build`); never park it on `Options` for a later
+   install to find.
 2. Add it to `services/hub-rs/assets/hub-vocabulary.json`, classify it in
    `tests/fixtures/authorization-compositions.json` and regenerate the kernel
    consts (`UPDATE_KERNEL_VOCABULARY=1 cargo test --test vocabulary` in

@@ -231,26 +231,41 @@ services/
   workspace/  topology/ shell/   platform/ (config, paths, atomic_persist, owned_process, state_paths)
 ```
 
-Done (step 17): the folders exist, `services/mod.rs` installs them in
-data-flow order, and each context's `mod.rs` names what it owns and has one
-`install` (Fleet also has a handler-free `prepare` that opens replacement
-state). `Options::enter`/`leave` record which context registered each
-method; `services/namespaces.rs` maps every namespace to its owner and lists
-today's misplaced methods as exceptions, and `headless_completeness` fails on
-a registration outside that table. Native's `services::models` and
-`services::machine_power` paths are re-exported.
+Done (step 17): the folders exist, and each context's `mod.rs` names what it
+owns and has one `install`. `services/namespaces.rs` maps every namespace to
+its owner and lists today's misplaced methods as exceptions, and
+`headless_completeness` fails on a registration outside that table. Native's
+`services::models` and `services::machine_power` paths are re-exported.
 
-Each context exposes one `install(&mut Registrar)`. The `Registrar` is a thin
-wrapper over `Options::handler` and:
+Done (step 18): startup is two explicit phases in `services/mod.rs`.
+`Services::build` constructs every handle more than one context (or the
+runtime) shares, once, in data-flow order (shell config and layout, Fleet's
+replacement state, Launch's lifecycle, routing, the snapshot enrichers,
+Workspace's worktrees and pull requests, the workflow runtime, wakes and
+workflow artifacts, the spawn coordinator, the session view sets, terminals
+and live streams, the work queue and jobs). Then each context's
+`install(&mut Registrar, &Services)` registers its handlers; no install
+publishes a service for a later one. A service only one context uses is built
+inside that install, and what the runtime runs afterwards (watchers, remote
+dispatch's origin, receiver and paired workers) comes back in
+`services::Running`. `runtime::Options` is host configuration again; its only
+other fields are the shared session maps a host may seed and the injections
+fixtures use (`routing`, remote dispatch execution and delivery, the upstream
+layout).
 
-- **rejects** a method outside the context's namespace list (today a test,
-  `every_registered_method_belongs_to_the_context_that_installed_it`, over
-  the exceptions in `services/namespaces.rs`);
-- **panics** on duplicate registration. Done (step 15): `Options::handler`
-  panics naming both sites; `fallback_handler` installs a default only if no
-  owner registered first, and `replace_handler` is the explicit override.
-  `headless_completeness` checks the production set against the vocabulary.
+The `Registrar` (`runtime/registrar.rs`) is the handler table:
+
+- `enter`/`leave` record which context registered each method, and a test
+  (`every_registered_method_belongs_to_the_context_that_installed_it`)
+  **rejects** a method outside the context's namespace list, over the
+  exceptions in `services/namespaces.rs`;
+- `handler` **panics** on duplicate registration, naming both sites;
+  `fallback_handler` installs a default only if no owner registered first,
+  and `replace_handler` is the explicit override (step 15).
+  `headless_completeness` checks the production set against the vocabulary;
 - has no alias support, by design (see §5).
+
+`Options::handler` remains the host's builder over its own `Registrar`.
 
 Session rows move from `BTreeMap<String, Value>` to a typed `SessionSnapshot`.
 Do this incrementally: start with a typed view over the `Value`, holding
@@ -417,17 +432,29 @@ small PRs that keep tests green.
 
 ### Hub
 
-- **`runtime::Options`** is a builder, a service locator (about 45
-  `Option<Arc<Service>>`) and a handler map. Split it into:
-  - a `Registrar`, which handles registration, namespace ownership and the
-    duplicate check;
-  - a `Services` struct, built once and given to each context's `install`.
-- **`services/sessions/service.rs`** depends directly on 16 sibling modules.
-  - Its fleet reach-ins (wakes, manager replacements, task store, fleet
-    review, workflow artifacts) go behind a `FleetHooks` trait owned by
-    Fleet, so Sessions no longer depends on the Fleet implementation.
-  - Snapshot enrichment (`snapshots::with_host_metadata`) becomes a list of
-    `SnapshotEnricher`s that each context registers.
+- **`runtime::Options`** was a builder, a service locator (about 45
+  `Option<Arc<Service>>`) and a handler map. Done (step 18): it is split
+  into the `Registrar` and `Services` (see §4).
+- **`services/sessions/service.rs`** depended directly on Fleet (wakes,
+  manager replacements, the task store, fleet messages, workflow
+  artifacts). Done (step 18):
+  - the port is `sessions::fleet_hooks::FleetHooks`, owned by Sessions:
+    `task_history`, `wakes`, `lineage` (manual admission, manual reparent,
+    wake target, tracked send) and `workflow_artifacts`, each optional, plus
+    `sender_header`. Fleet implements it in `fleet::hooks`, and
+    `Services::fleet_hooks` injects it. `services/layering.rs` fails if a
+    Sessions source names a Fleet module again;
+  - snapshot enrichment is `sessions::snapshots::SnapshotEnrichers`: Launch's
+    `Lifecycle` and then Fleet's `ReplacementState` (which keeps the live
+    launch settings a replacement journal would roll back) register as
+    `SnapshotEnricher`s in `Services::build`, in that order.
+    `Services::local_lookup` (owner lookups for wakes, progress, thresholds,
+    the workflow runtime, remote dispatch, HTML cards) applies the same list.
+  - Remaining cross-context edges: Launch and Fleet still use each other
+    (the spawn coordinator admits through Fleet's workflow runtime, dispatch
+    records and replacement state; workflow artifacts read the launch
+    lifecycle; Fleet borrows `launch::dispatch_templates::trim_js`), and
+    Sessions still uses Launch's lifecycle directly.
 - **String-`match` services** (`fn call(&self, method, params)` in sessions,
   stores, work_queue, jobs, terminals, remote_admin) become one typed
   handler per method, with `serde` params structs. This is where most of
@@ -505,7 +532,7 @@ different phases can run in parallel unless they are marked *after*.
 **Phase 5: hub contexts and god objects**
 17. Move `services/*` into context folders, one context per PR.
 18. Split `Options` into `Registrar` and `Services`; add `FleetHooks` and
-    `SnapshotEnricher`.
+    `SnapshotEnricher`. Done.
 19. Convert the string-`match` services to typed per-method handlers.
 20. Add a typed `SessionSnapshot` view over the session-row map, then
     replace the storage.

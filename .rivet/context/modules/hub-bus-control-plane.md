@@ -3,6 +3,8 @@ title: Hub event bus and control plane
 tags: [hub, bus, rpc, authentication, provenance, plugins, federation]
 related_paths:
   - "services/hub-rs/src/runtime.rs"
+  - "services/hub-rs/src/runtime/registrar.rs"
+  - "services/hub-rs/src/services/mod.rs"
   - "services/hub-rs/src/auth.rs"
   - "services/hub-rs/src/protocol.rs"
   - "services/hub-rs/src/server/policy.rs"
@@ -16,6 +18,10 @@ last_reviewed: 2026-09-30
 ## Current Rust ownership
 
 `services/hub-rs/src/runtime.rs` owns the bus actor and provider routing;
+its handler table is a `Registrar` (`runtime/registrar.rs`: single owner per
+method, `fallback_handler`/`replace_handler`, the registering context). At
+start it builds `services::Services` from the host `Options` and lets every
+context install against it (see `services/mod.rs`);
 `auth.rs` owns persisted identities and authorization, `protocol.rs` owns wire
 frames/topic matching, and `server/policy.rs` owns HTTP/WebSocket admission.
 The retained policy below still applies. Go package/symbol spellings are
