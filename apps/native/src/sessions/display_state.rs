@@ -245,7 +245,7 @@ mod tests {
                     ..Default::default()
                 };
                 let approval = Session {
-                    approval: Some(serde_json::json!({})),
+                    approval: Some(Default::default()),
                     ..base.clone()
                 };
                 let question = Session {

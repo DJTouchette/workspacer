@@ -119,7 +119,8 @@ impl ControllerLoop {
                     Some(crate::wire::dto::session::inventory_row(&session.subagents));
             }
             if SessionPatch::carries(data, "workflows") {
-                newer.workflows = Some(Value::clone(&session.workflows));
+                newer.workflows =
+                    Some(crate::wire::dto::session::workflow_rows(&session.workflows));
             }
         }
         self.fleet_overlay.entry(id).or_default().absorb(newer);
@@ -144,13 +145,10 @@ impl ControllerLoop {
                             s.approval.is_some() && !note.trim().is_empty() && note.len() <= 4000
                         }
                         // Only an option the card on screen offered, on that card.
-                        Action::AlwaysAllow { option, .. } => {
-                            s.approval.as_ref().is_some_and(|a| {
-                                crate::sessions::session_controls::always_options(a)
-                                    .iter()
-                                    .any(|o| &o.id == option)
-                            })
-                        }
+                        Action::AlwaysAllow { option, .. } => s
+                            .approval
+                            .as_ref()
+                            .is_some_and(|a| a.always.iter().any(|o| &o.id == option)),
                         Action::Compact(instructions) => instructions.len() <= 4000,
                         Action::Revert(uuid) => {
                             s.provider == Provider::Codex

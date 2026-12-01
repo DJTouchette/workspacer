@@ -449,7 +449,9 @@ fn working_badges_understand_daemon_modes_and_pending_states() {
     };
     assert_eq!(session_status(&session, p).0, "Working");
     assert!(session.working());
-    session.approval = Some(serde_json::json!({"toolName":"Bash"}));
+    session.approval = Some(wks_native::wire::dto::session::approval(
+        &serde_json::json!({"toolName":"Bash"}),
+    ));
     assert_eq!(session_status(&session, p).0, "Needs approval");
     assert!(!session.working());
     session.mode = Some("stopped".into());

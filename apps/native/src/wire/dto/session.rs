@@ -16,7 +16,9 @@ use crate::kernel::{
     Transport,
 };
 use crate::launch::model_catalog::learn_alias_version;
+use crate::sessions::approval::{AlwaysOption, Approval, MAX_ALWAYS_OPTIONS};
 use crate::sessions::child_agents::Subagent;
+use crate::sessions::inventory::{Skill, WorkflowRun};
 use crate::sessions::question_card::{Question, QuestionOption, QuestionSet};
 use crate::sessions::session::Session;
 use crate::sessions::slash_commands::SlashCommand;
@@ -153,6 +155,176 @@ pub fn question_set(card: &Value) -> QuestionSet {
         questions,
         revision,
     }
+}
+
+/// A pending Approval (`pendingApproval`, or a `pending` document of kind
+/// `approval`) as the session holds it.
+pub fn approval(document: &Value) -> Approval {
+    let plan = document
+        .get("toolName")
+        .and_then(Value::as_str)
+        .filter(|tool| *tool == "ExitPlanMode")
+        .and(document.pointer("/toolInput/plan"))
+        .and_then(Value::as_str)
+        .filter(|plan| !plan.trim().is_empty())
+        .map(str::to_owned);
+    let label = document
+        .get("toolName")
+        .or_else(|| document.get("tool"))
+        .and_then(Value::as_str)
+        .unwrap_or("Tool")
+        .to_owned();
+    let summary = document
+        .pointer("/toolInput/command")
+        .or_else(|| document.pointer("/toolInput/file_path"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_owned();
+    let details = serde_json::to_string_pretty(
+        document
+            .get("toolInput")
+            .or_else(|| document.get("raw"))
+            .unwrap_or(document),
+    )
+    .unwrap_or_default();
+    Approval {
+        plan,
+        label,
+        summary,
+        details,
+        always: always_options(document),
+        request_id: document
+            .get("requestId")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        revision: revision(document),
+    }
+}
+
+/// The Approval's session-scoped grants, in the hub's order. Options
+/// without an id or a label are dropped: a button must say exactly what it
+/// allows.
+fn always_options(document: &Value) -> Vec<AlwaysOption> {
+    document["alwaysOptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|option| {
+            let id = option["id"].as_str().filter(|id| !id.is_empty())?;
+            let label = option["label"]
+                .as_str()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())?;
+            (option["scope"].as_str().unwrap_or("session") == "session").then(|| AlwaysOption {
+                id: crate::conversation::presentation::head(id, 256),
+                label: crate::conversation::presentation::head(label, 240),
+                kind: crate::conversation::presentation::head(
+                    option["kind"].as_str().unwrap_or(""),
+                    64,
+                ),
+            })
+        })
+        .take(MAX_ALWAYS_OPTIONS)
+        .collect()
+}
+
+/// A hash of the whole document: any change to it is a new revision.
+fn revision(document: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    document.to_string().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The skill inventory (`statusLine.capabilities.inventory.skills`),
+/// bounded as the session keeps it.
+fn skills(items: &Value) -> Vec<Skill> {
+    #[derive(Default, Deserialize)]
+    struct Row {
+        #[serde(default, deserialize_with = "lenient")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        description: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        origin: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        path: Option<String>,
+    }
+    rows::<Row>(items, SKILL_FIELDS)
+        .map(|row| Skill {
+            name: row.name,
+            description: row.description,
+            origin: row.origin,
+            path: row.path,
+        })
+        .collect()
+}
+
+const SKILL_FIELDS: &[&str] = &["name", "description", "origin", "path"];
+const WORKFLOW_FIELDS: &[&str] = &["runId", "toolUseId", "name", "description", "status"];
+
+/// A `workflows` array, bounded as the session keeps it.
+pub fn workflows(items: &Value) -> Vec<WorkflowRun> {
+    #[derive(Default, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Row {
+        #[serde(default, deserialize_with = "lenient")]
+        run_id: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        tool_use_id: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        description: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        status: Option<String>,
+    }
+    rows::<Row>(items, WORKFLOW_FIELDS)
+        .map(|row| WorkflowRun {
+            run_id: row.run_id,
+            tool_use_id: row.tool_use_id,
+            name: row.name,
+            description: row.description,
+            status: row.status,
+        })
+        .collect()
+}
+
+/// The `workflows` array a session's runs fold back from (a fleet overlay).
+pub fn workflow_rows(runs: &[WorkflowRun]) -> Value {
+    Value::Array(
+        runs.iter()
+            .map(|run| {
+                let mut row = serde_json::Map::new();
+                for (key, value) in [
+                    ("runId", &run.run_id),
+                    ("toolUseId", &run.tool_use_id),
+                    ("name", &run.name),
+                    ("description", &run.description),
+                    ("status", &run.status),
+                ] {
+                    if let Some(value) = value {
+                        row.insert(key.into(), Value::String(value.clone()));
+                    }
+                }
+                Value::Object(row)
+            })
+            .collect(),
+    )
+}
+
+/// The bounded projection of an inventory array, each row read as `T`.
+fn rows<'a, T: Default + serde::de::DeserializeOwned + 'a>(
+    items: &Value,
+    fields: &[&str],
+) -> impl Iterator<Item = T> + 'a {
+    let Value::Array(rows) = bounded_inventory(items, fields) else {
+        unreachable!("bounded_inventory builds an array")
+    };
+    rows.into_iter().map(|row| super::decode::object::<T>(&row))
 }
 
 /// What the hub answered a live control (`sessions.send`, `.stop`, a
@@ -550,11 +722,8 @@ impl Session {
         if let Some(commands) = value.get("slashCommands") {
             self.slash_commands = SlashCommand::parse(commands);
         }
-        if let Some(skills) = value.pointer("/statusLine/capabilities/inventory/skills") {
-            replace_shared(
-                &mut self.skills,
-                bounded_inventory(skills, &["name", "description", "origin", "path"]),
-            );
+        if let Some(items) = value.pointer("/statusLine/capabilities/inventory/skills") {
+            replace_shared(&mut self.skills, skills(items));
         }
         if let Some(items) = value.get("subagents") {
             let previous = inventory_row(&self.subagents);
@@ -623,13 +792,7 @@ impl Session {
             self.tasks = crate::sessions::background_tasks::parse(list);
         }
         if let Some(items) = value.get("workflows") {
-            replace_shared(
-                &mut self.workflows,
-                bounded_inventory(
-                    items,
-                    &["runId", "toolUseId", "name", "description", "status"],
-                ),
-            );
+            replace_shared(&mut self.workflows, workflows(items));
         }
         // The hub's lifecycle stamp, kept beside the mode: a row is stopped
         // when its mode is `stopped` or its status is `ended`. A later row
@@ -676,14 +839,14 @@ impl Session {
             self.permission_mode = crate::conversation::presentation::head(mode, 32);
         }
         if let Some(v) = value.get("pendingApproval") {
-            self.approval = (!v.is_null()).then(|| v.clone());
+            self.approval = (!v.is_null()).then(|| approval(v));
         }
         if let Some(v) = value.get("pendingQuestions") {
             self.questions = (!v.is_null()).then(|| question_set(v));
         }
         if let Some(pending) = value.get("pending") {
             if value.get("pendingApproval").is_none() {
-                self.approval = (pending["kind"] == "approval").then(|| pending.clone());
+                self.approval = (pending["kind"] == "approval").then(|| approval(pending));
             }
             if value.get("pendingQuestions").is_none() {
                 self.questions =
@@ -706,12 +869,7 @@ impl Session {
             self.pending_request_id = value
                 .get("pendingRequestId")
                 .and_then(Value::as_str)
-                .or_else(|| {
-                    self.approval
-                        .as_ref()
-                        .and_then(|a| a.get("requestId"))
-                        .and_then(Value::as_str)
-                })
+                .or_else(|| self.approval.as_ref().and_then(|a| a.request_id.as_deref()))
                 .filter(|id| !id.is_empty() && id.len() <= 256)
                 .map(PendingRequestId::from);
             self.elicitation_server = (value.get("pendingQuestionSource").and_then(Value::as_str)
@@ -920,7 +1078,7 @@ fn prioritized_children(value: &Value, previous: &Value) -> Value {
 
 /// Swap in `value` only when it differs, so an unchanged inventory keeps
 /// sharing the allocation every published session list points at.
-fn replace_shared(field: &mut Arc<Value>, value: Value) {
+fn replace_shared<T: PartialEq>(field: &mut Arc<T>, value: T) {
     if **field != value {
         *field = Arc::new(value);
     }
@@ -1035,6 +1193,84 @@ impl crate::requests::Reply for crate::sessions::session_controls::Rewind {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn always_options_keep_the_hub_words_and_need_an_id() {
+        let document = json!({"alwaysOptions":[
+            {"id":"r1:0","label":"Always allow Bash(npm test:*) this session","scope":"session","kind":"addRules"},
+            {"id":"","label":"No id"},
+            {"id":"r1:2","label":"  "},
+            {"id":"r1:3","label":"Forever","scope":"always"},
+            {"id":"r1:1","label":"Allow all edits this session","scope":"session","kind":"setMode"}
+        ]});
+        let options = approval(&document).always;
+        assert_eq!(
+            options
+                .iter()
+                .map(|o| (o.id.as_str(), o.label.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("r1:0", "Always allow Bash(npm test:*) this session"),
+                ("r1:1", "Allow all edits this session")
+            ]
+        );
+        assert!(approval(&json!({"toolName":"Bash"})).always.is_empty());
+    }
+
+    /// An Approval reads what its card shows; any change to the document
+    /// is a new revision, even one its card does not show.
+    #[test]
+    fn approvals_decode_what_their_card_shows() {
+        let bash = approval(&json!({"toolName":"Bash","requestId":"r-1",
+            "toolInput":{"command":"cargo test\necho done"}}));
+        assert_eq!(bash.label, "Bash");
+        assert_eq!(bash.summary, "cargo test");
+        assert_eq!(bash.request_id.as_deref(), Some("r-1"));
+        assert!(bash.plan.is_none());
+        assert!(bash.details.contains("\"command\""));
+        let plan = approval(&json!({"toolName":"ExitPlanMode","toolInput":{"plan":"## Plan"}}));
+        assert_eq!(plan.plan.as_deref(), Some("## Plan"));
+        let raw = approval(&json!({"tool":"Read","raw":{"x":1}}));
+        assert_eq!(raw.label, "Read");
+        assert_eq!(raw.details, "{\n  \"x\": 1\n}");
+        assert_eq!(approval(&json!({})).label, "Tool");
+        let again = approval(&json!({"toolName":"Bash","requestId":"r-1",
+            "toolInput":{"command":"cargo test\necho done"},"at":2}));
+        assert_eq!(
+            (again.label.as_str(), again.summary.as_str()),
+            ("Bash", "cargo test")
+        );
+        assert_ne!(again, bash);
+    }
+
+    /// Skill and workflow inventories keep text fields, bounded; anything
+    /// else reads as absent, and a run folds back into the row it came from.
+    #[test]
+    fn inventories_decode_text_fields_and_fold_back() {
+        let mut session = Session::default();
+        session.merge(
+            &json!({"statusLine":{"capabilities":{"inventory":{"skills":[
+                {"name":"review","description":"Review a diff","origin":"user","extra":"x"},
+                {"name":7}
+            ]}}}, "workflows":[
+                {"runId":"w-1","toolUseId":"t-1","name":"Ship","status":"running","n":1},
+                {"runId":2,"name":null}
+            ]}),
+        );
+        assert_eq!(session.skills.len(), 2);
+        assert_eq!(session.skills[0].name.as_deref(), Some("review"));
+        assert_eq!(session.skills[0].origin.as_deref(), Some("user"));
+        assert_eq!(session.skills[1].name, None);
+        assert_eq!(session.workflows[0].run_id.as_deref(), Some("w-1"));
+        assert_eq!(session.workflows[0].status.as_deref(), Some("running"));
+        assert_eq!(session.workflows[1], WorkflowRun::default());
+        let rows = workflow_rows(&session.workflows);
+        assert_eq!(
+            rows[0],
+            json!({"runId":"w-1","toolUseId":"t-1","name":"Ship","status":"running"})
+        );
+        assert_eq!(workflows(&rows), *session.workflows);
+    }
 
     /// The fields a patch keeps fold into a session exactly as the raw row
     /// they came from would.

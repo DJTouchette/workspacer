@@ -3,8 +3,6 @@
 //! [`crate::conversation::transcript`].
 use std::sync::Arc;
 
-use serde_json::Value;
-
 use crate::kernel::{
     JobId, PendingRequestId, ProjectPath, Provider, SessionId, SessionMode, SessionStatus,
     Transport,
@@ -54,11 +52,12 @@ pub struct Session {
     pub job_id: Option<JobId>,
     /// Shared, not copied: the session list is rebuilt whenever any session
     /// changes, and these inventories are a session's largest fields.
-    pub skills: Arc<Value>,
+    pub skills: Arc<Vec<crate::sessions::inventory::Skill>>,
     /// Provider-native subagents, unfinished ones first (at most
     /// [`crate::sessions::child_agents::MAX_PROVIDER_CHILDREN`]).
     pub subagents: Arc<Vec<crate::sessions::child_agents::Subagent>>,
-    pub workflows: Arc<Value>,
+    /// The workflow runs it started.
+    pub workflows: Arc<Vec<crate::sessions::inventory::WorkflowRun>>,
     pub model: String,
     /// Resolved model the runtime reports (`claude-opus-5-5`); never cleared
     /// by snapshots that omit it, unlike the selection alias in `model`.
@@ -73,7 +72,8 @@ pub struct Session {
     pub effort: String,
     pub context: ContextUsage,
     pub telemetry: crate::sessions::child_agents::Telemetry,
-    pub approval: Option<Value>,
+    /// The pending Approval, decoded from the hub's document.
+    pub approval: Option<crate::sessions::approval::Approval>,
     pub questions: Option<crate::sessions::question_card::QuestionSet>,
     /// The hub marks a Fleet Manager with `isWakeTarget`. Its role (journal,
     /// tasks, workers) moves only through manager replacement, never through
@@ -380,7 +380,7 @@ mod tests {
         assert_eq!(attention_transition(&old, &new), Some("Work completed"));
         assert_eq!(attention_transition(&new, &new), None);
         let approval = Session {
-            approval: Some(json!({"tool":"Read"})),
+            approval: Some(crate::wire::dto::session::approval(&json!({"tool":"Read"}))),
             ..new
         };
         assert_eq!(

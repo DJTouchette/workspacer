@@ -330,9 +330,11 @@ fn chat_and_composer_share_centered_edges_with_compact_approval(cx: &mut TestApp
     view.sessions.roster = Arc::new(vec![Session {
         id: "a".into(),
         label: "Alpha".into(),
-        approval: Some(serde_json::json!({
-            "toolName": "Bash", "toolInput": {"command": "cargo test"}
-        })),
+        approval: Some(wks_native::wire::dto::session::approval(
+            &serde_json::json!({
+                "toolName": "Bash", "toolInput": {"command": "cargo test"}
+            }),
+        )),
         ..Default::default()
     }]);
     view.conversation.transcript.snapshot(ConversationSnapshot {
@@ -437,9 +439,11 @@ fn conversation_dock_wheel_never_clips_the_composer_top(cx: &mut TestAppContext)
             state("a")
         };
         if approval {
-            Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(serde_json::json!({
-                "toolName": "Bash", "toolInput": {"command": "cargo test"}
-            }));
+            Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(
+                wks_native::wire::dto::session::approval(&serde_json::json!({
+                    "toolName": "Bash", "toolInput": {"command": "cargo test"}
+                })),
+            );
         }
         view.conversation.transcript.snapshot(ConversationSnapshot {
             seq: 20,
@@ -834,7 +838,9 @@ fn deny_with_note_sends_the_note_and_closes_with_its_approval(cx: &mut TestAppCo
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut view = state("a");
-                Arc::make_mut(&mut view.sessions.roster)[0].approval = approval;
+                Arc::make_mut(&mut view.sessions.roster)[0].approval = approval
+                    .as_ref()
+                    .map(wks_native::wire::dto::session::approval);
                 this.update_view(Arc::new(view), window, cx);
             })
         });
@@ -884,10 +890,12 @@ fn a_finished_plan_reads_as_a_plan_with_approve_and_keep_planning(cx: &mut TestA
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(serde_json::json!({
-                "toolName": "ExitPlanMode",
-                "toolInput": {"plan": "## Plan\n\n1. Add the parser\n2. Wire the CLI"},
-            }));
+            Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(
+                wks_native::wire::dto::session::approval(&serde_json::json!({
+                    "toolName": "ExitPlanMode",
+                    "toolInput": {"plan": "## Plan\n\n1. Add the parser\n2. Wire the CLI"},
+                })),
+            );
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -1497,9 +1505,11 @@ fn slash_menu_never_squeezes_the_approval_cards_actions(cx: &mut TestAppContext)
     let _reset = Reset;
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = slash_catalog_view();
-    Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(serde_json::json!({
-        "toolName": "Bash", "toolInput": {"command": "cargo test"}
-    }));
+    Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(
+        wks_native::wire::dto::session::approval(&serde_json::json!({
+            "toolName": "Bash", "toolInput": {"command": "cargo test"}
+        })),
+    );
     let view = Arc::new(view);
     let mut whole = 0;
     for zoom_steps in [0, 2] {

@@ -751,15 +751,13 @@ impl Workspace {
             let mut trail: Vec<gpui::AnyElement> = Vec::new();
             if tool.category() == "Skill" {
                 let target = tool.target();
-                if let Some(skill) = self
-                    .selected_session()
-                    .and_then(|s| s.skills.as_array())
-                    .into_iter()
-                    .flatten()
-                    .find(|s| s["name"] == target)
-                {
-                    let description = skill["description"].as_str().unwrap_or("");
-                    let origin = skill["origin"].as_str().unwrap_or("");
+                if let Some(skill) = self.selected_session().and_then(|s| {
+                    s.skills
+                        .iter()
+                        .find(|s| s.name.as_deref() == Some(target.as_str()))
+                }) {
+                    let description = skill.description.as_deref().unwrap_or("");
+                    let origin = skill.origin.as_deref().unwrap_or("");
                     lead.push(
                         div()
                             .flex()
@@ -850,10 +848,7 @@ impl Workspace {
                 let run_id = tool.workflow_run_id();
                 if let Some(run) = run_id.as_deref().and_then(|id| {
                     self.selected_session()
-                        .and_then(|s| s.workflows.as_array())
-                        .into_iter()
-                        .flatten()
-                        .find(|w| w["runId"] == id)
+                        .and_then(|s| s.workflows.iter().find(|w| w.run_id.as_deref() == Some(id)))
                 }) {
                     trail.push(
                         div()
@@ -864,9 +859,9 @@ impl Workspace {
                                 div()
                                     .text_color(rgb(p.text))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(run["name"].as_str().unwrap_or("Workflow").to_owned()),
+                                    .child(run.name.as_deref().unwrap_or("Workflow").to_owned()),
                             )
-                            .child(run["status"].as_str().unwrap_or("").to_owned())
+                            .child(run.status.as_deref().unwrap_or("").to_owned())
                             .into_any_element(),
                     );
                 }
