@@ -90,10 +90,9 @@ impl UpstreamCaller {
         if let Ok(value) = client
             .call_with_timeout("layout.get", serde_json::json!({}), Duration::from_secs(2))
             .await
+            && value.is_object()
         {
-            if value.is_object() {
-                *self.layout.write().unwrap() = value;
-            }
+            *self.layout.write().unwrap() = value;
         }
     }
     pub(crate) async fn run(self: Arc<Self>) -> Result<()> {
@@ -111,7 +110,7 @@ impl UpstreamCaller {
                 break;
             }
             self.state.send_replace(State::Connecting);
-            let connected = tokio::select! {_=stop.changed()=>break,result=Client::connect_remote_with_identity(&self.url,&self.token)=>result};
+            let connected = tokio::select! {_=stop.changed()=>break,result=Client::connect_hub(&self.url,&self.token,"the upstream hub",true)=>result};
             let mut paused = false;
             match connected {
                 Ok((client, Some(proof)))

@@ -2,22 +2,22 @@
 
 **Status:** built and wired. The hub reads each provider's remaining
 subscription capacity, resolves the work role a caller names into a concrete
-`(provider, model, effort)`, and clamps every bus `agents.spawn` to a
+`(provider, model, effort)`, and clamps every bus `launch.spawn` to a
 per-directory ceiling. Settings → Routing edits safe model-policy preferences
 on the connected hub. Host security policy remains in the trusted matrix file.
 
 Current Rust owners:
 
-- `services/hub-rs/src/services/routing.default.yaml` is the embedded matrix.
-- `services/hub-rs/src/services/routing.rs` owns matrix loading, validation,
+- `services/hub-rs/src/services/usage/routing.default.yaml` is the embedded matrix.
+- `services/hub-rs/src/services/usage/routing.rs` owns matrix loading, validation,
   route selection, model/effort stepping and ceilings.
-- `services/hub-rs/src/services/routing/sampler.rs` owns the daemon adapter,
+- `services/hub-rs/src/services/usage/routing/sampler.rs` owns the daemon adapter,
   bounded shared fetch lifetime and registered routing/usage capabilities.
-- `services/hub-rs/src/services/routing/preferences.rs`, `raw.rs` and
+- `services/hub-rs/src/services/usage/routing/preferences.rs`, `raw.rs` and
   `preview.rs` own safe preference mutation and read-only preview.
-- `services/hub-rs/src/services/routing/audit.rs` records admission outcomes.
-- `services/hub-rs/src/services/limits.rs` owns window validity and pacing.
-- `services/hub-rs/src/runtime.rs` and `src/services/remote_dispatch/origin.rs`
+- `services/hub-rs/src/services/usage/routing/audit.rs` records admission outcomes.
+- `services/hub-rs/src/services/usage/limits.rs` owns window validity and pacing.
+- `services/hub-rs/src/runtime.rs` and `src/services/topology/remote_dispatch/origin.rs`
   enforce local and qualified source-side spawn admission.
 
 The policy/wire descriptions below are retained across the Rust migration.
@@ -61,7 +61,7 @@ decide whether to move anything. When a mode shift or a fallover lands the
 answer on a different provider, `shiftCapacity`/`shiftMode` carry that landing
 provider's own reading, and the published `health`/`pace` fields are drawn from
 whichever of the two actually describes `provider` (`Decision.EffectiveCapacity`
-in `services/hub-rs/src/services/routing.rs`). Both readings are kept on the wire rather than
+in `services/hub-rs/src/services/usage/routing.rs`). Both readings are kept on the wire rather than
 only the second, because "we looked at claude before sending claude the work"
 is the claim a decision that never moved is making, and a field that appeared
 only after a shift would not support it.
@@ -69,7 +69,7 @@ only after a shift would not support it.
 One bus method exposes it, `routing.select`, and it is read-only. Agents holding
 the workspacer tools at the operator tier see it as `select_model`. It decides
 nothing on its own: a caller passes the answer's provider, model and effort to
-`agents.spawn` itself. Nothing calls it on the caller's behalf, so a dispatch
+`launch.spawn` itself. Nothing calls it on the caller's behalf, so a dispatch
 that never asks gets no decision and appears nowhere in the decision log. The
 Fleet Manager doctrine is what makes the fleet ask; the desktop spawn dialog and
 the web resume paths do not, and are not routed.
@@ -114,7 +114,7 @@ load log, and so is every key that matches nothing in the defaults, which is
 usually a typo.
 
 Model ids are checked against the live provider catalogs (claudemon's
-`GET /providers/:provider/models` and `claude.listModels`), so an id your
+`GET /providers/:provider/models` and `launch.models`), so an id your
 installed CLI no longer serves is reported rather than discovered at spawn
 time. That check runs DEFERRED from the load itself, on the routing service's
 own tick, rather than inside the load: the hub does not bind its HTTP listener
@@ -203,7 +203,7 @@ results, and does not get the implementer's reasoning history. A reviewer that
 inherits the implementer's reasoning is not reviewing it.
 
 `fresh` is reported on the decision (`fresh: true` in the answer) and it is
-**enforced**. A bus `agents.spawn` that declares a `role` or a `capability`
+**enforced**. A bus `launch.spawn` that declares a `role` or a `capability`
 whose entry in the active profile carries `fresh: true` may not also carry a
 `resumeSessionId`. The hub refuses the call, and the error names the session the
 spawn would have inherited. It refuses rather than clamping because there is no
@@ -227,7 +227,7 @@ Which callers can reach the rule today, plainly. The MCP facade's `spawn_agent`
 is the only wire that carries `role` and `capability`, and it has no
 `resumeSessionId` field at all, so a Fleet Manager cannot ask for a resume and
 can never be refused one. The wires that do carry `resumeSessionId` are the
-desktop provider's `agents.spawn` (reached by the web `/app` and `/m` clients
+desktop provider's `launch.spawn` (reached by the web `/app` and `/m` clients
 over the bus) and the renderer's resume-a-recent-session path, and none of them
 declares a role or a capability, which the check correctly reads as no freshness
 claim. So the refusal is live code on a path nothing currently walks. It starts
@@ -582,7 +582,7 @@ included.
 It is a count rather than a level name because **the ladders are not portable**:
 claude runs `low, medium, high, xhigh, max`, codex stops at `xhigh`, and copilot
 starts below both at `none`. One notch down means the same thing on all three;
-`medium` does not. The ladders live in `services/hub-rs/src/services/routing.rs`, taken from
+`medium` does not. The ladders live in `services/hub-rs/src/services/usage/routing.rs`, taken from
 the adapters that build each CLI's argv.
 
 Three things stop a step:
@@ -711,7 +711,7 @@ There are **three** states, and the third one is the whole safety argument:
 |---|---|---|
 | available | the provider answered the catalog probe with at least one launchable model | usable |
 | unavailable | the provider's CLI ran and reported **zero** launchable models | unusable; the walk moves on and the reason names it |
-| unknown | the probe could not be made or did not succeed: claudemon unreachable, claudemon reachable and answering non-2xx for that provider, no peer to answer `claude.listModels`, or the provider was never probed | **used as normal**, exactly as before this existed |
+| unknown | the probe could not be made or did not succeed: claudemon unreachable, claudemon reachable and answering non-2xx for that provider, no peer to answer `launch.models`, or the provider was never probed | **used as normal**, exactly as before this existed |
 
 Collapsing unknown into unavailable would mean a hub that cannot reach claudemon
 for thirty seconds declares every provider dead and routes nowhere. That is
@@ -731,7 +731,7 @@ The list is short and worth reading before you rely on this.
   against "claudemon answered 502 Bad Gateway for codex's model catalog") so the
   validation issues an operator reads are actionable, and both still fail open.
 - **`claude` can never be marked unavailable.** Its catalog comes from
-  `claude.listModels`, which is assembled from alias names and ids seen in
+  `launch.models`, which is assembled from alias names and ids seen in
   transcripts rather than reported by a running CLI, so an empty answer there
   means "I do not know" rather than "nothing can be launched". The hub never
   marks that answer as answered, so claude is UNKNOWN or available and never the
@@ -787,7 +787,7 @@ resolved gets the `default` entry rather than no entry.
 The clamp is applied in `sanitizeSpawnParams`, the one piece of spawn-path code
 in this repo that is not a twin, and because `methodSanitizers` is the single
 dispatch table for both direct and federated calls, it covers the federated hop
-too. Every `agents.spawn` that arrives over the bus passes it: the remote
+too. Every `launch.spawn` that arrives over the bus passes it: the remote
 clients, the MCP facade, a hub job, a federated peer. A spawn asking for more is
 not refused outright. The excess is clamped, the caller is told what was taken in
 the spawn's own answer (`escalationScrubbed`), and the replacement model is
@@ -884,7 +884,7 @@ It has two row kinds joined by a `decisionId`:
   final capability, the provider, model and effort, the mode, the capacity
   picture it was judged against, the ceiling it was resolved under, and the
   reason list.
-- `kind: "spawn"` is one `agents.spawn` as the gate saw it: the role and
+- `kind: "spawn"` is one `launch.spawn` as the gate saw it: the role and
   capability declared, the canonical cwd the ceiling was looked up on, the
   provider, model and effort, plus legacy tool-scope metadata, the caller's tier and credential
   fingerprint (never the token), the ceiling verdict, and what was scrubbed.
@@ -961,8 +961,8 @@ assertion a failure rather than a note.
 Current Rust policy and window tests run without that historical checkout:
 
 ```sh
-cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::routing
-cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::limits
+cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::usage::routing
+cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::usage::limits
 ```
 
 The full hub suite additionally exercises admission through real registered
@@ -1008,7 +1008,7 @@ profiles/roles/capabilities, ranks, ceilings, legacy tool-scope fields and arbit
 are rejected. Existing host-defined profiles and roles can be edited. A patch
 can map a role only to an existing capability. Unedited fields survive every
 save. Manual modes use a closed enum; forecast weights must be between 0 and
-1,000,000. See `services/hub-rs/src/services/routing/raw.rs` for the exact schema.
+1,000,000. See `services/hub-rs/src/services/usage/routing/raw.rs` for the exact schema.
 
 The revision fingerprints both source layers. A concurrent managed save or
 human YAML edit invalidates a draft; conflict responses include the current
@@ -1059,10 +1059,8 @@ and MCP integration targets cover actual spawn and tool boundaries. The optional
 `make test-routing-harness` retains the historical Go comparison under the
 pinned-checkout contract; it does not validate new Rust behavior by itself.
 
-The renderer retains the reviewed safe projection bytes at
-`apps/desktop/tests/fixtures/routing-preferences-view.json`; provenance is in
-`plugins/examples.provenance.json`. Do not regenerate this from a deleted local
-Go tree. A wire/default change needs a reviewed fixture update and current
+The renderer's copy of the reviewed safe projection bytes was deleted with the
+Electron app. Do not regenerate it from a deleted local Go tree. A wire/default change needs a reviewed fixture update and current
 Rust/renderer assertions, with historical comparison explicitly selected when
 needed.
 

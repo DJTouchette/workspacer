@@ -8,8 +8,8 @@
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/provider_relay/mod.rs",
         "services/hub-rs/src/provider_relay/methods.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/sessions/params.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/service/params.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "tests": [
@@ -17,8 +17,8 @@
         "services/hub-rs/tests/embedded_engine.rs",
         "services/hub-rs/tests/headless_completeness.rs",
         "services/hub-rs/tests/cli.rs",
-        "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/claudemon/src/daemon/embedded.rs",
         "services/claudemon/tests/support/embedded_control.rs"
       ],
@@ -44,8 +44,8 @@
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/provider_relay/mod.rs",
         "services/hub-rs/src/provider_relay/methods.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/sessions/params.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/service/params.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "tests": [
@@ -53,8 +53,8 @@
         "services/hub-rs/tests/embedded_engine.rs",
         "services/hub-rs/tests/headless_completeness.rs",
         "services/hub-rs/tests/cli.rs",
-        "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/external_claudemon.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/claudemon/src/daemon/embedded.rs",
         "services/claudemon/tests/support/embedded_control.rs"
       ],

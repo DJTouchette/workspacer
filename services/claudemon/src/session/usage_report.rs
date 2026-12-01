@@ -46,7 +46,7 @@
 use serde::Serialize;
 
 use super::account_usage::{self, RootAttribution};
-use super::state::SessionState;
+use super::state::{Provider, SessionState};
 use super::store::SessionStore;
 use crate::providers::{antigravity_usage, codex_usage, copilot_usage};
 
@@ -253,7 +253,7 @@ pub struct AccountReport {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderReport {
-    pub provider: String,
+    pub provider: Provider,
     pub accounts: Vec<AccountReport>,
     /// Why there are no accounts, when there are none. An empty list plus a
     /// reason is a reading; an empty list alone is indistinguishable from a
@@ -297,7 +297,7 @@ fn claude_spend_by_account(
     roots: &[String],
 ) -> std::collections::BTreeMap<Option<String>, ClaudeBucket> {
     let mut out: std::collections::BTreeMap<Option<String>, ClaudeBucket> = Default::default();
-    for s in store.list().into_iter().filter(|s| s.provider == "claude") {
+    for s in store.list().into_iter().filter(|s| s.provider.is_claude()) {
         let bucket = out.entry(account_bucket_key(&s, roots)).or_default();
         bucket.add(&s);
     }
@@ -534,7 +534,7 @@ fn claude_report(store: &SessionStore, now: time::OffsetDateTime) -> ProviderRep
     }
 
     ProviderReport {
-        provider: "claude".to_string(),
+        provider: Provider::Claude,
         accounts,
         note: None,
     }
@@ -624,10 +624,10 @@ fn claude_models(bucket: &ClaudeBucket) -> Vec<ModelReport> {
 fn codex_report(store: &SessionStore) -> ProviderReport {
     const NOT_METERED: &str = "Codex records no per-request cost on disk; its plan \
                                is a rate limit, not a meter";
-    let live = live_sessions_for(store, "codex");
+    let live = live_sessions_for(store, Provider::Codex);
     match codex_usage::read_from_disk() {
         Err(err) => ProviderReport {
-            provider: "codex".to_string(),
+            provider: Provider::Codex,
             accounts: vec![],
             note: Some(format!("{err}")),
         },
@@ -682,7 +682,7 @@ fn codex_report(store: &SessionStore) -> ProviderReport {
                 live_sessions: live,
             };
             ProviderReport {
-                provider: "codex".to_string(),
+                provider: Provider::Codex,
                 accounts: vec![account],
                 note: u
                     .has_credits
@@ -774,12 +774,12 @@ fn codex_home_of(dir: &std::path::Path) -> String {
 // ── Copilot ──────────────────────────────────────────────────────────
 
 fn copilot_report(store: &SessionStore) -> ProviderReport {
-    let live = live_sessions_for(store, "copilot");
+    let live = live_sessions_for(store, Provider::Copilot);
     let u = match copilot_usage::read_from_disk() {
         Ok(u) => u,
         Err(err) => {
             return ProviderReport {
-                provider: "copilot".to_string(),
+                provider: Provider::Copilot,
                 accounts: vec![],
                 note: Some(format!("{err}")),
             }
@@ -849,7 +849,7 @@ fn copilot_report(store: &SessionStore) -> ProviderReport {
         live_sessions: live,
     };
     ProviderReport {
-        provider: "copilot".to_string(),
+        provider: Provider::Copilot,
         accounts: vec![account],
         note: Some(format!(
             "{} requests over {} sessions, recorded by GitHub itself",
@@ -862,12 +862,12 @@ fn copilot_report(store: &SessionStore) -> ProviderReport {
 
 fn antigravity_report(store: &SessionStore) -> ProviderReport {
     const NO_COST: &str = "Antigravity CLI records no per-request dollar cost on disk";
-    let live = live_sessions_for(store, "antigravity");
+    let live = live_sessions_for(store, Provider::Antigravity);
     let u = match antigravity_usage::read_from_disk() {
         Ok(u) => u,
         Err(err) => {
             return ProviderReport {
-                provider: "antigravity".to_string(),
+                provider: Provider::Antigravity,
                 accounts: vec![],
                 note: Some(format!("{err}")),
             }
@@ -929,7 +929,7 @@ fn antigravity_report(store: &SessionStore) -> ProviderReport {
         live_sessions: live,
     };
     ProviderReport {
-        provider: "antigravity".to_string(),
+        provider: Provider::Antigravity,
         accounts: vec![account],
         note: Some(format!(
             "{} requests over {} sessions, recorded by Antigravity CLI",
@@ -944,7 +944,7 @@ fn parse_iso(s: &str) -> Option<i64> {
         .map(|t| t.unix_timestamp())
 }
 
-fn live_sessions_for(store: &SessionStore, provider: &str) -> u64 {
+fn live_sessions_for(store: &SessionStore, provider: Provider) -> u64 {
     store
         .list()
         .iter()

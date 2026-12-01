@@ -62,7 +62,7 @@
       "status": "retired",
       "replacement": [
         "services/claudemon/src/wrapper/pty_windows_job.rs",
-        "services/hub-rs/src/services/owned_process.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs",
         "services/hub-rs/src/backend.rs"
       ],
       "tests": [
@@ -88,7 +88,7 @@
       "status": "retired",
       "replacement": [
         "services/claudemon/src/wrapper/pty_windows_job.rs",
-        "services/hub-rs/src/services/owned_process.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs",
         "services/hub-rs/src/backend.rs"
       ],
       "tests": [
@@ -114,7 +114,7 @@
       "status": "ported",
       "replacement": [
         "services/claudemon/src/wrapper/pty_windows_job.rs",
-        "services/hub-rs/src/services/owned_process.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs",
         "services/hub-rs/src/backend.rs",
         "vendor/portable-pty/src/win/psuedocon.rs"
       ],

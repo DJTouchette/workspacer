@@ -38,7 +38,6 @@ export HISTFILE="${HISTFILE:-$WKS_HOME/.bash_history}"
 HUB_BIND="${WKS_HUB_BIND:-127.0.0.1}"
 HUB_PORT="${WKS_HUB_PORT:-7895}"
 HUB_HEALTH="http://127.0.0.1:${HUB_PORT}/health"
-WEBAPP_DIR="${WKS_HUB_WEBAPP_DIR:-/usr/local/share/workspacer/web}"
 PLUGINS_DIR="${WKS_HUB_PLUGINS_DIR:-$XDG_CONFIG_HOME/workspacer/plugins}"
 
 TS_STATE="${WKS_DATA}/tailscale/tailscaled.state"
@@ -48,7 +47,7 @@ TS_WAIT_SECS="${WKS_TAILNET_WAIT_SECS:-60}"
 
 SERVE_ENABLED="${WKS_HUB_SERVE_ENABLED:-1}"
 SERVE_PORT="${WKS_HUB_SERVE_PORT:-443}"
-# A SECOND origin that also routes here, so a browser at /app can frame a
+# A SECOND origin that also routes here, so a browser client can frame a
 # hub-served plugin cross-origin and that plugin keeps its bus link. Same-origin,
 # the browser must sandbox it opaque (it could otherwise read the app's host
 # token), and the plugin paints but can talk to nothing. Tailscale allows serve
@@ -96,8 +95,7 @@ log "BOOT $BOOT_ID"
 log "  app=${FLY_APP_NAME:-<none>} machine=${FLY_MACHINE_ID:-<none>} region=${FLY_REGION:-<none>} image=${FLY_IMAGE_REF:-<none>}"
 # WHAT CODE IS THIS. See the node entrypoint for the full argument; it applies
 # here unchanged. TWO stamps on this machine, because it is a downstream layer:
-# the base's covers the daemons it installed, this layer's covers `hub` and the
-# /app bundle. They can honestly differ — a source hub on an artifact base is a
+# the base's covers the daemons it installed, this layer's covers `hub`. They can honestly differ — a source hub on an artifact base is a
 # normal way to iterate — so both are printed rather than one being taken as
 # authoritative. verify-image.sh already refused the build if two ARTIFACT
 # installs disagreed.
@@ -391,7 +389,7 @@ if [ "$SERVE_ENABLED" = "1" ]; then
       # name added above already covers :443 and :8443 alike. Verified against
       # the running hub: `Host: <name>` and `Host: <name>:8443` both answer 200,
       # and an unrelated host still gets 403.
-      log "plugin origin: ${PLUGIN_ORIGIN} (a second origin so /app can frame plugin UI cross-origin)"
+      log "plugin origin: ${PLUGIN_ORIGIN} (a second origin so a browser can frame plugin UI cross-origin)"
     else
       log "WARNING: could not serve the second origin on :${PLUGIN_ORIGIN_PORT}. Plugin panes will still"
       log "  render in a remote browser, but same-origin framing means the browser sandboxes them opaque"
@@ -447,13 +445,6 @@ if [ -n "$TRUSTED_HOSTS" ]; then
 fi
 if [ -n "$PLUGIN_ORIGIN" ]; then
   hub_args+=(--plugin-origin "$PLUGIN_ORIGIN")
-fi
-if [ -d "$WEBAPP_DIR" ] && [ -f "$WEBAPP_DIR/index.html" ]; then
-  hub_args+=(--webapp-dir "$WEBAPP_DIR")
-  log "serving the full web app at /app/ from $WEBAPP_DIR"
-else
-  log "no web app at $WEBAPP_DIR — /app will be disabled. /m (the PWA) is compiled into the binary and"
-  log "  is unaffected. Rebuild with --build-arg WKS_WITH_WEBAPP=1 to include it."
 fi
 
 log "starting hub on ${HUB_BIND}:${HUB_PORT} (execution disabled, trusted-host=${TRUSTED_HOSTS:-<none>})"
@@ -543,7 +534,7 @@ if [ "$SERVE_PROBE_ENABLED" = "1" ] && [ "$SERVE_ENABLED" = "1" ] && [ -n "$TS_D
     log "    4. Does the NAME resolve, from another tailnet device? MagicDNS may be off, or the name"
     log "       may belong to a stale duplicate device, in which case THIS hub took a suffixed name,"
     log "       and the MagicDNS name logged above is the one to use everywhere."
-    log "  Until this answers, the node cannot attach and no phone or browser can reach /m or /app."
+    log "  Until this answers, the node cannot attach and no phone or browser can reach /m or /remote."
   fi
 elif [ "$SERVE_PROBE_ENABLED" != "1" ]; then
   log "end-to-end reachability probe disabled (WKS_HUB_SERVE_PROBE_ENABLED=0), nothing has checked that"
@@ -553,7 +544,7 @@ fi
 if [ -n "$TS_DNSNAME" ] && [ "$SERVE_ENABLED" = "1" ]; then
   log "  bus     wss://${TS_DNSNAME}/bus      ← the node's HUB_BUS_URL"
   log "  phone   https://${TS_DNSNAME}/m?token=…"
-  log "  browser https://${TS_DNSNAME}/app/?token=…"
+  log "  browser https://${TS_DNSNAME}/remote?token=…"
 fi
 log "BOOT COMPLETE $BOOT_ID"
 

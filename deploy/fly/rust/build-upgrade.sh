@@ -36,8 +36,6 @@ cargo build --locked --release --manifest-path "$root/services/claudemon/Cargo.t
 hub_target=$(cargo metadata --no-deps --format-version 1 --manifest-path "$root/services/hub-rs/Cargo.toml" | jq -r .target_directory)
 engine_target=$(cargo metadata --no-deps --format-version 1 --manifest-path "$root/services/claudemon/Cargo.toml" | jq -r .target_directory)
 cp "$hub_target/release/workspacer-rust" "$engine_target/release/claudemon" "$stage/bin/"
-npm --prefix "$root/apps/desktop" run build:renderer:web
-cp -a "$root/apps/desktop/dist/web" "$stage/web"
 git -C "$root" archive HEAD plugins/examples | tar -x -C "$stage/examples" --strip-components=2
 cp "$root/deploy/fly/rust/launch.sh" "$root/deploy/fly/rust/provision-worker-caller.sh" "$root/deploy/fly/rust/verify-image.sh" "$stage/entrypoints/"
 cp "$root/deploy/fly/node/entrypoint.sh" "$stage/node-entrypoint.sh"
@@ -51,12 +49,11 @@ cat >"$stage/Dockerfile" <<'DOCKER'
 ARG BASE
 FROM ${BASE}
 COPY --chmod=0755 bin/ /usr/local/bin/
-COPY web/ /usr/local/share/workspacer/web/
 COPY examples/ /usr/local/share/workspacer/examples/
 COPY --chmod=0755 entrypoints/ /usr/local/lib/wks-rust/
 COPY build-stamp /usr/local/share/workspacer/build-stamp
 COPY build-stamp /usr/local/share/workspacer/build-stamp.hub
-RUN rm -f /usr/local/bin/hub /usr/local/bin/brain /usr/local/bin/mcp /usr/local/bin/workspacer /usr/local/bin/desktop-host.cjs && ln -s workspacer-rust /usr/local/bin/workspacer
+RUN rm -f /usr/local/bin/hub /usr/local/bin/brain /usr/local/bin/mcp /usr/local/bin/workspacer /usr/local/bin/desktop-host.cjs && rm -fr /usr/local/share/workspacer/web /usr/local/share/workspacer/web-source && ln -s workspacer-rust /usr/local/bin/workspacer
 DOCKER
 if [ "$role" = isolated ]; then
   cat >>"$stage/Dockerfile" <<'DOCKER'

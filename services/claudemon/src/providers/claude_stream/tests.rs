@@ -1,0 +1,2267 @@
+use super::*;
+use crate::session::state::PlanStatus;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::AtomicBool;
+
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+
+use crate::providers::{note_user_send, Facade, UsageAcc};
+use crate::session::conversation::ConversationItem;
+use crate::session::state::{Pending, PendingOwner, PendingWrite, SessionMode};
+use crate::session::store::{
+    Delivery, ManagedAnswer, ManagedDecision, ManagedSessionControl, ManagedTaskStop,
+    SessionControlAction,
+};
+use crate::session::{ConversationStore, SessionStore};
+
+/// Feed lines through `handle_line` with fresh per-test driver state.
+struct Line {
+    store: SessionStore,
+    conv: ConversationStore,
+    out_tx: mpsc::UnboundedSender<Value>,
+    out_rx: mpsc::UnboundedReceiver<Value>,
+    cur_mode: SessionMode,
+    acc: UsageAcc,
+    totals: StreamTotals,
+    yolo: AtomicBool,
+    parked: VecDeque<ParkedCanUse>,
+    controls: HashMap<String, PendingControl>,
+}
+
+impl Line {
+    fn new(yolo: bool) -> Self {
+        let store = SessionStore::new();
+        store.register_managed("sid-e", "/w", "claude");
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        Self {
+            store,
+            conv: ConversationStore::new(),
+            out_tx,
+            out_rx,
+            cur_mode: SessionMode::Responding,
+            acc: UsageAcc::default(),
+            totals: StreamTotals::default(),
+            yolo: AtomicBool::new(yolo),
+            parked: VecDeque::new(),
+            controls: HashMap::new(),
+        }
+    }
+    fn feed(&mut self, value: Value) {
+        let (mut bg, mut idle) = (false, false);
+        handle_line(
+            &value,
+            &self.store,
+            &self.conv,
+            "sid-e",
+            &self.out_tx,
+            &mut self.cur_mode,
+            &mut self.acc,
+            &mut self.totals,
+            &self.yolo,
+            &mut self.parked,
+            &mut self.controls,
+            &mut bg,
+            &mut idle,
+        );
+    }
+    fn decide(&mut self, decision: ManagedDecision) -> bool {
+        resolve_approval(
+            &self.store,
+            "sid-e",
+            &self.out_tx,
+            &mut self.cur_mode,
+            &mut self.parked,
+            &decision,
+        )
+    }
+    fn answer(&mut self, answer: ManagedAnswer) -> bool {
+        resolve_question(
+            &self.store,
+            &self.conv,
+            "sid-e",
+            &self.out_tx,
+            &mut self.cur_mode,
+            &mut self.acc,
+            &mut self.parked,
+            &answer,
+        )
+    }
+    fn sent(&mut self) -> Vec<Value> {
+        std::iter::from_fn(|| self.out_rx.try_recv().ok()).collect()
+    }
+    fn pending(&self) -> Option<Pending> {
+        self.store.get("sid-e").unwrap().pending().cloned()
+    }
+    fn shown_id(&self) -> Option<String> {
+        match self.pending()? {
+            Pending::Approval { raw, .. } | Pending::Question { raw, .. } => {
+                raw["pending_id"].as_str().map(str::to_owned)
+            }
+        }
+    }
+}
+
+fn elicitation_request(id: &str, mut request: Value) -> Value {
+    request["subtype"] = json!("elicitation");
+    json!({ "type": "control_request", "request_id": id, "request": request })
+}
+
+fn approval_request(id: &str) -> Value {
+    let mut request = bash_request();
+    request["tool_use_id"] = json!(format!("tu-{id}"));
+    json!({ "type": "control_request", "request_id": id, "request": request })
+}
+
+fn url_elicitation(id: &str) -> Value {
+    elicitation_request(
+        id,
+        json!({ "mcp_server_name": "auth", "message": "Sign in", "mode": "url",
+                    "url": "https://example.test/login", "elicitation_id": "el-1" }),
+    )
+}
+
+fn option(n: u8) -> ManagedAnswer {
+    ManagedAnswer {
+        option: Some(n),
+        ..Default::default()
+    }
+}
+
+/// `control_request` frames captured from the real `claude` 2.1.332 in
+/// stream-json mode (claudemon's argv) when a stdio MCP server sent
+/// `elicitation/create`. Verbatim except the request ids.
+const REAL_FORM_FRAME: &str = r#"{"type":"control_request","request_id":"e69ad6ac-form","request":{"subtype":"elicitation","mcp_server_name":"demo","message":"Pick deployment settings","mode":"form","requested_schema":{"type":"object","properties":{"env":{"type":"string","title":"Environment","enum":["staging","prod"]},"replicas":{"type":"integer","title":"Replicas","minimum":1,"maximum":9},"dry_run":{"type":"boolean","title":"Dry run"},"note":{"type":"string","title":"Note"}},"required":["env","replicas"]},"property_order":["env","replicas","dry_run","note"]}}"#;
+const REAL_URL_FRAME: &str = r#"{"type":"control_request","request_id":"6253c245-url","request":{"subtype":"elicitation","mcp_server_name":"demo","message":"Sign in to Demo","mode":"url","url":"https://example.com/login","elicitation_id":"el-42"}}"#;
+
+/// The replies must be in the exact shape the real CLI forwards to the
+/// MCP server. Observed against claude 2.1.332: `{"action":"decline"}`
+/// reached the server as `decline`, but `{"action":"decline",
+/// "content":null}` and `{"action":"accept","content":null}` both reached
+/// it as `cancel` — the CLI reads a null `content` as a malformed answer.
+/// So a Decline, and a url card's Open, used to tell the server the user
+/// had dismissed the dialog.
+#[test]
+fn real_cli_elicitation_frames_are_answered_in_the_shape_the_cli_forwards() {
+    let mut l = Line::new(false);
+    l.feed(serde_json::from_str(REAL_FORM_FRAME).unwrap());
+    assert_eq!(l.cur_mode, SessionMode::Question);
+    assert_eq!(l.shown_id().as_deref(), Some("e69ad6ac-form"));
+    let Some(Pending::Question { questions, .. }) = l.pending() else {
+        panic!("expected a question card, got {:?}", l.pending());
+    };
+    assert_eq!(questions.len(), 5, "four fields, then consent");
+    assert!(questions
+        .iter()
+        .all(|q| q.elicitation.as_deref() == Some("demo")));
+    // What the native card sends: labels and typed text, kinds tagged,
+    // the optional fields left blank.
+    assert!(l.answer(ManagedAnswer {
+        answers: Some(vec![
+            "prod".into(),
+            "3".into(),
+            String::new(),
+            String::new(),
+            "Submit".into(),
+        ]),
+        answer_kinds: Some(vec![
+            "option".into(),
+            "text".into(),
+            "text".into(),
+            "text".into(),
+            "option".into(),
+        ]),
+        request_id: Some("e69ad6ac-form".into()),
+        ..Default::default()
+    }));
+    let sent = l.sent();
+    assert_eq!(sent[0]["response"]["request_id"], "e69ad6ac-form");
+    // Typed per the schema: the integer is a number, not "3".
+    assert_eq!(
+        sent[0]["response"]["response"],
+        json!({ "action": "accept", "content": { "env": "prod", "replicas": 3 } })
+    );
+
+    for (choice, reply) in [
+        (1, json!({ "action": "accept" })),
+        (2, json!({ "action": "decline" })),
+    ] {
+        l.feed(serde_json::from_str(REAL_URL_FRAME).unwrap());
+        assert!(l.answer(option(choice)));
+        let response = l.sent()[0]["response"]["response"].clone();
+        assert_eq!(response, reply);
+        assert!(
+            response.get("content").is_none(),
+            "no `content` key at all: the CLI reads null as malformed → cancel"
+        );
+    }
+    // A form declined at the consent question: no content either.
+    l.feed(serde_json::from_str(REAL_FORM_FRAME).unwrap());
+    assert!(l.answer(ManagedAnswer {
+        answers: Some(vec![
+            "prod".into(),
+            "3".into(),
+            "".into(),
+            "".into(),
+            "Decline".into()
+        ]),
+        ..Default::default()
+    }));
+    assert_eq!(
+        l.sent()[0]["response"]["response"],
+        json!({ "action": "decline" })
+    );
+}
+
+#[test]
+fn a_form_elicitation_parks_as_questions_even_under_yolo() {
+    let mut l = Line::new(true);
+    l.feed(elicitation_request(
+        "cli-e1",
+        json!({
+            "mcp_server_name": "jira", "message": "Which project?", "mode": "form",
+            "requested_schema": { "type": "object", "properties": {
+                "project_key": { "type": "string", "title": "Project key" },
+                "urgent": { "type": "boolean" }
+            }, "required": ["project_key"] },
+            "property_order": ["urgent", "project_key"]
+        }),
+    ));
+    assert!(l.sent().is_empty(), "never auto-answered, even under yolo");
+    assert_eq!(l.cur_mode, SessionMode::Question);
+    let Some(Pending::Question { questions, raw }) = l.pending() else {
+        panic!("expected a question card, got {:?}", l.pending());
+    };
+    assert_eq!(raw["mcp_server_name"], "jira");
+    assert_eq!(raw["pending_id"], "cli-e1");
+    // The server's property order is kept; the consent question closes it.
+    let headers: Vec<_> = questions
+        .iter()
+        .map(|q| q.header.clone().unwrap())
+        .collect();
+    assert_eq!(headers, ["urgent", "Project key", "jira asks"]);
+    assert!(l.answer(ManagedAnswer {
+        answers: Some(vec!["2".into(), "DOCS".into(), "Submit".into()]),
+        ..Default::default()
+    }));
+    let sent = l.sent();
+    assert_eq!(sent[0]["response"]["request_id"], "cli-e1");
+    assert_eq!(
+        sent[0]["response"]["response"],
+        json!({ "action": "accept", "content": { "urgent": false, "project_key": "DOCS" } })
+    );
+    assert!(l.pending().is_none());
+    assert_eq!(l.cur_mode, SessionMode::Responding);
+}
+
+#[test]
+fn an_unsupported_elicitation_is_declined_with_a_notice() {
+    let mut l = Line::new(false);
+    for (id, request) in [
+        (
+            "cli-e2",
+            json!({ "mcp_server_name": "jira", "message": "Nested?",
+                    "requested_schema": { "type": "object", "properties": {
+                        "who": { "type": "object", "properties": {} } } } }),
+        ),
+        (
+            "cli-e3",
+            json!({ "mcp_server_name": "auth", "mode": "url", "message": "x",
+                        "url": "file:///etc/passwd" }),
+        ),
+    ] {
+        l.feed(elicitation_request(id, request));
+        let sent = l.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["response"]["request_id"], id);
+        assert_eq!(sent[0]["response"]["subtype"], "success");
+        assert_eq!(
+            sent[0]["response"]["response"],
+            json!({ "action": "decline" })
+        );
+        assert!(l.parked.is_empty());
+    }
+    let text = l
+        .conv
+        .snapshot("sid-e")
+        .map(|(_, i)| serde_json::to_string(&i).unwrap())
+        .unwrap();
+    assert!(text.contains("can't show"), "{text}");
+}
+
+#[test]
+fn questions_and_elicitations_queue_behind_each_other_never_cancelled() {
+    let mut l = Line::new(false);
+    l.feed(url_elicitation("cli-e3"));
+    let Some(Pending::Question { questions, .. }) = l.pending() else {
+        panic!("expected a question card");
+    };
+    assert_eq!(questions[0].options[0].label, "Open");
+    // An AskUserQuestion arriving now queues: nothing is cancelled.
+    l.feed(json!({ "type": "control_request", "request_id": "cli-q", "request": {
+            "subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+            "input": { "questions": [ { "question": "Ok?", "options": [ { "label": "Yes" } ] } ] } } }));
+    assert!(l.sent().is_empty(), "the elicitation is not superseded");
+    assert_eq!(l.parked.len(), 2);
+    assert_eq!(l.shown_id().as_deref(), Some("cli-e3"));
+    // An answer naming the queued question (not on screen) is dropped.
+    let mut early = option(1);
+    early.request_id = Some("cli-q".into());
+    assert!(!l.answer(early));
+    assert!(l.sent().is_empty());
+    // Answering the shown head answers it and shows the next.
+    let mut open = option(1);
+    open.request_id = Some("cli-e3".into());
+    assert!(l.answer(open));
+    let sent = l.sent();
+    assert_eq!(sent[0]["response"]["request_id"], "cli-e3");
+    assert_eq!(
+        sent[0]["response"]["response"],
+        json!({ "action": "accept" })
+    );
+    assert_eq!(l.shown_id().as_deref(), Some("cli-q"));
+    assert!(l.answer(option(1)));
+    assert_eq!(l.sent()[0]["response"]["request_id"], "cli-q");
+    assert!(l.pending().is_none());
+}
+
+#[test]
+fn a_turn_end_cancels_a_parked_elicitation_and_drops_the_rest() {
+    let mut l = Line::new(false);
+    l.feed(url_elicitation("cli-e1"));
+    l.feed(json!({ "type": "control_request", "request_id": "cli-q", "request": {
+            "subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+            "input": { "questions": [ { "question": "Ok?", "options": [ { "label": "Yes" } ] } ] } } }));
+    l.feed(approval_request("cli-a1"));
+    assert_eq!(l.parked.len(), 3);
+    assert!(l.sent().is_empty());
+    l.feed(
+        json!({ "type": "result", "subtype": "success", "is_error": false,
+                       "result": "done", "usage": { "input_tokens": 1, "output_tokens": 1 } }),
+    );
+    // The elicitation's MCP server is told nobody answered (`cancel`, the
+    // CLI's own value for an abandoned dialog). AskUserQuestion and the
+    // approval are dropped silently, as before the queues merged — the
+    // CLI has already abandoned them.
+    let sent = l.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["response"]["request_id"], "cli-e1");
+    assert_eq!(
+        sent[0]["response"]["response"],
+        json!({ "action": "cancel" })
+    );
+    assert!(l.parked.is_empty());
+    assert!(l.pending().is_none(), "the card is cleared");
+    assert_eq!(l.cur_mode, SessionMode::Input);
+}
+
+#[test]
+fn an_elicitation_queued_behind_an_approval_surfaces_once_it_is_decided() {
+    let mut l = Line::new(false);
+    l.feed(approval_request("cli-a1"));
+    l.feed(url_elicitation("cli-e1"));
+    assert_eq!(l.cur_mode, SessionMode::Approval);
+    assert_eq!(l.shown_id().as_deref(), Some("cli-a1"));
+    // An answer while the approval is shown is dropped.
+    assert!(!l.answer(option(1)));
+    assert!(l.decide(decide(true, None)));
+    let sent = l.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["response"]["request_id"], "cli-a1");
+    // The elicitation is the card now — never released to Responding
+    // while the CLI is still blocked on it.
+    assert_eq!(l.cur_mode, SessionMode::Question);
+    assert_eq!(l.shown_id().as_deref(), Some("cli-e1"));
+    // A decision now (no approval at the head) is dropped.
+    assert!(!l.decide(decide(true, None)));
+    assert!(l.sent().is_empty());
+    assert!(l.answer(option(2)));
+    assert_eq!(
+        l.sent()[0]["response"]["response"],
+        json!({ "action": "decline" })
+    );
+    assert!(l.pending().is_none());
+}
+
+#[test]
+fn a_decision_binds_to_the_card_it_names_and_its_option() {
+    let mut l = Line::new(false);
+    l.feed(approval_request("cli-a1"));
+    l.feed(approval_request("cli-a2"));
+    // Two clients decide at once, both with an always option of the shown
+    // card: the first applies, the second names a card no longer shown.
+    let first = ManagedDecision {
+        request_id: Some("cli-a1".into()),
+        ..decide(true, Some("cli-a1:0"))
+    };
+    let second = first.clone();
+    assert!(l.decide(first));
+    assert!(!l.decide(second), "a stale decision never reaches cli-a2");
+    let sent = l.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0]["response"]["response"]["updatedPermissions"][0]["rules"][0]["ruleContent"],
+        "npm test:*"
+    );
+    assert_eq!(l.shown_id().as_deref(), Some("cli-a2"));
+    // cli-a1's option id cannot grant anything on cli-a2.
+    assert!(!l.decide(decide(true, Some("cli-a1:0"))));
+    assert!(l.sent().is_empty());
+    assert!(l.decide(decide(true, None)));
+    assert_eq!(
+        l.sent()[0]["response"]["response"],
+        json!({ "behavior": "allow", "updatedInput": { "command": "npm test" } })
+    );
+}
+
+#[test]
+fn the_cli_reported_permission_mode_is_mirrored_on_the_session() {
+    let mut l = Line::new(false);
+    let mode = |l: &Line| l.store.get("sid-e").unwrap().permission_mode;
+    assert_eq!(mode(&l), None);
+    l.feed(
+        json!({ "type": "system", "subtype": "init", "session_id": "x",
+                       "permissionMode": "default", "tools": [] }),
+    );
+    assert_eq!(mode(&l).as_deref(), Some("default"));
+    // An "Allow all edits this session" grant flips the CLI's mode, which
+    // it reports on its next status frame.
+    l.feed(
+        json!({ "type": "system", "subtype": "status", "status": null,
+                       "permissionMode": "acceptEdits" }),
+    );
+    assert_eq!(mode(&l).as_deref(), Some("acceptEdits"));
+    let wire =
+        crate::session::snapshot::SessionSnapshot::from_state(&l.store.get("sid-e").unwrap(), None)
+            .to_value();
+    assert_eq!(wire["permission_mode"], "acceptEdits");
+}
+
+#[test]
+fn parallel_approval_does_not_clobber_a_live_question() {
+    // Regression: the assistant emits AskUserQuestion + Bash in one turn.
+    // The CLI sends the AskUserQuestion can_use_tool first (session parks a
+    // Question), then the Bash can_use_tool. The Bash approval must NOT
+    // overwrite the still-open question — otherwise the picker vanishes, the
+    // question is never answered, and the CLI turn (hence the session) wedges.
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let sid = "sid-parallel-q";
+    store.register_managed(sid, "/w", "claude");
+
+    let (out_tx, _out_rx) = mpsc::unbounded_channel::<Value>();
+    let mut cur_mode = SessionMode::Responding;
+    let mut acc = UsageAcc::default();
+    let mut totals = StreamTotals::default();
+    let yolo = AtomicBool::new(false);
+    let mut parked: VecDeque<ParkedCanUse> = VecDeque::new();
+    let mut pending_controls: HashMap<String, PendingControl> = HashMap::new();
+    let mut bg_tasks_active = false;
+    let mut idle_suppressed = false;
+
+    // 1) AskUserQuestion arrives → session shows the picker.
+    handle_line(
+        &json!({ "type": "control_request", "request_id": "cli-q1", "request": {
+            "subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+            "input": { "questions": [
+                { "question": "Pick a color", "options": [ { "label": "Red" }, { "label": "Blue" } ] }
+            ]}
+        }}),
+        &store,
+        &conv,
+        sid,
+        &out_tx,
+        &mut cur_mode,
+        &mut acc,
+        &mut totals,
+        &yolo,
+        &mut parked,
+        &mut pending_controls,
+        &mut bg_tasks_active,
+        &mut idle_suppressed,
+    );
+    assert_eq!(
+        cur_mode,
+        SessionMode::Question,
+        "question should be displayed"
+    );
+    assert_eq!(parked.len(), 1, "question should be parked");
+
+    // 2) A parallel Bash approval arrives while the question is still open.
+    handle_line(
+        &json!({ "type": "control_request", "request_id": "cli-b1", "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash",
+            "input": { "command": "ls" }, "tool_use_id": "tu-b"
+        }}),
+        &store,
+        &conv,
+        sid,
+        &out_tx,
+        &mut cur_mode,
+        &mut acc,
+        &mut totals,
+        &yolo,
+        &mut parked,
+        &mut pending_controls,
+        &mut bg_tasks_active,
+        &mut idle_suppressed,
+    );
+
+    // The question must survive: the approval parks silently behind it and
+    // re-surfaces only once the question is answered (the arx branch).
+    assert!(
+        matches!(parked[0].kind, ParkedKind::Question),
+        "question must stay the head"
+    );
+    assert_eq!(
+        parked.len(),
+        2,
+        "the Bash approval should be queued behind it, not dropped"
+    );
+    assert_eq!(
+        cur_mode,
+        SessionMode::Question,
+        "a parallel approval must not overwrite the live question"
+    );
+    let state = store.get(sid).expect("session state");
+    assert_eq!(
+        state.mode,
+        SessionMode::Question,
+        "store's displayed mode must stay Question"
+    );
+    assert!(
+        matches!(state.pending(), Some(Pending::Question { .. })),
+        "store's pending slot must still hold the Question, got {:?}",
+        state.pending()
+    );
+}
+
+/// The wedge: a `send_message` arriving mid-turn used to call
+/// `set_managed_mode(Responding, None)` unconditionally, wiping the parked
+/// approval card while the CLI stayed blocked on the unanswered
+/// `can_use_tool`. The session then reported `responding` (clients:
+/// "streaming") with `pending: null` forever — the manager could no longer
+/// see that there was anything to answer, and the transcript stopped
+/// growing. Same invariant as
+/// `busy_never_demotes_a_parked_approval_or_question`, fourth site.
+#[test]
+fn a_user_send_never_wipes_a_parked_approval_or_question() {
+    for (tool, input) in [
+        ("Bash", json!({ "command": "ls" })),
+        (
+            "AskUserQuestion",
+            json!({ "questions": [
+                { "question": "Pick a color", "options": [ { "label": "Red" } ] }
+            ]}),
+        ),
+    ] {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let sid = "sid-send-clobber";
+        store.register_managed(sid, "/w", "claude");
+
+        let (out_tx, _out_rx) = mpsc::unbounded_channel::<Value>();
+        let mut cur_mode = SessionMode::Responding;
+        let mut acc = UsageAcc::default();
+        let mut totals = StreamTotals::default();
+        let yolo = AtomicBool::new(false);
+        let mut parked: VecDeque<ParkedCanUse> = VecDeque::new();
+        let mut pending_controls: HashMap<String, PendingControl> = HashMap::new();
+        let mut bg_tasks_active = false;
+        let mut idle_suppressed = false;
+
+        // The CLI blocks on a permission handshake.
+        handle_line(
+            &json!({ "type": "control_request", "request_id": "cli-1", "request": {
+                "subtype": "can_use_tool", "tool_name": tool,
+                "input": input, "tool_use_id": "tu-1"
+            }}),
+            &store,
+            &conv,
+            sid,
+            &out_tx,
+            &mut cur_mode,
+            &mut acc,
+            &mut totals,
+            &yolo,
+            &mut parked,
+            &mut pending_controls,
+            &mut bg_tasks_active,
+            &mut idle_suppressed,
+        );
+        let parked_mode = cur_mode;
+        assert!(
+            parked_mode == SessionMode::Approval || parked_mode == SessionMode::Question,
+            "{tool} should have parked a block, got {parked_mode:?}"
+        );
+
+        // The manager nudges the worker while it is parked.
+        note_user_send(&store, sid, &mut cur_mode);
+
+        assert_eq!(
+            cur_mode, parked_mode,
+            "the driver's own mode tracker must still say the agent is blocked"
+        );
+        let state = store.get(sid).expect("session state");
+        assert_eq!(
+            state.mode, parked_mode,
+            "a user send must not report work while the CLI is blocked on the user"
+        );
+        assert!(
+            state.pending().is_some(),
+            "the pending card must survive — the parked request lives only in this \
+                 driver, so without the card nothing can answer it and the session wedges"
+        );
+    }
+}
+
+/// The other half of that guard: a send to a genuinely idle session still
+/// flips it to working, so the composer doesn't look dead after a nudge.
+#[test]
+fn a_user_send_to_an_idle_session_still_reports_work() {
+    let store = SessionStore::new();
+    let sid = "sid-send-idle";
+    store.register_managed(sid, "/w", "claude");
+    store.set_managed_mode(
+        sid,
+        SessionMode::Input,
+        PendingWrite::Resolve(PendingOwner::Primary),
+    );
+    let mut cur_mode = SessionMode::Input;
+
+    note_user_send(&store, sid, &mut cur_mode);
+
+    assert_eq!(cur_mode, SessionMode::Responding);
+    assert_eq!(
+        store.get(sid).expect("session state").mode,
+        SessionMode::Responding
+    );
+}
+
+/// The "agent says working when it's not" latch, end to end through
+/// handle_line. A `run_in_background` shell (a dev server, a poll loop)
+/// keeps the CLI's background task set non-empty indefinitely; treating
+/// that as "subagent running" suppressed the Idle of every later
+/// turn-closing `result`, so an idle session claimed Responding for hours
+/// (observed live). Ambient tasks must count on the wire and change
+/// nothing else; only `local_agent` tasks hold busy — and when they drain
+/// with a shell still live (so no trailing `result` ever comes), the
+/// swallowed Idle must be paid immediately.
+#[test]
+fn background_shell_never_latches_responding_and_agent_drain_pays_idle() {
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let sid = "sid-bg-latch";
+    store.register_managed(sid, "/w", "claude");
+
+    let (out_tx, _out_rx) = mpsc::unbounded_channel::<Value>();
+    let mut cur_mode = SessionMode::Responding;
+    let mut acc = UsageAcc::default();
+    let mut totals = StreamTotals::default();
+    let yolo = AtomicBool::new(false);
+    let mut parked: VecDeque<ParkedCanUse> = VecDeque::new();
+    let mut pending_controls: HashMap<String, PendingControl> = HashMap::new();
+    let mut bg_tasks_active = false;
+    let mut idle_suppressed = false;
+    let run = |value: &Value,
+               cur_mode: &mut SessionMode,
+               bg: &mut bool,
+               sup: &mut bool,
+               pa: &mut VecDeque<ParkedCanUse>,
+               pc: &mut HashMap<String, PendingControl>,
+               acc: &mut UsageAcc,
+               totals: &mut StreamTotals| {
+        handle_line(
+            value, &store, &conv, sid, &out_tx, cur_mode, acc, totals, &yolo, pa, pc, bg, sup,
+        );
+    };
+
+    // Turn 1: the agent launches a background SHELL mid-turn…
+    run(
+        &json!({ "type": "system", "subtype": "background_tasks_changed",
+                "tasks": [{ "task_id": "sh", "task_type": "local_bash" }] }),
+        &mut cur_mode,
+        &mut bg_tasks_active,
+        &mut idle_suppressed,
+        &mut parked,
+        &mut pending_controls,
+        &mut acc,
+        &mut totals,
+    );
+    assert!(!bg_tasks_active, "a shell must not hold the session busy");
+    assert_eq!(
+        store.get(sid).unwrap().background_tasks,
+        1,
+        "…but it must show on the wire"
+    );
+
+    // …and the turn ends while the shell lives on: the session must idle.
+    run(
+        &json!({ "type": "result", "subtype": "success", "is_error": false }),
+        &mut cur_mode,
+        &mut bg_tasks_active,
+        &mut idle_suppressed,
+        &mut parked,
+        &mut pending_controls,
+        &mut acc,
+        &mut totals,
+    );
+    assert_eq!(
+        cur_mode,
+        SessionMode::Input,
+        "turn end with only a background shell live must idle (the latch)"
+    );
+
+    // Turn 2: an async SUBAGENT dispatches (shell still live) — busy holds
+    // across the dispatch turn's result…
+    run(
+        &json!({ "type": "system", "subtype": "background_tasks_changed",
+                "tasks": [{ "task_id": "sh", "task_type": "local_bash" },
+                          { "task_id": "ag", "task_type": "local_agent" }] }),
+        &mut cur_mode,
+        &mut bg_tasks_active,
+        &mut idle_suppressed,
+        &mut parked,
+        &mut pending_controls,
+        &mut acc,
+        &mut totals,
+    );
+    assert!(bg_tasks_active, "a live subagent holds the session busy");
+    assert_eq!(cur_mode, SessionMode::Responding);
+    run(
+        &json!({ "type": "result", "subtype": "success", "is_error": false }),
+        &mut cur_mode,
+        &mut bg_tasks_active,
+        &mut idle_suppressed,
+        &mut parked,
+        &mut pending_controls,
+        &mut acc,
+        &mut totals,
+    );
+    assert_eq!(
+        cur_mode,
+        SessionMode::Responding,
+        "dispatch-turn result must stay busy mid-subagent"
+    );
+    assert!(idle_suppressed, "the swallowed Idle must be remembered");
+
+    // …and when the subagent drains but the shell remains (so the CLI never
+    // empties the set and no trailing result comes), the idle debt is paid.
+    run(
+        &json!({ "type": "system", "subtype": "background_tasks_changed",
+                "tasks": [{ "task_id": "sh", "task_type": "local_bash" }] }),
+        &mut cur_mode,
+        &mut bg_tasks_active,
+        &mut idle_suppressed,
+        &mut parked,
+        &mut pending_controls,
+        &mut acc,
+        &mut totals,
+    );
+    assert_eq!(
+        cur_mode,
+        SessionMode::Input,
+        "subagent drain with a shell still live must pay the suppressed idle"
+    );
+    assert!(!idle_suppressed);
+    assert_eq!(store.get(sid).unwrap().background_tasks, 1);
+    assert_eq!(store.get(sid).unwrap().mode, SessionMode::Input);
+}
+
+/// The other half of the flap, end to end through `handle_line`: a parent
+/// that has delegated to an in-process TEAMMATE must not report finished
+/// on its dispatch turn's `result`. Before `AGENT_TASK_TYPES` this frame
+/// classified as ambient, so the parent idled mid-subagent — and on the
+/// desktop that idle is the working→idle edge that fires the "worker
+/// finished" wake, so the manager was told a still-running worker was done.
+#[test]
+fn teammate_dispatch_result_does_not_idle_the_parent() {
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let sid = "sid-teammate";
+    store.register_managed(sid, "/w", "claude");
+
+    let (out_tx, _out_rx) = mpsc::unbounded_channel::<Value>();
+    let mut cur_mode = SessionMode::Responding;
+    let mut acc = UsageAcc::default();
+    let mut totals = StreamTotals::default();
+    let yolo = AtomicBool::new(false);
+    let mut pa: VecDeque<ParkedCanUse> = VecDeque::new();
+    let mut pc: HashMap<String, PendingControl> = HashMap::new();
+    let mut bg = false;
+    let mut sup = false;
+    let mut feed = |value: Value,
+                    cur_mode: &mut SessionMode,
+                    bg: &mut bool,
+                    sup: &mut bool,
+                    acc: &mut UsageAcc,
+                    totals: &mut StreamTotals| {
+        handle_line(
+            &value, &store, &conv, sid, &out_tx, cur_mode, acc, totals, &yolo, &mut pa, &mut pc,
+            bg, sup,
+        );
+    };
+
+    feed(
+        json!({ "type": "system", "subtype": "background_tasks_changed",
+                "tasks": [{ "task_id": "tm", "task_type": "in_process_teammate" }] }),
+        &mut cur_mode,
+        &mut bg,
+        &mut sup,
+        &mut acc,
+        &mut totals,
+    );
+    assert!(bg, "a live teammate holds the parent busy");
+
+    feed(
+        json!({ "type": "result", "subtype": "success", "is_error": false }),
+        &mut cur_mode,
+        &mut bg,
+        &mut sup,
+        &mut acc,
+        &mut totals,
+    );
+    assert_eq!(
+        cur_mode,
+        SessionMode::Responding,
+        "the dispatch result must not idle a parent whose teammate is still working"
+    );
+    assert!(sup, "the swallowed Idle must be remembered for the drain");
+
+    // The teammate drains: the real idle rides in.
+    feed(
+        json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [] }),
+        &mut cur_mode,
+        &mut bg,
+        &mut sup,
+        &mut acc,
+        &mut totals,
+    );
+    assert_eq!(
+        cur_mode,
+        SessionMode::Input,
+        "drain pays the suppressed idle"
+    );
+    assert_eq!(store.get(sid).unwrap().background_tasks, 0);
+}
+
+/// A scratch directory that removes itself, so a panicking test leaves
+/// nothing behind in /tmp (a per-user-quota tmpfs on this project's
+/// machines — see `crate::testtmp`).
+#[cfg(unix)]
+struct ScratchDir(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A stand-in `claude` that speaks the exact headless stream-json control
+/// protocol `run_session` drives: it blocks on a `can_use_tool` permission
+/// handshake for the first user message, acknowledges any later message
+/// while still blocked (a real CLI keeps streaming liveness frames), and
+/// only closes the turn once it receives the `control_response`.
+///
+/// A shell script rather than a mock: the point of this test is that the
+/// wedge is unreachable through real pipes, a real child process and the
+/// real driver loop, not that a hand-fed `handle_line` behaves.
+#[cfg(unix)]
+fn write_blocking_stub(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("stub-claude");
+    std::fs::write(
+            &path,
+            r#"#!/bin/sh
+# Ignores argv (build_argv's flags are exercised by their own tests).
+asked=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      if [ "$asked" = 0 ]; then
+        asked=1
+        # Block on a permission handshake, exactly as the CLI does for a tool
+        # call outside the allowed working directories.
+        printf '%s\n' '{"type":"control_request","request_id":"cli-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls /"},"tool_use_id":"tu-1"}}'
+      else
+        # A nudge arriving mid-block. The CLI is still waiting on the
+        # unanswered request, but it keeps emitting liveness frames.
+        printf '%s\n' '{"type":"system","subtype":"status","status":"requesting"}'
+        printf '%s\n' '{"type":"stream_event","event":{"type":"message_start","message":{"role":"assistant"}}}'
+        printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"ack-nudge"}}}'
+      fi
+      ;;
+    *'"subtype":"success"'*)
+      # The approval came back — the turn can finish.
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done","duration_ms":1,"usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0.01}'
+      ;;
+  esac
+done
+"#,
+        )
+        .expect("writing the stub CLI");
+    let mut perms = std::fs::metadata(&path)
+        .expect("stub metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).expect("chmod the stub CLI");
+    path
+}
+
+/// Poll `cond` until it holds or the deadline passes. Returns whether it
+/// held, so callers assert with their own message.
+#[cfg(unix)]
+async fn settles(mut cond: impl FnMut() -> bool) -> bool {
+    for _ in 0..600 {
+        if cond() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    cond()
+}
+
+/// **The wedge, end to end.** Everything above this is a unit test over
+/// `handle_line`; this drives a real child process over real pipes through
+/// the real `run_session` loop, and reaches it through the same two public
+/// store entry points the daemon's HTTP handlers use (`submit_message` for
+/// `POST /message`, `submit_managed_decision` for `POST /approve`). The
+/// only stand-in is the `claude` binary itself.
+///
+/// The sequence that cost this project four worker sessions:
+///   1. the CLI blocks on `can_use_tool` — the session parks an approval;
+///   2. a manager nudges the worker mid-block (`POST /message`);
+///   3. the CLI, still blocked, streams liveness frames.
+///
+/// Either (2) or (3) used to write `Responding`/`pending: null`. The card
+/// only ever existed inside this driver, so once it was gone nothing could
+/// answer the CLI: the worker reported "streaming" forever and its
+/// transcript stopped growing. The approval must survive both, and must
+/// still be answerable afterwards.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_blocked_session_survives_a_nudge_and_is_still_answerable() {
+    let dir =
+        ScratchDir(std::env::temp_dir().join(format!("claudemon-e2e-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let bin = write_blocking_stub(&dir.0);
+
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let sid = "e2e-blocked";
+    // Exactly what `daemon::spawn` does before handing over to the driver.
+    store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(sid, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: sid.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        },
+    );
+
+    assert!(
+        settles(|| store.is_managed(sid)).await,
+        "the driver never registered its input channel"
+    );
+    assert!(
+        matches!(
+            store.submit_message(sid, "read something".into()),
+            crate::session::MessageOutcome::Sent
+        ),
+        "the first prompt should reach the driver"
+    );
+
+    // 1. The CLI blocks on the permission handshake.
+    assert!(
+        settles(|| store
+            .get(sid)
+            .is_some_and(|s| s.mode == SessionMode::Approval))
+        .await,
+        "the can_use_tool frame should have parked an approval, got {:?}",
+        store.get(sid).map(|s| s.mode)
+    );
+    assert!(
+        store.get(sid).is_some_and(|s| s.pending().is_some()),
+        "a parked approval must carry the card that answers it"
+    );
+
+    // 2. A manager nudges the blocked worker, and 3. the CLI answers with
+    // liveness frames while still blocked. The ack is the observable that
+    // the driver has fully processed both.
+    assert!(
+        matches!(
+            store.submit_message(sid, "any update?".into()),
+            crate::session::MessageOutcome::Sent
+        ),
+        "the nudge should reach the driver"
+    );
+    assert!(
+        settles(|| conv.snapshot(sid).is_some_and(|(_, items)| items
+            .iter()
+            .any(|i| format!("{i:?}").contains("ack-nudge"))))
+        .await,
+        "the driver never processed the nudge + the liveness frames after it"
+    );
+
+    let blocked = store.get(sid).expect("session state");
+    assert_eq!(
+        blocked.mode,
+        SessionMode::Approval,
+        "the session must still report that it is blocked on the user — reporting \
+             `responding` here is the lying-state half of the wedge"
+    );
+    assert!(
+        blocked.pending().is_some(),
+        "the approval card must survive the nudge — it lives only inside this driver, \
+             so once it is gone nothing can answer the CLI and the worker wedges silently"
+    );
+
+    // The card is still real: answering it unblocks the CLI for good.
+    assert!(
+        store.submit_managed_decision(sid, true),
+        "the parked approval should still be answerable"
+    );
+    assert!(
+        settles(|| store.get(sid).is_some_and(|s| s.mode == SessionMode::Input)).await,
+        "the CLI should have finished its turn once the approval was answered, got {:?}",
+        store.get(sid).map(|s| s.mode)
+    );
+    assert!(
+        store.get(sid).is_some_and(|s| s.pending().is_none()),
+        "a finished turn leaves no phantom card"
+    );
+
+    store.terminate_managed(sid);
+}
+
+/// "Always allow" and an MCP form elicitation through the real driver
+/// loop: the stub records the two `control_response`s it receives.
+#[cfg(unix)]
+#[tokio::test]
+async fn always_and_an_elicitation_answer_reach_the_cli_end_to_end() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir =
+        ScratchDir(std::env::temp_dir().join(format!("claudemon-e2e-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let log = dir.0.join("responses.log");
+    let bin = dir.0.join("stub-claude-always");
+    let script = r#"#!/bin/sh
+LOG='__LOG__'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"control_request","request_id":"cli-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm test"},"tool_use_id":"tu-1","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm test:*"}],"behavior":"allow","destination":"localSettings"}]}}'
+      ;;
+    *'"request_id":"cli-1"'*)
+      printf '%s\n' "$line" >> "$LOG"
+      printf '%s\n' '{"type":"control_request","request_id":"cli-2","request":{"subtype":"elicitation","mcp_server_name":"jira","message":"Key?","mode":"form","requested_schema":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}}}'
+      ;;
+    *'"request_id":"cli-2"'*)
+      printf '%s\n' "$line" >> "$LOG"
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done","duration_ms":1,"usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0.01}'
+      ;;
+  esac
+done
+"#
+        .replace("__LOG__", &log.to_string_lossy());
+    std::fs::write(&bin, script).expect("writing the stub CLI");
+    let mut perms = std::fs::metadata(&bin)
+        .expect("stub metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&bin, perms).expect("chmod the stub CLI");
+
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let sid = "e2e-always";
+    store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(sid, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: sid.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        },
+    );
+    assert!(settles(|| store.is_managed(sid)).await);
+    assert!(matches!(
+        store.submit_message(sid, "run the tests".into()),
+        crate::session::MessageOutcome::Sent
+    ));
+    assert!(
+        settles(|| store
+            .get(sid)
+            .is_some_and(|s| s.mode == SessionMode::Approval))
+        .await
+    );
+    let card = store.get(sid).and_then(|s| s.pending().cloned());
+    let Some(Pending::Approval { raw, .. }) = card else {
+        panic!("expected an approval card, got {card:?}");
+    };
+    assert_eq!(
+        raw["always_options"][0]["label"],
+        "Always allow Bash(npm test:*) this session"
+    );
+    // What `POST /approve {decision:"yes", alwaysOption}` sends.
+    let option = raw["always_options"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(option, "cli-1:0");
+    assert!(store.submit_managed_decision(
+        sid,
+        crate::session::ManagedDecision {
+            approve: true,
+            always_option: Some(option),
+            request_id: Some("cli-1".into()),
+            ..Default::default()
+        }
+    ));
+    assert!(
+        settles(|| store
+            .get(sid)
+            .is_some_and(|s| s.mode == SessionMode::Question))
+        .await
+    );
+    assert!(store.submit_managed_answer(
+        sid,
+        ManagedAnswer {
+            answers: Some(vec!["ABC-1".into(), "Submit".into()]),
+            ..Default::default()
+        }
+    ));
+    assert!(
+        settles(|| std::fs::read_to_string(&log).is_ok_and(|l| l.lines().count() >= 2)).await,
+        "the stub never received both answers"
+    );
+    let lines: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        lines[0]["response"]["response"],
+        json!({
+            "behavior": "allow",
+            "updatedInput": { "command": "npm test" },
+            "updatedPermissions": [ { "type": "addRules",
+                "rules": [ { "toolName": "Bash", "ruleContent": "npm test:*" } ],
+                "behavior": "allow", "destination": "session" } ],
+            "decisionClassification": "user_permanent"
+        })
+    );
+    assert_eq!(
+        lines[1]["response"]["response"],
+        json!({ "action": "accept", "content": { "key": "ABC-1" } })
+    );
+    store.terminate_managed(sid);
+}
+
+/// The role instructions reach Claude ONCE, as its system prompt, and the
+/// first user message it is sent is exactly what the user typed: the CLI's
+/// transcript (what a restored conversation replays) never holds the
+/// preamble. Real child, real pipes, real driver loop.
+#[cfg(unix)]
+#[tokio::test]
+async fn instructions_reach_claude_once_as_its_system_prompt() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir =
+        ScratchDir(std::env::temp_dir().join(format!("claudemon-e2e-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let argv_log = dir.0.join("argv.log");
+    let stdin_log = dir.0.join("stdin.log");
+    let bin = dir.0.join("stub-claude-preamble");
+    let script = r#"#!/bin/sh
+[ "$1" = "--print" ] || exit 0
+for arg in "$@"; do printf '%s\0' "$arg" >> '__ARGV__'; done
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '%s\n' "$line" >> '__STDIN__'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"hi","duration_ms":1,"usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0.01}'
+      ;;
+  esac
+done
+"#
+    .replace("__ARGV__", &argv_log.to_string_lossy())
+    .replace("__STDIN__", &stdin_log.to_string_lossy());
+    std::fs::write(&bin, script).expect("writing the stub CLI");
+    let mut perms = std::fs::metadata(&bin)
+        .expect("stub metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&bin, perms).expect("chmod the stub CLI");
+
+    let preamble = "You are running inside Workspacer session e2e-preamble with access to the local workspacer MCP facade.\nDOCTRINE\n\nMORE DOCTRINE";
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let sid = "e2e-preamble";
+    store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(sid, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: sid.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            // What the hub sends for a Claude launch: the same text already
+            // in the args, and again as `instructions`.
+            extra_args: vec!["--append-system-prompt".into(), preamble.into()],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade {
+                mcp_url: None,
+                instructions: Some(preamble.into()),
+            },
+        },
+    );
+    assert!(settles(|| store.is_managed(sid)).await);
+    for text in ["say hi", "and again"] {
+        assert!(matches!(
+            store.submit_message(sid, text.into()),
+            crate::session::MessageOutcome::Sent
+        ));
+        assert!(settles(|| store.get(sid).is_some_and(|s| s.mode == SessionMode::Input)).await);
+    }
+    assert!(
+        settles(|| std::fs::read_to_string(&stdin_log).is_ok_and(|l| l.lines().count() >= 2)).await,
+        "the stub never received both messages"
+    );
+    let sent: Vec<String> = std::fs::read_to_string(&stdin_log)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let frame: Value = serde_json::from_str(line).unwrap();
+            let content = &frame["message"]["content"];
+            content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|block| block["text"].as_str())
+                    .collect()
+            })
+        })
+        .collect();
+    assert_eq!(sent, ["say hi", "and again"]);
+    let argv = std::fs::read_to_string(&argv_log).unwrap();
+    let argv: Vec<&str> = argv.split('\0').filter(|a| !a.is_empty()).collect();
+    let prompts: Vec<&str> = argv
+        .windows(2)
+        .filter(|pair| pair[0] == "--append-system-prompt")
+        .map(|pair| pair[1])
+        .collect();
+    assert_eq!(
+        prompts,
+        [preamble],
+        "one system prompt, holding the preamble once"
+    );
+    store.terminate_managed(sid);
+}
+
+/// A stand-in `claude` that launches a REAL background shell the way the
+/// CLI does (a direct child whose stdout is `<cwd>/<sid>/tasks/t1.output`),
+/// reports it with the frame shapes captured from CLI 2.1.286, and answers
+/// a `stop_task` control request by killing it and emitting the same
+/// `task_updated {killed}` + `task_notification {stopped}` + success the
+/// real CLI sent.
+#[cfg(unix)]
+fn write_task_stub(dir: &std::path::Path, sid: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("stub-claude-tasks");
+    let script = r#"#!/bin/sh
+SID=__SID__
+out="$PWD/$SID/tasks/t1.output"
+mkdir -p "$PWD/$SID/tasks"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      (echo started; exec sleep 30) > "$out" 2>&1 &
+      bg=$!
+      printf '%s\n' "{\"type\":\"system\",\"subtype\":\"background_tasks_changed\",\"tasks\":[{\"task_id\":\"t1\",\"task_type\":\"local_bash\",\"description\":\"sleep 30\"}],\"session_id\":\"$SID\"}"
+      printf '%s\n' "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"t1\",\"tool_use_id\":\"tu-bg\",\"description\":\"sleep 30\",\"is_backgrounded\":true,\"task_type\":\"local_bash\",\"session_id\":\"$SID\"}"
+      printf '%s\n' "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"tu-bg\",\"type\":\"tool_result\",\"content\":\"Command running in background with ID: t1. Output is being written to: $out. You will be notified when it completes.\",\"is_error\":false}]},\"parent_tool_use_id\":null,\"session_id\":\"$SID\",\"tool_use_result\":{\"backgroundTaskId\":\"t1\"}}"
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":1,"usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0.01}'
+      ;;
+    *'"subtype":"stop_task"'*)
+      rid=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+      kill "$bg" 2>/dev/null
+      # The CLI stamps the real end time; a fixed one ages out of retention.
+      ended="$(date +%s)000"
+      printf '%s\n' "{\"type\":\"system\",\"subtype\":\"background_tasks_changed\",\"tasks\":[],\"session_id\":\"$SID\"}"
+      printf '%s\n' "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"t1\",\"patch\":{\"status\":\"killed\",\"end_time\":$ended},\"session_id\":\"$SID\"}"
+      printf '%s\n' "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"t1\",\"tool_use_id\":\"tu-bg\",\"status\":\"stopped\",\"output_file\":\"$out\",\"summary\":\"sleep 30\",\"session_id\":\"$SID\"}"
+      printf '%s\n' "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$rid\",\"response\":{}}}"
+      ;;
+  esac
+done
+kill "$bg" 2>/dev/null
+"#
+        .replace("__SID__", sid);
+    std::fs::write(&path, script).expect("writing the stub CLI");
+    let mut perms = std::fs::metadata(&path)
+        .expect("stub metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).expect("chmod the stub CLI");
+    path
+}
+
+/// A stub `claude` speaking the history-control shapes observed live on
+/// CLI 2.1.299: user frames are replayed (`isReplay`) with their uuid, a
+/// turn streams thinking then text, `/compact` brackets a
+/// `compact_boundary`, and `rewind_files` answers a dry run with a result
+/// and a real one with the CLI's no-checkpoint error. It records its argv
+/// and checkpointing env for the test to read.
+#[cfg(unix)]
+fn write_history_stub(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("stub-claude-history");
+    let script = r#"#!/bin/sh
+printf '%s\n' "$*" > "$PWD/argv.txt"
+printf '%s\n' "$CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING" > "$PWD/env.txt"
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"rewind_files"'*)
+      rid=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+      case "$line" in
+        *'"dry_run":true'*)
+          printf '%s\n' "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$rid\",\"response\":{\"canRewind\":true,\"filesChanged\":[\"a.txt\"],\"insertions\":0,\"deletions\":1}}}" ;;
+        *)
+          printf '%s\n' "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"$rid\",\"error\":\"No file checkpoint found for this message.\"}}" ;;
+      esac
+      ;;
+    *'"type":"control_request"'*) ;;
+    *'"text":"/compact'*)
+      printf '%s\n' '{"type":"system","subtype":"status","status":"compacting"}'
+      printf '%s\n' '{"type":"system","subtype":"status","status":null,"compact_result":"success"}'
+      printf '%s\n' '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":25000,"post_tokens":2764}}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0},"total_cost_usd":0.01}'
+      ;;
+    *'"type":"user"'*)
+      uuid=$(printf '%s' "$line" | sed 's/.*"uuid":"\([^"]*\)".*/\1/')
+      printf '%s\n' "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]},\"parent_tool_use_id\":null,\"uuid\":\"$uuid\",\"isReplay\":true}"
+      printf '%s\n' '{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1","model":"claude-haiku-5-5"}}}'
+      printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me think."}}}'
+      printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hello"}}}'
+      printf '%s\n' '{"type":"assistant","message":{"id":"msg_1","model":"claude-haiku-5-5","content":[{"type":"thinking","thinking":"Let me think.","signature":"s"}]}}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Hello","usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0.01}'
+      ;;
+  esac
+done
+"#;
+    std::fs::write(&path, script).expect("writing the stub CLI");
+    let mut perms = std::fs::metadata(&path)
+        .expect("stub metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).expect("chmod the stub CLI");
+    path
+}
+
+/// A message sent while a turn runs (a steer) is echoed WITHOUT a uuid:
+/// the CLI files it under its own, so nothing can rewind or fork at it.
+/// A message that starts a turn keeps the uuid it was sent with.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_steered_message_carries_no_uuid() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir =
+        ScratchDir(std::env::temp_dir().join(format!("claudemon-steer-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    // The first prompt opens a turn that only the second one closes.
+    let bin = dir.0.join("stub-claude-steer");
+    std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      n=$((n+1))
+      if [ "$n" = 1 ]; then
+        printf '%s\n' '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","model":"claude-haiku-5-5"}}}'
+      else
+        printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0}'
+      fi
+      ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sid = "e2e-steer";
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(sid, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: sid.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        },
+    );
+    assert!(settles(|| store.is_managed(sid)).await);
+    let users = || {
+        conv.snapshot(sid)
+            .map(|(_, items)| items)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|i| match i {
+                ConversationItem::UserMessage { text, uuid, .. } => Some((text, uuid)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    store.submit_message(sid, "first".into());
+    assert!(
+        settles(|| store
+            .get(sid)
+            .is_some_and(|s| s.mode == SessionMode::Responding)
+            && users().len() == 1)
+        .await
+    );
+    store.submit_message(sid, "steered".into());
+    assert!(settles(|| store.get(sid).is_some_and(|s| s.mode == SessionMode::Input)).await);
+    let users = users();
+    assert_eq!(users.len(), 2, "{users:?}");
+    assert!(
+        users[0].1.is_some(),
+        "a turn-starting message keeps its uuid"
+    );
+    assert_eq!(users[1], ("steered".to_string(), None));
+    store.terminate_managed(sid);
+}
+
+/// History controls end to end through the real driver: the user echo
+/// carries the uuid its frame was sent with (and the CLI's replay of it
+/// renders nothing twice), thinking lands once as reasoning, `/compact`
+/// marks the boundary and counts it, and `rewind_files` answers with the
+/// CLI's own verdict.
+#[cfg(unix)]
+#[tokio::test]
+async fn history_controls_round_trip_through_the_driver() {
+    let dir = ScratchDir(
+        std::env::temp_dir().join(format!("claudemon-history-{}", uuid::Uuid::new_v4())),
+    );
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let sid = "e2e-history";
+    let bin = write_history_stub(&dir.0);
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(sid, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: sid.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        },
+    );
+    assert!(settles(|| store.is_managed(sid)).await);
+    assert!(matches!(
+        store.submit_message(sid, "hi".into()),
+        crate::session::MessageOutcome::Sent
+    ));
+    let items = || {
+        conv.snapshot(sid)
+            .map(|(_, items)| items)
+            .unwrap_or_default()
+    };
+    assert!(
+        settles(
+            || store.get(sid).is_some_and(|s| s.mode == SessionMode::Input)
+                && items()
+                    .iter()
+                    .any(|i| matches!(i, ConversationItem::AssistantText { .. }))
+        )
+        .await
+    );
+    let argv = std::fs::read_to_string(dir.0.join("argv.txt")).unwrap();
+    assert!(argv.contains("--replay-user-messages"), "{argv}");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("env.txt"))
+            .unwrap()
+            .trim(),
+        "true"
+    );
+    let snapshot = items();
+    let users: Vec<_> = snapshot
+        .iter()
+        .filter_map(|i| match i {
+            ConversationItem::UserMessage { uuid, .. } => Some(uuid.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users.len(), 1, "the replayed frame is not a second message");
+    let uuid = users[0].clone().expect("the echo carries the sent uuid");
+    let reasoning: Vec<_> = snapshot
+        .iter()
+        .filter_map(|i| match i {
+            ConversationItem::Reasoning { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasoning, vec!["Let me think."]);
+    assert!(snapshot
+        .iter()
+        .any(|i| matches!(i, ConversationItem::AssistantText { text, .. } if text == "Hello")));
+
+    let control = store.managed_session_control(sid).expect("history control");
+    let ask = |action| {
+        let control = control.clone();
+        async move {
+            let (reply, verdict) = tokio::sync::oneshot::channel();
+            control
+                .send(ManagedSessionControl { action, reply })
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), verdict)
+                .await
+                .expect("answered")
+                .expect("driver replied")
+        }
+    };
+    assert_eq!(
+        ask(SessionControlAction::Compact { instructions: None }).await,
+        Ok(json!({ "queued": true }))
+    );
+    assert!(
+        settles(|| store
+            .get(sid)
+            .is_some_and(|s| s.compaction_count == 1 && !s.compacting))
+        .await
+    );
+    assert!(store.get(sid).unwrap().last_compact_at.is_some());
+    let snapshot = items();
+    assert!(snapshot.iter().any(|i| matches!(i,
+            ConversationItem::SlashCommand { name, .. } if name == "compact")));
+    assert!(snapshot.iter().any(|i| matches!(i,
+            ConversationItem::Compaction { trigger: Some(t), pre_tokens: Some(25000), post_tokens: Some(2764), .. }
+                if t == "manual")));
+
+    let preview = ask(SessionControlAction::RewindFiles {
+        user_message_id: uuid.clone(),
+        dry_run: true,
+    })
+    .await
+    .expect("a dry run succeeds");
+    assert_eq!(preview["canRewind"], true);
+    assert_eq!(preview["filesChanged"], json!(["a.txt"]));
+    assert_eq!(
+        ask(SessionControlAction::RewindFiles {
+            user_message_id: uuid,
+            dry_run: false,
+        })
+        .await,
+        Err("No file checkpoint found for this message.".to_string())
+    );
+    let refused = ask(SessionControlAction::Revert {
+        user_message_id: Some("x".into()),
+        before_turn_id: None,
+    })
+    .await
+    .unwrap_err();
+    assert!(refused.contains("rewindFiles"), "{refused}");
+
+    store.terminate_managed(sid);
+}
+
+/// A resumed stream session opens with its prior history (its driver only
+/// narrates new turns), seeded once from the transcript — never on top of a
+/// log that already exists.
+#[tokio::test]
+async fn resume_seeds_prior_history_once_from_the_transcript() {
+    use crate::session::conversation::tests::{transcript_fixture, two_turn_rows};
+    let (_dir, path) = transcript_fixture(&two_turn_rows());
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.hydrate(vec![crate::store::RestoredSession {
+        id: "resumed".into(),
+        cwd: Some("/work".into()),
+        tool_calls: 0,
+        created_at: 1000,
+        last_event_at: 2000,
+        user_prompt_count: 1,
+        model: None,
+        requested_model: None,
+        requested_selection: None,
+        transcript_path: Some(path),
+        config_root: None,
+        provider: None,
+        transport: None,
+    }]);
+    seed_resumed_history(&store, &conv, "resumed").await;
+    let (seq, items) = conv.snapshot("resumed").expect("history seeded");
+    let text = serde_json::to_string(&items).unwrap();
+    assert!(text.contains("pick this up later"));
+    assert!(text.contains("Noted where we left off."));
+    seed_resumed_history(&store, &conv, "resumed").await;
+    assert_eq!(
+        conv.snapshot("resumed").unwrap().0,
+        seq,
+        "never seeded twice"
+    );
+    // Unknown sessions and missing transcripts are a quiet no-op.
+    seed_resumed_history(&store, &conv, "never-seen").await;
+    assert!(!conv.has_conversation("never-seen"));
+}
+
+/// Idle shutdown end to end through the real driver: the quiet session's
+/// CLI is wound down, the row ends Stopped with `stop_reason: "idle"`
+/// (Paused, resumable), and a process the CLI started — an MCP server, a
+/// background shell — dies with it instead of being orphaned.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn idle_shutdown_stops_the_cli_and_everything_it_started() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir =
+        ScratchDir(std::env::temp_dir().join(format!("claudemon-idle-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let pidfile = dir.0.join("server.pid");
+    let bin = dir.0.join("stub-claude-idle");
+    // Starts a long-lived child (a stand-in MCP server), then reads stdin
+    // until EOF like the real CLI. The driver's `--version` probe runs this
+    // file too: it answers like the real CLI, starting nothing, so the
+    // pidfile only ever names the SESSION's server (the probe's leaked sleep
+    // used to win the pidfile under load, and the test watched the wrong pid).
+    let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nsleep 600 </dev/null >/dev/null 2>&1 &\necho $! > '{}'\nwhile IFS= read -r line; do :; done\n",
+            pidfile.display()
+        );
+    std::fs::write(&bin, script).expect("writing the stub CLI");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let sid = "idle-e2e";
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(sid, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: sid.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        },
+    );
+    assert!(settles(|| store.is_managed(sid) && pidfile.exists()).await);
+    let server: i32 = settles_value(|| {
+        std::fs::read_to_string(&pidfile)
+            .ok()
+            .and_then(|pid| pid.trim().parse().ok())
+    })
+    .await
+    .expect("the stub's server pid");
+    let alive = |pid: i32| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit_once(')')
+                .and_then(|(_, rest)| rest.trim_start().chars().next())
+                .is_some_and(|state| state != 'Z' && state != 'X')
+        })
+    };
+    assert!(alive(server));
+
+    assert_eq!(
+        store.stop_idle_sessions(std::time::Duration::ZERO),
+        vec![sid.to_string()]
+    );
+    assert!(
+        settles(|| store
+            .get(sid)
+            .is_some_and(|s| s.mode == SessionMode::Stopped))
+        .await,
+        "the driver winds down and publishes the end"
+    );
+    assert_eq!(store.get(sid).unwrap().stop_reason.as_deref(), Some("idle"));
+    assert!(
+        settles(|| !alive(server)).await,
+        "the CLI's child must not outlive the session"
+    );
+}
+
+async fn settles_value<T>(mut value: impl FnMut() -> Option<T>) -> Option<T> {
+    for _ in 0..600 {
+        if let Some(value) = value() {
+            return Some(value);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    value()
+}
+
+/// Background tasks end to end through the real driver: the list fills
+/// from the frames, the shell's pid is PROVEN (Linux), the log is the
+/// task's own file, `stop_task` round-trips through the control protocol,
+/// and none of it moves the mode — an ambient shell never holds busy.
+#[cfg(unix)]
+#[tokio::test]
+async fn background_task_list_pid_and_stop_task_round_trip() {
+    let dir =
+        ScratchDir(std::env::temp_dir().join(format!("claudemon-tasks-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let sid = "e2e-tasks";
+    let bin = write_task_stub(&dir.0, sid);
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(sid, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: sid.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        },
+    );
+    assert!(settles(|| store.is_managed(sid)).await);
+    assert!(matches!(
+        store.submit_message(sid, "start a server".into()),
+        crate::session::MessageOutcome::Sent
+    ));
+    let task = |s: &SessionStore| {
+        s.get(sid).and_then(|st| {
+            st.background_task_list
+                .iter()
+                .find(|t| t.id == "t1")
+                .cloned()
+        })
+    };
+    assert!(
+        settles(|| task(&store).is_some_and(|t| t.has_output)).await,
+        "the launch result should name the task's output file: {:?}",
+        task(&store)
+    );
+    // The proof can land after the frames: the shell may reach its redirect
+    // only after the driver read them (see `retry_task_proofs`).
+    #[cfg(target_os = "linux")]
+    assert!(
+        settles(|| task(&store).is_some_and(|t| t.pid.is_some())).await,
+        "the shell's pid is provable on Linux: {:?}",
+        task(&store)
+    );
+    assert!(
+        settles(|| store.get(sid).is_some_and(|s| s.mode == SessionMode::Input)).await,
+        "an ambient background shell must not hold the session busy"
+    );
+    let running = task(&store).unwrap();
+    assert!(running.is_running());
+    assert_eq!(running.description.as_deref(), Some("sleep 30"));
+    let expected = dir.0.join(sid).join("tasks").join("t1.output");
+    assert_eq!(running.output_file.as_deref(), Some(expected.as_path()));
+    #[cfg(target_os = "linux")]
+    {
+        let pid = running.pid.expect("the shell's pid is provable on Linux");
+        let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        assert!(
+            String::from_utf8_lossy(&cmd).contains("sleep"),
+            "the proven pid must be the task's own process"
+        );
+    }
+    let read = crate::session::background_tasks::read_output(&expected, Some(0), 1024)
+        .expect("the log is readable");
+    assert_eq!(read.text, "started\n");
+
+    // Stop through the CLI's own control request.
+    let control = store
+        .managed_task_control(sid)
+        .expect("stream task control");
+    let (reply, verdict) = tokio::sync::oneshot::channel();
+    control
+        .stop
+        .send(ManagedTaskStop {
+            task_id: "t1".into(),
+            reply,
+        })
+        .unwrap();
+    let verdict = tokio::time::timeout(std::time::Duration::from_secs(5), verdict)
+        .await
+        .expect("stop_task answered")
+        .expect("driver replied");
+    assert_eq!(verdict, Ok(()));
+    let stopped = task(&store).unwrap();
+    assert_eq!(stopped.status, "stopped");
+    assert!(stopped.ended_at.is_some());
+    assert_eq!(store.get(sid).unwrap().mode, SessionMode::Input);
+
+    // A task that is no longer running is refused without asking the CLI.
+    let (reply, verdict) = tokio::sync::oneshot::channel();
+    control
+        .stop
+        .send(ManagedTaskStop {
+            task_id: "t1".into(),
+            reply,
+        })
+        .unwrap();
+    assert!(verdict.await.unwrap().is_err());
+
+    store.terminate_managed(sid);
+}
+
+/// A shell that reaches its redirect only after the driver has read the
+/// task's frames (what a loaded machine does to a real CLI) is still proven:
+/// no later frame names the task, so the proof must not hang on one.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_shell_slower_than_its_task_frames_is_still_proven() {
+    let dir =
+        ScratchDir(std::env::temp_dir().join(format!("claudemon-tasks-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let sid = "e2e-slow-shell";
+    let bin = write_task_stub(&dir.0, sid);
+    let script = std::fs::read_to_string(&bin).unwrap();
+    let launch = r#"(echo started; exec sleep 30) > "$out" 2>&1 &"#;
+    assert!(script.contains(launch));
+    std::fs::write(
+        &bin,
+        script.replace(launch, r#"(sleep 1; exec sleep 30 > "$out" 2>&1) &"#),
+    )
+    .unwrap();
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(sid, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: sid.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        },
+    );
+    assert!(settles(|| store.is_managed(sid)).await);
+    assert!(matches!(
+        store.submit_message(sid, "start a server".into()),
+        crate::session::MessageOutcome::Sent
+    ));
+    let task = |s: &SessionStore| {
+        s.get(sid).and_then(|st| {
+            st.background_task_list
+                .iter()
+                .find(|t| t.id == "t1")
+                .cloned()
+        })
+    };
+    assert!(settles(|| task(&store).is_some_and(|t| t.has_output)).await);
+    let pid = settles_value(|| task(&store).and_then(|t| t.pid))
+        .await
+        .expect("the shell is proven once it reaches its redirect");
+    let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    assert!(String::from_utf8_lossy(&cmd).contains("sleep"));
+    store.terminate_managed(sid);
+}
+
+#[tokio::test]
+async fn resume_continues_the_prior_task_list() {
+    use crate::session::conversation::tests::transcript_fixture;
+    let rows = vec![
+        json!({"type":"assistant","message":{"role":"assistant","content":[
+                {"type":"tool_use","id":"tc1","name":"TaskCreate",
+                 "input":{"subject":"Old task","description":"d","activeForm":"Doing old"}}]}}),
+        json!({"type":"user","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"tc1","content":"Task #1 created successfully: Old task"}]},
+                "toolUseResult":{"task":{"id":"1","subject":"Old task"}}}),
+        json!({"type":"assistant","message":{"role":"assistant","content":[
+                {"type":"tool_use","id":"tu1","name":"TaskUpdate",
+                 "input":{"taskId":"1","status":"in_progress"}}]}}),
+    ];
+    let (_dir, path) = transcript_fixture(&rows);
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.hydrate(vec![crate::store::RestoredSession {
+        id: "resumed-tasks".into(),
+        cwd: Some("/work".into()),
+        tool_calls: 0,
+        created_at: 1000,
+        last_event_at: 2000,
+        user_prompt_count: 1,
+        model: None,
+        requested_model: None,
+        requested_selection: None,
+        transcript_path: Some(path),
+        config_root: None,
+        provider: None,
+        transport: None,
+    }]);
+    let tasks = seed_resumed_history(&store, &conv, "resumed-tasks").await;
+    let plan = store
+        .get("resumed-tasks")
+        .unwrap()
+        .plan
+        .expect("plan restored");
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].status, PlanStatus::InProgress);
+
+    // The live fold continues it: an update to the OLD id lands, and a new
+    // create joins the list instead of replacing it.
+    let mut totals = StreamTotals {
+        tasks,
+        ..StreamTotals::default()
+    };
+    let updates = translate(&task_update("1", "completed"), &mut totals);
+    assert_eq!(plans(&updates)[0].steps[0].status, PlanStatus::Completed);
+    translate(&task_create("tc2", "New task"), &mut totals);
+    let updates = translate(&task_created("tc2", json!("2")), &mut totals);
+    let plan = plans(&updates);
+    assert_eq!(plan[0].steps.len(), 2);
+    assert_eq!(plan[0].steps[0].content, "Old task");
+    assert_eq!(plan[0].steps[1].content, "New task");
+}
+
+#[test]
+fn the_turn_our_fallback_interrupt_aborted_does_not_flash_idle() {
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let sid = "sid-fallback";
+    store.register_managed(sid, "/w", "claude");
+    let (out_tx, _out_rx) = mpsc::unbounded_channel::<Value>();
+    let mut cur_mode = SessionMode::Responding;
+    let mut acc = UsageAcc::default();
+    let mut totals = StreamTotals::default();
+    totals.protocol.fallback_interrupt_owed = true;
+    let yolo = AtomicBool::new(false);
+    let mut pa: VecDeque<ParkedCanUse> = VecDeque::new();
+    let mut pc: HashMap<String, PendingControl> = HashMap::new();
+    let (mut bg, mut sup) = (false, false);
+    let aborted = json!({ "type": "result", "subtype": "error_during_execution",
+            "is_error": true, "terminal_reason": "aborted_streaming" });
+    handle_line(
+        &aborted,
+        &store,
+        &conv,
+        sid,
+        &out_tx,
+        &mut cur_mode,
+        &mut acc,
+        &mut totals,
+        &yolo,
+        &mut pa,
+        &mut pc,
+        &mut bg,
+        &mut sup,
+    );
+    assert_eq!(
+        cur_mode,
+        SessionMode::Responding,
+        "our message's turn follows"
+    );
+    assert!(!totals.protocol.fallback_interrupt_owed);
+    // That turn's own result idles as usual.
+    let done = json!({ "type": "result", "subtype": "success", "is_error": false });
+    handle_line(
+        &done,
+        &store,
+        &conv,
+        sid,
+        &out_tx,
+        &mut cur_mode,
+        &mut acc,
+        &mut totals,
+        &yolo,
+        &mut pa,
+        &mut pc,
+        &mut bg,
+        &mut sup,
+    );
+    assert_eq!(cur_mode, SessionMode::Input);
+}
+
+/// A stand-in `claude` that appends every stdin line to `log` and answers
+/// control requests: an `apply_flag_settings` naming `bogus` is refused,
+/// one naming `silent` gets no answer at all, everything else succeeds.
+/// It never emits `system/init`.
+#[cfg(unix)]
+fn write_logging_stub(dir: &std::path::Path, log: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("stub-claude-log");
+    let script = format!(
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> '{log}'
+  case "$line" in
+    *'"type":"control_request"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+      case "$line" in
+        *bogus*) printf '%s\n' "{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"error\",\"request_id\":\"$id\",\"error\":\"invalid effort level\"}}}}" ;;
+        *silent*) ;;
+        *) printf '%s\n' "{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":{{}}}}}}" ;;
+      esac
+      ;;
+  esac
+done
+"#,
+        log = log.display()
+    );
+    std::fs::write(&path, script).expect("writing the stub CLI");
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn spawn_logging(
+    tag: &str,
+) -> (
+    ScratchDir,
+    SessionStore,
+    ConversationStore,
+    std::path::PathBuf,
+) {
+    let dir =
+        ScratchDir(std::env::temp_dir().join(format!("claudemon-{tag}-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let log = dir.0.join("stdin.jsonl");
+    let bin = write_logging_stub(&dir.0, &log);
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.register_managed(tag, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(tag, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: tag.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        },
+    );
+    (dir, store, conv, log)
+}
+
+#[cfg(unix)]
+fn logged(log: &std::path::Path) -> Vec<Value> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// Before the CLI's first `system/init`, a `now` must not become an
+/// interrupt: one landing before the first turn starts aborts that turn
+/// and neither message is answered.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_now_before_init_is_sent_plain_and_never_interrupts() {
+    let (_dir, store, _conv, log) = spawn_logging("pre-init-now");
+    let sid = "pre-init-now";
+    assert!(settles(|| store.is_managed(sid)).await);
+    assert!(matches!(
+        store.submit_message(sid, "first".into()),
+        crate::session::MessageOutcome::Sent
+    ));
+    // The session reads as busy now (the first message is in flight)…
+    assert!(matches!(
+        store.submit_message_with(sid, "actually, stop".into(), Delivery::Now),
+        crate::session::MessageOutcome::Sent
+    ));
+    assert!(
+        settles(|| logged(&log).iter().filter(|v| v["type"] == "user").count() == 2).await,
+        "both messages reach the CLI"
+    );
+    let frames = logged(&log);
+    assert!(
+        !frames
+            .iter()
+            .any(|v| v["request"]["subtype"] == "interrupt"),
+        "no interrupt may be written before init: {frames:?}"
+    );
+    for user in frames.iter().filter(|v| v["type"] == "user") {
+        assert!(user["uuid"].is_string());
+        assert!(user.get("priority").is_none() && user.get("origin").is_none());
+    }
+    store.terminate_managed(sid);
+}
+
+/// Attached uploads reach the CLI's stdin as base64 image blocks ahead
+/// of the text, in the one user frame.
+#[cfg(unix)]
+#[tokio::test]
+async fn attached_images_reach_the_cli_as_image_blocks_before_the_text() {
+    use crate::session::images::{self, tests as fixture, ImageUse};
+    let (_dir, store, _conv, log) = spawn_logging("image-blocks");
+    let sid = "image-blocks";
+    assert!(settles(|| store.is_managed(sid)).await);
+    assert_eq!(store.image_use(sid), ImageUse::Inline);
+    let uploads = fixture::dir();
+    let upload = fixture::put(&uploads, "m-1-abcdef01.png", &fixture::png(3, 4));
+    let prepared = images::prepare_in(&[upload], ImageUse::Inline, &uploads).unwrap();
+    assert!(matches!(
+        store.submit_message_images(
+            sid,
+            "what is this?".into(),
+            Delivery::Steer,
+            crate::session::MessageSender::Human,
+            prepared.clone(),
+        ),
+        crate::session::MessageOutcome::Sent
+    ));
+    assert!(settles(|| logged(&log).iter().any(|v| v["type"] == "user")).await);
+    let frames = logged(&log);
+    let user = frames.iter().find(|v| v["type"] == "user").unwrap();
+    assert_eq!(
+        user["message"]["content"],
+        json!([
+            { "type": "image", "source": { "type": "base64",
+                "media_type": "image/png", "data": prepared[0].data } },
+            { "type": "text", "text": "what is this?" }
+        ])
+    );
+    store.terminate_managed(sid);
+}
+
+/// `/model`'s confirming path: the answer is the CLI's own verdict, and a
+/// refusal never becomes a "⚠️ Error:" item in the conversation.
+#[cfg(unix)]
+#[tokio::test]
+async fn live_switches_wait_for_the_clis_verdict() {
+    use crate::session::ModelSwitch;
+    let (_dir, store, conv, log) = spawn_logging("confirmed-switch");
+    let sid = "confirmed-switch";
+    assert!(settles(|| store.is_managed(sid)).await);
+    let switch = |model: Option<&str>, effort: Option<&str>| ModelSwitch {
+        model: model.map(str::to_owned),
+        effort: effort.map(str::to_owned),
+    };
+    let wait = std::time::Duration::from_secs(5);
+    assert_eq!(
+        store
+            .set_managed_model_confirmed(sid, switch(None, Some("low")), wait)
+            .await,
+        Some(Ok(()))
+    );
+    assert_eq!(
+        store
+            .set_managed_model_confirmed(sid, switch(Some("opus"), Some("high")), wait)
+            .await,
+        Some(Ok(()))
+    );
+    let refused = store
+        .set_managed_model_confirmed(sid, switch(Some("opus"), Some("bogus")), wait)
+        .await
+        .expect("a confirming driver")
+        .expect_err("the CLI refused the effort");
+    assert!(refused.contains("bogus") && refused.contains("invalid effort level"));
+    let unanswered = store
+        .set_managed_model_confirmed(
+            sid,
+            switch(None, Some("silent")),
+            std::time::Duration::from_millis(300),
+        )
+        .await
+        .unwrap()
+        .expect_err("no answer is not a success");
+    assert!(unanswered.contains("did not confirm"));
+    let sent = logged(&log);
+    assert!(sent.iter().any(|v| v["request"]
+        == json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": "low" } })));
+    let items = serde_json::to_string(&conv.snapshot(sid).map(|s| s.1)).unwrap();
+    assert!(!items.contains("Error"), "{items}");
+    // A session with no confirming driver falls back to the plain path.
+    assert_eq!(
+        store
+            .set_managed_model_confirmed("nobody", switch(None, Some("low")), wait)
+            .await,
+        None
+    );
+    store.terminate_managed(sid);
+}

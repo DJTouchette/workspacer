@@ -2,15 +2,10 @@
 title: Worktree artifact cleanup and spawn admission fencing
 tags: [worktree, cleanup, artifacts, spawn, maintenance, leases, headless]
 related_paths:
-  - "services/hub-rs/src/services/worktrees/artifact_cleanup.rs"
-  - "services/hub-rs/src/services/worktrees/artifact_cleanup_scheduler.rs"
-  - "services/hub-rs/src/services/host_chores.rs"
+  - "services/hub-rs/src/services/workspace/worktrees/artifact_cleanup.rs"
+  - "services/hub-rs/src/services/workspace/worktrees/artifact_cleanup_scheduler.rs"
+  - "services/hub-rs/src/services/topology/host_chores.rs"
   - "services/hub-rs/src/backend.rs"
-  - "apps/desktop/src/main/services/worktreeArtifactCleanup.ts"
-  - "apps/desktop/src/main/services/worktreeArtifactCleanupScheduler.ts"
-  - "apps/desktop/src/main/services/worktreeService.ts"
-  - "apps/desktop/src/main/headless/stdio.ts"
-  - "apps/desktop/scripts/cleanup-agent-artifacts.mjs"
   - "services/claudemon/src/daemon/worktree_admission.rs"
   - "services/claudemon/src/daemon/spawn.rs"
 owner: Damien Touchette
@@ -25,12 +20,11 @@ The cleanup core reclaims recognized ignored build/dependency artifacts in
 eligible managed linked worktrees. It does not remove worktrees, branches or
 source edits. This differs from explicit close-time worktree removal.
 
-There are two implementations of the same rules. The one that runs in the
-product is Rust: `services/hub-rs/src/services/worktrees/artifact_cleanup.rs`
+The implementation is Rust: `services/hub-rs/src/services/workspace/worktrees/artifact_cleanup.rs`
 (core) and `artifact_cleanup_scheduler.rs`, started by `HostChores`
-(`services/hub-rs/src/services/host_chores.rs`) from `Backend::initialize`.
-The original TypeScript core, scheduler and CLI remain in `apps/desktop` for
-the deprecated Electron app and for manual runs. See
+(`services/hub-rs/src/services/topology/host_chores.rs`) from `Backend::initialize`.
+The original TypeScript core, scheduler and CLI were deleted with the Electron
+app. See
 [operator procedure](../../../docs/agent-artifact-cleanup.md) for configuration
 and CLI flags. `workspacer cleanup-agents` (`services/hub-rs/src/cli/cleanup.rs`)
 runs a pass by hand: dry-run by default, `--apply` enables deletion. Neither the
@@ -97,8 +91,7 @@ an abandoned `.workspacer-maintenance.lock` from the relevant Git directory.
 ## Validation
 
 Use the Rust core/scheduler fixture tests (`artifact_cleanup_tests.rs`, the
-scheduler's own tests; `make test-hub`), the TypeScript core/CLI tests in
-`apps/desktop`, and daemon `worktree_admission` tests. The 2026-11-14 review
+scheduler's own tests; `make test-hub`) and daemon `worktree_admission` tests. The 2026-11-14 review
 read the Rust sources and their wiring; it did not run them. The concurrent-admission regression covers shared
 ownership and exclusion, not actual provider readiness or sustained fleet load.
 A successful spawn acknowledgement/`launch_total` timing ends before first

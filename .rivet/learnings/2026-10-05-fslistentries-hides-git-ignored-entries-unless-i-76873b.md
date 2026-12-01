@@ -4,7 +4,7 @@ date: 2026-10-05
 confidence: high
 suggested_doc: git-review
 related_paths:
-  - services/hub-rs/src/services/files.rs
+  - services/hub-rs/src/services/workspace/files.rs
   - apps/native/src/features.rs
 promoted: false
 ---

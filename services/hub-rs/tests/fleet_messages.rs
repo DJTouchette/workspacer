@@ -1,5 +1,5 @@
 use serde_json::Value;
-use workspacer_hub::services::fleet_messages;
+use workspacer_hub::services::fleet::fleet_messages;
 #[test]
 fn shared_fleet_message_contracts() {
     let corpus: Value =

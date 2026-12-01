@@ -508,7 +508,7 @@ pub fn redirect_file(task: &BackgroundTask, cwd: Option<&str>) -> Result<PathBuf
         OutputError::Unavailable("the redirected log has not been written yet".into())
     })?;
     if !meta.file_type().is_file() {
-        return Err(OutputError::Unavailable(
+        return Err(OutputError::Refused(
             "the redirect target is not a regular file".into(),
         ));
     }

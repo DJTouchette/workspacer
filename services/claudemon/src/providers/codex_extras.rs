@@ -463,14 +463,14 @@ impl Extras {
             CodexOp::SetThreadName { name } => self.set_thread_name(store, Some(name.clone())),
             CodexOp::WindowsSandboxSetup { .. } => {
                 if result.get("started").and_then(Value::as_bool) != Some(false) {
-                    store.update_state(&self.session_id, |s| {
-                        s.windows_sandbox = Some(WindowsSandboxStatus {
+                    store.set_windows_sandbox(
+                        &self.session_id,
+                        Some(WindowsSandboxStatus {
                             ready: false,
                             status: "settingUp".into(),
                             detail: None,
-                        });
-                        true
-                    });
+                        }),
+                    );
                 }
             }
             CodexOp::Review { .. } => {}
@@ -478,24 +478,12 @@ impl Extras {
     }
 
     fn set_goal(&self, store: &SessionStore, goal: Option<CodexGoal>) {
-        store.update_state(&self.session_id, |s| {
-            if s.goal == goal {
-                return false;
-            }
-            s.goal = goal;
-            true
-        });
+        store.set_goal(&self.session_id, goal);
     }
 
     fn set_thread_name(&self, store: &SessionStore, name: Option<String>) {
         let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
-        store.update_state(&self.session_id, |s| {
-            if s.thread_name == name {
-                return false;
-            }
-            s.thread_name = name;
-            true
-        });
+        store.set_thread_name(&self.session_id, name);
     }
 
     fn collaboration_listed(&mut self, result: &Value, store: &SessionStore) {
@@ -520,10 +508,7 @@ impl Extras {
         } else {
             "default"
         };
-        store.update_state(&self.session_id, |s| {
-            s.collaboration_mode = Some(mode.to_string());
-            true
-        });
+        store.offer_collaboration_mode(&self.session_id, mode);
     }
 
     fn readiness(&mut self, result: &Value, store: &SessionStore, conv: &ConversationStore) {
@@ -537,15 +522,7 @@ impl Extras {
             .get(&self.session_id)
             .and_then(|s| s.windows_sandbox)
             .map(|w| w.ready);
-        store.update_state(&self.session_id, |s| {
-            let detail = s.windows_sandbox.as_ref().and_then(|w| w.detail.clone());
-            s.windows_sandbox = Some(WindowsSandboxStatus {
-                ready,
-                status: status.clone(),
-                detail: if ready { None } else { detail },
-            });
-            true
-        });
+        store.record_windows_sandbox_readiness(&self.session_id, ready, status.clone());
         // Only a session that really runs in Codex's Windows sandbox (not
         // bypassed) hears about it, and only once.
         if !ready && previous != Some(false) && !self.bypassed() && !self.sandbox_noticed {
@@ -710,13 +687,7 @@ impl Extras {
             (false, true) => Some("default"),
             (false, false) => None,
         };
-        store.update_state(&self.session_id, |s| {
-            if s.collaboration_mode.as_deref() == label {
-                return false;
-            }
-            s.collaboration_mode = label.map(str::to_owned);
-            true
-        });
+        store.set_collaboration_mode(&self.session_id, label);
     }
 
     fn thread_result(&mut self, result: &Value, store: &SessionStore) {
@@ -766,16 +737,7 @@ impl Extras {
             }
             d
         };
-        store.update_state(&self.session_id, |s| {
-            let mut status = s.windows_sandbox.clone().unwrap_or(WindowsSandboxStatus {
-                ready: true,
-                status: "ready".into(),
-                detail: None,
-            });
-            status.detail = Some(detail.clone());
-            s.windows_sandbox = Some(status);
-            true
-        });
+        store.record_windows_sandbox_warning(&self.session_id, detail.clone());
         if !self.bypassed() && !self.writable_noticed {
             self.writable_noticed = true;
             self.notice(conv, format!("Windows sandbox warning: {detail}."));
@@ -804,14 +766,14 @@ impl Extras {
             .and_then(Value::as_str)
             .unwrap_or("setup did not complete")
             .to_string();
-        store.update_state(&self.session_id, |s| {
-            s.windows_sandbox = Some(WindowsSandboxStatus {
+        store.set_windows_sandbox(
+            &self.session_id,
+            Some(WindowsSandboxStatus {
                 ready: false,
                 status: "setupFailed".into(),
                 detail: Some(error.clone()),
-            });
-            true
-        });
+            }),
+        );
         self.notice(
             conv,
             format!("Codex's Windows sandbox setup failed: {error}"),
@@ -2570,16 +2532,10 @@ mod lifetime_tests {
         x.observe(&warn, &store, &conv, &tx, None, false);
         assert_eq!(notices(&conv), 0);
         yolo.store(false, Ordering::Relaxed);
-        store.update_state("s", |s| {
-            s.windows_sandbox = None;
-            true
-        });
+        store.set_windows_sandbox("s", None);
         answer(&mut x, &mut rx, "notConfigured");
         assert_eq!(notices(&conv), 1);
-        store.update_state("s", |s| {
-            s.windows_sandbox = None;
-            true
-        });
+        store.set_windows_sandbox("s", None);
         answer(&mut x, &mut rx, "updateRequired");
         assert_eq!(notices(&conv), 1, "at most once per session");
         x.observe(&warn, &store, &conv, &tx, None, false);

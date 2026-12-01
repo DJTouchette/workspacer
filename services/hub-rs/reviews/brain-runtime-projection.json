@@ -4,7 +4,7 @@
       "status": "ported",
       "sha256": "859499b9f11715f4c989c7163c6c9ef6fa0feb8f1a964511b60c595c6f3c3dd4",
       "replacement": [
-        "services/hub-rs/src/services/snapshots.rs"
+        "services/hub-rs/src/services/sessions/snapshots.rs"
       ],
       "tests": [
         "services/hub-rs/tests/snapshots.rs"

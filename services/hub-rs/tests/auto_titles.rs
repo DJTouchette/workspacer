@@ -12,7 +12,7 @@ use std::{
     process::Command,
     time::Duration,
 };
-use workspacer_hub::{Options, backend::Backend, client::Client, services::config::Config};
+use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
 
 fn calls(root: &Path) -> Vec<Value> {
     std::fs::read_to_string(root.join("titler-calls.jsonl"))
@@ -168,7 +168,7 @@ async fn run(root: PathBuf) {
     let client = connect(&backend).await;
     let mut events = client.events();
     client
-        .topics(["agent.snapshot".into()].into())
+        .topics(["sessions.snapshot".into()].into())
         .await
         .unwrap();
     let spawn = async |extra: Value| {
@@ -176,7 +176,7 @@ async fn run(root: PathBuf) {
         for (key, value) in extra.as_object().unwrap() {
             params[key] = value.clone();
         }
-        let receipt = client.call("agents.spawn", params).await.unwrap();
+        let receipt = client.call("launch.spawn", params).await.unwrap();
         receipt["sessionId"].as_str().unwrap().to_owned()
     };
 
@@ -234,11 +234,11 @@ async fn run(root: PathBuf) {
         }
     })
     .await
-    .expect("label update was published as agent.snapshot");
+    .expect("label update was published as sessions.snapshot");
     // Later turns never re-title.
     client
         .call(
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"sessionId":titled,"text":"now also handle tablets"}),
         )
         .await
@@ -321,7 +321,7 @@ async fn run(root: PathBuf) {
         .unwrap();
     client
         .call(
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"sessionId":paused,"text":"and check the csv columns"}),
         )
         .await

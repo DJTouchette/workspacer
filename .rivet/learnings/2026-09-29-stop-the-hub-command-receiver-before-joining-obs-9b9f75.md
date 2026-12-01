@@ -5,7 +5,7 @@ confidence: high
 suggested_doc: native-embedded-backend
 related_paths:
   - services/hub-rs/src/runtime.rs
-  - services/hub-rs/src/services/library_watch.rs
+  - services/hub-rs/src/services/workspace/library_watch.rs
   - services/hub-rs/tests/visible_terminal.rs
 promoted: false
 ---

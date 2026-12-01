@@ -2,15 +2,12 @@
 title: "Hub Jobs: recurring/one-off tasks (spawn an agent, call a capability, run shell)"
 tags: [hub, rust, jobs, scheduler, automation, security-invariant, desktop]
 related_paths:
-  - "services/hub-rs/src/services/jobs.rs"
-  - "services/hub-rs/src/services/jobs/reference_tests.rs"
-  - "services/hub-rs/src/services/jobs/docs_tests.rs"
+  - "services/hub-rs/src/services/scheduling/jobs.rs"
+  - "services/hub-rs/src/services/scheduling/jobs/reference_tests.rs"
+  - "services/hub-rs/src/services/scheduling/jobs/docs_tests.rs"
   - "services/hub-rs/src/cli/admin.rs"
   - "services/hub-rs/src/mcp.rs"
   - "services/hub-rs/tests/jobs.rs"
-  - "apps/desktop/src/renderer/src/components/settings/JobsSection.tsx"
-  - "apps/desktop/src/main/shared/ipcTypes.ts"
-  - "apps/desktop/src/renderer/src/backend/webBackend.ts"
   - "landing/docs.html"
 owner: Damien Touchette
 last_reviewed: 2026-09-30
@@ -21,7 +18,7 @@ last_reviewed: 2026-09-30
 ## Current Rust ownership
 
 The current scheduler/spec/history/execution owner is
-`services/hub-rs/src/services/jobs.rs` and its submodules. CLI jobs use
+`services/hub-rs/src/services/scheduling/jobs.rs` and its submodules. CLI jobs use
 `src/cli/admin.rs`; MCP is in `src/mcp.rs`. Run the Rust `--test jobs` target
 and the owning library tests. `services/hub-rs/JOBS_MIGRATION.md` records intentional differences
 and real restart/failure evidence. The policy descriptions below are retained;
@@ -87,9 +84,9 @@ Actions are `spawn` (cwd and prompt required), `call` (method required), or
 recursion and `hub:` federation. A shell command remains ordinary host code;
 these method restrictions do not sandbox it.
 
-Spawn first runs its context steps, then calls `agents.spawn` with cwd, job
+Spawn first runs its context steps, then calls `launch.spawn` with cwd, job
 name as label, and any provider/model/effort/permissionMode fields. It then
-calls `agents.sendMessage` with the returned session ID and prepared prompt.
+calls `sessions.sendMessage` with the returned session ID and prepared prompt.
 Calls use the hub's self-dialed bus client, so the selected provider's current
 spawn validation and routing apply. The job schema has no profile ID or MCP
 item selection; do not describe historical profile scrubbing as a separate
@@ -105,7 +102,7 @@ A due invocation encountered while that job is still running records
 `skipped`, never queues. Sleeping through multiple interval ticks produces
 one due run on wake, then reschedules from now. Run history keeps the latest
 30 records per job with status `ok`, `error`, or `skipped`; `jobs.list` also
-exposes `running`, `nextRunAt`, and `lastRun`. Failed runs publish `notify.post`.
+exposes `running`, `nextRunAt`, and `lastRun`. Failed runs publish `notifications.posted`.
 There is no dedicated job event namespace; the Jobs editor polls while open.
 
 ## Context steps and guards
@@ -163,7 +160,7 @@ can still be replaced by the atomic save.
 `proposedBy` (default “an agent”). It never overwrites a row directly. A
 proposal may name `replaces: <id>` of an existing APPROVED job (validated at
 propose time; a proposal cannot target another proposal). Pending
-proposals are capped at 20 and publish an informational `notify.post` targeting
+proposals are capped at 20 and publish an informational `notifications.posted` targeting
 Settings → Jobs. The label records who proposed it; it is not authenticated
 identity or a permission field.
 
@@ -178,7 +175,7 @@ method exists for it. `jobs.remove` of a job also drops proposals replacing it.
 
 Since 2026-10-06 there is NO job authoring UI in either app: jobs are written
 by agents via the app-owned `scheduled-jobs` collaboration skill
-(`apps/desktop/assets/skills/scheduled-jobs`, pointed at alongside spawn-agent
+(`services/hub-rs/assets/skills/scheduled-jobs`, pointed at alongside spawn-agent
 and project-brief by both installers) plus `propose_job`. The views only
 approve/reject, pause/resume, run and remove. The power-down template chip was
 removed with the editor; `contracts/job-preset-power-down.json` is still pinned

@@ -21,6 +21,52 @@ fn zero(value: &u32) -> bool {
     *value == 0
 }
 
+/// The hub-to-hub protocol this build speaks. A hub states it in the
+/// `hello` it sends every connection, a federation link asks for it in its
+/// URL (`hubProtocol`), and a Node's relay states it when it registers.
+/// Builds before this number existed send none and read as 1.
+///
+/// - 1: the bus as the Electron app left it (`agents.*`/`claude.*` session
+///   controls, `agent.*` session events, `host.resources`, `notify.post`).
+/// - 2: the bus renames of domain model section 5a: remote dispatch asks a
+///   peer for `launch.spawn`, federation forwards `sessions.*` and
+///   `hosts.*`, and placement reads `hub:<peer>/hosts.resources`.
+///
+/// Bump it whenever a name that crosses between hubs changes; peers of
+/// another protocol are refused with [`HubProtocolMismatch`].
+/// One value with the apps: `workspacer_kernel::HUB_PROTOCOL`.
+pub const HUB_PROTOCOL: u32 = workspacer_kernel::HUB_PROTOCOL;
+
+/// A peer hub or Node speaks another hub protocol. Its text is what the
+/// user sees (federation peers, the relay status, the log).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubProtocolMismatch(pub String);
+
+impl std::fmt::Display for HubProtocolMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for HubProtocolMismatch {}
+
+/// `None` when `theirs` (0 for a build that states none) is this build's
+/// protocol, else why `who` ("peer laptop", "this Node's hub") is refused.
+pub fn hub_protocol_mismatch(who: &str, theirs: u32) -> Option<HubProtocolMismatch> {
+    let theirs = theirs.max(1);
+    (theirs != HUB_PROTOCOL).then(|| {
+        HubProtocolMismatch(if theirs < HUB_PROTOCOL {
+            format!(
+                "{who} runs an older Workspacer (hub protocol {theirs}, this hub speaks {HUB_PROTOCOL}); update both hubs to the same release"
+            )
+        } else {
+            format!(
+                "{who} runs a newer Workspacer (hub protocol {theirs}, this hub speaks {HUB_PROTOCOL}); update this hub to the same release"
+            )
+        })
+    })
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct Event {
@@ -58,6 +104,10 @@ pub struct Frame {
     pub wants_caller_context: bool,
     #[serde(skip_serializing_if = "zero")]
     pub caller_context_version: u32,
+    /// The sender's [`HUB_PROTOCOL`]: on every `hello`, and on a Node
+    /// relay's `register`.
+    #[serde(skip_serializing_if = "zero")]
+    pub hub_protocol: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_caller: Option<ProviderCaller>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -117,7 +167,7 @@ impl Frame {
                     | "routing.preferences.reset"
             )
         {
-            crate::services::routing::validate_preferences_raw(
+            crate::services::usage::routing::validate_preferences_raw(
                 raw.params
                     .map(|params| params.get().as_bytes())
                     .unwrap_or(b"{}"),
@@ -167,11 +217,10 @@ pub fn provider_timeout(method: &str, base: std::time::Duration) -> std::time::D
         method
     };
     let seconds = match method {
-        "agents.spawn" | "desktop.worktreeCreate" => 360,
-        "claude.handoffAgentBrief" => 180,
-        "claude.handoffSummaryBrief" => 150,
-        "desktop.diagnose" => 120,
-        "desktop.managerRequestSend" | "desktop.worktreeRemove" => 60,
+        "launch.spawn" => 360,
+        "launch.handoffAgentBrief" => 180,
+        "launch.handoffSummaryBrief" => 150,
+        "app.diagnose" => 120,
         _ => 0,
     };
     base.max(Duration::from_secs(seconds))

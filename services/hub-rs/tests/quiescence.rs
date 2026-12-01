@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use workspacer_hub::services::quiescence::*;
+use workspacer_hub::services::topology::quiescence::*;
 fn empty(now_ms: i64) -> Evidence {
     Evidence {
         now_ms,

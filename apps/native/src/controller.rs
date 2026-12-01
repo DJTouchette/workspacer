@@ -1,12 +1,13 @@
 //! A single background reducer owns network state. The UI receives coalesced,
 //! immutable views; it never parses JSON or waits for I/O during rendering.
+use crate::kernel::{Provider, SessionId, SessionMode, Transport, events, methods};
 use anyhow::{Result, anyhow};
 use futures_util::{
     StreamExt,
     future::{AbortHandle, Abortable, BoxFuture},
     stream::FuturesUnordered,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
@@ -14,17 +15,35 @@ use std::{
 };
 use tokio::time::Instant;
 
+use crate::conversation::conversation_controller::Held;
+use crate::launch::launch_controller::HandoffSpawn;
+pub use crate::launch::new_session::NewSession;
+pub use crate::launch::state::SpawnReceipt;
+pub use crate::sessions::controls::Action;
+pub use crate::sessions::state::{ActionReceipt, ArchiveReceipt, ChildTarget, PendingMessage};
+use crate::sessions::terminal_controller::{Shell, ShellStep};
+pub use crate::shell::view::View;
+pub use crate::wire::bus::{hello_methods, method_matches};
+pub use crate::workspace::state::ProjectTouchReceipt;
+
+use crate::requests::{
+    ContextRequest, ConversationRequest, FollowUp, Policy, SessionsRequest, Settled,
+    TopologyRequest, WorkspaceRequest,
+};
 use crate::{
-    backend::Backend,
-    bus::{Config, Event},
-    launch::{Catalog, CatalogKey, Permission, absolute_directory, parse_models},
-    model::{ConversationSnapshot, Delta, Fold, Session, Transcript},
+    conversation::transcript::Delta,
+    conversation::transcript::Transcript,
+    launch::{Catalog, CatalogKey},
+    sessions::session::Session,
+    wire::backend::Backend,
+    wire::bus::{Config, Event},
+    wire::dto::session::SessionPatch,
 };
 
-const MAX_SESSIONS: usize = 10_000;
+pub(crate) const MAX_SESSIONS: usize = 10_000;
 /// How often a changed view is published to the UI (20 a second): each
 /// publish clones the view and re-renders the window.
-const FRAME_INTERVAL: Duration = Duration::from_millis(50);
+pub(crate) const FRAME_INTERVAL: Duration = Duration::from_millis(50);
 /// Conversation items per page: opening a session reads only the newest page,
 /// and each "earlier messages" step widens the window by one more.
 pub const CONVERSATION_PAGE: usize = 200;
@@ -33,327 +52,16 @@ pub const CONVERSATION_PAGE: usize = 200;
 pub const IMAGES_AS_MARKERS: &str =
     "Images were sent as file paths; the agent reads them from disk.";
 
-#[derive(Clone, Debug)]
-pub enum Action {
-    /// `agents.sendMessage` with the hub's default delivery: while a turn
-    /// runs the agent reads it at its next step (Claude's tool boundary,
-    /// Codex's `turn/steer`); otherwise it starts a turn.
-    Send(String),
-    /// `delivery: "now"`: the agent sets background work aside (Claude) or
-    /// is interrupted (Codex) and reads the message immediately.
-    SendNow(String),
-    /// [`Self::Send`] (or, with `now`, [`Self::SendNow`]) carrying
-    /// `files.upload` paths the hub hands the provider as real images.
-    SendImages {
-        text: String,
-        images: Vec<String>,
-        now: bool,
-    },
-    /// A change to the session's hub-owned message queue.
-    Queue(crate::queue::Op),
-    /// Allow once or deny, for the card the user saw (its `requestId`; see
-    /// [`Card`]).
-    Approve(bool, Card),
-    /// Deny the pending tool with a note the agent reads, so it can change
-    /// course instead of guessing why. Codex also gets the note as a user
-    /// message ("Denied …: note").
-    DenyWithNote(String, Card),
-    /// Allow, and grant exactly one of the card's session-scoped "Always
-    /// allow" options (`alwaysOption`). `label` is what the button said.
-    AlwaysAllow {
-        option: String,
-        label: String,
-        card: String,
-    },
-    Stop,
-    Answer(String, Card),
-    Answers(Vec<String>, Card),
-    Terminate,
-    /// Summarise the conversation out of the context window now
-    /// (`claude.compact`), optionally steering what the summary keeps.
-    Compact(String),
-    /// Codex: drop the turns from this user message on (`claude.revert`);
-    /// the conversation is re-read from the cut.
-    Revert(String),
-    /// Codex plan (collaboration) mode on, or off back to `posture` (the
-    /// session's `ask` / `yolo`), through `claude.setPermissionMode`.
-    SetPlanMode {
-        plan: bool,
-        posture: String,
-    },
-    /// Codex review of changes (`agents.review`), inline in this thread.
-    Review(crate::codex_extras::ReviewTarget),
-    /// Set, pause/resume/complete or clear the thread's goal.
-    Goal(crate::codex_extras::GoalChange),
-    /// Codex on Windows: set its sandbox up (`agents.windowsSandboxSetup`).
-    SandboxSetup,
-    /// Name the session on the hub (`agents.rename`), for every client and,
-    /// for Codex, its thread.
-    Rename(String),
-    /// Re-read the session's MCP servers (`sessions.mcpStatus`).
-    McpStatus,
-    /// Reconnect one MCP server (`claude.mcpReconnect`).
-    McpReconnect(String),
-    /// Ask the CLI to turn fast mode on or off (`claude.setFastMode`); the
-    /// row's `fastMode` says what it did.
-    SetFastMode(bool),
-    SetModel {
-        model: String,
-        context_window: Option<u64>,
-        /// Then also switch effort (`claude.setEffort`, after the model call
-        /// succeeds); `None` leaves the session's effort alone.
-        effort: Option<String>,
-    },
-    /// Live reasoning-effort switch: Claude's `/effort` command or Codex's
-    /// thread settings, chosen by the hub per provider.
-    SetEffort(String),
-    /// Live access-mode switch (`claude.setPermissionMode`): the provider's
-    /// wire id, verified by the daemon (Claude's shift+tab cycle, Codex's
-    /// approval flag), and the label the notice names.
-    SetPermission {
-        mode: String,
-        label: String,
-    },
-}
-
-/// The id of the card a decision or answer was made on (the session's
-/// `pendingRequestId` as the user saw it). `None` when the card has none
-/// (hook approvals, older daemons): the hub then binds it to the card shown
-/// when it arrives.
-pub type Card = Option<String>;
-
-/// Stamp a card binding on decision and answer params.
-fn bound(mut params: Value, card: &Card) -> Value {
-    if let Some(card) = card {
-        params["requestId"] = json!(card);
-    }
-    params
-}
-
-impl Action {
-    /// The bus call this action makes for session `id`.
-    pub fn wire(&self, id: &str) -> (&'static str, Value) {
-        match self {
-            Self::Terminate => ("claude.signal", json!({"sessionId":id,"signal":"SIGTERM"})),
-            Self::Answers(answers, card) => (
-                "claude.answer",
-                bound(
-                    json!({"sessionId":id,"answers":answers,"answerKinds":vec!["text"; answers.len()]}),
-                    card,
-                ),
-            ),
-            Self::AlwaysAllow { option, card, .. } => (
-                "claude.approve",
-                json!({"sessionId":id,"decision":"yes","alwaysOption":option,"requestId":card}),
-            ),
-            Self::Compact(instructions) => {
-                let mut params = json!({"sessionId":id});
-                if !instructions.trim().is_empty() {
-                    params["instructions"] = json!(instructions.trim());
-                }
-                ("claude.compact", params)
-            }
-            Self::Revert(uuid) => (
-                "claude.revert",
-                json!({"sessionId":id,"userMessageId":uuid}),
-            ),
-            Self::SetPlanMode { plan, posture } => (
-                "claude.setPermissionMode",
-                json!({"sessionId":id,"mode":if *plan { "plan" } else { posture.as_str() }}),
-            ),
-            Self::Review(target) => (
-                "agents.review",
-                json!({"sessionId":id,"target":target.wire().unwrap_or(Value::Null)}),
-            ),
-            Self::Goal(change) => change.wire(id),
-            Self::SandboxSetup => ("agents.windowsSandboxSetup", json!({"sessionId":id})),
-            Self::Rename(name) => ("agents.rename", json!({"sessionId":id,"name":name.trim()})),
-            Self::McpStatus => ("sessions.mcpStatus", json!({"sessionId":id})),
-            Self::McpReconnect(server) => (
-                "claude.mcpReconnect",
-                json!({"sessionId":id,"server":server}),
-            ),
-            Self::SetFastMode(enabled) => (
-                "claude.setFastMode",
-                json!({"sessionId":id,"enabled":enabled}),
-            ),
-            Self::SetModel {
-                model,
-                context_window,
-                ..
-            } => (
-                "claude.setModel",
-                json!({"sessionId":id,"model":model,"modelIdentity":model,"contextWindow":context_window}),
-            ),
-            Self::SetEffort(effort) => {
-                ("claude.setEffort", json!({"sessionId":id,"effort":effort}))
-            }
-            Self::SetPermission { mode, .. } => (
-                "claude.setPermissionMode",
-                json!({"sessionId":id,"mode":mode}),
-            ),
-            Self::Send(text) => ("agents.sendMessage", json!({"sessionId":id, "text":text})),
-            Self::SendNow(text) => (
-                "agents.sendMessage",
-                json!({"sessionId":id, "text":text, "delivery":"now"}),
-            ),
-            Self::SendImages { text, images, now } => {
-                let mut params = json!({"sessionId":id, "text":text,
-                    "images": images.iter().map(|path| json!({"path":path})).collect::<Vec<_>>()});
-                if *now {
-                    params["delivery"] = json!("now");
-                }
-                ("agents.sendMessage", params)
-            }
-            Self::Queue(op) => op.wire(id),
-            Self::DenyWithNote(reason, card) => (
-                "claude.approve",
-                bound(
-                    json!({"sessionId":id, "decision":"no", "reason":reason}),
-                    card,
-                ),
-            ),
-            Self::Approve(yes, card) => (
-                "claude.approve",
-                bound(
-                    json!({"sessionId":id, "decision":if *yes {"yes"} else {"no"}}),
-                    card,
-                ),
-            ),
-            Self::Stop => ("claude.signal", json!({"sessionId":id, "signal":"SIGINT"})),
-            Self::Answer(text, card) => (
-                "claude.answer",
-                bound(
-                    json!({"sessionId":id, "text":text,"answers":[text],"answerKinds":["text"]}),
-                    card,
-                ),
-            ),
-        }
-    }
-
-    /// The bus method this action calls, for hiding what the connection's
-    /// access cannot use.
-    pub fn method(&self) -> &'static str {
-        self.wire("").0
-    }
-
-    /// A decision or answer bound to a card.
-    pub fn card(&self) -> Option<&str> {
-        match self {
-            Self::Approve(_, card)
-            | Self::DenyWithNote(_, card)
-            | Self::Answer(_, card)
-            | Self::Answers(_, card) => card.as_deref(),
-            Self::AlwaysAllow { card, .. } => Some(card),
-            _ => None,
-        }
-    }
-
-    /// The message a send delivers to the transcript now.
-    pub fn sent_text(&self) -> Option<&str> {
-        match self {
-            Self::Send(text) | Self::SendNow(text) | Self::SendImages { text, .. } => Some(text),
-            _ => None,
-        }
-    }
-
-    /// The composer draft this action carries away once it succeeds: a send,
-    /// or a draft put on the queue.
-    pub fn draft_text(&self) -> Option<&str> {
-        match self {
-            Self::Queue(crate::queue::Op::Add(text)) => Some(text),
-            other => other.sent_text(),
-        }
-    }
-}
-
-/// User-entered launch settings. Paths refer to the connected hub's machine.
-#[derive(Clone, Debug, Default)]
-pub struct NewSession {
-    pub provider: String,
-    pub cwd: String,
-    pub label: String,
-    pub model: String,
-    pub message: String,
-    pub context_window: Option<u64>,
-    pub permission: Permission,
-    /// Reasoning effort id; empty = the provider's default for the model.
-    pub effort: String,
-    pub resume_session_id: Option<String>,
-}
-
-impl NewSession {
-    pub fn params(&self) -> Result<Value> {
-        anyhow::ensure!(
-            matches!(self.provider.as_str(), "claude" | "codex" | "antigravity"),
-            "Choose Claude, Codex, or Antigravity"
-        );
-        let cwd = self.cwd.trim();
-        anyhow::ensure!(
-            absolute_directory(cwd),
-            "Enter an absolute project directory on the hub's machine"
-        );
-        anyhow::ensure!(
-            self.message.len() <= 65536,
-            "Initial message must be at most 64 KiB"
-        );
-        let mode = self.permission.wire(&self.provider)?;
-        let mut params = json!({"provider":self.provider,"cwd":cwd,"transport":"stream",
-            "skipPermissions":self.permission == Permission::FullAccess,"permissionMode":mode});
-        if let Some(id) = &self.resume_session_id {
-            params["resumeSessionId"] = json!(id);
-        }
-        if let Some(window) = self.context_window {
-            anyhow::ensure!(
-                window > 0 && !self.model.trim().is_empty(),
-                "Choose a model for the context window"
-            );
-            params["contextWindow"] = json!(window);
-        }
-        let effort = self.effort.trim();
-        if !effort.is_empty() {
-            anyhow::ensure!(
-                crate::launch::valid_effort(effort),
-                "Choose an effort level from the list"
-            );
-            params["effort"] = json!(effort);
-        }
-        for (key, value) in [
-            ("label", &self.label),
-            ("model", &self.model),
-            ("message", &self.message),
-        ] {
-            if !value.trim().is_empty() {
-                params[key] = json!(value.trim());
-            }
-        }
-        // No name given: ask the owning hub to name it after its first
-        // exchange (`agents.autoTitle`). A typed label is never replaced.
-        if self.label.trim().is_empty() {
-            params["autoTitle"] = json!(true);
-        }
-        Ok(params)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct SpawnReceipt {
-    pub number: u64,
-    pub session: Option<String>,
-    pub error: Option<String>,
-    pub unsent_message: Option<String>,
-}
-
 pub enum Command {
     /// Consume a rendered UI intent; this does not acknowledge a remote tool.
     ConsumeUiRequest(u64),
     /// Bound to the pause the user actually saw, never a future stop episode.
     ResumePowerPause(u64),
-    Select(String),
+    Select(SessionId),
     OpenRecent(Box<Session>),
-    Request(crate::features::Request),
+    Request(ContextRequest),
     Act {
-        session: String,
+        session: SessionId,
         action: Action,
     },
     Refresh,
@@ -365,361 +73,18 @@ pub enum Command {
     /// or return to its parent with `None`.
     ViewChild(Option<ChildTarget>),
     Create(NewSession),
-    /// Continue a session with the other provider; see [`crate::handoff`].
-    Handoff(crate::handoff::Request),
+    /// Continue a session with the other provider; see [`crate::launch::handoff`].
+    Handoff(crate::launch::handoff::Request),
     LoadModels {
         key: CatalogKey,
         refresh: bool,
     },
-    /// An agent's interactive shell; see [`crate::terminal`].
-    Terminal(crate::terminal::Command),
-    /// The Hosts view opened (`true`) or closed: while open, `host.*` and
-    /// `queue.*` events are watched and folded into `View::hosts_live`, and
+    /// An agent's interactive shell; see [`crate::sessions::terminal`].
+    Terminal(crate::sessions::terminal::Command),
+    /// The Hosts view opened (`true`) or closed: while open, `hosts.*` and
+    /// `queue.*` events are watched and folded into `TopologyState::hosts_live`, and
     /// a reconnect re-reads the snapshot. The view reads it itself.
     WatchHosts(bool),
-}
-
-/// A provider-native subagent of a session (Claude's Task/Agent children).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChildTarget {
-    pub parent: String,
-    pub agent: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct Receipt {
-    pub number: u64,
-    pub session: String,
-    pub action: Action,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct PendingMessage {
-    pub number: u64,
-    pub session: String,
-    pub text: String,
-    /// Sent while the agent was busy: read inside the running turn, not
-    /// held for its end.
-    pub steered: bool,
-    /// Sent with `delivery: "now"`.
-    pub now: bool,
-    /// The daemon itself reported holding it until the turn ends (a
-    /// provider that cannot steer).
-    pub queued: bool,
-    pub accepted: bool,
-    /// The uuid the hub stamped on it (`messageUuid`, Claude stream).
-    pub uuid: Option<String>,
-    pub before: Option<crate::reading::Anchor>,
-}
-
-/// A completed archive/restore, including failures, so the UI can settle the
-/// exact change it optimistically showed (not a later one for the session).
-#[derive(Clone, Debug)]
-pub struct ArchiveReceipt {
-    pub number: u64,
-    pub session: String,
-    pub archived: bool,
-    pub error: Option<String>,
-}
-
-/// Recent completed recency updates, including failures, attributed to the
-/// accepted launch's project and timestamp (not a later request in the slot).
-#[derive(Clone, Debug)]
-pub struct ProjectTouchReceipt {
-    pub number: u64,
-    pub path: String,
-    pub at: i64,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct View {
-    pub ui_requests: Vec<crate::ui_requests::Request>,
-    pub ui_request_warning: String,
-    pub catalog: Catalog,
-    pub requests: BTreeMap<&'static str, crate::features::RequestState>,
-    /// Latest successful snapshot survives replacement/loading of request slots.
-    pub project_registry: Option<Arc<Value>>,
-    /// Last 128 completed touches; pending touches are never evicted or coalesced.
-    pub project_touch_receipts: VecDeque<ProjectTouchReceipt>,
-    /// The hub's shared archived-session document (newest version seen), or
-    /// `None` while unknown or when this hub predates shared archives.
-    pub session_archive: Option<Arc<Value>>,
-    /// Last 128 completed archive/restore requests.
-    pub archive_receipts: VecDeque<ArchiveReceipt>,
-    /// The hub's shared open-session document (`sessionOpen.get`, newest
-    /// version seen): `{version, open: {sessionId: sinceMs}}`. A stopped
-    /// session listed here is Paused. `None` until a read succeeds, and for
-    /// hubs that predate the shared open set (then nothing reads as Paused).
-    pub session_open: Option<Arc<Value>>,
-    /// The hub's shared finished-turn document (`sessionSeen.get`, newest
-    /// version seen): `{version, unseen: {sessionId: finishedAtMs}}`. `None`
-    /// until a read succeeds, and for hubs that predate it (then no session
-    /// reads as finished-unseen).
-    pub session_unseen: Option<Arc<Value>>,
-    pub connected: bool,
-    pub power_paused: bool,
-    pub power_pause_generation: u64,
-    pub can_resume_power_pause: bool,
-    pub sessions: Arc<Vec<Session>>,
-    pub selected: Option<String>,
-    pub transcript: Transcript,
-    pub pending_messages: Vec<PendingMessage>,
-    pub loading: bool,
-    /// An "earlier messages" page is in flight.
-    pub loading_older: bool,
-    /// The last `usage.report` read; kept across failed refreshes.
-    pub usage: Option<Arc<Value>>,
-    /// Why the latest `usage.report` read failed; cleared by the next success.
-    pub usage_error: Option<String>,
-    /// Whether each provider's CLI is installed on the hub's host, from
-    /// `providers.checkAll`. A provider missing here is unknown.
-    pub installed: BTreeMap<String, bool>,
-    /// When set, `transcript` is this subagent's conversation, not the
-    /// selected session's; the parent stays `selected`.
-    pub child: Option<ChildTarget>,
-    pub sessions_loading: bool,
-    pub busy: bool,
-    pub notice: String,
-    pub receipt: Option<Receipt>,
-    pub creating: bool,
-    pub spawn_receipt: Option<SpawnReceipt>,
-    /// The handoff in flight (at most one per connection).
-    pub handoff: Option<crate::handoff::Progress>,
-    /// The latest finished handoff, including refusals and failures.
-    pub handoff_receipt: Option<crate::handoff::Receipt>,
-    /// Each agent's shell, by agent session id. Shell sessions themselves
-    /// never appear in `sessions`.
-    pub terminals: BTreeMap<String, crate::terminal::Terminal>,
-    /// Shell output waiting for the window (shared, not snapshotted).
-    pub terminal_feed: Arc<crate::terminal::Feed>,
-    /// The bus methods this connection may call, as the hub's hello listed
-    /// them (`*` = all, the owner). `None` when the hub did not say (an
-    /// in-process backend, older hubs): everything is offered and the hub
-    /// still refuses what the caller may not do.
-    pub methods: Option<Arc<Vec<String>>>,
-    /// `host.resources` and `queue.changed` events since the last Hosts
-    /// snapshot, local and forwarded from peers; see [`crate::hosts::Live`].
-    pub hosts_live: crate::hosts::Live,
-}
-
-impl View {
-    /// Whether this connection's access tier includes `method`: controls it
-    /// cannot use are hidden rather than refused after a click.
-    pub fn may_call(&self, method: &str) -> bool {
-        self.methods
-            .as_ref()
-            .is_none_or(|methods| methods.iter().any(|m| method_matches(m, method)))
-    }
-}
-
-/// One entry of a hello's method list: `*` (everything), an exact method, or
-/// a namespace wildcard such as `git.*` (every `git.` method, not `git` or
-/// `gitx.status`).
-pub fn method_matches(pattern: &str, method: &str) -> bool {
-    match pattern.strip_suffix('*') {
-        Some("") => true,
-        Some(prefix) if prefix.ends_with('.') => {
-            method.len() > prefix.len() && method.starts_with(prefix)
-        }
-        _ => pattern == method,
-    }
-}
-
-/// The method list a hub's `hello` frame carries, if it carries one.
-pub fn hello_methods(hello: &Value) -> Option<Vec<String>> {
-    hello["methods"].as_array().map(|list| {
-        list.iter()
-            .filter_map(Value::as_str)
-            .take(4096)
-            .map(str::to_owned)
-            .collect()
-    })
-}
-
-#[cfg(test)]
-mod republish_tests {
-    use super::*;
-
-    fn worker() -> Worker {
-        let config = crate::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
-        Worker::new(Backend::connect(config).0)
-    }
-
-    fn data(topic: &str, data: Value) -> Event {
-        Event::Data {
-            topic: topic.into(),
-            data,
-            hub: None,
-        }
-    }
-
-    /// Only a change republishes: a repeated snapshot and terminal bytes
-    /// (which wake the window through the feed) leave the view alone.
-    #[tokio::test]
-    async fn repeated_snapshots_and_terminal_output_do_not_republish() {
-        let mut worker = worker();
-        let snapshot = json!({"sessionId":"a","label":"One","mode":"working"});
-        worker.event(data("agent.snapshot", snapshot.clone())).await;
-        assert!(worker.fleet_dirty);
-        (worker.dirty, worker.fleet_dirty) = (false, false);
-
-        worker.event(data("agent.snapshot", snapshot)).await;
-        assert!(!worker.dirty && !worker.fleet_dirty, "same snapshot");
-
-        worker
-            .event(data(
-                "agent.snapshot",
-                json!({"sessionId":"a","label":"Two"}),
-            ))
-            .await;
-        assert!(worker.fleet_dirty, "a changed label republishes");
-        (worker.dirty, worker.fleet_dirty) = (false, false);
-
-        worker.event(data("pty.bytes.shell", json!("aGk="))).await;
-        assert!(!worker.dirty && !worker.fleet_dirty, "terminal output");
-    }
-
-    /// The window's wake loop holds the feed from the channel's first view,
-    /// published before any worker exists; the worker must queue into it.
-    #[tokio::test]
-    async fn worker_queues_output_into_the_feed_the_window_waits_on() {
-        let (controller, commands, updates) = Controller::channels();
-        let waited_on = controller.views.borrow().terminal_feed.clone();
-        let config = crate::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
-        let (sender, events) = async_channel::unbounded();
-        drop(sender);
-        // A closed event stream publishes once and stops.
-        Worker::new(Backend::connect(config).0)
-            .run(events, commands, updates)
-            .await;
-        assert!(Arc::ptr_eq(
-            &controller.views.borrow().terminal_feed,
-            &waited_on
-        ));
-    }
-
-    /// Typing settles one input call per key; a delivered key, a resize and
-    /// a keepalive leave the view alone, and a failed delivery still shows.
-    #[tokio::test]
-    async fn delivered_terminal_input_does_not_republish() {
-        let mut worker = worker();
-        worker.shells.insert(
-            "a".into(),
-            Shell {
-                id: Some("shell".into()),
-                cwd: "/work".into(),
-                wanted: true,
-                attached: true,
-                generation: 1,
-                input: Vec::new(),
-                input_busy: true,
-                size: (100, 24),
-                resize_pending: false,
-                resize_busy: true,
-                last_keepalive: Instant::now(),
-            },
-        );
-        let epoch = worker.epoch;
-        for step in [
-            ShellStep::Input(Ok(json!({"ok":true}))),
-            ShellStep::Resized,
-            ShellStep::Keepalive(Ok(json!({"ok":true}))),
-        ] {
-            worker
-                .complete(Completion::Terminal(epoch, "a".into(), 1, step))
-                .await;
-            assert!(!worker.dirty && !worker.fleet_dirty);
-        }
-        assert!(!worker.shells["a"].input_busy && !worker.shells["a"].resize_busy);
-
-        worker
-            .complete(Completion::Terminal(
-                epoch,
-                "a".into(),
-                1,
-                ShellStep::Input(Err(anyhow!("closed"))),
-            ))
-            .await;
-        assert!(worker.dirty, "a failed delivery is shown");
-        assert!(
-            worker.view.terminals["a"]
-                .error
-                .as_deref()
-                .is_some_and(|e| e.starts_with("Input was not delivered"))
-        );
-        worker.dirty = false;
-        // The next delivered key clears that error, which is a change.
-        worker
-            .complete(Completion::Terminal(
-                epoch,
-                "a".into(),
-                1,
-                ShellStep::Input(Ok(json!({"ok":true}))),
-            ))
-            .await;
-        assert!(worker.dirty && worker.view.terminals["a"].error.is_none());
-    }
-
-    /// A hub's alias-version guess lasts as long as that hub's connection:
-    /// leaving it or reconnecting forgets it, and a late seed from a hub
-    /// already left teaches nothing.
-    #[tokio::test]
-    async fn a_hubs_alias_guesses_end_with_its_connection() {
-        let name = || crate::model::model_display_name("haiku");
-        let seed =
-            |epoch| Completion::ModelSeed(epoch, Ok(vec![("haiku".into(), "Haiku 7.3".into())]));
-        let mut worker = worker();
-        let left = worker.epoch;
-        worker.complete(seed(left)).await;
-        assert_eq!(name(), "Haiku 7.3");
-        worker.disconnected("gone".into(), false);
-        assert_eq!(name(), "Haiku");
-        worker.complete(seed(left)).await;
-        assert_eq!(name(), "Haiku", "a late seed from the hub that was left");
-        worker.event(Event::Connected).await;
-        worker.complete(seed(left)).await;
-        assert_eq!(name(), "Haiku", "a late seed after the next connect");
-        worker.complete(seed(worker.epoch)).await;
-        assert_eq!(name(), "Haiku 7.3");
-        // A reconnect without a disconnect first forgets it as well.
-        worker.event(Event::Connected).await;
-        assert_eq!(name(), "Haiku");
-    }
-}
-
-#[cfg(test)]
-mod access_tests {
-    use super::*;
-
-    #[test]
-    fn hello_lists_methods_and_wildcards_match_whole_namespaces() {
-        assert_eq!(
-            hello_methods(&json!({"op":"hello","methods":["agents.*","claude.approve",3]})),
-            Some(vec!["agents.*".to_owned(), "claude.approve".to_owned()])
-        );
-        assert_eq!(hello_methods(&json!({"op":"hello"})), None);
-        let view = |methods: Option<Vec<&str>>| View {
-            methods: methods.map(|m| Arc::new(m.into_iter().map(str::to_owned).collect())),
-            ..Default::default()
-        };
-        assert!(
-            view(None).may_call("claude.compact"),
-            "unknown tier: offered"
-        );
-        assert!(view(Some(vec!["*"])).may_call("agents.fork"));
-        let triage = view(Some(vec!["claude.approve", "agents.*"]));
-        assert!(triage.may_call("claude.approve"));
-        assert!(triage.may_call("agents.fork"));
-        assert!(!triage.may_call("agents"));
-        assert!(!triage.may_call("agentsx.fork"));
-        assert!(!triage.may_call("claude.compact"));
-        assert!(!view(Some(vec![])).may_call("claude.approve"));
-        assert!(method_matches("git.*", "git.status"));
-        assert!(!method_matches("git.*", "git."));
-        assert!(!method_matches("claude.approve*", "claude.approveAll"));
-    }
 }
 
 #[derive(Clone)]
@@ -750,7 +115,7 @@ impl Controller {
     }
 
     /// Attach within an existing runtime (protocol tests and headless harness).
-    /// The desktop uses NativeHost to own its runtime off the UI thread.
+    /// The desktop uses EmbeddedBackend to own its runtime off the UI thread.
     pub fn start(config: Config) -> Self {
         let (controller, incoming, updates) = Self::channels();
         tokio::spawn(async move {
@@ -766,15 +131,17 @@ impl Controller {
         incoming: tokio::sync::mpsc::Receiver<Command>,
         updates: tokio::sync::watch::Sender<Arc<View>>,
     ) {
-        Worker::new(backend).run(events, incoming, updates).await;
+        ControllerLoop::new(backend)
+            .run(events, incoming, updates)
+            .await;
     }
 
     pub fn command(&self, command: Command) -> Result<()> {
         let command = match command {
             Command::Refresh => {
                 let view = self.views.borrow();
-                if view.power_paused {
-                    Command::ResumePowerPause(view.power_pause_generation)
+                if view.shell.power_paused {
+                    Command::ResumePowerPause(view.shell.power_pause_generation)
                 } else {
                     Command::Refresh
                 }
@@ -787,161 +154,109 @@ impl Controller {
     }
 }
 
-enum Completion {
+pub(crate) enum Completion {
     /// (epoch, selection, the `beforeSeq` asked for, the page).
     Older(u64, u64, u64, Result<Value>),
-    Request(u64, u64, crate::features::Request, Result<Value>),
+    Request(u64, u64, ContextRequest, Result<Value>),
     Models(u64, u64, Result<Vec<crate::launch::ModelChoice>>),
     /// The Claude catalog read at connect: its (alias, label) version guesses.
     ModelSeed(u64, Result<Vec<(String, String)>>),
     Spawn(u64, NewSession, Option<HandoffSpawn>, Result<Value>),
-    HandoffBrief(u64, crate::handoff::Request, Result<Value>),
+    HandoffBrief(u64, crate::launch::handoff::Request, Result<Value>),
     Fleet(u64, Result<Value>),
     Usage(u64, Result<Value>),
     Installed(u64, Result<Value>),
     Child(u64, u64, Result<Value>),
     Conversation(u64, u64, Result<Value>),
-    Action(u64, String, Action, Result<Value>),
+    Action(u64, SessionId, Action, Result<Value>),
     /// (epoch, agent, shell generation, step)
     Terminal(u64, String, u64, ShellStep),
 }
 
-/// A successor launch's handoff: whose work it continues and its brief.
-struct HandoffSpawn {
-    source: String,
-    brief: crate::handoff::Written,
-}
-
-enum ShellStep {
-    Created(Result<Value>),
-    Attached(Result<Value>),
-    Input(Result<Value>),
-    Resized,
-    Keepalive(Result<Value>),
-}
-
-/// Worker-side bookkeeping for one agent's shell; the window's projection is
-/// `View::terminals`.
-struct Shell {
-    id: Option<String>,
-    cwd: String,
-    /// The window shows this terminal: keep its output streaming.
-    wanted: bool,
-    attached: bool,
-    /// Bumped when the shell is replaced; older completions are ignored.
-    generation: u64,
-    input: Vec<u8>,
-    input_busy: bool,
-    size: (u16, u16),
-    resize_pending: bool,
-    resize_busy: bool,
-    last_keepalive: Instant,
-}
-
-/// A transcript left by a parent/child switch in this connection epoch. Going
-/// back shows it at once while the usual fenced read reconciles it in place.
-struct Held {
-    epoch: u64,
-    transcript: Transcript,
-    /// The parent's conversation window, so its reconciling read keeps any
-    /// pages the user had loaded.
-    limit: usize,
-}
-
-/// Children held for quick return (newest last), and their retained text.
-const MAX_HELD_CHILDREN: usize = 8;
-const MAX_HELD_BYTES: usize = 16 * 1024 * 1024;
-
-/// Keyboard input is batched per call; this much may queue behind a slow hub.
-const MAX_TERMINAL_INPUT: usize = 1024 * 1024;
-const TERMINAL_KEEPALIVE: Duration = Duration::from_secs(8);
-
-struct Worker {
-    backend: Backend,
-    view: View,
-    sessions: BTreeMap<String, Session>,
-    jobs: FuturesUnordered<BoxFuture<'static, Completion>>,
-    epoch: u64,
-    archive_resync: bool,
-    /// The next `sessionOpen` document is adopted whatever its version: set
-    /// on connect, since a restarted hub may count versions from zero again.
-    open_resync: bool,
-    unseen_resync: bool,
-    selection: u64,
-    fleet_pending: bool,
-    fleet_overlay: BTreeMap<String, Value>,
-    conversation_pending: bool,
+pub(crate) struct ControllerLoop {
+    pub(crate) backend: Backend,
+    pub(crate) view: View,
+    pub(crate) sessions: BTreeMap<SessionId, Session>,
+    pub(crate) in_flight: FuturesUnordered<BoxFuture<'static, Completion>>,
+    pub(crate) epoch: u64,
+    pub(crate) selection: u64,
+    pub(crate) fleet_pending: bool,
+    /// Snapshot events that arrived while a fleet read was in flight, laid
+    /// over its reply so it cannot roll them back.
+    pub(crate) fleet_overlay: BTreeMap<SessionId, SessionPatch>,
+    pub(crate) conversation_pending: bool,
     /// The (epoch, selection) an older-page read is in flight for.
-    older_read: Option<(u64, u64)>,
+    pub(crate) older_read: Option<(u64, u64)>,
     /// False once a hub answered a `beforeSeq` read without the echo: it has
     /// no cursor, so older pages come from re-reading a larger window.
-    cursor_paging: bool,
+    pub(crate) cursor_paging: bool,
     /// Items requested for the selected conversation (newest first).
-    conversation_limit: usize,
-    buffered: Vec<Delta>,
-    buffered_bytes: usize,
-    resync_after_read: bool,
+    pub(crate) conversation_limit: usize,
+    pub(crate) buffered: Vec<Delta>,
+    pub(crate) buffered_bytes: usize,
+    pub(crate) resync_after_read: bool,
     /// A reset arrived during the read: its snapshot may be the old
     /// generation, so live deltas wait for the re-read.
-    reset_pending: bool,
-    push_ready: bool,
-    dirty: bool,
-    fleet_dirty: bool,
-    action_number: u64,
+    pub(crate) reset_pending: bool,
+    pub(crate) push_ready: bool,
+    pub(crate) dirty: bool,
+    pub(crate) fleet_dirty: bool,
+    pub(crate) action_number: u64,
     /// Projects have been read: `projectGroups.changed` is subscribed.
-    groups_watch: bool,
-    /// The Hosts view is open: `host.*` and `queue.*` are subscribed.
-    hosts_watch: bool,
-    catalog_number: u64,
-    catalog_abort: Option<AbortHandle>,
+    pub(crate) groups_watch: bool,
+    /// The Hosts view is open: `hosts.*` and `queue.*` are subscribed.
+    pub(crate) hosts_watch: bool,
+    pub(crate) catalog_number: u64,
+    pub(crate) catalog_abort: Option<AbortHandle>,
     /// The last loaded catalog per provider. The view shows one at a time, and
     /// switching provider (or a Codex project) used to discard it and wait on
     /// a fresh list. The engine's list does not depend on the project, so one
     /// per provider is reused for any.
-    catalogs: BTreeMap<String, Catalog>,
-    /// [`crate::model::alias_versions_generation`] the Claude catalogs were
+    pub(crate) catalogs: BTreeMap<Provider, Catalog>,
+    /// [`crate::launch::model_catalog::alias_versions_generation`] the Claude catalogs were
     /// last named at.
-    alias_generation: u64,
-    request_aborts: BTreeMap<&'static str, AbortHandle>,
-    created_row: Option<Value>,
-    last_fleet: Instant,
-    last_conversation: Instant,
-    usage_pending: bool,
-    last_usage: Instant,
-    installed_pending: bool,
-    last_installed: Instant,
-    child_pending: bool,
+    pub(crate) alias_generation: u64,
+    pub(crate) request_aborts: BTreeMap<&'static str, AbortHandle>,
+    /// The session a launch or fork just made, until a fleet read lists it.
+    pub(crate) created_row: Option<SessionPatch>,
+    pub(crate) last_fleet: Instant,
+    pub(crate) last_conversation: Instant,
+    pub(crate) usage_pending: bool,
+    pub(crate) last_usage: Instant,
+    pub(crate) installed_pending: bool,
+    pub(crate) last_installed: Instant,
+    pub(crate) child_pending: bool,
     /// The (seq, items) of the subagent transcript last folded: a poll that
     /// read the same one changes nothing and republishes nothing.
-    child_seen: Option<(u64, usize)>,
-    last_child: Instant,
-    held_parent: Option<(String, Held)>,
-    held_children: VecDeque<(ChildTarget, Held)>,
-    shells: BTreeMap<String, Shell>,
+    pub(crate) child_seen: Option<(u64, usize)>,
+    pub(crate) last_child: Instant,
+    pub(crate) held_parent: Option<(SessionId, Held)>,
+    pub(crate) held_children: VecDeque<(ChildTarget, Held)>,
+    pub(crate) shells: BTreeMap<String, Shell>,
     /// Shell ids replaced or ended in this run; their rows stay hidden.
-    retired_shells: BTreeSet<String>,
-    shell_generation: u64,
+    pub(crate) retired_shells: BTreeSet<String>,
+    pub(crate) shell_generation: u64,
     /// When this connection came up, and which first replies since then have
     /// been logged, so the native log shows how long the window waited.
-    connected_at: Instant,
-    first_replies: BTreeSet<&'static str>,
+    pub(crate) connected_at: Instant,
+    pub(crate) first_replies: BTreeSet<&'static str>,
 }
 
-impl Worker {
-    fn new(backend: Backend) -> Self {
+impl ControllerLoop {
+    pub(crate) fn new(backend: Backend) -> Self {
         let can_resume_power_pause = backend.can_resume_power_pause();
         Self {
             backend,
             view: View {
-                can_resume_power_pause,
+                shell: crate::shell::state::ShellState {
+                    can_resume_power_pause,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             sessions: BTreeMap::new(),
-            jobs: FuturesUnordered::new(),
+            in_flight: FuturesUnordered::new(),
             epoch: 0,
-            archive_resync: true,
-            open_resync: true,
-            unseen_resync: true,
             selection: 0,
             fleet_pending: false,
             fleet_overlay: BTreeMap::new(),
@@ -962,7 +277,7 @@ impl Worker {
             catalog_number: 0,
             catalog_abort: None,
             catalogs: BTreeMap::new(),
-            alias_generation: crate::model::alias_versions_generation(),
+            alias_generation: crate::launch::model_catalog::alias_versions_generation(),
             request_aborts: BTreeMap::new(),
             created_row: None,
             last_fleet: Instant::now(),
@@ -986,7 +301,7 @@ impl Worker {
 
     /// Logs the first `what` reply after a connect: its round trip and how
     /// long after the connect it landed.
-    fn log_first_reply(&mut self, what: &'static str, requested: Instant) {
+    pub(crate) fn log_first_reply(&mut self, what: &'static str, requested: Instant) {
         if self.first_replies.insert(what) {
             tracing::info!(
                 reply = what,
@@ -997,18 +312,18 @@ impl Worker {
         }
     }
 
-    async fn run(
+    pub(crate) async fn run(
         mut self,
         events: async_channel::Receiver<Event>,
         mut commands: tokio::sync::mpsc::Receiver<Command>,
         updates: tokio::sync::watch::Sender<Arc<View>>,
     ) {
         // The window waits on the feed it found in the channel, which it may
-        // have read before this worker's first publish (the embedded hub
+        // have read before this loop's first publish (the embedded hub
         // starts after the window opens). Queue output into that same feed,
         // or the window only drains a terminal when something else
         // republishes the view.
-        self.view.terminal_feed = updates.borrow().terminal_feed.clone();
+        self.view.sessions.terminal_feed = updates.borrow().sessions.terminal_feed.clone();
         let mut frame = tokio::time::interval(FRAME_INTERVAL);
         frame.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut maintenance = tokio::time::interval(Duration::from_secs(1));
@@ -1016,45 +331,45 @@ impl Worker {
             tokio::select! {
                 command = commands.recv() => match command {
                     Some(command) => {
-                        let _timer = crate::perf::COMMAND.time();
+                        let _timer = crate::shell::perf::COMMAND.time();
                         self.handle_command(command).await
                     }
                     None => break,
                 },
                 event = events.recv() => match event {
                     Ok(event) => {
-                        let _timer = crate::perf::EVENT.time();
+                        let _timer = crate::shell::perf::EVENT.time();
                         self.event(event).await
                     }
                     Err(_) => {
-                        if self.view.connected {
+                        if self.view.shell.connected {
                             self.disconnected("Backend event stream closed".into(), false);
                         }
                         if self.fleet_dirty {
-                            self.view.sessions = self.session_list();
+                            self.view.sessions.roster = self.session_list();
                         }
                         updates.send_replace(Arc::new(self.view.clone()));
                         break;
                     }
                 },
-                Some(result) = self.jobs.next(), if !self.jobs.is_empty() => {
-                    let _timer = crate::perf::COMPLETION.time();
+                Some(result) = self.in_flight.next(), if !self.in_flight.is_empty() => {
+                    let _timer = crate::shell::perf::COMPLETION.time();
                     self.complete(result).await
                 }
                 _ = frame.tick(), if self.dirty || self.fleet_dirty => {
-                    let _timer = crate::perf::PUBLISH.time();
+                    let _timer = crate::shell::perf::PUBLISH.time();
                     self.publish(&updates)
                 }
                 _ = maintenance.tick() => {
-                    let _timer = crate::perf::MAINTAIN.time();
+                    let _timer = crate::shell::perf::MAINTAIN.time();
                     self.maintain()
                 }
             }
         }
-        // Dropping jobs and bus closes pending calls and releases subscriptions.
+        // Dropping in-flight calls and the bus closes pending calls and releases subscriptions.
     }
 
-    async fn handle_command(&mut self, command: Command) {
+    pub(crate) async fn handle_command(&mut self, command: Command) {
         match command {
             Command::Select(id) if self.sessions.contains_key(&id) => self.select(Some(id)).await,
             Command::OpenRecent(session) => {
@@ -1064,16 +379,18 @@ impl Worker {
                 self.select(Some(id)).await;
             }
             Command::ConsumeUiRequest(number) => {
-                self.view.ui_requests.retain(|r| r.number != number);
+                self.view.shell.ui_requests.retain(|r| r.number != number);
                 self.dirty = true;
             }
             Command::Request(request) => {
                 // Project changes made elsewhere are watched once projects
                 // have been read.
-                use crate::features::Request as R;
                 let groups = !self.groups_watch
-                    && matches!(request, R::ProjectGroups)
-                    && self.view.may_call("projectGroups.list");
+                    && matches!(
+                        request,
+                        ContextRequest::Workspace(WorkspaceRequest::ProjectGroups)
+                    )
+                    && self.view.may_call(methods::PROJECT_GROUPS_LIST);
                 self.request(request);
                 self.groups_watch |= groups;
                 if groups {
@@ -1085,13 +402,15 @@ impl Worker {
             Command::Handoff(request) => self.handoff(request),
             Command::LoadModels { key, refresh } => self.load_models(key, refresh),
             Command::ResumePowerPause(generation) => {
-                if self.view.power_paused && self.view.power_pause_generation == generation {
+                if self.view.shell.power_paused
+                    && self.view.shell.power_pause_generation == generation
+                {
                     match self.backend.resume_power_pause() {
                         Ok(()) => {
-                            self.view.power_paused = false;
-                            self.view.notice = "Reconnecting at your request…".into();
+                            self.view.shell.power_paused = false;
+                            self.view.shell.notice = "Reconnecting at your request…".into();
                         }
-                        Err(error) => self.view.notice = error.to_string(),
+                        Err(error) => self.view.shell.notice = error.to_string(),
                     }
                     self.dirty = true;
                 }
@@ -1101,7 +420,7 @@ impl Worker {
                 if watch != self.hosts_watch {
                     self.hosts_watch = watch;
                     if !watch {
-                        self.view.hosts_live = Default::default();
+                        self.view.topology.hosts_live = Default::default();
                         self.dirty = true;
                     }
                     self.subscribe().await;
@@ -1110,16 +429,17 @@ impl Worker {
             Command::Terminal(command) => self.terminal(command).await,
             Command::ViewChild(target) => self.view_child(target).await,
             Command::LoadOlder => {
-                if self.view.transcript.has_older
+                if self.view.conversation.transcript.has_older
                     && !self.conversation_pending
                     && !self.older_pending()
                 {
-                    self.view.loading_older = true;
+                    self.view.conversation.loading_older = true;
                     // Ask for the page before the window held; without a
                     // cursor (an older hub, or a window no longer held whole)
                     // re-read a larger window instead.
                     match self
                         .view
+                        .conversation
                         .transcript
                         .page_cursor()
                         .filter(|_| self.cursor_paging)
@@ -1134,9 +454,10 @@ impl Worker {
                 }
             }
             Command::Refresh => {
-                self.view.loading = self.view.connected && self.view.selected.is_some();
+                self.view.conversation.loading =
+                    self.view.shell.connected && self.view.sessions.selected.is_some();
                 self.fetch_fleet();
-                if self.view.child.is_some() {
+                if self.view.sessions.child.is_some() {
                     self.fetch_child();
                 } else {
                     self.fetch_conversation();
@@ -1148,20 +469,20 @@ impl Worker {
     }
 
     /// Queue a backend call whose completion the loop handles. It is spawned
-    /// so it starts now: the loop polls `jobs` only between events, and the
+    /// so it starts now: the loop polls `in_flight` only between events, and the
     /// connect handler awaits a subscribe and terminal attaches first, which
-    /// held the first fleet and usage reads back. Dropping `jobs` (a
+    /// held the first fleet and usage reads back. Dropping `in_flight` (a
     /// disconnect, the loop ending) still cancels it.
-    fn push_job(&mut self, job: BoxFuture<'static, Completion>) {
+    pub(crate) fn push_in_flight(&mut self, call: BoxFuture<'static, Completion>) {
         struct AbortOnDrop(tokio::task::AbortHandle);
         impl Drop for AbortOnDrop {
             fn drop(&mut self) {
                 self.0.abort();
             }
         }
-        let handle = tokio::spawn(job);
+        let handle = tokio::spawn(call);
         let abort = AbortOnDrop(handle.abort_handle());
-        self.jobs.push(Box::pin(async move {
+        self.in_flight.push(Box::pin(async move {
             let _abort = abort;
             match handle.await {
                 Ok(completion) => completion,
@@ -1173,9 +494,9 @@ impl Worker {
     }
 
     /// Sends the latest view, replacing it even when no window is open.
-    fn publish(&mut self, updates: &tokio::sync::watch::Sender<Arc<View>>) {
+    pub(crate) fn publish(&mut self, updates: &tokio::sync::watch::Sender<Arc<View>>) {
         if self.fleet_dirty {
-            self.view.sessions = self.session_list();
+            self.view.sessions.roster = self.session_list();
             self.fleet_dirty = false;
         }
         self.reconcile_messages();
@@ -1184,47 +505,10 @@ impl Worker {
         self.dirty = false;
     }
 
-    /// A seed or a session just said what an alias means ("Opus" → "Opus
-    /// 5.5"): rename the cached Claude catalogs so the model menus rebuild.
-    /// Everything else names models as it draws.
-    fn rename_aliases(&mut self) {
-        let generation = crate::model::alias_versions_generation();
-        if generation == self.alias_generation {
-            return;
-        }
-        self.alias_generation = generation;
-        let claude = |catalog: &&mut Catalog| catalog.key.provider == "claude";
-        for catalog in self.catalogs.values_mut().filter(claude) {
-            crate::launch::relabel_claude_models(&mut catalog.models);
-        }
-        if self.view.catalog.key.provider == "claude" {
-            crate::launch::relabel_claude_models(&mut self.view.catalog.models);
-        }
-    }
-
-    /// Read the Claude catalog once per connect, whatever screen is open:
-    /// its labels carry the hub's guess at each alias's version, so names
-    /// read "Opus 5.5" from the start instead of after the first report.
-    fn fetch_model_seed(&mut self) {
-        let backend = self.backend.clone();
-        let epoch = self.epoch;
-        self.push_job(Box::pin(async move {
-            let key = CatalogKey {
-                provider: "claude".into(),
-                cwd: String::new(),
-            };
-            let result = backend
-                .models(&key)
-                .await
-                .and_then(|value| crate::launch::claude_alias_guesses(&value));
-            Completion::ModelSeed(epoch, result)
-        }));
-    }
-
     /// Once a second: slow fleet and usage reads, terminal keepalives, and
     /// conversation polling where there is no push feed.
-    fn maintain(&mut self) {
-        if !self.view.connected {
+    pub(crate) fn maintain(&mut self) {
+        if !self.view.shell.connected {
             return;
         }
         if self.last_fleet.elapsed() >= Duration::from_secs(30) {
@@ -1247,7 +531,7 @@ impl Worker {
         } else {
             Duration::from_secs(1)
         };
-        if self.view.child.is_some() {
+        if self.view.sessions.child.is_some() {
             // Subagent transcripts have no push feed: poll while it runs.
             if self.child_running() && self.last_child.elapsed() >= Duration::from_secs(2) {
                 self.fetch_child();
@@ -1257,109 +541,44 @@ impl Worker {
         }
     }
 
-    fn reconcile_messages(&mut self) {
-        if self.view.loading {
-            return;
-        }
-        let rows = &self.view.transcript.rows;
-        let mut consumed_through: Option<usize> = None;
-        self.view.pending_messages.retain_mut(|pending| {
-            if self.view.selected.as_ref() != Some(&pending.session) {
-                return true;
-            }
-            let start = match &pending.before {
-                Some(anchor) => match anchor.locate(rows) {
-                    Some(ix) => ix + 1,
-                    None => return true,
-                },
-                None => 0,
-            };
-            let start = start.max(consumed_through.map_or(0, |ix| ix + 1));
-            if let Some((ix, _)) = rows
-                .iter()
-                .enumerate()
-                .skip(start)
-                .find(|(_, r)| r.role == "You" && r.text == pending.text)
-            {
-                consumed_through = Some(ix);
-                false
-            } else {
-                // Retain the consumed boundary across frames. Otherwise a second
-                // identical queued send could reuse the first send's echo later.
-                if let Some(ix) = consumed_through {
-                    pending.before = crate::reading::Anchor::at(rows, ix);
-                }
-                true
-            }
-        });
-    }
-
-    fn request(&mut self, request: crate::features::Request) {
-        if let crate::features::Request::SubagentHistory { session, agent } = &request
-            && (self.view.selected.as_ref() != Some(session)
+    pub(crate) fn request(&mut self, request: impl Into<ContextRequest>) {
+        let request = request.into();
+        if let ContextRequest::Conversation(ConversationRequest::SubagentHistory { session, agent }) =
+            &request
+            && (self.view.sessions.selected.as_ref() != Some(session)
                 || !self.sessions.get(session).is_some_and(|parent| {
-                    parent.subagents.as_array().is_some_and(|children| {
-                        children
-                            .iter()
-                            .any(|child| child["id"].as_str() == Some(agent.as_str()))
-                    })
+                    parent
+                        .subagents
+                        .iter()
+                        .any(|child| child.is(agent.as_str()))
                 }))
         {
             return;
         }
         if request.method().is_some_and(|m| !self.view.may_call(m))
-            || !self.view.connected && request.method().is_some()
+            || !self.view.shell.connected && request.method().is_some()
         {
             return;
         }
         let key = request.key();
-        // A write already on its way cannot be recalled: superseding it would
-        // report "superseded" for a change the hub may still apply.
-        if matches!(
-            key,
-            "upload"
-                | "project-save"
-                | "file-save"
-                | "job-action"
-                | "host-action"
-                | "link-action"
-                | "queue-submit"
-                | "project-group-save"
-                | "project-group-remove"
-                | "task-stop"
-                | "git-action"
-                | "fork"
-                | "rewind-files"
-                | "pr-link"
-                | "pr-action"
-                | "session-cleanup"
-                | "session-snooze"
-                | "session-undo"
-                | "session-forget"
-                | "harness-update-claude"
-                | "harness-update-codex"
-                | "harness-update-antigravity"
-        ) && self.view.requests.get(key).is_some_and(|s| {
-            // A rewind PREVIEW changes nothing: a newer one (another message,
-            // or a retry) supersedes it. Only a real rewind is never recalled.
-            s.loading
-                && !matches!(
-                    &s.request,
-                    crate::features::Request::RewindFiles { preview: true, .. }
-                )
-        }) {
+        // Every request settles in a slot on its context's slice.
+        let Some(slot) = self.view.slot(key) else {
+            debug_assert!(false, "request {key} has no slot");
+            return;
+        };
+        let in_flight = slot
+            .status()
+            .map(|s| (s.loading, slot.request(), s.error.is_some()));
+        // A write already on its way cannot be recalled (see
+        // `Policy::never_superseded`).
+        if let Some((true, Some(before), _)) = &in_flight
+            && before.never_superseded()
+        {
             return;
         }
         self.action_number += 1;
         let number = self.action_number;
-        // Each accepted touch keeps its own job. Jobs queue on the shared
-        // per-hub FIFO transaction lock; never cancel an acknowledged launch's
-        // recency update merely because another launch used the same slot.
-        // Seen marks queue too: opening one session never recalls another's.
-        let queued = matches!(
-            key,
-            "project-touch" | "archive-set" | "session-end" | "session-seen"
-        );
+        let queued = request.queued();
         if !queued && let Some(abort) = self.request_aborts.remove(key) {
             abort.abort();
         }
@@ -1367,51 +586,15 @@ impl Worker {
         if !queued {
             self.request_aborts.insert(key, abort);
         }
-        // Re-checking the same folder keeps the last answer up (the New Agent
-        // form asks on every open) instead of blanking it to a spinner.
-        let previous = match (&request, self.view.requests.get(key)) {
-            (
-                crate::features::Request::InspectProject { path },
-                Some(crate::features::RequestState {
-                    request: crate::features::Request::InspectProject { path: before },
-                    value,
-                    error: None,
-                    ..
-                }),
-            ) if path == before => value.clone(),
-            // A refresh of the same pull request keeps its threads on screen.
-            (
-                crate::features::Request::PrThreads { url },
-                Some(crate::features::RequestState {
-                    request: crate::features::Request::PrThreads { url: before },
-                    value,
-                    ..
-                }),
-            ) if url == before => value.clone(),
-            // Hosts' launch targets and project links stay on screen while a
-            // re-read (another folder, a refresh, a link change) is running.
-            (
-                crate::features::Request::QueueTargets { .. }
-                | crate::features::Request::ProjectLinks,
-                Some(crate::features::RequestState {
-                    value, error: None, ..
-                }),
-            ) => value.clone(),
-            _ => Arc::new(Value::Null),
-        };
-        self.view.requests.insert(
-            key,
-            crate::features::RequestState {
-                number,
-                request: request.clone(),
-                loading: true,
-                value: previous,
-                error: None,
-            },
-        );
+        let keep = in_flight.is_some_and(|(_, before, failed)| {
+            before.is_some_and(|before| request.keeps(&before, failed))
+        });
+        if let Some(slot) = self.view.slot_mut(key) {
+            slot.begin(number, request.clone(), keep);
+        }
         let backend = self.backend.clone();
         let epoch = self.epoch;
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             let result = Abortable::new(request.run(&backend), registration)
                 .await
                 .unwrap_or_else(|_| Err(anyhow!("Request superseded")));
@@ -1420,337 +603,15 @@ impl Worker {
         self.dirty = true;
     }
 
-    fn load_models(&mut self, key: CatalogKey, refresh: bool) {
-        if !matches!(key.provider.as_str(), "claude" | "codex" | "antigravity") {
-            return;
-        }
-        if self.view.catalog.key != key {
-            if let Some(abort) = self.catalog_abort.take() {
-                abort.abort();
-            }
-            self.catalog_number += 1;
-            self.view.catalog = match self.catalogs.get(&key.provider) {
-                Some(known) => Catalog {
-                    key: key.clone(),
-                    loading: false,
-                    ..known.clone()
-                },
-                None => Catalog {
-                    key: key.clone(),
-                    ..Default::default()
-                },
-            };
-            self.dirty = true;
-        }
-        // A reused list must not hide an unusable folder: the form still has
-        // to say it is wrong instead of offering models for it.
-        if key.provider != "claude" && !key.cwd.is_empty() && !absolute_directory(&key.cwd) {
-            self.view.catalog.error =
-                Some("Enter an absolute project directory to load models.".into());
-            self.view.catalog.loading = false;
-            self.dirty = true;
-            return;
-        }
-        if self.view.catalog.loading
-            || (!refresh
-                && self.view.catalog.error.is_none()
-                && !self.view.catalog.models.is_empty())
-        {
-            return;
-        }
-        self.catalog_number += 1;
-        if let Some(abort) = self.catalog_abort.take() {
-            abort.abort();
-        }
-        self.view.catalog.error = None;
-        self.dirty = true;
-        if !self.view.connected
-            || (key.provider != "claude" && !key.cwd.is_empty() && !absolute_directory(&key.cwd))
-        {
-            self.view.catalog.loading = false;
-            self.view.catalog.error = Some(
-                if !self.view.connected {
-                    "Connect to the hub to load models."
-                } else {
-                    "Enter an absolute project directory to load models."
-                }
-                .into(),
-            );
-            return;
-        }
-        self.view.catalog.loading = true;
-        let backend = self.backend.clone();
-        let epoch = self.epoch;
-        let number = self.catalog_number;
-        let (abort, registration) = AbortHandle::new_pair();
-        self.catalog_abort = Some(abort);
-        self.push_job(Box::pin(async move {
-            let result = Abortable::new(backend.models(&key), registration)
-                .await
-                .unwrap_or_else(|_| Err(anyhow!("Model query superseded")))
-                .and_then(|value| parse_models(&key.provider, value));
-            Completion::Models(epoch, number, result)
-        }));
-    }
-
-    fn fetch_fleet(&mut self) {
-        if !self.view.connected || self.fleet_pending {
-            return;
-        }
-        self.fleet_pending = true;
-        self.view.sessions_loading = true;
-        self.dirty = true;
-        self.fleet_overlay.clear();
-        self.last_fleet = Instant::now();
-        let backend = self.backend.clone();
-        let epoch = self.epoch;
-        // The hub's roster is the whole list: it keeps open (Paused) and
-        // recently ended sessions itself, so nothing is read back by id here.
-        self.push_job(Box::pin(async move {
-            Completion::Fleet(epoch, backend.snapshots().await)
-        }));
-    }
-
-    /// Read account usage. `refresh` is a person asking for it: the hub
-    /// re-reads every account instead of serving its cached report, and the
-    /// request goes out even while a routine poll is in flight.
-    fn fetch_usage(&mut self, refresh: bool) {
-        if !self.view.connected || (self.usage_pending && !refresh) {
-            return;
-        }
-        self.usage_pending = true;
-        self.last_usage = Instant::now();
-        let backend = self.backend.clone();
-        let epoch = self.epoch;
-        self.push_job(Box::pin(async move {
-            let report = if refresh {
-                backend.usage_refresh().await
-            } else {
-                backend.usage_report().await
-            };
-            Completion::Usage(epoch, report)
-        }));
-    }
-
-    fn fetch_installed(&mut self) {
-        if !self.view.connected || self.installed_pending {
-            return;
-        }
-        self.installed_pending = true;
-        self.last_installed = Instant::now();
-        let backend = self.backend.clone();
-        let epoch = self.epoch;
-        self.push_job(Box::pin(async move {
-            Completion::Installed(epoch, backend.call("providers.checkAll", json!({})).await)
-        }));
-    }
-
-    fn child_running(&self) -> bool {
-        let Some(target) = &self.view.child else {
-            return false;
-        };
-        self.sessions
-            .get(&target.parent)
-            .and_then(|s| s.subagents.as_array())
-            .into_iter()
-            .flatten()
-            .find(|c| c["id"].as_str() == Some(target.agent.as_str()))
-            .is_some_and(|c| {
-                matches!(
-                    c["status"].as_str(),
-                    Some(
-                        "running"
-                            | "responding"
-                            | "streaming"
-                            | "working"
-                            | "thinking"
-                            | "background"
-                    )
-                )
-            })
-    }
-
-    fn fetch_child(&mut self) {
-        let Some(target) = self.view.child.clone() else {
-            return;
-        };
-        if !self.view.connected || self.child_pending {
-            return;
-        }
-        self.child_pending = true;
-        self.last_child = Instant::now();
-        let backend = self.backend.clone();
-        let (epoch, selection) = (self.epoch, self.selection);
-        self.push_job(Box::pin(async move {
-            let result = backend
-                .call(
-                    "sessions.subagentConversation",
-                    json!({"sessionId":target.parent,"agentId":target.agent}),
-                )
-                .await;
-            Completion::Child(epoch, selection, result)
-        }));
-    }
-
-    /// Enter or leave a subagent's conversation. Entering selects the parent
-    /// first; the selection fence then drops any in-flight parent read, and
-    /// parent deltas are ignored until the reader returns. A transcript held
-    /// from an earlier switch shows at once; the read still runs and folds
-    /// into it with the same identity-stable keys as a reseed.
-    async fn view_child(&mut self, target: Option<ChildTarget>) {
-        if target == self.view.child {
-            return;
-        }
-        let other_parent = target
-            .as_ref()
-            .filter(|t| self.view.selected.as_ref() != Some(&t.parent));
-        if other_parent.is_some_and(|t| !self.sessions.contains_key(&t.parent)) {
-            return;
-        }
-        self.hold_transcript();
-        if let Some(target) = &target
-            && self.view.selected.as_ref() != Some(&target.parent)
-        {
-            self.select(Some(target.parent.clone())).await;
-        }
-        let entering = target.is_some();
-        let held = self.take_held(target.as_ref());
-        self.selection += 1;
-        self.view.child = target;
-        self.child_seen = None;
-        self.view.loading = held.is_none();
-        self.view.loading_older = false;
-        if !entering {
-            self.conversation_limit = held.as_ref().map_or(CONVERSATION_PAGE, |h| h.limit);
-        }
-        self.view.transcript = held.map(|h| h.transcript).unwrap_or_default();
-        self.conversation_pending = false;
-        self.child_pending = false;
-        self.buffered.clear();
-        self.buffered_bytes = 0;
-        if entering {
-            self.fetch_child();
-        } else {
-            self.fetch_conversation();
-        }
-        self.dirty = true;
-    }
-
-    /// Keep the settled transcript being left by a parent/child switch.
-    fn hold_transcript(&mut self) {
-        if self.view.loading || self.view.transcript.seq.is_none() {
-            return;
-        }
-        let held = Held {
-            epoch: self.epoch,
-            transcript: self.view.transcript.clone(),
-            limit: self.conversation_limit,
-        };
-        match self.view.child.clone() {
-            None => {
-                if let Some(id) = self.view.selected.clone() {
-                    self.held_parent = Some((id, held));
-                }
-            }
-            Some(child) => {
-                self.held_children.retain(|(key, _)| *key != child);
-                self.held_children.push_back((child, held));
-                while self.held_children.len() > MAX_HELD_CHILDREN
-                    || self
-                        .held_children
-                        .iter()
-                        .map(|(_, h)| h.transcript.bytes)
-                        .sum::<usize>()
-                        > MAX_HELD_BYTES
-                {
-                    self.held_children.pop_front();
-                }
-            }
-        }
-    }
-
-    /// The held transcript for the parent (`None`) or child about to show,
-    /// only from this connection epoch and only for that exact owner.
-    fn take_held(&mut self, target: Option<&ChildTarget>) -> Option<Held> {
-        let epoch = self.epoch;
-        self.held_children.retain(|(_, h)| h.epoch == epoch);
-        let held = match target {
-            Some(target) => {
-                let ix = self.held_children.iter().position(|(k, _)| k == target)?;
-                self.held_children.remove(ix).map(|(_, h)| h)
-            }
-            None => self
-                .held_parent
-                .take()
-                .filter(|(id, _)| self.view.selected.as_ref() == Some(id))
-                .map(|(_, h)| h),
-        };
-        held.filter(|h| h.epoch == epoch)
-    }
-
-    fn older_pending(&self) -> bool {
-        self.older_read == Some((self.epoch, self.selection))
-    }
-
-    /// Read the page just older than the window held. Live deltas keep
-    /// applying meanwhile: the page lands in front and moves no cursor.
-    fn fetch_older(&mut self, before: u64) {
-        if !self.view.connected || self.view.child.is_some() {
-            self.view.loading_older = false;
-            return;
-        }
-        let Some(id) = self.view.selected.clone() else {
-            self.view.loading_older = false;
-            return;
-        };
-        let backend = self.backend.clone();
-        let epoch = self.epoch;
-        let selection = self.selection;
-        self.older_read = Some((epoch, selection));
-        self.push_job(Box::pin(async move {
-            Completion::Older(
-                epoch,
-                selection,
-                before,
-                backend
-                    .conversation_before(&id, before, CONVERSATION_PAGE)
-                    .await,
-            )
-        }));
-    }
-
-    fn fetch_conversation(&mut self) {
-        if !self.view.connected || self.conversation_pending || self.view.child.is_some() {
-            return;
-        }
-        let Some(id) = self.view.selected.clone() else {
-            return;
-        };
-        self.conversation_pending = true;
-        self.buffered.clear();
-        self.buffered_bytes = 0;
-        self.resync_after_read = false;
-        self.reset_pending = false;
-        self.last_conversation = Instant::now();
-        let backend = self.backend.clone();
-        let epoch = self.epoch;
-        let selection = self.selection;
-        // Reconciliation and gap repairs re-read the same window, never the
-        // whole retained log.
-        let limit = Some(self.conversation_limit);
-        self.push_job(Box::pin(async move {
-            Completion::Conversation(epoch, selection, backend.conversation(&id, limit).await)
-        }));
-    }
-
-    async fn select(&mut self, id: Option<String>) {
+    pub(crate) async fn select(&mut self, id: Option<SessionId>) {
         // Re-selecting the shown conversation (a reconnect, or an event-stream
         // lag reconciliation) re-reads it behind the rows already on screen
         // instead of blanking a reply mid-stream.
-        let keep = id.is_some() && self.view.selected == id && self.view.child.is_none();
+        let keep =
+            id.is_some() && self.view.sessions.selected == id && self.view.sessions.child.is_none();
         self.selection += 1;
-        self.view.selected = id;
-        self.view.child = None;
+        self.view.sessions.selected = id;
+        self.view.sessions.child = None;
         self.child_pending = false;
         self.child_seen = None;
         for key in [
@@ -1761,17 +622,20 @@ impl Worker {
             "card-diff",
             "file-preview",
         ] {
-            self.view.requests.remove(key);
+            if let Some(slot) = self.view.slot_mut(key) {
+                slot.clear();
+            }
             if let Some(abort) = self.request_aborts.remove(key) {
                 abort.abort();
             }
         }
         if !keep {
-            self.view.transcript = Transcript::default();
+            self.view.conversation.transcript = Transcript::default();
             self.conversation_limit = CONVERSATION_PAGE;
         }
-        self.view.loading = self.view.selected.is_some() && self.view.transcript.rows.is_empty();
-        self.view.loading_older = false;
+        self.view.conversation.loading = self.view.sessions.selected.is_some()
+            && self.view.conversation.transcript.rows.is_empty();
+        self.view.conversation.loading_older = false;
         self.conversation_pending = false;
         self.push_ready = false;
         self.buffered.clear();
@@ -1780,181 +644,81 @@ impl Worker {
         self.dirty = true;
     }
 
-    /// Adopt a `sessionArchive` document unless an equal or newer one is
-    /// already held (a reply can land after the change event it caused).
-    fn apply_archive(&mut self, data: &Value) {
-        let Ok(document) = crate::features::archive_document(data.clone()) else {
-            return;
-        };
-        let version = document["version"].as_i64().unwrap_or(0);
-        if !self.archive_resync
-            && self
-                .view
-                .session_archive
-                .as_ref()
-                .is_some_and(|held| held["version"].as_i64().unwrap_or(0) >= version)
-        {
-            return;
-        }
-        self.archive_resync = false;
-        self.view.session_archive = Some(Arc::new(document));
-        self.dirty = true;
-    }
-
-    /// Adopt a `sessionSeen` document unless an equal or newer one is held,
-    /// like [`Self::apply_archive`].
-    fn apply_unseen(&mut self, data: &Value) {
-        let Ok(document) = crate::features::unseen_document(data.clone()) else {
-            return;
-        };
-        let version = document["version"].as_i64().unwrap_or(0);
-        if !self.unseen_resync
-            && self
-                .view
-                .session_unseen
-                .as_ref()
-                .is_some_and(|held| held["version"].as_i64().unwrap_or(0) >= version)
-        {
-            return;
-        }
-        self.unseen_resync = false;
-        self.view.session_unseen = Some(Arc::new(document));
-        self.dirty = true;
-    }
-
-    /// Adopt a `sessionOpen` document unless an equal or newer one is held,
-    /// like [`Self::apply_archive`]. Anything that is not the document shape
-    /// (an older hub's error object, say) is ignored.
-    fn apply_open(&mut self, data: &Value) {
-        let Ok(document) = crate::features::open_document(data.clone()) else {
-            return;
-        };
-        let version = document["version"].as_i64().unwrap_or(0);
-        if !self.open_resync
-            && self
-                .view
-                .session_open
-                .as_ref()
-                .is_some_and(|held| held["version"].as_i64().unwrap_or(0) >= version)
-        {
-            return;
-        }
-        self.open_resync = false;
-        self.view.session_open = Some(Arc::new(document));
-        self.dirty = true;
-    }
-
-    /// Fold one older `sessions.history` page into the `recent` list, if
-    /// that list still ends where the page was asked to continue from.
-    fn append_history(&mut self, cursor: &str, page: &Value) {
-        let Some(state) = self.view.requests.get_mut("recent") else {
-            return;
-        };
-        if state.value["history"] != true || state.value["next"].as_str() != Some(cursor) {
-            return;
-        }
-        let mut list = Value::clone(&state.value);
-        let known: BTreeSet<String> = list["sessions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|row| row["sessionId"].as_str().map(str::to_owned))
-            .collect();
-        if let Some(rows) = list["sessions"].as_array_mut() {
-            rows.extend(
-                page["sessions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|row| {
-                        row["sessionId"]
-                            .as_str()
-                            .is_some_and(|id| !known.contains(id))
-                    })
-                    .cloned(),
-            );
-        }
-        list["next"] = page["next"].clone();
-        state.value = Arc::new(list);
-        self.dirty = true;
-    }
-
-    /// A session deleted from history leaves every history list on screen,
-    /// and its stopped sidebar row: the hub has forgotten it too.
-    fn forget_history_row(&mut self, id: &str) {
-        for key in ["recent", "recent-search"] {
-            let Some(state) = self.view.requests.get_mut(key) else {
-                continue;
-            };
-            let mut value = Value::clone(&state.value);
-            let rows = if value.is_array() {
-                value.as_array_mut()
-            } else {
-                value["sessions"].as_array_mut()
-            };
-            if let Some(rows) = rows {
-                let before = rows.len();
-                rows.retain(|row| row["sessionId"].as_str() != Some(id));
-                if rows.len() != before {
-                    state.value = Arc::new(value);
+    /// What a settled request asks of the loop beyond its context's slice.
+    pub(crate) async fn follow_up(&mut self, follow_up: FollowUp) {
+        match follow_up {
+            FollowUp::LinksChanged => {
+                if self.hosts_watch {
+                    self.request(WorkspaceRequest::ProjectLinks);
                 }
             }
-        }
-        if self.sessions.get(id).is_some_and(Session::stopped) {
-            self.sessions.remove(id);
-            self.fleet_dirty = true;
-        }
-        self.dirty = true;
-    }
-
-    fn upsert(&mut self, data: &Value) {
-        let Some(id) = Session::id_of(data) else {
-            return;
-        };
-        if self.is_shell(id) {
-            return;
-        }
-        if !self.sessions.contains_key(id) && self.sessions.len() >= MAX_SESSIONS {
-            return;
-        }
-        let session = self.sessions.entry(id.into()).or_default();
-        let before = session.clone();
-        session.merge(data);
-        if *session != before {
-            self.fleet_dirty = true;
-        }
-    }
-
-    fn disconnected(&mut self, reason: String, power_paused: bool) {
-        self.epoch += 1;
-        // The hub that guessed the alias versions is gone; its guesses go too.
-        crate::model::forget_alias_guesses();
-        self.view.connected = false;
-        self.view.ui_requests.clear();
-        for state in self.view.requests.values_mut() {
-            if state.loading {
-                state.loading = false;
-                state.error = Some("Connection lost. Check the result before retrying.".into());
+            FollowUp::Forgotten(id) => {
+                if self.sessions.get(id.as_str()).is_some_and(Session::stopped) {
+                    self.sessions.remove(id.as_str());
+                    self.fleet_dirty = true;
+                }
+            }
+            FollowUp::Forked {
+                source,
+                fork: id,
+                label,
+            } => {
+                let source = self.sessions.get(&source).cloned().unwrap_or_default();
+                let row = SessionPatch {
+                    session_id: Some(id.clone()),
+                    cwd: Some(source.cwd.clone()),
+                    provider: Some(source.provider.clone()),
+                    transport: Some(Transport::Stream),
+                    mode: Some(SessionMode::Unknown),
+                    model: Some(source.model.clone()),
+                    label: Some(label.unwrap_or_default()),
+                    parent_session_id: Some(source.parent_session_id.clone()),
+                    ..Default::default()
+                };
+                if !self.sessions.contains_key(&id) {
+                    self.upsert_patch(&row);
+                    self.fleet_dirty = true;
+                }
+                // Like a spawn: a fleet read served before the hub lists
+                // the fork must not drop it.
+                self.created_row = Some(row);
+                self.view.shell.notice = format!("Forked from {}", source.title());
+                self.select(Some(id)).await;
+                self.fetch_fleet();
             }
         }
-        self.view.catalog.loading = false;
-        self.view.catalog.error = Some("Hub disconnected. Reconnect to load models.".into());
-        self.terminals_disconnected();
-        self.view.loading = false;
-        self.view.sessions_loading = false;
-        self.view.power_paused = power_paused;
-        if power_paused {
-            self.view.power_pause_generation = self.epoch;
+    }
+
+    pub(crate) fn disconnected(&mut self, reason: String, power_paused: bool) {
+        self.epoch += 1;
+        // The hub that guessed the alias versions is gone; its guesses go too.
+        crate::launch::model_catalog::forget_alias_guesses();
+        self.view.shell.connected = false;
+        self.view.shell.ui_requests.clear();
+        const LOST: &str = "Connection lost. Check the result before retrying.";
+        for key in View::slot_keys() {
+            if let Some(slot) = self.view.slot_mut(key) {
+                slot.lose(LOST);
+            }
         }
-        self.view.notice = if power_paused {
-            if self.view.can_resume_power_pause {
+        self.view.launch.catalog.loading = false;
+        self.view.launch.catalog.error = Some("Hub disconnected. Reconnect to load models.".into());
+        self.terminals_disconnected();
+        self.view.conversation.loading = false;
+        self.view.sessions.loading = false;
+        self.view.shell.power_paused = power_paused;
+        if power_paused {
+            self.view.shell.power_pause_generation = self.epoch;
+        }
+        self.view.shell.notice = if power_paused {
+            if self.view.shell.can_resume_power_pause {
                 "Server requested a reconnect pause. Reconnect when you want to inspect or wake it."
                     .into()
             } else {
                 "Local hub connection is paused. Restart it through its owning host when ready."
                     .into()
             }
-        } else if self.view.can_resume_power_pause {
+        } else if self.view.shell.can_resume_power_pause {
             format!("{reason}. Reconnecting…")
         } else {
             reason
@@ -1962,21 +726,19 @@ impl Worker {
         self.push_ready = false;
     }
 
-    async fn event(&mut self, event: Event) {
+    pub(crate) async fn event(&mut self, event: Event) {
         match event {
             Event::Connected => {
                 self.epoch += 1;
                 // Only this hub's own seed (fetched below) names the aliases.
-                crate::model::forget_alias_guesses();
+                crate::launch::model_catalog::forget_alias_guesses();
                 self.connected_at = Instant::now();
                 self.first_replies.clear();
-                self.archive_resync = true;
-                self.open_resync = true;
-                self.unseen_resync = true;
-                self.view.connected = true;
-                self.view.methods = self.backend.methods().map(Arc::new);
-                self.view.power_paused = false;
-                self.view.notice.clear();
+                self.view.sessions.resync_sets();
+                self.view.shell.connected = true;
+                self.view.shell.methods = self.backend.methods().map(Arc::new);
+                self.view.shell.power_paused = false;
+                self.view.shell.notice.clear();
                 self.fleet_pending = false;
                 self.conversation_pending = false;
                 self.usage_pending = false;
@@ -1987,23 +749,23 @@ impl Worker {
                 self.fetch_model_seed();
                 // Re-read the shared archive on every connect: changes made by
                 // another client while this one was away have no replay.
-                self.request(crate::features::Request::Archive);
+                self.request(SessionsRequest::Archive);
                 // The same for the shared open set, which says what is Paused.
-                self.request(crate::features::Request::OpenSessions);
+                self.request(SessionsRequest::OpenSessions);
                 // And the finished-turn marks another client may have cleared.
-                self.request(crate::features::Request::Unseen);
+                self.request(SessionsRequest::Unseen);
                 // Where a launch could run: the New Agent host picker shows
                 // only when this hub answers (older hubs have no queue).
-                self.request(crate::features::Request::QueueTargets {
+                self.request(TopologyRequest::QueueTargets {
                     provider: None,
                     cwd: None,
                 });
                 if self.hosts_watch {
-                    self.request(crate::features::Request::Hosts);
-                    self.request(crate::features::Request::ProjectLinks);
+                    self.request(TopologyRequest::Hosts);
+                    self.request(WorkspaceRequest::ProjectLinks);
                 }
-                let child = self.view.child.clone();
-                self.select(self.view.selected.clone()).await;
+                let child = self.view.sessions.child.clone();
+                self.select(self.view.sessions.selected.clone()).await;
                 if child.is_some() {
                     self.view_child(child).await;
                 }
@@ -2014,8 +776,13 @@ impl Worker {
             Event::Data { topic, data, hub } => {
                 // Host and queue events, this hub's and forwarded peers', only
                 // feed the Hosts view; they own nothing locally.
-                if topic.starts_with("host.") || topic.starts_with("queue.") {
-                    if self.hosts_watch && self.view.hosts_live.apply(&topic, hub.as_deref(), &data)
+                if crate::topology::hosts::Live::handles(&topic) {
+                    if self.hosts_watch
+                        && self
+                            .view
+                            .topology
+                            .hosts_live
+                            .apply(&topic, hub.as_deref(), &data)
                     {
                         self.dirty = true;
                     }
@@ -2023,56 +790,56 @@ impl Worker {
                 }
                 // Saved project links changed on this hub (a forwarded peer's
                 // links are about its own projects): re-read the matrix.
-                if topic == "projects.linksChanged" {
+                if topic == events::PROJECT_LINKS_CHANGED {
                     if self.hosts_watch && hub.as_deref().is_none_or(str::is_empty) {
-                        self.request(crate::features::Request::ProjectLinks);
+                        self.request(WorkspaceRequest::ProjectLinks);
                     }
                     return;
                 }
                 // This first client operates on the connected hub only. Never
                 // interpret a federated session as locally owned.
-                if hub.is_some()
-                    || data
-                        .get("hub")
-                        .and_then(Value::as_str)
-                        .is_some_and(|h| !h.is_empty())
-                {
+                if hub.is_some() || crate::wire::dto::session::relayed(&data) {
                     return;
                 }
-                if let Some(shell) = topic.strip_prefix("pty.bytes.") {
+                if let Some(shell) = topic.strip_prefix(events::PTY_BYTES_PREFIX) {
                     // Output reaches the window through the feed's own wake.
                     self.terminal_bytes(shell, &data).await;
                     return;
                 }
-                if topic == "agent.snapshot" {
+                if topic == events::SESSIONS_SNAPSHOT {
                     // Snapshots repeat what is already held; only a change
                     // republishes (upsert marks the fleet).
                     self.upsert(&data);
                     self.overlay_snapshot(&data);
                     return;
                 }
-                if topic == "pty.exit" || topic == "pty.desync" {
-                    if let Some(shell) = data["sessionId"].as_str() {
-                        self.terminal_signal(shell, topic == "pty.exit").await;
+                if topic == events::PTY_EXIT || topic == events::PTY_DESYNC {
+                    if let Some(shell) = crate::wire::dto::session::named_session(&data) {
+                        self.terminal_signal(shell.as_str(), topic == events::PTY_EXIT)
+                            .await;
                     }
-                } else if crate::ui_requests::TOPICS.contains(&topic.as_str()) {
+                } else if crate::shell::ui_requests::TOPICS.contains(&topic.as_str()) {
                     self.queue_ui_request(&topic, &data);
-                } else if topic == "sessionArchive.changed" {
-                    self.apply_archive(&data);
-                } else if topic == "projectGroups.changed" {
-                    if self.view.requests.contains_key("project-groups") {
-                        self.request(crate::features::Request::ProjectGroups);
+                } else if topic == events::SESSION_ARCHIVE_CHANGED {
+                    if self.view.sessions.adopt_archive_document(&data) {
+                        self.dirty = true;
                     }
-                } else if topic == "sessionOpen.changed" {
-                    self.apply_open(&data);
-                } else if topic == "sessionSeen.changed" {
-                    self.apply_unseen(&data);
-                } else if self.view.child.is_none()
-                    && self
-                        .view
-                        .selected
-                        .as_ref()
-                        .is_some_and(|id| topic == format!("agent.conversation.{id}"))
+                } else if topic == events::PROJECT_GROUPS_CHANGED {
+                    if self.view.status("project-groups").is_some() {
+                        self.request(WorkspaceRequest::ProjectGroups);
+                    }
+                } else if topic == events::SESSION_OPEN_CHANGED {
+                    if self.view.sessions.adopt_open_document(&data) {
+                        self.dirty = true;
+                    }
+                } else if topic == events::SESSION_SEEN_CHANGED {
+                    if self.view.sessions.adopt_unseen_document(&data) {
+                        self.dirty = true;
+                    }
+                } else if self.view.sessions.child.is_none()
+                    && self.view.sessions.selected.as_ref().is_some_and(|id| {
+                        topic == format!("{}{id}", events::SESSIONS_CONVERSATION_PREFIX)
+                    })
                 {
                     self.conversation_event(data);
                 }
@@ -2083,436 +850,37 @@ impl Worker {
 
     /// A UI request from the bus, queued for the window, or a warning when
     /// it cannot be.
-    fn queue_ui_request(&mut self, topic: &str, data: &Value) {
-        match crate::ui_requests::parse(topic, data) {
+    pub(crate) fn queue_ui_request(&mut self, topic: &str, data: &Value) {
+        match crate::shell::ui_requests::parse(topic, data) {
             Ok(Some((intent, payload)))
-                if self.view.ui_requests.len() < crate::ui_requests::MAX_PENDING =>
+                if self.view.shell.ui_requests.len() < crate::shell::ui_requests::MAX_PENDING =>
             {
                 self.action_number += 1;
-                self.view.ui_requests.push(crate::ui_requests::Request {
-                    number: self.action_number,
-                    intent,
-                    payload,
-                });
+                self.view
+                    .shell
+                    .ui_requests
+                    .push(crate::shell::ui_requests::Request {
+                        number: self.action_number,
+                        intent,
+                        payload,
+                    });
             }
             Ok(Some(_)) => {
-                self.view.ui_request_warning =
+                self.view.shell.ui_request_warning =
                     "UI request queue is full; the new request was not applied.".into()
             }
-            Err(error) => self.view.ui_request_warning = error.to_string(),
+            Err(error) => self.view.shell.ui_request_warning = error.to_string(),
             Ok(None) => (),
         }
     }
 
-    /// Folds a snapshot event into the fleet read in flight, so its reply
-    /// cannot roll this newer state back.
-    fn overlay_snapshot(&mut self, data: &Value) {
-        if self.fleet_pending
-            && let Some(id) = Session::id_of(data)
-            && self.fleet_overlay.len() < MAX_SESSIONS
-        {
-            // Store the projection rather than retaining rich transcripts.
-            let mut merged = self.fleet_overlay.remove(id).unwrap_or(json!({}));
-            for key in [
-                "sessionId",
-                "session_id",
-                "label",
-                "customName",
-                "cwd",
-                "mode",
-                "ambientState",
-                "starting",
-                "status",
-                "transport",
-                "provider",
-                "parentSessionId",
-                "parent_session_id",
-                "model",
-                "requestedSelection",
-                "settings",
-                "pending",
-                "pendingApproval",
-                "pendingQuestions",
-            ] {
-                if let Some(v) = data.get(key) {
-                    merged[key] = v.clone();
-                }
-            }
-            // Child membership and status too, or a fleet read
-            // served before this event rolls finished children
-            // back to running (or drops new ones) until the next
-            // event. Kept as the bounded projection.
-            if let Some(session) = self.sessions.get(id) {
-                // Clear uses completed tool calls as work evidence.
-                // Carry the parsed scalar, not an arbitrary payload,
-                // and cover aliases a stale read may have supplied.
-                if ["toolCalls", "totalToolCalls", "tool_calls"]
-                    .iter()
-                    .any(|key| data.get(*key).is_some())
-                {
-                    for key in ["toolCalls", "totalToolCalls", "tool_calls"] {
-                        merged[key] = json!(session.telemetry.tool_calls);
-                    }
-                }
-                for (key, value) in [
-                    ("subagents", &session.subagents),
-                    ("workflows", &session.workflows),
-                ] {
-                    if data.get(key).is_some() {
-                        merged[key] = Value::clone(value);
-                    }
-                }
-            }
-            self.fleet_overlay.insert(id.into(), merged);
-        }
-    }
-
-    /// A conversation delta for the selected session: applied, buffered
-    /// behind a read in flight, or answered with a fresh read.
-    fn conversation_event(&mut self, data: Value) {
-        // Sized only while a read is in flight: that backlog is all it bounds.
-        let size = if self.conversation_pending {
-            data.to_string().len()
-        } else {
-            0
-        };
-        if let Ok(delta) = serde_json::from_value::<Delta>(data) {
-            if delta.ready {
-                self.push_ready = true;
-                // A subscribe ack alone does not establish the
-                // provider's demand/SSE path. Reseed after ready so
-                // updates between the first read and readiness are
-                // observed even when there is no subsequent delta.
-                if self.conversation_pending {
-                    self.resync_after_read = true;
-                } else {
-                    self.fetch_conversation();
-                }
-            } else if self.conversation_pending {
-                if delta.reset {
-                    self.buffered.clear();
-                    self.resync_after_read = true;
-                    self.reset_pending = true;
-                } else if !self.reset_pending {
-                    // Keep a streaming reply moving while the read is in
-                    // flight. The read's snapshot replaces this, then the
-                    // held deltas are folded onto it again.
-                    if !self.view.loading {
-                        let streaming = self.streaming();
-                        self.view.transcript.delta(delta.clone(), streaming);
-                    }
-                    if !self.resync_after_read {
-                        self.buffered_bytes += size;
-                        // Contiguous token chunks fold into one held delta,
-                        // so only a 2 MiB backlog or a run of unrelated
-                        // deltas forces a re-read.
-                        if crate::model::buffer_delta(&mut self.buffered, delta) > 64
-                            || self.buffered_bytes > 2 * 1024 * 1024
-                        {
-                            self.buffered.clear();
-                            self.resync_after_read = true;
-                        }
-                    }
-                }
-            } else {
-                self.push_ready = true;
-                // RPC completions and events use different queues.
-                // Even a reset received before a reply on the wire
-                // may be processed after it here. Always read after
-                // resets, including when no read appears pending.
-                if delta.reset {
-                    self.view.loading = true;
-                    self.fetch_conversation();
-                } else if self.view.transcript.delta(delta, self.streaming()) == Fold::Gap {
-                    self.fetch_conversation();
-                }
-            }
-        }
-    }
-
-    fn streaming(&self) -> bool {
-        self.view
-            .selected
-            .as_ref()
-            .and_then(|id| self.sessions.get(id))
-            .is_some_and(|s| s.transport == "stream")
-    }
-
-    fn act(&mut self, session: String, action: Action) {
-        if self.view.busy {
-            return;
-        }
-        self.action_number += 1;
-        let number = self.action_number;
-        let valid = self.view.connected
-            && self.view.selected.as_ref() == Some(&session)
-            && self.view.may_call(action.method())
-            && self.sessions.get(&session).is_some_and(|s| {
-                (!s.stopped()
-                    || matches!(&action, Action::Queue(op) if !op.needs_live_session())
-                    || matches!(&action, Action::Rename(_)))
-                    && match &action {
-                        Action::Approve(..) => s.approval.is_some(),
-                        Action::DenyWithNote(note, _) => {
-                            s.approval.is_some() && !note.trim().is_empty() && note.len() <= 4000
-                        }
-                        // Only an option the card on screen offered, on that card.
-                        Action::AlwaysAllow { option, .. } => {
-                            s.approval.as_ref().is_some_and(|a| {
-                                crate::session_controls::always_options(a)
-                                    .iter()
-                                    .any(|o| &o.id == option)
-                            })
-                        }
-                        Action::Compact(instructions) => instructions.len() <= 4000,
-                        Action::Revert(uuid) => {
-                            s.provider_id() == "codex" && crate::session_controls::usable_uuid(uuid)
-                        }
-                        Action::SetPlanMode { posture, .. } => {
-                            s.plan_mode_available() && matches!(posture.as_str(), "ask" | "yolo")
-                        }
-                        Action::Review(target) => {
-                            s.provider_id() == "codex" && target.wire().is_ok()
-                        }
-                        Action::Goal(change) => s.provider_id() == "codex" && change.valid(),
-                        Action::SandboxSetup => s.windows_sandbox.is_some(),
-                        Action::Rename(name) => {
-                            !name.trim().is_empty()
-                                && name.trim().len() <= 200
-                                && !name.chars().any(char::is_control)
-                        }
-                        Action::McpStatus => true,
-                        Action::McpReconnect(server) => {
-                            !server.is_empty()
-                                && s.status
-                                    .mcp_servers
-                                    .iter()
-                                    .flatten()
-                                    .any(|m| &m.name == server)
-                        }
-                        Action::SetFastMode(_) => s.status.fast_mode.is_some(),
-                        Action::Answer(text, _) => {
-                            s.questions.is_some() && !text.trim().is_empty() && text.len() <= 65536
-                        }
-                        Action::Send(text) | Action::SendNow(text) => {
-                            !self.view.loading && !text.trim().is_empty() && text.len() <= 65536
-                        }
-                        Action::SendImages { text, images, .. } => {
-                            !self.view.loading
-                                && !text.trim().is_empty()
-                                && text.len() <= 65536
-                                && !images.is_empty()
-                                && images.len() <= crate::features::MAX_IMAGES
-                                && s.takes_images()
-                        }
-                        Action::Queue(op) => op.text().is_none_or(|text| {
-                            !text.trim().is_empty() && text.len() <= crate::queue::MAX_TEXT_BYTES
-                        }),
-                        Action::Stop | Action::Terminate => true,
-                        Action::Answers(answers, _) => {
-                            // An MCP form's optional fields may be blank; its
-                            // consent (the last answer) never is.
-                            let blank_ok = s.elicitation_server.is_some();
-                            s.questions.is_some()
-                                && !answers.is_empty()
-                                && answers.len() <= 20
-                                && answers.last().is_some_and(|a| !a.trim().is_empty())
-                                && answers
-                                    .iter()
-                                    .all(|a| (blank_ok || !a.trim().is_empty()) && a.len() <= 65536)
-                        }
-                        Action::SetModel { model, effort, .. } => {
-                            !model.trim().is_empty()
-                                && model.len() < 256
-                                && effort.as_deref().is_none_or(crate::launch::valid_effort)
-                        }
-                        Action::SetEffort(effort) => crate::launch::valid_effort(effort),
-                        Action::SetPermission { mode, .. } => {
-                            Permission::from_wire(s.provider_id(), mode).is_some()
-                        }
-                    }
-            });
-        if !valid {
-            self.view.receipt = Some(Receipt {
-                number,
-                session,
-                action,
-                error: Some(
-                    "Action unavailable for this session or connection; nothing was sent".into(),
-                ),
-            });
-        } else {
-            if let Some(text) = action.sent_text() {
-                if self.view.pending_messages.len() >= 32 {
-                    self.view.receipt = Some(Receipt { number, session, action, error: Some("Too many unacknowledged messages; wait for delivery before sending more".into()) });
-                    self.dirty = true;
-                    return;
-                }
-                let rows = &self.view.transcript.rows;
-                let before = rows
-                    .iter()
-                    .rposition(|r| r.role == "You")
-                    .and_then(|ix| crate::reading::Anchor::at(rows, ix));
-                let steered = self.sessions.get(&session).is_some_and(Session::busy)
-                    || self
-                        .view
-                        .pending_messages
-                        .iter()
-                        .any(|p| p.session == session);
-                self.view.pending_messages.push(PendingMessage {
-                    number,
-                    session: session.clone(),
-                    text: text.to_owned(),
-                    steered,
-                    now: matches!(
-                        action,
-                        Action::SendNow(_) | Action::SendImages { now: true, .. }
-                    ),
-                    queued: false,
-                    accepted: false,
-                    uuid: None,
-                    before,
-                });
-            }
-            self.view.busy = true;
-            let backend = self.backend.clone();
-            let stream = self
-                .sessions
-                .get(&session)
-                .is_some_and(|s| s.transport == "stream");
-            self.push_job(Box::pin(async move {
-                let result = backend.action(&session, &action, stream).await;
-                Completion::Action(number, session, action, result)
-            }));
-        }
-        self.dirty = true;
-    }
-
-    fn create(&mut self, request: NewSession) {
-        if self.view.creating {
-            return;
-        }
-        self.action_number += 1;
-        let number = self.action_number;
-        let params = request.params().and_then(|params| {
-            anyhow::ensure!(
-                self.view.connected,
-                "Hub disconnected; session was not created"
-            );
-            anyhow::ensure!(
-                self.view.handoff.is_none(),
-                "A handoff is preparing a new agent; start this one when it finishes"
-            );
-            Ok(params)
-        });
-        match params {
-            Err(error) => {
-                self.view.spawn_receipt = Some(SpawnReceipt {
-                    number,
-                    session: None,
-                    error: Some(error.to_string()),
-                    unsent_message: None,
-                });
-            }
-            Ok(params) => {
-                self.view.creating = true;
-                let backend = self.backend.clone();
-                self.push_job(Box::pin(async move {
-                    let result = backend.spawn(params).await;
-                    Completion::Spawn(number, request, None, result)
-                }));
-            }
-        }
-        self.dirty = true;
-    }
-
-    /// Start a handoff: the brief first, then (in `complete`) the successor.
-    /// One at a time and never beside a launch, so a repeated click or a
-    /// second window cannot start a second successor.
-    fn handoff(&mut self, request: crate::handoff::Request) {
-        self.action_number += 1;
-        let number = self.action_number;
-        // Refused with a receipt rather than dropped, so the asking window
-        // never waits on a handoff that will not happen. The running one
-        // keeps its progress (`finish_handoff` matches by number).
-        let checked = if self.view.handoff.is_some() || self.view.creating {
-            Err(anyhow!(
-                "Another handoff or launch is already in progress; nothing new was started"
-            ))
-        } else if !self.view.connected {
-            Err(anyhow!("Hub disconnected; nothing was started"))
-        } else {
-            match self.sessions.get(&request.source) {
-                Some(source) => request.validate(source),
-                None => Err(anyhow!(
-                    "The session is no longer listed; nothing was started"
-                )),
-            }
-        };
-        if let Err(error) = checked {
-            self.finish_handoff(
-                number,
-                (&request.source, &request.successor.provider),
-                None,
-                None,
-                Some(error.to_string()),
-            );
-            return;
-        }
-        self.view.handoff = Some(crate::handoff::Progress {
-            number,
-            source: request.source.clone(),
-            provider: request.successor.provider.clone(),
-            stage: crate::handoff::Stage::Brief(request.brief),
-        });
-        let backend = self.backend.clone();
-        self.push_job(Box::pin(async move {
-            let result = backend.handoff_brief(&request.source, request.brief).await;
-            Completion::HandoffBrief(number, request, result)
-        }));
-        self.dirty = true;
-    }
-
-    fn finish_handoff(
-        &mut self,
-        number: u64,
-        (source, provider): (&str, &str),
-        successor: Option<String>,
-        brief: Option<crate::handoff::Written>,
-        error: Option<String>,
-    ) {
-        if self
-            .view
-            .handoff
-            .as_ref()
-            .is_some_and(|p| p.number == number)
-        {
-            self.view.handoff = None;
-        }
-        let receipt = crate::handoff::Receipt {
-            number,
-            source: source.to_owned(),
-            provider: provider.to_owned(),
-            successor,
-            brief,
-            error,
-        };
-        self.view.notice = receipt.summary();
-        self.view.handoff_receipt = Some(receipt);
-        self.dirty = true;
-    }
-
-    async fn complete(&mut self, completion: Completion) {
+    pub(crate) async fn complete(&mut self, completion: Completion) {
         match completion {
             Completion::Request(epoch, number, request, result) => {
                 let key = request.key();
                 if epoch != self.epoch
-                    || (!matches!(key, "project-touch" | "archive-set")
-                        && self
-                            .view
-                            .requests
-                            .get(key)
-                            .is_none_or(|s| s.number != number))
+                    || (!request.settles_out_of_order()
+                        && self.view.status(key).is_none_or(|s| s.number != number))
                 {
                     return;
                 }
@@ -2520,503 +888,73 @@ impl Worker {
                     Ok(v) => (v, None),
                     Err(e) => (Value::Null, Some(e.to_string())),
                 };
-                let value = Arc::new(value);
-                if matches!(key, "projects" | "project-save" | "project-touch")
-                    && error.is_none()
-                    && value["revision"].as_u64().unwrap_or(0)
-                        > self
-                            .view
-                            .project_registry
-                            .as_ref()
-                            .and_then(|v| v["revision"].as_u64())
-                            .unwrap_or(0)
-                {
-                    self.view.project_registry = Some(value.clone());
+                let settled = Settled {
+                    number,
+                    reply: &value,
+                    error: error.as_deref(),
+                };
+                let follow_up = request.apply(&settled, &mut self.view);
+                if let Some(slot) = self.view.slot_mut(key) {
+                    slot.finish(number, request, &value, error);
                 }
-                if matches!(key, "archive" | "archive-set") && error.is_none() {
-                    self.apply_archive(&value);
+                if let Some(follow_up) = follow_up {
+                    self.follow_up(follow_up).await;
                 }
-                // A snooze answers the open document, an undo the archive:
-                // adopt them now rather than waiting for their change events.
-                if matches!(key, "session-open" | "session-snooze") && error.is_none() {
-                    self.apply_open(&value);
-                }
-                if matches!(key, "session-unseen" | "session-seen") && error.is_none() {
-                    self.apply_unseen(&value);
-                }
-                if key == "session-undo" && error.is_none() {
-                    self.apply_archive(&value);
-                }
-                // A fresh Hosts snapshot already shows what events reported.
-                if matches!(key, "hosts" | "host-action") && error.is_none() {
-                    let snapshot = crate::hosts::Snapshot::parse(&value);
-                    self.view.hosts_live.settle(&snapshot);
-                }
-                // A saved or removed link changes what the matrix resolves.
-                if key == "link-action" && error.is_none() && self.hosts_watch {
-                    self.request(crate::features::Request::ProjectLinks);
-                }
-                // An older page joins the list it was asked for; one asked
-                // for a list since replaced (a refresh) is dropped.
-                if let crate::features::Request::HistoryPage {
-                    cursor: Some(cursor),
-                    ..
-                } = &request
-                    && error.is_none()
-                {
-                    self.append_history(cursor, &value);
-                }
-                if let crate::features::Request::ForgetSession { session } = &request
-                    && error.is_none()
-                {
-                    self.forget_history_row(session);
-                }
-                // A fork opens as soon as the hub has made it.
-                if let crate::features::Request::Fork { session, label, .. } = &request
-                    && error.is_none()
-                    && let Some(id) = value["sessionId"].as_str().map(str::to_owned)
-                {
-                    let source = self.sessions.get(session).cloned().unwrap_or_default();
-                    let row = json!({"sessionId":id,"cwd":source.cwd,"provider":source.provider,
-                        "transport":"stream","mode":"unknown","model":source.model,
-                        "label":label.clone().unwrap_or_default(),
-                        "parentSessionId":source.parent_session_id});
-                    if !self.sessions.contains_key(&id) {
-                        self.upsert(&row);
-                        self.fleet_dirty = true;
-                    }
-                    // Like a spawn: a fleet read served before the hub lists
-                    // the fork must not drop it.
-                    self.created_row = Some(row);
-                    self.view.notice = format!("Forked from {}", source.title());
-                    self.select(Some(id)).await;
-                    self.fetch_fleet();
-                }
-                if let crate::features::Request::SetArchive { session, archived } = &request {
-                    self.view.archive_receipts.push_back(ArchiveReceipt {
-                        number,
-                        session: session.clone(),
-                        archived: *archived,
-                        error: error.clone(),
-                    });
-                    if self.view.archive_receipts.len() > 128 {
-                        self.view.archive_receipts.pop_front();
-                    }
-                }
-                if let crate::features::Request::TouchProject { path, at } = &request {
-                    self.view
-                        .project_touch_receipts
-                        .push_back(ProjectTouchReceipt {
-                            number,
-                            path: path.clone(),
-                            at: *at,
-                            error: error.clone(),
-                        });
-                    if self.view.project_touch_receipts.len() > 128 {
-                        self.view.project_touch_receipts.pop_front();
-                    }
-                }
-                self.view.requests.insert(
-                    key,
-                    crate::features::RequestState {
-                        number,
-                        request,
-                        loading: false,
-                        value,
-                        error,
-                    },
-                );
             }
             Completion::Models(epoch, number, result) => {
-                if epoch != self.epoch || number != self.catalog_number {
+                if !self.models_loaded(epoch, number, result) {
                     return;
                 }
-                self.view.catalog.loading = false;
-                match result {
-                    Ok(models) if !models.is_empty() => {
-                        self.view.catalog.models = models;
-                        self.view.catalog.error = None;
-                        self.catalogs.insert(
-                            self.view.catalog.key.provider.clone(),
-                            self.view.catalog.clone(),
-                        );
-                    }
-                    Ok(_) => self.view.catalog.error = Some("No models returned. Use the provider default, enter a custom model, or retry.".into()),
-                    Err(error) => self.view.catalog.error = Some(format!("Could not load models: {error}")),
-                }
             }
-            // Only the hub still connected seeds the alias versions; a late
-            // answer from one this client has left is dropped. Publishing
-            // renames what the view caches. The list itself is the New Agent
-            // menu's to load.
             Completion::ModelSeed(epoch, result) => {
-                if epoch == self.epoch
-                    && let Ok(guesses) = result
-                {
-                    crate::launch::apply_alias_guesses(&guesses);
-                    self.dirty = true;
+                if !self.model_seed_loaded(epoch, result) {
+                    return;
                 }
             }
             Completion::HandoffBrief(number, request, result) => {
-                if self
-                    .view
-                    .handoff
-                    .as_ref()
-                    .is_none_or(|p| p.number != number)
-                {
+                if !self.handoff_brief_written(number, request, result).await {
                     return;
-                }
-                let brief =
-                    match result.and_then(|reply| crate::handoff::written(&reply, request.brief)) {
-                        Ok(brief) => brief,
-                        Err(error) => {
-                            self.finish_handoff(
-                                number,
-                                (&request.source, &request.successor.provider),
-                                None,
-                                None,
-                                Some(error.to_string()),
-                            );
-                            return;
-                        }
-                    };
-                // Launch checks again: the connection may have dropped while
-                // the source agent was writing.
-                let params = request.successor.params().and_then(|params| {
-                    anyhow::ensure!(self.view.connected, "the hub disconnected");
-                    anyhow::ensure!(!self.view.creating, "another launch is in progress");
-                    Ok(params)
-                });
-                match params {
-                    Err(error) => {
-                        self.finish_handoff(
-                            number,
-                            (&request.source, &request.successor.provider),
-                            None,
-                            Some(brief),
-                            Some(error.to_string()),
-                        );
-                    }
-                    Ok(params) => {
-                        if let Some(progress) = &mut self.view.handoff {
-                            progress.stage = crate::handoff::Stage::Starting;
-                        }
-                        self.view.creating = true;
-                        let backend = self.backend.clone();
-                        let spawn = HandoffSpawn {
-                            source: request.source.clone(),
-                            brief,
-                        };
-                        self.push_job(Box::pin(async move {
-                            let result = backend.spawn(params).await;
-                            Completion::Spawn(number, request.successor, Some(spawn), result)
-                        }));
-                    }
                 }
             }
             Completion::Spawn(number, request, handoff, result) => {
-                self.view.creating = false;
-                let result = result.and_then(|value| {
-                    anyhow::ensure!(value["sessionId"].as_str().is_some_and(|id| !id.is_empty()),
-                        "Spawn returned no session ID; outcome unknown. Refresh sessions before retrying");
-                    Ok(value)
-                });
-                match result {
-                    Ok(value) => {
-                        let id = value["sessionId"].as_str().unwrap().to_owned();
-                        // A handoff's takeover message is staged for review,
-                        // never sent on the user's behalf.
-                        let unsent_message = match &handoff {
-                            Some(handoff) => {
-                                Some(crate::handoff::successor_prompt(&handoff.brief.path))
-                            }
-                            None => (!request.message.trim().is_empty()
-                                && value["messageQueued"] != true)
-                                .then(|| request.message.clone()),
-                        };
-                        let row = json!({"sessionId":id,"cwd":request.cwd.trim(),"label":request.label.trim(),"transport":"stream","mode":"unknown","provider":request.provider,"model":request.model});
-                        // Preserve the acknowledged identity across an older fleet read.
-                        if !self.sessions.contains_key(&id) {
-                            self.upsert(&row);
-                        } else if self.sessions.get(&id).is_some_and(Session::stopped) {
-                            // A resume of the same id: the held row still
-                            // says it ended. The hub accepted the restart, so
-                            // it reads Starting until the next snapshot.
-                            self.upsert(&json!({"sessionId":id,"mode":"unknown","starting":true}));
-                        }
-                        self.created_row = Some(row);
-                        self.select(Some(id.clone())).await;
-                        self.view.notice = if unsent_message.is_some() {
-                            "Session created. Initial message delivery was not confirmed; check the conversation before sending the retained draft.".into()
-                        } else {
-                            "Session created".into()
-                        };
-                        self.view.spawn_receipt = Some(SpawnReceipt {
-                            number,
-                            session: Some(id.clone()),
-                            error: None,
-                            unsent_message,
-                        });
-                        if let Some(handoff) = handoff {
-                            self.finish_handoff(
-                                number,
-                                (&handoff.source, &request.provider),
-                                Some(id),
-                                Some(handoff.brief),
-                                None,
-                            );
-                        }
-                        self.fetch_fleet();
-                    }
-                    // A failed handoff launch is the handoff's to report; the
-                    // New Agent form never shows another flow's error.
-                    Err(error) => match handoff {
-                        Some(handoff) => self.finish_handoff(
-                            number,
-                            (&handoff.source, &request.provider),
-                            None,
-                            Some(handoff.brief),
-                            Some(error.to_string()),
-                        ),
-                        None => {
-                            self.view.spawn_receipt = Some(SpawnReceipt {
-                                number,
-                                session: None,
-                                error: Some(error.to_string()),
-                                unsent_message: None,
-                            });
-                        }
-                    },
+                if !self.spawned(number, request, handoff, result).await {
+                    return;
                 }
             }
             Completion::Child(epoch, selection, result)
                 if epoch == self.epoch && selection == self.selection =>
             {
-                self.child_pending = false;
-                let was_loading = std::mem::replace(&mut self.view.loading, false);
-                let Some(target) = self.view.child.clone() else {
+                if !self.child_read(result) {
                     return;
-                };
-                let snapshot = result.and_then(|value| {
-                    anyhow::ensure!(!value.is_null(), "Subagent transcript is not available yet");
-                    anyhow::ensure!(
-                        value["session_id"]
-                            .as_str()
-                            .is_none_or(|id| id == target.parent)
-                            && value["agent_id"]
-                                .as_str()
-                                .is_none_or(|id| id == target.agent),
-                        "Subagent transcript belongs to another session"
-                    );
-                    Ok(serde_json::from_value::<ConversationSnapshot>(value)?)
-                });
-                match snapshot {
-                    Ok(snapshot) => {
-                        let seen = Some((snapshot.seq, snapshot.items.len()));
-                        if seen == self.child_seen
-                            && !was_loading
-                            && !self.view.notice.starts_with("Conversation unavailable:")
-                        {
-                            return;
-                        }
-                        self.child_seen = seen;
-                        // Same fold and identity-stable keys as a parent reseed,
-                        // so polling keeps the reader's place.
-                        self.view.transcript.snapshot_for_transport(snapshot, false);
-                        if self.view.notice.starts_with("Conversation unavailable:") {
-                            self.view.notice.clear();
-                        }
-                    }
-                    Err(e) => self.view.notice = format!("Conversation unavailable: {e}"),
                 }
-                self.dirty = true;
             }
             Completion::Usage(epoch, result) if epoch == self.epoch => {
-                self.usage_pending = false;
-                self.log_first_reply("usage", self.last_usage);
-                // Older hubs lack usage.report; a failed refresh keeps the last
-                // reading, whose rolled-over windows drop out on their own.
-                // The hub caches its report for a minute, so most polls
-                // repeat the last one; only a change republishes.
-                let (usage, usage_error) = match result {
-                    Ok(report) => (Some(report), None),
-                    Err(error) => (
-                        self.view.usage.as_deref().cloned(),
-                        Some(crate::transcript::head(&error.to_string(), 200)),
-                    ),
-                };
-                if usage.as_ref() != self.view.usage.as_deref()
-                    || usage_error != self.view.usage_error
-                {
-                    self.view.usage = usage.map(Arc::new);
-                    self.view.usage_error = usage_error;
-                    self.dirty = true;
+                if !self.usage_read(result) {
+                    return;
                 }
             }
             Completion::Installed(epoch, result) if epoch == self.epoch => {
-                self.installed_pending = false;
-                // A failed check keeps the last answer; unknown never nags.
-                if let Ok(Value::Array(rows)) = result {
-                    self.view.installed = rows
-                        .iter()
-                        .filter_map(|row| {
-                            Some((
-                                row["provider"].as_str()?.to_owned(),
-                                row["found"].as_bool()?,
-                            ))
-                        })
-                        .collect();
-                    self.dirty = true;
+                if !self.installed_read(result) {
+                    return;
                 }
             }
             Completion::Fleet(epoch, result) if epoch == self.epoch => {
-                self.fleet_pending = false;
-                self.log_first_reply("fleet", self.last_fleet);
-                self.view.sessions_loading = false;
-                match result {
-                    Ok(Value::Array(rows)) => {
-                        if self.view.notice.starts_with("Sessions unavailable:") {
-                            self.view.notice.clear();
-                        }
-                        // The open session stays whatever its state: a read
-                        // that omits it (a launch the hub has not listed yet,
-                        // a history row, a session aged out while watched)
-                        // must not pull the conversation out from under you.
-                        let retained = self
-                            .view
-                            .selected
-                            .as_ref()
-                            .and_then(|id| self.sessions.get(id))
-                            .cloned();
-                        self.sessions.clear();
-                        if let Some(s) = retained {
-                            self.sessions.insert(s.id.clone(), s);
-                        }
-                        for row in rows.into_iter().take(MAX_SESSIONS) {
-                            if row
-                                .get("hub")
-                                .and_then(Value::as_str)
-                                .is_none_or(str::is_empty)
-                            {
-                                self.upsert(&row);
-                            }
-                        }
-                        for (_, row) in std::mem::take(&mut self.fleet_overlay) {
-                            self.upsert(&row);
-                        }
-                        if let Some(row) = self.created_row.take() {
-                            let id = row["sessionId"].as_str().unwrap();
-                            if !self.sessions.contains_key(id) {
-                                self.upsert(&row);
-                                self.created_row = Some(row);
-                            }
-                        }
-                        self.fleet_dirty = true;
-                        // Pick a first session only when none is open, or
-                        // the selected id never had a row here. A held one
-                        // was retained above, so this never moves away from it.
-                        if self
-                            .view
-                            .selected
-                            .as_ref()
-                            .is_none_or(|id| !self.sessions.contains_key(id))
-                        {
-                            self.select(self.sessions.keys().next().cloned()).await;
-                        }
-                    }
-                    Ok(_) => {
-                        self.view.notice =
-                            "Sessions unavailable: hub returned an invalid session list".into()
-                    }
-                    Err(e) => self.view.notice = format!("Sessions unavailable: {e}"),
+                if !self.fleet_read(result).await {
+                    return;
                 }
             }
             Completion::Older(epoch, selection, before, result)
                 if epoch == self.epoch && selection == self.selection =>
             {
-                self.older_read = None;
-                self.dirty = true;
-                // A full read began meanwhile: it owns the transcript, and
-                // clears `loading_older` itself when it lands.
-                if self.conversation_pending {
+                if !self.older_page_read(before, result) {
                     return;
-                }
-                self.view.loading_older = false;
-                let Ok(value) = result else {
-                    return;
-                };
-                if value["before"].as_u64() != Some(before) {
-                    // No echo: this hub ignored the cursor and sent its
-                    // newest page. Page the old way from here on.
-                    self.cursor_paging = false;
-                    self.conversation_limit += CONVERSATION_PAGE;
-                    self.view.loading_older = true;
-                    self.fetch_conversation();
-                    return;
-                }
-                let window_first_seq = value["window_first_seq"].as_u64();
-                if let Ok(page) = serde_json::from_value::<ConversationSnapshot>(value) {
-                    let streaming = self.streaming();
-                    if self
-                        .view
-                        .transcript
-                        .prepend_page(page, before, window_first_seq, streaming)
-                    {
-                        // Reconciling reads re-read the window by size.
-                        self.conversation_limit += CONVERSATION_PAGE;
-                    }
                 }
             }
             Completion::Conversation(epoch, selection, result)
                 if epoch == self.epoch && selection == self.selection =>
             {
-                self.conversation_pending = false;
-                self.log_first_reply("conversation", self.last_conversation);
-                self.view.loading = false;
-                self.view.loading_older = false;
-                let window_first_seq = result
-                    .as_ref()
-                    .ok()
-                    .and_then(|v| v["window_first_seq"].as_u64());
-                match result.and_then(|v| {
-                    serde_json::from_value::<ConversationSnapshot>(v).map_err(Into::into)
-                }) {
-                    Ok(snapshot) => {
-                        // Sequence counters restart on reset. A buffered reset
-                        // and an in-flight snapshot cannot be ordered by seq:
-                        // either may describe the old generation. Read again
-                        // after observing the reset rather than overwrite newer
-                        // state with the reset's earlier retained window.
-                        if self.resync_after_read {
-                            // Only a reset hides the live transcript; an
-                            // overflowed buffer re-reads behind the stream.
-                            self.view.loading |= self.reset_pending;
-                            self.fetch_conversation();
-                            self.dirty = true;
-                            return;
-                        }
-                        let streaming = self.streaming();
-                        self.view
-                            .transcript
-                            .snapshot_page(snapshot, window_first_seq, streaming);
-                        if self.view.notice.starts_with("Conversation unavailable:") {
-                            self.view.notice.clear();
-                        }
-                        let mut gap = false;
-                        for delta in self.buffered.drain(..) {
-                            if self.view.transcript.delta(delta, streaming) == Fold::Gap {
-                                gap = true;
-                                break;
-                            }
-                        }
-                        if gap {
-                            self.fetch_conversation();
-                        }
-                    }
-                    Err(e) => {
-                        self.push_ready = false;
-                        self.view.notice = format!("Conversation unavailable: {e}");
-                    }
+                if !self.conversation_read(result) {
+                    return;
                 }
             }
             Completion::Terminal(epoch, agent, generation, step) => {
@@ -3036,157 +974,9 @@ impl Worker {
                 }
             }
             Completion::Action(number, session, action, result) => {
-                self.view.busy = false;
-                let queued = result
-                    .as_ref()
-                    .is_ok_and(|v| v["queued"] == true || v["disposition"] == "queued");
-                // After Stop: which of the user's messages still run.
-                let interrupt = match (&action, &result) {
-                    (Action::Stop, Ok(reply)) => crate::provider_status::Interrupt::parse(reply)
-                        .map(|interrupt| {
-                            interrupt.notice(|uuid| {
-                                self.view
-                                    .transcript
-                                    .rows
-                                    .iter()
-                                    .rev()
-                                    .find(|r| r.role == "You" && r.uuid == uuid)
-                                    .map(|r| r.text.clone())
-                                    .or_else(|| {
-                                        self.view
-                                            .pending_messages
-                                            .iter()
-                                            .find(|p| p.uuid.as_deref() == Some(uuid))
-                                            .map(|p| p.text.clone())
-                                    })
-                            })
-                        })
-                        .or_else(|| {
-                            reply["interruptError"].as_str().map(|e| {
-                                format!(
-                                    "Stopped. The agent did not say which of your messages still run: {}",
-                                    crate::transcript::head(e, 300)
-                                )
-                            })
-                        }),
-                    _ => None,
-                };
-                // The uuid stamped on a delivered send, so its receipts and an
-                // interrupt's report can name it.
-                let message_uuid = result
-                    .as_ref()
-                    .ok()
-                    .and_then(|v| v["messageUuid"].as_str())
-                    .filter(|u| crate::session_controls::usable_uuid(u))
-                    .map(str::to_owned);
-                // The hub could only hand the images over as file paths
-                // (held for later, or a session without image input).
-                let as_markers = result.as_ref().is_ok_and(|v| v["imagesAsMarkers"] == true);
-                let error = result
-                    .and_then(|v| {
-                        anyhow::ensure!(
-                            v["ok"] != false,
-                            "{}",
-                            v["error"].as_str().unwrap_or("Request refused")
-                        );
-                        Ok(v)
-                    })
-                    .err()
-                    .map(|e| e.to_string());
-                if error.is_some() {
-                    self.view.pending_messages.retain(|p| p.number != number);
-                } else if let Some(pending) = self
-                    .view
-                    .pending_messages
-                    .iter_mut()
-                    .find(|p| p.number == number)
-                {
-                    pending.accepted = true;
-                    pending.queued |= queued && !pending.now;
-                    pending.uuid = message_uuid;
+                if !self.action_settled(number, session, action, result) {
+                    return;
                 }
-                // A refused live switch says what was refused: the title chip
-                // keeps the hub's recorded value, so the notice is the only
-                // sign the pick did not take.
-                let error = error.map(|error| match &action {
-                    _ if error.starts_with("The model change was accepted") => error,
-                    // The card moved on: never retried; the refreshed row
-                    // below shows the current one.
-                    _ if action.card().is_some() && crate::session_controls::stale_card(&error) => {
-                        crate::session_controls::STALE_NOTICE.into()
-                    }
-                    Action::SetPlanMode { .. } => format!("Plan mode change refused: {error}"),
-                    Action::Compact(_) => format!("Compaction refused: {error}"),
-                    Action::Revert(_) => format!("Undo refused: {error}"),
-                    Action::Review(_) => format!("Review not started: {error}"),
-                    Action::Goal(_) => format!("Goal change refused: {error}"),
-                    Action::SandboxSetup => format!("Sandbox setup refused: {error}"),
-                    Action::Rename(_) => {
-                        format!("Name saved on this device; the hub did not rename it: {error}")
-                    }
-                    Action::McpReconnect(server) => {
-                        format!("Reconnecting {server} failed: {error}")
-                    }
-                    Action::SetFastMode(_) => format!("Fast mode change refused: {error}"),
-                    Action::SetModel { .. } => format!("Model change refused: {error}"),
-                    Action::SetEffort(_) => format!("Effort change refused: {error}"),
-                    Action::SetPermission { .. } => format!("Access change refused: {error}"),
-                    Action::Queue(op) => op.failure(&error),
-                    _ => error,
-                });
-                self.view.notice = error.clone().unwrap_or_else(|| {
-                    if queued && action.sent_text().is_none() {
-                        "Change queued; the provider will apply it when ready".into()
-                    } else {
-                        match &action {
-                            Action::SetModel { model, effort, .. } => {
-                                let model = crate::model::model_display_name(model);
-                                match effort {
-                                    Some(effort) => format!(
-                                        "Model change accepted: {model} · {} effort",
-                                        crate::launch::effort_label(effort)
-                                    ),
-                                    None => format!("Model change accepted: {model}"),
-                                }
-                            }
-                            Action::SetEffort(effort) => format!(
-                                "Effort change accepted: {}",
-                                crate::launch::effort_label(effort)
-                            ),
-                            Action::SetPermission { label, .. } => {
-                                format!("Access change accepted: {label}")
-                            }
-                            Action::Queue(op) => op.success().into(),
-                            Action::Stop => interrupt.clone().unwrap_or_default(),
-                            Action::AlwaysAllow { label, .. } => format!("Allowed · {label}"),
-                            Action::Compact(_) => "Compacting context…".into(),
-                            Action::Revert(_) => {
-                                "Undone: the conversation now ends before that message".into()
-                            }
-                            Action::SetPlanMode { plan: true, .. } => "Plan mode on".into(),
-                            Action::SetPlanMode { plan: false, .. } => "Plan mode off".into(),
-                            Action::Review(target) => {
-                                format!("Review started: {}", target.label())
-                            }
-                            Action::Goal(crate::codex_extras::GoalChange::Clear) => {
-                                "Goal cleared".into()
-                            }
-                            Action::Goal(_) => "Goal saved".into(),
-                            Action::SandboxSetup => "Setting up the Windows sandbox…".into(),
-                            Action::McpReconnect(server) => format!("Reconnecting {server}…"),
-                            Action::SendImages { .. } if as_markers => IMAGES_AS_MARKERS.into(),
-                            _ => String::new(),
-                        }
-                    }
-                });
-                self.view.receipt = Some(Receipt {
-                    number,
-                    session,
-                    action,
-                    error,
-                });
-                self.fetch_fleet();
-                self.fetch_conversation();
             }
             _ => return, // result belongs to an older connection or selection
         }
@@ -3195,588 +985,45 @@ impl Worker {
 }
 
 /// Agent shells: one hub-owned shell per agent, attached while shown.
-impl Worker {
-    fn is_shell(&self, id: &str) -> bool {
-        self.retired_shells.contains(id)
-            || self.shells.values().any(|s| s.id.as_deref() == Some(id))
-    }
-
-    fn session_list(&self) -> Arc<Vec<Session>> {
-        Arc::new(
-            self.sessions
-                .values()
-                .filter(|s| !self.is_shell(&s.id))
-                .cloned()
-                .collect(),
-        )
-    }
-
+impl ControllerLoop {
     /// Selected conversation, UI commands, and every shell being streamed.
-    async fn subscribe(&mut self) {
+    pub(crate) async fn subscribe(&mut self) {
         let mut topics = BTreeSet::from([
-            "agent.snapshot".into(),
-            "sessionArchive.changed".into(),
-            "sessionOpen.changed".into(),
-            "sessionSeen.changed".into(),
+            events::SESSIONS_SNAPSHOT.into(),
+            events::SESSION_ARCHIVE_CHANGED.into(),
+            events::SESSION_OPEN_CHANGED.into(),
+            events::SESSION_SEEN_CHANGED.into(),
         ]);
-        topics.extend(crate::ui_requests::TOPICS.iter().map(|s| s.to_string()));
+        topics.extend(
+            crate::shell::ui_requests::TOPICS
+                .iter()
+                .map(|s| s.to_string()),
+        );
         if self.groups_watch {
-            topics.insert("projectGroups.changed".into());
+            topics.insert(events::PROJECT_GROUPS_CHANGED.into());
         }
         if self.hosts_watch {
-            topics.insert("host.*".into());
+            topics.insert("hosts.*".into());
             topics.insert("queue.*".into());
-            topics.insert("projects.*".into());
+            topics.insert("projectLinks.*".into());
         }
-        if let Some(id) = &self.view.selected {
-            topics.insert(format!("agent.conversation.{id}"));
+        if let Some(id) = &self.view.sessions.selected {
+            topics.insert(format!("{}{id}", events::SESSIONS_CONVERSATION_PREFIX));
         }
         let mut streaming = false;
         for shell in self.shells.values().filter(|s| s.wanted) {
             if let Some(id) = &shell.id {
-                topics.insert(format!("pty.bytes.{id}"));
+                topics.insert(format!("{}{id}", events::PTY_BYTES_PREFIX));
                 streaming = true;
             }
         }
         if streaming {
-            topics.insert("pty.exit".into());
-            topics.insert("pty.desync".into());
+            topics.insert(events::PTY_EXIT.into());
+            topics.insert(events::PTY_DESYNC.into());
         }
         let _ = self.backend.topics(topics).await;
     }
-
-    fn set_terminal(&mut self, agent: &str, f: impl FnOnce(&mut crate::terminal::Terminal)) {
-        let entry = self
-            .view
-            .terminals
-            .entry(agent.to_owned())
-            .or_insert_with(|| crate::terminal::Terminal {
-                agent: agent.to_owned(),
-                ..Default::default()
-            });
-        f(entry);
-        self.dirty = true;
-    }
-
-    fn forget_shell_row(&mut self, id: &str) {
-        if self.sessions.remove(id).is_some() {
-            self.fleet_dirty = true;
-        }
-    }
-
-    async fn terminal(&mut self, command: crate::terminal::Command) {
-        use crate::terminal::{Command as T, Status};
-        match command {
-            T::Adopt(known) => {
-                for (agent, id) in known {
-                    if self.shells.contains_key(&agent) || id.is_empty() {
-                        continue;
-                    }
-                    self.shell_generation += 1;
-                    self.forget_shell_row(&id);
-                    self.shells.insert(
-                        agent.clone(),
-                        Shell {
-                            id: Some(id.clone()),
-                            cwd: String::new(),
-                            wanted: false,
-                            attached: false,
-                            generation: self.shell_generation,
-                            input: Vec::new(),
-                            input_busy: false,
-                            size: (crate::terminal::DEFAULT_COLS, crate::terminal::DEFAULT_ROWS),
-                            resize_pending: false,
-                            resize_busy: false,
-                            last_keepalive: Instant::now(),
-                        },
-                    );
-                    self.set_terminal(&agent, |t| {
-                        t.shell = Some(id);
-                        t.status = Status::Detached;
-                    });
-                }
-            }
-            T::Open {
-                agent,
-                cwd,
-                cols,
-                rows,
-            } => {
-                let shell = self.shells.entry(agent.clone()).or_insert_with(|| Shell {
-                    id: None,
-                    cwd: cwd.clone(),
-                    wanted: false,
-                    attached: false,
-                    generation: 0,
-                    input: Vec::new(),
-                    input_busy: false,
-                    size: (cols, rows),
-                    resize_pending: false,
-                    resize_busy: false,
-                    last_keepalive: Instant::now(),
-                });
-                shell.wanted = true;
-                if shell.cwd.is_empty() {
-                    shell.cwd = cwd;
-                }
-                if shell.size != (cols, rows) {
-                    shell.size = (cols, rows);
-                    shell.resize_pending = shell.id.is_some();
-                }
-                if !self.view.connected {
-                    self.set_terminal(&agent, |t| {
-                        t.status = Status::Failed;
-                        t.error = Some("Reconnect to the hub to open a terminal.".into());
-                    });
-                    return;
-                }
-                let shell = &self.shells[&agent];
-                match (&shell.id, shell.attached) {
-                    (Some(_), true) => {}
-                    (Some(_), false) => self.attach_shell(&agent).await,
-                    (None, _) => self.create_shell(&agent),
-                }
-                self.flush_resize(&agent);
-            }
-            T::Hide { agent } => {
-                let Some(shell) = self.shells.get_mut(&agent) else {
-                    return;
-                };
-                shell.wanted = false;
-                let detach = shell.attached.then(|| shell.id.clone()).flatten();
-                shell.attached = false;
-                if let Some(id) = detach {
-                    let backend = self.backend.clone();
-                    // Fire and forget: the lease also lapses on its own.
-                    tokio::spawn(async move {
-                        let _ = backend
-                            .call("sessions.detachTerminal", json!({"sessionId":id}))
-                            .await;
-                    });
-                    self.set_terminal(&agent, |t| {
-                        if t.status == Status::Live || t.status == Status::Attaching {
-                            t.status = Status::Detached;
-                        }
-                    });
-                }
-                self.subscribe().await;
-            }
-            T::Input { agent, bytes } => {
-                let Some(shell) = self.shells.get_mut(&agent) else {
-                    return;
-                };
-                if shell.input.len() + bytes.len() > MAX_TERMINAL_INPUT {
-                    self.set_terminal(&agent, |t| {
-                        t.error = Some(
-                            "Input is arriving faster than the hub accepts it; some was not sent."
-                                .into(),
-                        );
-                    });
-                    return;
-                }
-                shell.input.extend_from_slice(&bytes);
-                self.flush_input(&agent);
-            }
-            T::Resize { agent, cols, rows } => {
-                let Some(shell) = self.shells.get_mut(&agent) else {
-                    return;
-                };
-                if shell.size != (cols, rows) {
-                    shell.size = (cols, rows);
-                    shell.resize_pending = true;
-                    self.flush_resize(&agent);
-                }
-            }
-            T::Restart {
-                agent,
-                cwd,
-                cols,
-                rows,
-            } => {
-                if let Some(shell) = self.shells.get_mut(&agent) {
-                    if let Some(id) = shell.id.take() {
-                        self.view.terminal_feed.forget(&id);
-                        self.retired_shells.insert(id.clone());
-                        let backend = self.backend.clone();
-                        tokio::spawn(async move {
-                            let _ = backend
-                                .call("claude.signal", json!({"sessionId":id,"signal":"SIGKILL"}))
-                                .await;
-                        });
-                    }
-                    shell.cwd = cwd;
-                    shell.size = (cols, rows);
-                    shell.wanted = true;
-                    shell.attached = false;
-                    shell.input.clear();
-                } else {
-                    return Box::pin(self.terminal(T::Open {
-                        agent,
-                        cwd,
-                        cols,
-                        rows,
-                    }))
-                    .await;
-                }
-                if self.view.connected {
-                    self.create_shell(&agent);
-                }
-                self.subscribe().await;
-            }
-        }
-    }
-
-    fn create_shell(&mut self, agent: &str) {
-        use crate::terminal::Status;
-        self.shell_generation += 1;
-        let generation = self.shell_generation;
-        let Some(shell) = self.shells.get_mut(agent) else {
-            return;
-        };
-        shell.generation = generation;
-        shell.id = None;
-        shell.attached = false;
-        shell.input_busy = false;
-        shell.resize_busy = false;
-        shell.resize_pending = false;
-        let (cwd, (cols, rows)) = (shell.cwd.clone(), shell.size);
-        self.set_terminal(agent, |t| {
-            t.status = Status::Starting;
-            t.error = None;
-            t.shell = None;
-        });
-        let shown = cwd.clone();
-        self.set_terminal(agent, |t| t.cwd = shown);
-        let backend = self.backend.clone();
-        let (epoch, agent) = (self.epoch, agent.to_owned());
-        self.push_job(Box::pin(async move {
-            // The shared default shell, read fresh: a change in Settings (here
-            // or on desktop) applies to the next shell; running ones keep theirs.
-            // An unreadable setting fails the start rather than guessing a shell.
-            let result = match backend.call("config.get", json!({})).await {
-                Ok(config) => {
-                    let shell = crate::terminal::configured_shell(&config);
-                    let params = crate::terminal::create_params(&cwd, cols, rows, &shell);
-                    backend.call("terminals.create", params).await
-                }
-                Err(error) => Err(error),
-            };
-            Completion::Terminal(epoch, agent, generation, ShellStep::Created(result))
-        }));
-    }
-
-    async fn attach_shell(&mut self, agent: &str) {
-        use crate::terminal::Status;
-        let Some(shell) = self.shells.get_mut(agent) else {
-            return;
-        };
-        let Some(id) = shell.id.clone() else {
-            return;
-        };
-        shell.attached = true;
-        shell.last_keepalive = Instant::now();
-        let generation = shell.generation;
-        // Whatever arrives next is the attach's replay of the whole screen.
-        self.view.terminal_feed.reset(&id);
-        self.set_terminal(agent, |t| {
-            t.status = Status::Attaching;
-            t.error = None;
-            t.shell = Some(id.clone());
-            t.attach += 1;
-        });
-        // Subscribe before attaching: the replay is published immediately.
-        self.subscribe().await;
-        let backend = self.backend.clone();
-        let (epoch, agent) = (self.epoch, agent.to_owned());
-        self.push_job(Box::pin(async move {
-            let result = backend
-                .call("sessions.attachTerminal", json!({"sessionId":id}))
-                .await;
-            Completion::Terminal(epoch, agent, generation, ShellStep::Attached(result))
-        }));
-    }
-
-    fn flush_input(&mut self, agent: &str) {
-        let Some(shell) = self.shells.get_mut(agent) else {
-            return;
-        };
-        let Some(id) = shell.id.clone() else {
-            return;
-        };
-        if shell.input_busy || shell.input.is_empty() || !self.view.connected {
-            return;
-        }
-        shell.input_busy = true;
-        let bytes = std::mem::take(&mut shell.input);
-        let generation = shell.generation;
-        let backend = self.backend.clone();
-        let (epoch, agent) = (self.epoch, agent.to_owned());
-        self.push_job(Box::pin(async move {
-            use base64::Engine;
-            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-            let result = backend
-                .call(
-                    "sessions.terminalInput",
-                    json!({"sessionId":id,"bytesB64":encoded}),
-                )
-                .await;
-            Completion::Terminal(epoch, agent, generation, ShellStep::Input(result))
-        }));
-    }
-
-    fn flush_resize(&mut self, agent: &str) {
-        let Some(shell) = self.shells.get_mut(agent) else {
-            return;
-        };
-        let Some(id) = shell.id.clone() else {
-            return;
-        };
-        if shell.resize_busy || !shell.resize_pending || !self.view.connected {
-            return;
-        }
-        shell.resize_busy = true;
-        shell.resize_pending = false;
-        let (cols, rows) = shell.size;
-        let generation = shell.generation;
-        let backend = self.backend.clone();
-        let (epoch, agent) = (self.epoch, agent.to_owned());
-        self.push_job(Box::pin(async move {
-            let result = backend
-                .call(
-                    "sessions.terminalResize",
-                    json!({"sessionId":id,"cols":cols,"rows":rows}),
-                )
-                .await;
-            {
-                let _ = result;
-                Completion::Terminal(epoch, agent, generation, ShellStep::Resized)
-            }
-        }));
-    }
-
-    fn keep_terminals_alive(&mut self) {
-        let due: Vec<_> = self
-            .shells
-            .iter_mut()
-            .filter(|(_, s)| s.attached && s.last_keepalive.elapsed() >= TERMINAL_KEEPALIVE)
-            .filter_map(|(agent, s)| {
-                s.last_keepalive = Instant::now();
-                Some((agent.clone(), s.id.clone()?, s.generation))
-            })
-            .collect();
-        for (agent, id, generation) in due {
-            let backend = self.backend.clone();
-            let epoch = self.epoch;
-            self.push_job(Box::pin(async move {
-                let result = backend
-                    .call("sessions.terminalKeepalive", json!({"sessionId":id}))
-                    .await;
-                Completion::Terminal(epoch, agent, generation, ShellStep::Keepalive(result))
-            }));
-        }
-    }
-
-    fn agent_of_shell(&self, id: &str) -> Option<String> {
-        self.shells
-            .iter()
-            .find(|(_, s)| s.id.as_deref() == Some(id))
-            .map(|(agent, _)| agent.clone())
-    }
-
-    async fn terminal_bytes(&mut self, id: &str, data: &Value) {
-        use base64::Engine;
-        let Some(agent) = self.agent_of_shell(id) else {
-            return;
-        };
-        if !self.shells[&agent].attached {
-            return;
-        }
-        let Some(bytes) = data
-            .as_str()
-            .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
-        else {
-            return;
-        };
-        if self.view.terminal_feed.push(id, &bytes) {
-            // Only a status change republishes; the bytes wake the window
-            // through the feed.
-            match self.view.terminals.get(&agent).map(|t| t.status) {
-                Some(crate::terminal::Status::Attaching) => {
-                    self.set_terminal(&agent, |t| t.status = crate::terminal::Status::Live)
-                }
-                None => self.set_terminal(&agent, |_| {}),
-                Some(_) => {}
-            }
-        } else {
-            // The window fell behind; a fresh attach replays the screen.
-            self.attach_shell(&agent).await;
-        }
-    }
-
-    /// `pty.exit` (the shell ended) or `pty.desync` (its stream broke).
-    async fn terminal_signal(&mut self, id: &str, exited: bool) {
-        let Some(agent) = self.agent_of_shell(id) else {
-            return;
-        };
-        if exited {
-            self.shell_ended(&agent, id).await;
-        } else if self.shells[&agent].attached {
-            self.attach_shell(&agent).await;
-        }
-    }
-
-    async fn shell_ended(&mut self, agent: &str, id: &str) {
-        if let Some(shell) = self.shells.get_mut(agent) {
-            shell.id = None;
-            shell.attached = false;
-            shell.input.clear();
-        }
-        self.retired_shells.insert(id.to_owned());
-        self.set_terminal(agent, |t| {
-            t.status = crate::terminal::Status::Exited;
-            t.shell = None;
-        });
-        self.subscribe().await;
-    }
-
-    async fn terminal_done(&mut self, agent: String, generation: u64, step: ShellStep) {
-        use crate::terminal::Status;
-        if self
-            .shells
-            .get(&agent)
-            .is_none_or(|s| s.generation != generation)
-        {
-            return;
-        }
-        match step {
-            ShellStep::Created(result) => {
-                let id = result.and_then(|v| {
-                    v["sessionId"]
-                        .as_str()
-                        .filter(|id| !id.is_empty())
-                        .map(str::to_owned)
-                        .ok_or_else(|| anyhow!("The hub started no shell (no session id)."))
-                });
-                match id {
-                    Ok(id) => {
-                        self.forget_shell_row(&id);
-                        let shell = self.shells.get_mut(&agent).unwrap();
-                        shell.id = Some(id.clone());
-                        self.set_terminal(&agent, |t| t.shell = Some(id));
-                        if self.shells[&agent].wanted {
-                            self.attach_shell(&agent).await;
-                        } else {
-                            self.set_terminal(&agent, |t| t.status = Status::Detached);
-                        }
-                        self.flush_input(&agent);
-                    }
-                    Err(error) => self.set_terminal(&agent, |t| {
-                        t.status = Status::Failed;
-                        t.error = Some(format!("Couldn’t start a terminal: {error}"));
-                    }),
-                }
-            }
-            ShellStep::Attached(Ok(_)) => {
-                self.set_terminal(&agent, |t| {
-                    if t.status == Status::Attaching {
-                        t.status = Status::Live;
-                    }
-                });
-                self.flush_resize(&agent);
-            }
-            ShellStep::Attached(Err(error)) => {
-                let message = error.to_string();
-                let id = self.shells[&agent].id.clone().unwrap_or_default();
-                self.shells.get_mut(&agent).unwrap().attached = false;
-                if message.contains("no PTY") || message.contains("not found") {
-                    // A remembered shell that no longer exists: start over.
-                    self.retired_shells.insert(id.clone());
-                    self.view.terminal_feed.forget(&id);
-                    if self.shells[&agent].wanted {
-                        self.create_shell(&agent);
-                    } else {
-                        self.shell_ended(&agent, &id).await;
-                    }
-                } else {
-                    self.set_terminal(&agent, |t| {
-                        t.status = Status::Failed;
-                        t.error = Some(format!("Couldn’t attach to the terminal: {message}"));
-                    });
-                }
-                self.subscribe().await;
-            }
-            ShellStep::Input(result) => {
-                self.shells.get_mut(&agent).unwrap().input_busy = false;
-                if let Err(error) = result {
-                    self.set_terminal(&agent, |t| {
-                        t.error = Some(format!("Input was not delivered: {error}"))
-                    });
-                } else if self.view.terminals.get(&agent).is_some_and(|t| {
-                    t.error
-                        .as_deref()
-                        .is_some_and(|e| e.starts_with("Input was not delivered"))
-                }) {
-                    self.set_terminal(&agent, |t| t.error = None);
-                }
-                self.flush_input(&agent);
-            }
-            ShellStep::Resized => {
-                self.shells.get_mut(&agent).unwrap().resize_busy = false;
-                self.flush_resize(&agent);
-            }
-            ShellStep::Keepalive(Ok(value)) if value["ok"] == false => {
-                // The lease lapsed: re-prime the stream with a replay.
-                if self.shells[&agent].attached {
-                    self.attach_shell(&agent).await;
-                }
-            }
-            ShellStep::Keepalive(_) => {}
-        }
-    }
-
-    /// After a reconnect, resume every terminal still on screen.
-    async fn reopen_terminals(&mut self) {
-        let agents: Vec<_> = self
-            .shells
-            .iter()
-            .filter(|(_, s)| s.wanted)
-            .map(|(agent, s)| (agent.clone(), s.id.is_some()))
-            .collect();
-        for (agent, exists) in agents {
-            if exists {
-                self.attach_shell(&agent).await;
-            } else if self
-                .view
-                .terminals
-                .get(&agent)
-                .is_none_or(|t| t.status != crate::terminal::Status::Exited)
-            {
-                self.create_shell(&agent);
-            }
-        }
-    }
-
-    fn terminals_disconnected(&mut self) {
-        use crate::terminal::Status;
-        let mut changed = Vec::new();
-        for (agent, shell) in &mut self.shells {
-            shell.attached = false;
-            shell.input.clear();
-            shell.input_busy = false;
-            shell.resize_busy = false;
-            if shell.wanted {
-                changed.push(agent.clone());
-            }
-        }
-        for agent in changed {
-            self.set_terminal(&agent, |t| {
-                if t.status != Status::Exited {
-                    t.status = Status::Attaching;
-                    t.error = Some(
-                        "Connection lost. The terminal resumes when the hub reconnects.".into(),
-                    );
-                }
-            });
-        }
-    }
 }
+
+#[cfg(test)]
+mod tests;

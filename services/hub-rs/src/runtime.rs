@@ -35,6 +35,22 @@ pub struct Caller {
     pub scope: String,
     pub plugin_id: String,
     pub token_id: String,
+    /// Set when the call came through this hub's provider relay (a Node
+    /// answering its central hub): the scope that relay was started with.
+    /// The identity is the upstream caller's, so an owner call upstream is
+    /// `authenticated_host` here too; a catalog-scope relay still never
+    /// passes on owner trust (see [`Caller::keeps_host_trusted_config`]).
+    pub relay_scope: Option<crate::provider_relay::Scope>,
+}
+impl Caller {
+    /// Whether this call may write host-trusted config keys (Provider CLI
+    /// paths, terminal shells, queue limits, scripts, ...): the server
+    /// owner's own connection, or the owner's call relayed through a
+    /// full-scope provider relay. A catalog-scope relay offers only shared
+    /// stores, so its owner calls save like any other caller's.
+    pub fn keeps_host_trusted_config(&self) -> bool {
+        self.authenticated_host && self.relay_scope != Some(crate::provider_relay::Scope::Catalog)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,22 +63,31 @@ pub(crate) struct LaunchPermit {
 }
 
 type Handler = Arc<dyn Fn(Caller, Value) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
+/// A fixture's hook into startup: it runs once every context has installed,
+/// before the runtime starts their work or admission opens, and may register
+/// more handlers or swap a shared service.
+#[cfg(test)]
+pub type AfterServices = Arc<dyn Fn(&mut Registrar, &mut crate::services::Services) + Send + Sync>;
 
+pub(crate) mod params;
+mod registrar;
+pub use registrar::Registrar;
+
+/// What the embedding host configures before [`Hub::start`]: listeners,
+/// credentials, directories, the engine, and any handlers the host owns.
+///
+/// It is configuration, not a service locator: the hub builds its shared
+/// services from it once (`services::Services::build`) and then installs
+/// every context's handlers on a [`Registrar`].
 pub struct Options {
-    #[cfg(feature = "test-support")]
-    pub(crate) test_after_services: Option<crate::test_support::AfterServices>,
+    #[cfg(test)]
+    pub(crate) test_after_services: Option<AfterServices>,
     /// None starts an entirely in-memory hub: no listener or token required.
     pub listen: Option<SocketAddr>,
     pub mcp_listen: Option<SocketAddr>,
     pub token: String,
-    pub(crate) live_streams: Option<Arc<crate::services::live_streams::LiveStreams>>,
-    pub external_claudemon_url: Option<String>,
     pub mcp_untokened: Option<crate::mcp::UntokenedAccess>,
     pub mcp_static_token: Option<String>,
-    mcp_access: Option<Arc<crate::mcp::access::Policy>>,
-    pub(crate) external_claudemon: Option<Arc<crate::services::external_claudemon::ExternalDaemon>>,
-    pub(crate) provider_utilities: Option<Arc<crate::services::provider_utilities::Service>>,
-    pub(crate) workflow_artifacts: Option<Arc<crate::services::workflow_artifacts::Service>>,
     /// Claude settings file to strip legacy claudemon hook entries from at
     /// startup. Nothing is written into it; PTY launches carry their hooks.
     pub claude_hook_settings: Option<std::path::PathBuf>,
@@ -71,24 +96,21 @@ pub struct Options {
     pub uploads_to_worker: bool,
     pub control_plane_only: bool,
     pub provider_relay: Option<crate::provider_relay::Config>,
-    pub(crate) upstream_caller: Option<Arc<crate::provider_relay::UpstreamCaller>>,
-    pub(crate) upstream_layout: Option<Arc<std::sync::RwLock<Value>>>,
     pub scoped_tokens: Option<std::path::PathBuf>,
     pub data_dir: Option<std::path::PathBuf>,
     pub config_dir: Option<std::path::PathBuf>,
+    /// What `config_dir` held before this process wrote into it. An entry
+    /// point takes it before it creates the pairing identity, so the config
+    /// store's first-load STATE LOSS check is not fooled by the files this
+    /// start wrote itself. `None`: that check reads the directory as it is.
+    pub config_dir_before_start: Option<crate::state_loss::Snapshot>,
     pub home_dir: Option<std::path::PathBuf>,
     pub jobs_file: Option<std::path::PathBuf>,
-    pub(crate) jobs_service: Option<Arc<crate::services::jobs::Service>>,
     /// The host work queue file. Defaults to `queue.json` next to `jobs_file`
     /// (else in `data_dir`); an empty path disables the queue.
     pub work_queue_file: Option<std::path::PathBuf>,
-    pub(crate) work_queue: Option<Arc<crate::services::work_queue::WorkQueue>>,
-    /// The shared config.yaml owner, when this hub installed one.
-    pub(crate) shared_config: Option<Arc<crate::services::config::Config>>,
-    pub(crate) terminals: Option<Arc<crate::services::terminals::Terminals>>,
-    pub machine_power_provider: Option<Arc<dyn crate::services::machine_power::PowerProvider>>,
-    pub(crate) analytics_watcher: Option<Arc<crate::services::analytics::Watcher>>,
-    pub(crate) library_watcher: Option<Arc<crate::services::library_watch::Watcher>>,
+    pub machine_power_provider:
+        Option<Arc<dyn crate::services::topology::machine_power::PowerProvider>>,
     pub federation_peers: Vec<crate::federation::Peer>,
     pub peers_file: Option<std::path::PathBuf>,
     pub plugins_dir: Option<std::path::PathBuf>,
@@ -99,82 +121,56 @@ pub struct Options {
     /// Proxy names this hub trusted at its owner's request (Tailscale Serve),
     /// reloaded at start and rewritten when sharing changes.
     pub trusted_hosts_file: Option<std::path::PathBuf>,
-    pub webapp_dir: Option<std::path::PathBuf>,
     pub push_dir: Option<std::path::PathBuf>,
     pub nodes_file: Option<std::path::PathBuf>,
     pub nodes_keep_failed_wakes_running: bool,
     pub plugin_examples_dir: Option<std::path::PathBuf>,
-    pub(crate) launch_lifecycle: Option<Arc<crate::services::agent_lifecycle::Lifecycle>>,
-    pub(crate) routing: Option<Arc<crate::services::routing::RoutingService>>,
-    pub(crate) session_snapshots: Arc<std::sync::RwLock<BTreeMap<String, Value>>>,
-    pub(crate) confirmed_controls: Arc<crate::services::live_controls::ConfirmedControls>,
-    pub(crate) workflow_runtime: Option<Arc<crate::services::workflow_runtime::WorkflowRuntime>>,
-    pub(crate) replacements: Option<Arc<crate::services::manager_replacements::ReplacementState>>,
-    pub(crate) worktrees: Option<Arc<crate::services::worktrees::Worktrees>>,
-    pub(crate) review_store: Option<Arc<crate::services::fleet_review::ReviewStore>>,
-    /// Pull request providers and session links (see `services::pull_requests`).
-    pub(crate) pull_requests: Option<Arc<crate::services::pull_requests::Service>>,
-    pub(crate) paired_target: Option<crate::services::remote_dispatch::paired::Target>,
-    pub(crate) paired_dispatch: Option<Arc<crate::services::remote_dispatch::paired::Paired>>,
-    pub(crate) remote_proxy_snapshots: Arc<std::sync::RwLock<BTreeMap<String, Value>>>,
-    pub(crate) remote_dispatch_delivery:
-        Option<Arc<dyn crate::services::remote_dispatch::Delivery>>,
-    pub(crate) remote_origin: Option<Arc<crate::services::remote_dispatch::Origin>>,
-    pub(crate) remote_dispatch_execution:
-        Option<Arc<dyn crate::services::remote_dispatch::Execution>>,
-    pub(crate) remote_receiver: Option<Arc<crate::services::remote_dispatch::Receiver>>,
-    pub(crate) spawn_coordinator: Option<Arc<crate::services::agent_spawn::SpawnCoordinator>>,
-    pub(crate) launch_preparation: Option<Arc<crate::plugins::launch::Preparation>>,
-    pub(crate) message_tracker: Option<Arc<crate::services::manager_replacements::MessageTracker>>,
-    pub(crate) wakes: Option<Arc<crate::services::wakes::Wakes>>,
-    pub(crate) mcp_ready: Arc<AtomicBool>,
-    pub(crate) replacement_service:
-        Option<Arc<crate::services::manager_replacements::ReplacementService>>,
     pub engine: Option<claudemon::daemon::embedded::EmbeddedClient>,
-    pub(crate) layout: Option<Arc<crate::services::layout::Layout>>,
-    pub(crate) session_open: Option<Arc<crate::services::session_open::SessionOpen>>,
     pub call_timeout: Duration,
     pub event_buffer: usize,
-    handlers: BTreeMap<String, Handler>,
+    /// The hub's session projection and the paired-worker projections. The
+    /// host may seed or observe them; `Services` shares these same maps.
+    pub(crate) session_snapshots: crate::services::sessions::row::Rows,
+    pub(crate) remote_proxy_snapshots: crate::services::sessions::row::Rows,
+    /// Live controls the engine acknowledged, shared the same way.
+    pub(crate) confirmed_controls: Arc<crate::services::sessions::live_controls::ConfirmedControls>,
+    /// Injected in place of the service the hub would build (fixtures).
+    pub(crate) routing: Option<Arc<crate::services::usage::routing::RoutingService>>,
+    pub(crate) remote_dispatch_delivery:
+        Option<Arc<dyn crate::services::topology::remote_dispatch::Delivery>>,
+    pub(crate) remote_dispatch_execution:
+        Option<Arc<dyn crate::services::topology::remote_dispatch::Execution>>,
+    /// The layout the roster curates with in place of this hub's own; a
+    /// full-scope provider relay gets one the relay keeps current.
+    pub(crate) upstream_layout: Option<Arc<std::sync::RwLock<Value>>>,
+    /// Handlers the host registered before start (outside any context).
+    registrar: Registrar,
     plugins: BTreeMap<String, (String, Vec<String>)>,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
-            #[cfg(feature = "test-support")]
+            #[cfg(test)]
             test_after_services: None,
             listen: None,
             mcp_listen: None,
             token: String::new(),
-            live_streams: None,
-            external_claudemon_url: None,
             mcp_untokened: None,
             mcp_static_token: None,
-            mcp_access: None,
-            external_claudemon: None,
-            provider_utilities: None,
-            workflow_artifacts: None,
             claude_hook_settings: None,
             network_admin_socket: None,
             network_admin_token_file: None,
             uploads_to_worker: false,
             control_plane_only: false,
             provider_relay: None,
-            upstream_caller: None,
-            upstream_layout: None,
             scoped_tokens: None,
             data_dir: None,
             config_dir: None,
+            config_dir_before_start: None,
             home_dir: None,
             jobs_file: None,
-            jobs_service: None,
             work_queue_file: None,
-            work_queue: None,
-            shared_config: None,
-            analytics_watcher: None,
-            library_watcher: None,
-            terminals: None,
             machine_power_provider: None,
             federation_peers: Vec::new(),
             peers_file: None,
@@ -184,47 +180,45 @@ impl Default for Options {
             plugin_origin: String::new(),
             trusted_hosts: Vec::new(),
             trusted_hosts_file: None,
-            webapp_dir: None,
             push_dir: None,
             nodes_file: None,
             nodes_keep_failed_wakes_running: false,
             plugin_examples_dir: None,
-            launch_lifecycle: None,
-            routing: None,
-            session_snapshots: Arc::new(std::sync::RwLock::new(BTreeMap::new())),
-            confirmed_controls: Default::default(),
-            workflow_runtime: None,
-            replacements: None,
-            worktrees: None,
-            review_store: None,
-            pull_requests: None,
-            paired_target: None,
-            paired_dispatch: None,
-            remote_proxy_snapshots: Arc::new(std::sync::RwLock::new(BTreeMap::new())),
-            remote_dispatch_delivery: None,
-            remote_origin: None,
-            remote_dispatch_execution: None,
-            remote_receiver: None,
-            spawn_coordinator: None,
-            launch_preparation: None,
-            message_tracker: None,
-            wakes: None,
-            mcp_ready: Arc::new(AtomicBool::new(false)),
-            replacement_service: None,
             engine: None,
-            layout: None,
-            session_open: None,
             call_timeout: Duration::from_secs(30),
             event_buffer: 64,
-            handlers: BTreeMap::new(),
+            session_snapshots: Arc::new(std::sync::RwLock::new(BTreeMap::new())),
+            remote_proxy_snapshots: Arc::new(std::sync::RwLock::new(BTreeMap::new())),
+            confirmed_controls: Default::default(),
+            routing: None,
+            remote_dispatch_delivery: None,
+            remote_dispatch_execution: None,
+            upstream_layout: None,
+            registrar: Registrar::default(),
             plugins: BTreeMap::new(),
         }
     }
 }
 
 impl Options {
-    pub(crate) fn has_handler(&self, method: &str) -> bool {
-        self.handlers.contains_key(method)
+    /// Every registered method with the context whose install registered it
+    /// (`None`: registered outside any context install, e.g. by the host).
+    pub fn registered_contexts(
+        &self,
+    ) -> impl Iterator<Item = (&str, Option<crate::services::namespaces::Context>)> {
+        self.registrar.registered_contexts()
+    }
+    /// Every registered method with the source location that registered it.
+    pub fn registered_methods(
+        &self,
+    ) -> impl Iterator<Item = (&str, &'static std::panic::Location<'static>)> {
+        self.registrar.registered_methods()
+    }
+    /// The host's own registrations, for fixtures that drive one context's
+    /// sub-install directly.
+    #[cfg(test)]
+    pub(crate) fn registrar(&mut self) -> &mut Registrar {
+        &mut self.registrar
     }
     pub fn plugin_token(
         mut self,
@@ -248,13 +242,40 @@ impl Options {
     }
     /// Install a host-owned service before admission opens. Local methods cannot
     /// be claimed by a socket provider, and use the same dispatch for both hosts.
+    ///
+    /// Each method has exactly one owner: registering a method that already has
+    /// a handler panics, in every build, naming both registration sites. Use
+    /// [`Options::fallback_handler`] for a default another owner may supply
+    /// first, and [`Options::replace_handler`] for a deliberate override.
+    #[track_caller]
     pub fn handler<F, Fut>(mut self, method: impl Into<String>, handler: F) -> Self
     where
         F: Fn(Caller, Value) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Value>> + Send + 'static,
     {
-        self.handlers
-            .insert(method.into(), Arc::new(move |c, p| Box::pin(handler(c, p))));
+        self.registrar.handler(method, handler);
+        self
+    }
+    /// Install `handler` only when no owner registered `method` already (see
+    /// [`Registrar::fallback_handler`]).
+    #[track_caller]
+    pub fn fallback_handler<F, Fut>(mut self, method: impl Into<String>, handler: F) -> Self
+    where
+        F: Fn(Caller, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value>> + Send + 'static,
+    {
+        self.registrar.fallback_handler(method, handler);
+        self
+    }
+    /// Replace the handler registered for `method` on purpose (see
+    /// [`Registrar::replace_handler`]).
+    #[track_caller]
+    pub fn replace_handler<F, Fut>(mut self, method: impl Into<String>, handler: F) -> Self
+    where
+        F: Fn(Caller, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value>> + Send + 'static,
+    {
+        self.registrar.replace_handler(method, handler);
         self
     }
 }
@@ -284,28 +305,8 @@ pub struct Handle {
     status: watch::Receiver<Status>,
 }
 
-/// Reserved before a persisted peer update begins. Publication is synchronous
-/// inside the runtime-owned blocking transaction, even if its caller expires.
-pub(crate) struct PeerReplacementReservation {
-    permit: mpsc::OwnedPermit<Command>,
-    reply: oneshot::Sender<Result<()>>,
-}
-impl PeerReplacementReservation {
-    pub(crate) fn publish(self, peers: Vec<crate::federation::Peer>) {
-        self.permit.send(Command::ReplacePeers(peers, self.reply));
-    }
-}
-
 impl Hub {
-    pub fn start(mut options: Options) -> Result<Self> {
-        if options
-            .provider_relay
-            .as_ref()
-            .is_some_and(|relay| relay.scope == crate::provider_relay::Scope::Full)
-            && options.upstream_layout.is_none()
-        {
-            options.upstream_layout = Some(Arc::new(std::sync::RwLock::new(Value::Null)));
-        }
+    pub fn start(options: Options) -> Result<Self> {
         anyhow::ensure!(
             !SHUTDOWN_UNCERTAIN.load(Ordering::Acquire),
             "a previous hub shutdown left blocking work unconfirmed; restart the application before starting another hub"
@@ -314,17 +315,10 @@ impl Hub {
             !options.control_plane_only || options.engine.is_none(),
             "control-plane-only cannot own an execution engine"
         );
-        if let Some(url) = &options.external_claudemon_url {
-            anyhow::ensure!(
-                options.control_plane_only && options.engine.is_none(),
-                "external claudemon observation requires the control-plane-only role"
-            );
-            options.external_claudemon = Some(
-                crate::services::external_claudemon::ExternalDaemon::new(url)?,
-            );
-        }
-        if let Some(address) = options.mcp_listen {
-            options.mcp_access = Some(crate::mcp::access::Policy::new(
+        // Built before the runtime thread so a bad MCP policy fails `start`
+        // itself.
+        let mcp_access = match options.mcp_listen {
+            Some(address) => Some(crate::mcp::access::Policy::new(
                 options
                     .config_dir
                     .as_ref()
@@ -332,8 +326,10 @@ impl Hub {
                 options.mcp_untokened,
                 options.mcp_static_token.clone().unwrap_or_default(),
                 address.ip(),
-            )?);
-        }
+            )?),
+            None => None,
+        };
+        let prepared = Prepared { mcp_access };
         if options.event_buffer == 0 || options.event_buffer > 65536 {
             bail!("invalid event buffer");
         }
@@ -364,7 +360,7 @@ impl Hub {
                             .thread_name("hub-worker")
                             .enable_all()
                             .build()?;
-                        let result = rt.block_on(run(options, worker_handle, rx, stopping, &state));
+                        let result = rt.block_on(run(options, prepared, worker_handle, rx, stopping, &state));
                         let began=Instant::now();
                         let limit=Duration::from_secs(2);
                         rt.shutdown_timeout(limit);
@@ -417,22 +413,25 @@ impl Drop for Hub {
 impl Handle {
     pub(crate) async fn publish_live_stream(
         &self,
-        delivery: crate::services::live_streams::Delivery,
+        delivery: crate::services::sessions::live_streams::Delivery,
     ) -> Result<()> {
         self.tx
             .send(Command::LiveStream(delivery))
             .await
             .map_err(|_| anyhow!("hub stopped"))
     }
+    /// A connection that calls on behalf of an upstream caller, for a
+    /// provider relay started with `scope`.
     pub(crate) async fn connect_provider_caller(
         &self,
         proof: crate::protocol::ProviderCaller,
+        scope: crate::provider_relay::Scope,
     ) -> Result<Connection> {
         let identity = Identity::from_provider_caller(proof)?;
         let (reply, result) = oneshot::channel();
         self.submit(Command::Connect(
             None,
-            ConnectMode::Delegated(identity),
+            ConnectMode::Delegated(identity, scope),
             reply,
         ))?;
         result
@@ -493,7 +492,7 @@ impl Handle {
     }
     pub(crate) async fn quiescence_clients(
         &self,
-    ) -> Result<Vec<crate::services::quiescence::ClientInfo>> {
+    ) -> Result<Vec<crate::services::topology::quiescence::ClientInfo>> {
         let (reply, result) = oneshot::channel();
         self.submit(Command::QuiescenceClients(reply))?;
         result
@@ -556,18 +555,6 @@ impl Handle {
             .await
             .map_err(|_| anyhow!("hub stopped during launch preparation"))?
     }
-    pub(crate) async fn reserve_peer_replacement(
-        &self,
-    ) -> Result<(PeerReplacementReservation, oneshot::Receiver<Result<()>>)> {
-        let permit = self
-            .tx
-            .clone()
-            .reserve_owned()
-            .await
-            .map_err(|_| anyhow!("hub stopped before peer configuration commit"))?;
-        let (reply, result) = oneshot::channel();
-        Ok((PeerReplacementReservation { permit, reply }, result))
-    }
     pub fn status(&self) -> watch::Receiver<Status> {
         self.status.clone()
     }
@@ -623,19 +610,26 @@ impl Handle {
             .await
             .map_err(|_| anyhow!("hub stopped while connecting"))?
     }
-    #[cfg(feature = "test-support")]
-    pub(crate) async fn test_receiver(
-        &self,
-    ) -> Result<Option<Arc<crate::services::remote_dispatch::Receiver>>> {
-        let (reply, result) = oneshot::channel();
-        self.submit(Command::TestReceiver(reply))?;
-        result
-            .await
-            .map_err(|_| anyhow!("hub stopped before fixture inspection"))
-    }
     pub async fn health(&self) -> Result<Value> {
         let (reply, result) = oneshot::channel();
         self.submit(Command::Health(reply))?;
+        result.await.map_err(|_| anyhow!("hub stopped"))
+    }
+    /// The host-owned handler of every local method, keyed by method, with the
+    /// `file:line` that registered it. Socket providers are not included.
+    pub async fn registered_handlers(&self) -> Result<BTreeMap<String, String>> {
+        let (reply, result) = oneshot::channel();
+        self.submit(Command::RegisteredHandlers(reply))?;
+        result.await.map_err(|_| anyhow!("hub stopped"))
+    }
+    /// The context whose install registered each local method (see
+    /// `services::namespaces`); `None` for one registered outside any
+    /// context, such as by the embedding host before start.
+    pub async fn registered_contexts(
+        &self,
+    ) -> Result<BTreeMap<String, Option<crate::services::namespaces::Context>>> {
+        let (reply, result) = oneshot::channel();
+        self.submit(Command::RegisteredContexts(reply))?;
         result.await.map_err(|_| anyhow!("hub stopped"))
     }
     /// Plugin lifecycle is host-owned; no bus frame can mint or revoke identity.
@@ -749,7 +743,7 @@ impl Connection {
             frame = self.events.recv() => {
                 let frame = frame.map(Outgoing::Event);
                 let desynced = std::mem::take(&mut *self.desynced.lock().unwrap());
-                if frame.is_none() {None} else if desynced.is_empty() {frame} else if !desynced.iter().any(|t|t.starts_with("agent.conversation.")) {
+                if frame.is_none() {None} else if desynced.is_empty() {frame} else if !desynced.iter().any(|t|t.starts_with("sessions.conversation.")) {
                     // Preserve the established PTY byte-then-desync contract.
                     for topic in desynced {
                         if let Some(id)=topic.strip_prefix("pty.bytes.") {
@@ -767,11 +761,11 @@ impl Connection {
                     let backlog=self.events.len();
                     for _ in 0..backlog {if let Ok(shared)=self.events.try_recv(){pending.push(Outgoing::Event(shared));}else{break;}}
                     for frame in pending {
-                        if !frame.event_ref().is_some_and(|event|event.topic.starts_with("agent.conversation.")&&desynced.contains(&event.topic)){retained.push_back(frame);}
+                        if !frame.event_ref().is_some_and(|event|event.topic.starts_with("sessions.conversation.")&&desynced.contains(&event.topic)){retained.push_back(frame);}
                     }
                     self.desync_frames.extend(retained);
                     for topic in desynced {
-                        let mut ev=if let Some(id)=topic.strip_prefix("agent.conversation."){
+                        let mut ev=if let Some(id)=topic.strip_prefix("sessions.conversation."){
                             Event::new(topic.clone(),"hub",json!({"session_id":id,"ready":true}))
                         }else if let Some(id)=topic.strip_prefix("pty.bytes."){
                             Event::new("pty.desync","hub",json!({"sessionId":id}))
@@ -865,9 +859,11 @@ mod machine_stop_tests {
     use futures_util::StreamExt;
     #[tokio::test]
     async fn stop_drains_interactive_sockets_with_4001_but_keeps_infrastructure() {
-        let mut options = Options::default();
-        options.listen = Some("127.0.0.1:0".parse().unwrap());
-        options.token = "fixture".into();
+        let options = Options {
+            listen: Some("127.0.0.1:0".parse().unwrap()),
+            token: "fixture".into(),
+            ..Options::default()
+        };
         let hub = Hub::start(options).unwrap();
         let address = hub.ready().await.unwrap().unwrap();
         let handle = hub.handle();
@@ -954,6 +950,7 @@ mod provider_eviction_tests {
         old.recv().await.unwrap();
         old.send(Frame {
             methods: vec!["brain.info".into()],
+            hub_protocol: crate::protocol::HUB_PROTOCOL,
             ..Frame::op("register")
         })
         .unwrap();
@@ -974,6 +971,7 @@ mod provider_eviction_tests {
         new.recv().await.unwrap();
         new.send(Frame {
             methods: vec!["brain.info".into()],
+            hub_protocol: crate::protocol::HUB_PROTOCOL,
             ..Frame::op("register")
         })
         .unwrap();
@@ -1011,8 +1009,10 @@ mod provider_context_tests {
     #[tokio::test]
     async fn cancellation_is_caller_owned_and_broker_deadline_notifies_only_negotiated_provider() {
         for negotiated in [false, true] {
-            let mut options = Options::default();
-            options.call_timeout = Duration::from_millis(300);
+            let options = Options {
+                call_timeout: Duration::from_millis(300),
+                ..Options::default()
+            };
             let hub = Hub::start(options).unwrap();
             hub.ready().await.unwrap();
             let handle = hub.handle();
@@ -1121,10 +1121,12 @@ mod provider_context_tests {
         let view = crate::auth::mint(&tokens, crate::auth::Scope::View, "viewer").unwrap();
         let operator =
             crate::auth::mint(&tokens, crate::auth::Scope::Operator, "session:manager").unwrap();
-        let mut options = Options::default();
-        options.token = "central-owner".into();
-        options.scoped_tokens = Some(tokens);
-        options.control_plane_only = true;
+        let options = Options {
+            token: "central-owner".into(),
+            scoped_tokens: Some(tokens),
+            control_plane_only: true,
+            ..Options::default()
+        };
         let central = Hub::start(options).unwrap();
         central.ready().await.unwrap();
         let handle = central.handle();
@@ -1164,7 +1166,7 @@ mod provider_context_tests {
         let local = crate::client::Client::from_connection(
             downstream
                 .handle()
-                .connect_provider_caller(proof.clone())
+                .connect_provider_caller(proof.clone(), crate::provider_relay::Scope::Full)
                 .await
                 .unwrap(),
         );
@@ -1248,17 +1250,15 @@ enum ConnectMode {
     UserIdentity,
     Service,
     Facade,
-    Delegated(Identity),
+    Delegated(Identity, crate::provider_relay::Scope),
     EphemeralFacade(crate::mcp::access::Lease),
 }
 enum Command {
-    #[cfg(feature = "test-support")]
-    TestReceiver(oneshot::Sender<Option<Arc<crate::services::remote_dispatch::Receiver>>>),
-    LiveStream(crate::services::live_streams::Delivery),
+    LiveStream(crate::services::sessions::live_streams::Delivery),
     ProviderConnection(String, oneshot::Sender<Option<u64>>),
     EvictProvider(String, u64, oneshot::Sender<bool>),
     MachineStop(oneshot::Sender<Vec<watch::Receiver<bool>>>),
-    QuiescenceClients(oneshot::Sender<Vec<crate::services::quiescence::ClientInfo>>),
+    QuiescenceClients(oneshot::Sender<Vec<crate::services::topology::quiescence::ClientInfo>>),
     BeginLaunch(
         Caller,
         String,
@@ -1266,7 +1266,6 @@ enum Command {
         oneshot::Sender<Result<LaunchPermit>>,
     ),
     CheckLaunch(LaunchPermit, bool, oneshot::Sender<Result<()>>),
-    ReplacePeers(Vec<crate::federation::Peer>, oneshot::Sender<Result<()>>),
     PluginTokenMatches(String, String, oneshot::Sender<bool>),
     Plugin {
         token: String,
@@ -1280,12 +1279,17 @@ enum Command {
         oneshot::Sender<Result<Connection>>,
     ),
     Health(oneshot::Sender<Value>),
+    RegisteredHandlers(oneshot::Sender<BTreeMap<String, String>>),
+    RegisteredContexts(
+        oneshot::Sender<BTreeMap<String, Option<crate::services::namespaces::Context>>>,
+    ),
     Frame(u64, Box<Frame>),
 }
 const REVALIDATE_EVERY: Duration = Duration::from_secs(5);
 struct Peer {
     facade_access: Option<crate::mcp::access::Lease>,
-    delegated: bool,
+    /// The provider relay scope of a delegated (relayed) connection.
+    delegated: Option<crate::provider_relay::Scope>,
     wants_caller_context: bool,
     close_code: Arc<AtomicU16>,
     network: Arc<AtomicBool>,
@@ -1325,16 +1329,64 @@ struct Core {
     demand_counts: BTreeMap<String, usize>,
     seq: u64,
     event_seq: u64,
-    options: Options,
+    /// The host configuration the hub started with (read-only).
+    options: Arc<Options>,
+    /// The shared service handles the contexts were installed with.
+    services: crate::services::Services,
+    /// Every host-owned handler, by method.
+    registrar: Registrar,
+    /// What Topology's remote dispatch started (paired workers, origin,
+    /// receiver), for routing `launch.spawn` and `fleet.dispatch*`.
+    remote: crate::services::topology::Remote,
+    plugins: BTreeMap<String, (String, Vec<String>)>,
+    mcp_ready: Arc<AtomicBool>,
     jobs: tokio::task::JoinSet<(u64, Result<Value>)>,
     last_revalidation: Instant,
 }
 
+#[cfg(test)]
+impl Core {
+    /// A broker with no installed contexts over `options`, for tests that
+    /// drive `Core` directly. Its handle reaches no runtime.
+    fn fixture(options: Options) -> Self {
+        let (tx, _) = mpsc::channel(1);
+        let (_, status) = watch::channel(Status::Starting);
+        let services = crate::services::Services::build(
+            options,
+            Handle { tx, status },
+            crate::services::Endpoints {
+                address: None,
+                mcp_address: None,
+                trusted_hosts: Default::default(),
+            },
+        )
+        .expect("an unconfigured hub builds no services");
+        Self {
+            federation: Default::default(),
+            peers: HashMap::new(),
+            providers: BTreeMap::new(),
+            missing_reported: BTreeSet::new(),
+            pending: HashMap::new(),
+            demand_counts: BTreeMap::new(),
+            seq: 0,
+            event_seq: 0,
+            options: services.host.clone(),
+            services,
+            registrar: Registrar::default(),
+            remote: Default::default(),
+            plugins: BTreeMap::new(),
+            mcp_ready: Arc::new(AtomicBool::new(false)),
+            jobs: tokio::task::JoinSet::new(),
+            last_revalidation: Instant::now(),
+        }
+    }
+}
+
 impl Core {
     fn launch_ready(&self) -> bool {
-        self.options.spawn_coordinator.is_some()
-            && self.options.wakes.is_some()
-            && (self.options.mcp_listen.is_none() || self.options.mcp_ready.load(Ordering::Acquire))
+        self.services.spawn_coordinator.is_some()
+            && self.services.wakes.is_some()
+            && (self.options.mcp_listen.is_none() || self.mcp_ready.load(Ordering::Acquire))
             && self.options.engine.as_ref().is_some_and(|engine| {
                 matches!(
                     *engine.status().borrow(),
@@ -1365,7 +1417,7 @@ impl Core {
         anyhow::ensure!(
             pending.caller == caller.connection_id
                 && pending.provider.is_none()
-                && pending.method == "agents.spawn"
+                && pending.method == "launch.spawn"
                 && pending.deadline > Instant::now(),
             "launch preparation does not belong to this pending local spawn"
         );
@@ -1407,7 +1459,7 @@ impl Core {
             .ok_or_else(|| anyhow!("launch call is no longer pending"))?;
         anyhow::ensure!(
             pending.caller == permit.connection_id
-                && pending.method == "agents.spawn"
+                && pending.method == "launch.spawn"
                 && pending.deadline > Instant::now()
                 && pending.launch_permit.as_ref() == Some(permit),
             "launch preparation proof is stale or mismatched"
@@ -1439,7 +1491,7 @@ impl Core {
             }
             if peer.events.try_send(shared.clone()).is_err()
                 && (event.topic.starts_with("pty.bytes.")
-                    || (event.hub.is_empty() && event.topic.starts_with("agent.conversation.")))
+                    || (event.hub.is_empty() && event.topic.starts_with("sessions.conversation.")))
             {
                 let mut topics = peer.desynced.lock().unwrap();
                 if topics.len() < 64 {
@@ -1468,7 +1520,7 @@ impl Core {
         }
     }
     fn demand_change(&mut self, topic: &str, wanted: bool) {
-        if let Some(streams) = &self.options.live_streams {
+        if let Some(streams) = &self.services.live_streams {
             streams.set_demand(topic, wanted);
         }
         let ids: Vec<_> = self
@@ -1613,21 +1665,20 @@ impl Core {
     // engine effect. Local owned handlers finish their bookkeeping normally.
     fn cancel_pending(&mut self, id: u64, error: Option<&str>) {
         if let Some(p) = self.pending.remove(&id) {
-            if let Some(provider) = p.provider {
-                if self
+            if let Some(provider) = p.provider
+                && self
                     .peers
                     .get(&provider)
                     .is_some_and(|peer| peer.wants_caller_context)
-                {
-                    self.send(
-                        provider,
-                        Frame {
-                            id: id.to_string(),
-                            caller_context_version: 1,
-                            ..Frame::op("cancel")
-                        },
-                    );
-                }
+            {
+                self.send(
+                    provider,
+                    Frame {
+                        id: id.to_string(),
+                        caller_context_version: 1,
+                        ..Frame::op("cancel")
+                    },
+                );
             }
             if let Some(error) = error {
                 self.send(p.caller, Frame::error(p.correlation, error));
@@ -1681,7 +1732,7 @@ impl Core {
                 peer.reports_interaction = true;
             }
             if frame.op != "call"
-                || !crate::services::quiescence::passive_request(
+                || !crate::services::topology::quiescence::passive_request(
                     &frame.method,
                     frame.params.as_ref(),
                 )
@@ -1693,11 +1744,22 @@ impl Core {
             "subscribe" | "unsubscribe" | "demand" => self.topics(id, frame),
             "activity" => (),
             "register" => {
+                // A Node's relay registers its `brain.info` health probe; one
+                // that speaks another hub protocol would answer and call the
+                // other build's method names, so it is refused, saying why.
+                if frame.methods.iter().any(|method| method == "brain.info")
+                    && let Some(mismatch) =
+                        crate::protocol::hub_protocol_mismatch("a Node relay", frame.hub_protocol)
+                {
+                    eprintln!("hub: refused a Node relay's registration: {mismatch}");
+                    self.send(id, Frame::error(frame.id, mismatch.to_string()));
+                    return;
+                }
                 let mut accepted = Vec::new();
                 for method in frame.methods {
                     if method.is_empty()
                         || !self.peers[&id].identity.may_provide(&method)
-                        || self.options.handlers.contains_key(&method)
+                        || self.registrar.contains(&method)
                     {
                         continue;
                     }
@@ -1766,7 +1828,7 @@ impl Core {
                     if event.topic.starts_with("agent.dispatch.")
                         && !(event.topic == "agent.dispatch.update"
                             && self.peers[&id].wants_caller_context
-                            && self.providers.get("agents.spawn") == Some(&id))
+                            && self.providers.get("launch.spawn") == Some(&id))
                     {
                         self.send(
                             id,
@@ -1914,8 +1976,12 @@ impl Core {
                     .as_ref()
                     .is_some_and(|lease| lease.allows_plugin(bare)))
         {
+            // The captured bus corpus (contracts/hub-bus-cases.json) pins the
+            // `desktop.*` refusal text.
             let error = if frame.method.starts_with("desktop.") {
                 "desktop services require the authenticated server owner's connection".into()
+            } else if crate::auth::owner_service(bare) {
+                "owner-only methods require the authenticated server owner's connection".into()
             } else {
                 format!(
                     "not authorized: method {:?} is outside this token's {:?} scope (mint a broader token with `workspacer token create`)",
@@ -1929,8 +1995,9 @@ impl Core {
         let external_provider = qualified.is_none()
             && self.options.control_plane_only
             && self.providers.contains_key(bare)
-            && !self.options.handlers.contains_key(bare);
-        let upstream_scrubbed = if self.peers[&caller].delegated && bare == "agents.spawn" {
+            && !self.registrar.contains(bare);
+        let upstream_scrubbed = if self.peers[&caller].delegated.is_some() && bare == "launch.spawn"
+        {
             frame
                 .params
                 .as_ref()
@@ -1949,10 +2016,10 @@ impl Core {
         };
         let had_params = frame.params.is_some();
         let mut admission_identity = self.peers[&caller].identity.clone();
-        if self.peers[&caller].local_facade {
-            if let Kind::Scoped(record) = &mut admission_identity.kind {
-                record.facade_authority = true;
-            }
+        if self.peers[&caller].local_facade
+            && let Kind::Scoped(record) = &mut admission_identity.kind
+        {
+            record.facade_authority = true;
         }
         match crate::admission::sanitize(
             &admission_identity,
@@ -1960,10 +2027,10 @@ impl Core {
             frame.params.take().unwrap_or(Value::Null),
         ) {
             Ok(mut params) => {
-                if let Some(scrubbed) = upstream_scrubbed {
-                    if params.is_object() {
-                        params["escalationScrubbed"] = scrubbed;
-                    }
+                if let Some(scrubbed) = upstream_scrubbed
+                    && params.is_object()
+                {
+                    params["escalationScrubbed"] = scrubbed;
                 }
                 frame.params = (had_params || !params.is_null()).then_some(params);
             }
@@ -1973,8 +2040,8 @@ impl Core {
             }
         }
         if external_provider
-            && bare == "agents.spawn"
-            && let Some(routing) = self.options.routing.clone()
+            && bare == "launch.spawn"
+            && let Some(routing) = self.services.routing.clone()
         {
             let params = frame.params.get_or_insert(Value::Null);
             let identity = &self.peers[&caller].identity;
@@ -1988,6 +2055,7 @@ impl Core {
                 plugin_id: identity.plugin_id().into(),
                 token_id: identity.token_id.clone(),
                 federated: identity.federated,
+                relay_scope: self.peers[&caller].delegated,
             };
             let mut audit = routing.begin_spawn_audit(Some(&audit_caller));
             match audit.check(params) {
@@ -1995,12 +2063,11 @@ impl Core {
                     if scrubbed
                         .iter()
                         .any(|key| matches!(key.as_str(), "model" | "provider"))
+                        && let Some(params) = params.as_object_mut()
                     {
-                        if let Some(params) = params.as_object_mut() {
-                            for key in ["modelIdentity", "contextWindow"] {
-                                if params.remove(key).is_some() {
-                                    scrubbed.push(key.into());
-                                }
+                        for key in ["modelIdentity", "contextWindow"] {
+                            if params.remove(key).is_some() {
+                                scrubbed.push(key.into());
                             }
                         }
                     }
@@ -2018,18 +2085,18 @@ impl Core {
         // These operations require the remaining admission and routing stages. Do
         // not expose an unsafe transparent substitute during the migration.
         let paired_spawn = qualified.is_none()
-            && bare == "agents.spawn"
-            && self.options.paired_dispatch.is_some()
+            && bare == "launch.spawn"
+            && self.remote.paired.is_some()
             && frame
                 .params
                 .as_ref()
                 .is_some_and(|params| params["executionTarget"] == "paired");
         let remote_forward =
-            qualified.is_some() && bare == "agents.spawn" && self.options.remote_origin.is_some();
+            qualified.is_some() && bare == "launch.spawn" && self.remote.origin.is_some();
         let remote_spawn = qualified.is_none()
-            && bare == "agents.spawn"
+            && bare == "launch.spawn"
             && admission_identity.federated
-            && self.options.remote_receiver.is_some()
+            && self.remote.receiver.is_some()
             && frame
                 .params
                 .as_ref()
@@ -2037,18 +2104,18 @@ impl Core {
         if ((remote_spawn
             || paired_spawn
             || (qualified.is_none() && bare == "agents.dispatchPrepare"))
-            && self.options.spawn_coordinator.is_some()
+            && self.services.spawn_coordinator.is_some()
             && !self.launch_ready())
             || (matches!(bare, "agents.dispatchPrepare" | "agents.dispatchReplay")
                 && if qualified.is_some() {
                     bare != "agents.dispatchReplay"
                 } else {
-                    self.options.remote_receiver.is_none() && !external_provider
+                    self.remote.receiver.is_none() && !external_provider
                 })
-            || (bare == "fleetWorkflows.request"
+            || (bare == "workflows.request"
                 && (qualified.is_some()
-                    || (self.options.workflow_runtime.is_none() && !external_provider)))
-            || (bare == "agents.spawn"
+                    || (self.services.workflow_runtime.is_none() && !external_provider)))
+            || (bare == "launch.spawn"
                 && !remote_spawn
                 && !remote_forward
                 && !paired_spawn
@@ -2056,7 +2123,7 @@ impl Core {
                 && (qualified.is_some() || !self.launch_ready()))
             // A fork is a local launch only: never forwarded to another hub,
             // and held to the same readiness as a spawn.
-            || (bare == "agents.fork"
+            || (bare == "launch.fork"
                 && !external_provider
                 && (qualified.is_some() || !self.launch_ready()))
         {
@@ -2064,8 +2131,8 @@ impl Core {
                 caller,
                 Frame::error(
                     frame.id,
-                    if bare == "fleetWorkflows.request" {
-                        "fleet workflows require the local desktop service"
+                    if bare == "workflows.request" {
+                        "fleet workflows require this hub's own workflow runtime"
                     } else {
                         "operation requires a configured execution service"
                     },
@@ -2074,19 +2141,19 @@ impl Core {
             return;
         }
         let handler: Option<Handler> = if paired_spawn {
-            let paired = self.options.paired_dispatch.clone().unwrap();
+            let paired = self.remote.paired.clone().unwrap();
             Some(Arc::new(move |caller, params| {
                 let paired = paired.clone();
                 Box::pin(async move { paired.spawn(caller, params).await })
             }))
         } else if remote_spawn {
-            let receiver = self.options.remote_receiver.clone().unwrap();
+            let receiver = self.remote.receiver.clone().unwrap();
             Some(Arc::new(move |caller, params| {
                 let receiver = receiver.clone();
                 Box::pin(async move { receiver.spawn(caller, params).await })
             }))
         } else if remote_forward {
-            let origin = self.options.remote_origin.clone().unwrap();
+            let origin = self.remote.origin.clone().unwrap();
             let peer = qualified.as_ref().unwrap().0.clone();
             Some(Arc::new(move |caller, params| {
                 let (origin, peer) = (origin.clone(), peer.clone());
@@ -2099,7 +2166,7 @@ impl Core {
                 Box::pin(async move { routes.forward(&peer, &method, params).await })
             }))
         } else {
-            self.options.handlers.get(&frame.method).cloned()
+            self.registrar.get(&frame.method).cloned()
         };
         let provider = if handler.is_some() {
             None
@@ -2162,6 +2229,7 @@ impl Core {
                 scope: identity.scope().into(),
                 plugin_id: identity.plugin_id().into(),
                 token_id: identity.token_id.clone(),
+                relay_scope: self.peers[&caller].delegated,
             };
             self.jobs.spawn(async move {
                 let result = tokio::time::timeout(
@@ -2189,8 +2257,15 @@ impl Core {
     }
 }
 
+/// What [`Hub::start`] built from the options before the runtime thread
+/// existed, so that a bad MCP policy fails `start` itself.
+struct Prepared {
+    mcp_access: Option<Arc<crate::mcp::access::Policy>>,
+}
+
 async fn run(
     mut options: Options,
+    prepared: Prepared,
     handle: Handle,
     mut commands: mpsc::Receiver<Command>,
     mut stop: oneshot::Receiver<()>,
@@ -2211,133 +2286,54 @@ async fn run(
     };
     let mcp_address = mcp_listener.as_ref().map(|l| l.local_addr()).transpose()?;
     let trusted_hosts = crate::server::policy::TrustedHosts::parse(&options.trusted_hosts)?;
-    if options.launch_lifecycle.is_none() {
-        if let (Some(engine), Some(data), Some(config), Some(home), Some(tokens)) = (
-            options.engine.clone(),
-            options.data_dir.as_ref(),
-            options.config_dir.as_ref(),
-            options.home_dir.as_ref(),
-            options.scoped_tokens.as_ref(),
-        ) {
-            let facade = crate::services::session_facade::SessionFacade {
-                readiness: if mcp_address.is_some() {
-                    crate::services::session_facade::Readiness::OwnedRust(handle.clone())
-                } else {
-                    crate::services::session_facade::Readiness::Disabled
-                },
-                endpoint: mcp_address
-                    .map(|address| {
-                        format!("http://{}/mcp", crate::net_address::dial_addr(address)).parse()
-                    })
-                    .transpose()?,
-                expected_hub: "in-process".into(),
-                tokens: tokens.clone(),
-                directory: config.join("session-mcp"),
-                home: home.clone(),
-                instructions: String::new(),
-            };
-            let preparation =
-                crate::plugins::launch::Preparation::new(Arc::new(facade), handle.clone());
-            options.launch_preparation = Some(preparation.clone());
-            options.launch_lifecycle = Some(crate::services::agent_lifecycle::Lifecycle::open(
-                data.join("agent-launches.json"),
-                Arc::new(engine),
-                preparation,
-            )?);
-        }
-    }
-    if options.routing.is_none() {
-        if let Some(directory) = options.config_dir.clone() {
-            options.routing = Some(Arc::new(crate::services::routing::RoutingService::open(
-                directory,
-            )?));
-        }
-    }
-    if let Some(routing) = options.routing.clone() {
-        let engine = options.engine.clone();
-        options = crate::services::routing::install(options, routing, engine, handle.clone());
-    }
-    options = crate::services::remote_admin::install(
+    let mut registrar = std::mem::take(&mut options.registrar);
+    let plugin_tokens = std::mem::take(&mut options.plugins);
+    #[cfg(test)]
+    let after_services = options.test_after_services.take();
+    // Every shared service is built once, in data-flow order; then each
+    // context installs its handlers on the registrar (see `services`), before
+    // admission opens.
+    #[cfg_attr(not(test), allow(unused_mut))]
+    let mut services = crate::services::Services::build(
         options,
-        address.map(|address| address.port()),
-        trusted_hosts.clone(),
-    );
-    options = crate::services::uploads::install_front(options, handle.clone());
-    if let Some(directory) = options.data_dir.clone() {
-        options = crate::services::install(options, handle.clone(), directory)?;
+        handle.clone(),
+        crate::services::Endpoints {
+            address,
+            mcp_address,
+            trusted_hosts: trusted_hosts.clone(),
+        },
+    )?;
+    let running = crate::services::install(&mut registrar, &services).await?;
+    #[cfg(test)]
+    if let Some(configure) = after_services {
+        configure(&mut registrar, &mut services);
     }
-    if let Some(directory) = options.config_dir.clone() {
-        if !options.control_plane_only {
-            options = crate::services::install_config(options, directory, handle.clone())?;
-        }
-    }
-    // Project groups are hub-owned on every host, including the Electron
-    // `--hub-only` control plane: desktop never writes project-groups.json.
-    if let Some(directory) = options.config_dir.clone() {
-        options = crate::services::project_groups::install(options, directory, handle.clone());
-    }
-    if let Some(home) = options
-        .home_dir
-        .clone()
-        .filter(|_| !options.control_plane_only)
-    {
-        options = crate::services::files::install(options, home);
-        options = crate::services::git::install(options);
-        options = crate::services::search::install(options);
-    }
-    if let Some(execution) = options.remote_dispatch_execution.clone() {
-        let directory = options
-            .config_dir
-            .clone()
-            .ok_or_else(|| anyhow!("remote execution requires a config directory"))?;
-        let receiver =
-            crate::services::remote_dispatch::Receiver::open(directory, handle.clone(), execution)?;
-        options = receiver.handlers(options);
-        options.remote_receiver = Some(receiver);
-    }
-    let (configured, file_watches, mut filewatch_task) =
-        crate::services::filewatch::install(options, handle.clone());
-    options = configured;
-    options = crate::services::terminals::install(options, handle.clone());
-    let session_open = options.session_open.clone();
-    if let Some(open) = &session_open {
-        open.start(
-            handle.clone(),
-            options.terminals.clone(),
-            options.session_snapshots.clone(),
-        );
-    }
-    options = crate::services::wakes::install(options);
-    if options.spawn_coordinator.is_some() && options.scoped_tokens.is_some() {
-        if let Some(wakes) = options.wakes.clone() {
-            let (configured, service) = crate::services::manager_replacements::native::install(
-                options,
-                wakes,
-                handle.clone(),
-            )?;
-            options = configured;
-            options.replacement_service = Some(service);
-        }
-    }
-    if options.engine.is_some() {
-        options = crate::services::workflow_artifacts::prepare(options, handle.clone());
-    }
-    let sessions_started = Instant::now();
-    let (configured, mut session_task) =
-        crate::services::sessions::install(options, handle.clone()).await?;
-    tracing::info!(
-        stage = "sessions",
-        elapsed_ms = sessions_started.elapsed().as_millis() as u64,
-        "hub startup"
-    );
-    if let Some(service) = &configured.workflow_artifacts {
-        service.start();
-    }
-    options = crate::services::desktop_workflows::install(configured);
-    options = crate::services::html_card::install(options);
-    options = crate::services::live_controls::install(options, handle.clone());
-    options = crate::services::live_streams::install(options);
-    let live_streams = options.live_streams.clone();
+    let crate::services::Running {
+        file_watches,
+        mut filewatch_task,
+        thresholds,
+        mut threshold_task,
+        mut session_task,
+        mut work_queue_task,
+        mut jobs_task,
+        analytics_watcher,
+        library_watcher,
+        topology,
+    } = running;
+    let crate::services::topology::Running {
+        mut nodes_owner,
+        mut push_observer,
+        mut remote_observer,
+        mut federation,
+        quiescence,
+        quiescence_task: sampler_task,
+        mut relay_owner,
+        remote,
+        upstream_caller,
+    } = topology;
+    let mut quiescence_task = Some(sampler_task);
+    let session_open = services.session_open();
+    let live_streams = services.live_streams.clone();
     let mut live_stream_task = live_streams.clone().map(|streams| {
         let handle = handle.clone();
         tokio::spawn(async move {
@@ -2345,29 +2341,29 @@ async fn run(
             streams.run(handle).await
         })
     });
-    if let Some(service) = &options.replacement_service {
-        if let Err(error) = service.initialize().await {
-            eprintln!("manager handoff recovery remains fenced for inspection: {error}");
+    // Completions a handoff journal recorded go to the manager that owns the
+    // fleet now (fleet::install settled every open handoff).
+    if let (Some(wakes), Some(state)) = (&services.wakes, &services.replacements) {
+        for operation in state.records() {
+            wakes.recover_handoff(&operation);
         }
     }
-    let mut wake_task = options.wakes.clone().map(|wakes| {
+    let mut wake_task = services.wakes.clone().map(|wakes| {
         let handle = handle.clone();
         tokio::spawn(async move {
             handle.ready().await?;
             wakes.run().await
         })
     });
-    if let Some(coordinator) = &options.spawn_coordinator {
-        if let Err(error) = coordinator.recover_tracking().await {
-            eprintln!("acknowledged launch bookkeeping remains pending: {error}");
-        }
+    if let Some(coordinator) = &services.spawn_coordinator
+        && let Err(error) = coordinator.recover_tracking().await
+    {
+        eprintln!("acknowledged launch bookkeeping remains pending: {error}");
     }
-    let remote_receiver = options.remote_receiver.clone();
+    let remote_receiver = remote.receiver.clone();
     let remote_sweeper = remote_receiver
         .clone()
         .map(|receiver| tokio::spawn(receiver.run()));
-    let analytics_watcher = options.analytics_watcher.clone();
-    let library_watcher = options.library_watcher.clone();
     let mut library_task = library_watcher.clone().map(|watcher| {
         let hub = handle.clone();
         tokio::spawn(async move { watcher.run(hub).await })
@@ -2376,62 +2372,8 @@ async fn run(
         let hub = handle.clone();
         tokio::spawn(async move { watcher.run(hub).await })
     });
-    options = crate::services::progress::install(options);
-    let (configured, thresholds, mut threshold_task) =
-        crate::services::thresholds::install(options, handle.clone());
-    options = configured;
-    // The queue first: queued jobs submit through it.
-    let (configured, mut work_queue_task) =
-        crate::services::work_queue::install(options, handle.clone())?;
-    options = configured;
-    let (configured, mut jobs_task) = crate::services::jobs::install(options, handle.clone());
-    options = configured;
-    let (configured, mut nodes_owner) =
-        crate::services::nodes::install(options, handle.clone()).await?;
-    options = configured;
-    let (configured, mut push_observer) = crate::services::push::install(options, handle.clone());
-    options = configured;
     let (release, mut releases) = mpsc::unbounded_channel();
-    let mut federation_peers = match &options.peers_file {
-        Some(path) => crate::federation::load_peers(path)?,
-        None => Vec::new(),
-    };
-    if options.paired_target.is_none() {
-        if let Some(directory) = &options.config_dir {
-            options.paired_target = crate::services::remote_dispatch::paired::target(directory)?;
-        }
-    }
-    if let Some(target) = &options.paired_target {
-        options.federation_peers.push(target.peer.clone());
-    }
-    let fixed_peers = std::mem::take(&mut options.federation_peers);
-    federation_peers.extend(fixed_peers.clone());
-    let mut federation = crate::federation::Manager::start(handle.clone(), federation_peers)?;
-    if let Some(queue) = &options.work_queue {
-        queue.attach_federation(federation.routes());
-    }
-    let (configured, mut remote_observer) = crate::services::remote_dispatch::runtime::install(
-        options,
-        handle.clone(),
-        federation.routes(),
-    )?;
-    options = configured;
-    let peers_file = options.peers_file.clone();
-    options = crate::federation::config::install(options, handle.clone(), peers_file, fixed_peers);
-    options = crate::federation::install_resume(options, federation.routes());
-    let routes = federation.routes();
-    options = options.handler("federation.peers", move |_, _| {
-        let peers = routes.peers();
-        async move { Ok(serde_json::to_value(peers)?) }
-    });
-    let (configured, quiescence, sampler_task) =
-        crate::services::quiescence::install(options, handle.clone(), federation.routes());
-    options = configured;
-    let mut quiescence_task = Some(sampler_task);
-    #[cfg(feature = "test-support")]
-    if let Some(configure) = options.test_after_services.take() {
-        options = configure(options);
-    }
+    let options = services.host.clone();
     let plugin_manager = options.plugins_dir.clone().map(|directory| {
         let mut manager = crate::plugins::Manager::new(
             directory,
@@ -2466,10 +2408,13 @@ async fn run(
         crate::plugins::install::seed_bundled(destination, examples)?;
     }
     let (plugin_catalog_ready, plugin_catalog_wait) = watch::channel(false);
+    registrar.enter(crate::services::namespaces::Context::Runtime);
     if let Some(manager) = &plugin_manager {
-        options = crate::plugins::handlers(options, manager.clone());
+        crate::plugins::handlers(&mut registrar, manager.clone());
+        // plugins.tools is owned here, not by plugins::handlers: it waits for
+        // the boot catalog so an early caller never sees an empty tool list.
         let manager = manager.clone();
-        options = options.handler("plugins.tools", move |_, _| {
+        registrar.handler("plugins.tools", move |_, _| {
             let manager = manager.clone();
             let mut ready = plugin_catalog_wait.clone();
             async move {
@@ -2481,8 +2426,10 @@ async fn run(
             }
         });
     } else {
-        options = options.handler("plugins.tools", |_, _| async { Ok(json!([])) });
+        registrar.handler("plugins.tools", |_, _| async { Ok(json!([])) });
     }
+    registrar.leave();
+    let mcp_ready = Arc::new(AtomicBool::new(false));
     let mut plugin_boot = plugin_manager.clone().map(|manager| {
         let handle = handle.clone();
         tokio::spawn(async move {
@@ -2494,16 +2441,14 @@ async fn run(
             anyhow::Ok(())
         })
     });
-    let (configured, mut relay_owner) = crate::provider_relay::install(options, handle.clone())?;
-    options = configured;
     let mut mcp_task = mcp_listener.map(|listener| {
         let hub = handle.clone();
         let token = options.token.clone();
         let store = options.scoped_tokens.clone();
-        let ready = options.mcp_ready.clone();
+        let ready = mcp_ready.clone();
         let trusted_hosts = options.trusted_hosts.clone();
-        let upstream = options.upstream_caller.clone();
-        let access = options
+        let upstream = upstream_caller.clone();
+        let access = prepared
             .mcp_access
             .clone()
             .expect("MCP policy initialized before runtime");
@@ -2521,7 +2466,6 @@ async fn run(
             .await
         })
     });
-    let webapp_dir = options.webapp_dir.clone();
     let mut server = listener.map(|listener| {
         let token = options.token.clone();
         let handle = handle.clone();
@@ -2534,24 +2478,18 @@ async fn run(
                 token,
                 scoped_tokens,
                 plugins,
-                webapp_dir,
                 trusted_hosts,
             )
             .await
         })
     });
-    let provider_utilities = options.provider_utilities.clone();
+    let provider_utilities = services.provider_utilities.clone();
     let mut provider_utilities_task = provider_utilities.clone().map(|service| {
         let handle = handle.clone();
         tokio::spawn(async move {
             handle.ready().await?;
             service.run().await
         })
-    });
-    let external_claudemon = options.external_claudemon.clone();
-    let mut external_task = external_claudemon.clone().map(|daemon| {
-        let handle = handle.clone();
-        tokio::spawn(async move { daemon.run(handle).await })
     });
     let mut core = Core {
         federation: federation.routes(),
@@ -2563,6 +2501,11 @@ async fn run(
         seq: 0,
         event_seq: 0,
         options,
+        services,
+        registrar,
+        remote,
+        plugins: plugin_tokens,
+        mcp_ready,
         jobs: tokio::task::JoinSet::new(),
         last_revalidation: Instant::now(),
     };
@@ -2575,7 +2518,7 @@ async fn run(
         address,
         mcp_address,
     });
-    let mut result;
+    let result;
     let mut stopping = false;
     let mut plugin_stop: Option<tokio::task::JoinHandle<Result<()>>> = None;
     loop {
@@ -2585,7 +2528,7 @@ async fn run(
                 stopping = true;
                 let manager = plugin_manager.clone();
                 let receiver = remote_receiver.clone();
-                let paired = core.options.paired_dispatch.clone();
+                let paired = core.remote.paired.clone();
                 plugin_stop = Some(tokio::spawn(async move {
                     if let Some(paired) = paired { paired.close().await; }
                     if let Some(receiver) = receiver { receiver.close().await; }
@@ -2609,9 +2552,6 @@ async fn run(
             }
             provider_utilities_result=async{provider_utilities_task.as_mut().unwrap().await},if provider_utilities_task.is_some()=>{
                 result=match provider_utilities_result{Ok(Ok(()))=>Err(anyhow!("provider readiness observer stopped unexpectedly")),Ok(Err(error))=>Err(error),Err(error)=>Err(error.into())};provider_utilities_task=None;break;
-            }
-            external_result=async{external_task.as_mut().unwrap().await},if external_task.is_some()=>{
-                result=match external_result{Ok(Ok(()))=>Err(anyhow!("external daemon observer stopped unexpectedly")),Ok(Err(error))=>Err(error),Err(error)=>Err(error.into())};external_task=None;break;
             }
             stream_result=async{live_stream_task.as_mut().unwrap().await},if live_stream_task.is_some()=>{
                 result=match stream_result{Ok(Ok(()))=>Err(anyhow!("live stream observer stopped unexpectedly")),Ok(Err(error))=>Err(error),Err(error)=>Err(error.into())};
@@ -2681,37 +2621,36 @@ async fn run(
             Some(command) = commands.recv() => match command {
                 Command::BeginLaunch(caller,session,plugin,reply)=>{let _=reply.send(core.begin_launch(&caller,session,plugin));}
                 Command::CheckLaunch(permit,finish,reply)=>{let _=reply.send(core.check_launch(&permit,finish));}
-                Command::ReplacePeers(peers, reply) => { let _ = reply.send(federation.replace(peers)); }
                 Command::PluginTokenMatches(token,id,reply) => {
-                    let matches=core.options.plugins.get(&token).is_some_and(|(plugin,_)| plugin==&id);
+                    let matches=core.plugins.get(&token).is_some_and(|(plugin,_)| plugin==&id);
                     let _=reply.send(matches);
                 }
                 Command::Plugin {token, identity, reply} => {
                     let active:Vec<_>=core.peers.iter().filter(|(_,p)|matches!(p.identity.kind,Kind::Plugin {..}) && p.credential.as_ref()==Some(&token)).map(|(id,_)|*id).collect();
                     for id in active{core.disconnect(id);}
-                    core.options.plugins.remove(&token);
+                    core.plugins.remove(&token);
                     if let Some((id,provides))=identity {
                         let prefix=format!("{id}.");let provides=provides.into_iter().filter(|p|p.starts_with(&prefix)&&p!=&prefix&&(!p[prefix.len()..].contains('*')||p==&(prefix.clone()+"*"))).collect();
-                        core.options.plugins.insert(token,(id,provides));
+                        core.plugins.insert(token,(id,provides));
                     }
                     let _=reply.send(Ok(()));
                 }
                 Command::LiveStream(delivery) => {
-                    if let Some(event)=core.options.live_streams.as_ref().and_then(|streams|streams.accept_delivery(delivery)){core.publish(event);}
+                    if let Some(event)=core.services.live_streams.as_ref().and_then(|streams|streams.accept_delivery(delivery)){core.publish(event);}
                 }
                 Command::Publish(event) => core.publish(event),
                 Command::Connect(credentials, mode, reply) => {
                     let facade_access=match &mode{ConnectMode::EphemeralFacade(lease)=>Some(lease.clone()),_=>None};
                     let local_facade=matches!(&mode,ConnectMode::Facade);
-                    let internal=matches!(&mode,ConnectMode::Service|ConnectMode::Delegated(_));
-                    let delegated=matches!(&mode,ConnectMode::Delegated(_));
+                    let internal=matches!(&mode,ConnectMode::Service|ConnectMode::Delegated(..));
+                    let delegated=match &mode{ConnectMode::Delegated(_,scope)=>Some(*scope),_=>None};
                     let hello_identity=matches!(&mode,ConnectMode::UserIdentity);
                     let now=chrono::Utc::now().timestamp_millis();
                     if core.peers.len() >= MAX_CONNECTIONS { let _ = reply.send(Err(anyhow!("too many connections"))); continue; }
-                    let mut identity = match mode{ConnectMode::Delegated(identity)=>identity,ConnectMode::EphemeralFacade(lease)=>match lease.identity(){Ok(identity)=>identity,Err(error)=>{let _=reply.send(Err(error));continue;}},_=>Identity::host(&core.options.token)};
+                    let mut identity = match mode{ConnectMode::Delegated(identity,_)=>identity,ConnectMode::EphemeralFacade(lease)=>match lease.identity(){Ok(identity)=>identity,Err(error)=>{let _=reply.send(Err(error));continue;}},_=>Identity::host(&core.options.token)};
                     let mut credential = None;
                     if let Some((token, federated)) = credentials {
-                        if let Some((plugin_id, provides)) = core.options.plugins.get(&token) {
+                        if let Some((plugin_id, provides)) = core.plugins.get(&token) {
                             identity.kind = Kind::Plugin { id:plugin_id.clone(), provides:provides.clone() };
                             credential = Some(token.clone());
                         } else if !crate::auth::credential_eq(&core.options.token,&token) || token.is_empty() {
@@ -2728,14 +2667,12 @@ async fn run(
                     let (closed, closing) = watch::channel(false);
                     let close_code=Arc::new(AtomicU16::new(0));let network=Arc::new(AtomicBool::new(false));let (close_done,done)=watch::channel(false);
                     let desynced = Arc::new(Mutex::new(BTreeSet::new()));
-                    let hello = Frame { provider_caller:hello_identity.then(||identity.provider_caller(id)),caller_context_version:if hello_identity{1}else{0},scope:identity.scope().into(), methods:identity.methods(), spawn_full_access:identity.may_call("agents.spawn"), ..Frame::op("hello") };
+                    let hello = Frame { provider_caller:hello_identity.then(||identity.provider_caller(id)),caller_context_version:if hello_identity{1}else{0},hub_protocol:crate::protocol::HUB_PROTOCOL,scope:identity.scope().into(), methods:identity.methods(), spawn_full_access:identity.may_call("launch.spawn"), ..Frame::op("hello") };
                     core.peers.insert(id, Peer { facade_access,identity, credential, local_facade,delegated,wants_caller_context:false, close_code:close_code.clone(),network:network.clone(),close_done:done,internal, activity_seq:1, last_active_ms:now, last_interaction_ms:now, reports_interaction:false, reliable, events, closed, topics: vec![], demand: vec![], held_demand:BTreeSet::new(), desynced: desynced.clone() });
                     core.send(id, hello);
                     let _ = reply.send(Ok(Connection { close_code,network,close_done,id, handle: handle.clone(), reliable: rx, events: erx, desynced,
                         desync_frames: VecDeque::new(), closed: closing, release: release.clone() }));
                 }
-                #[cfg(feature = "test-support")]
-                Command::TestReceiver(reply)=>{let _=reply.send(core.options.remote_receiver.clone());}
                 Command::ProviderConnection(method,reply)=>{let _=reply.send(core.providers.get(&method).copied());}
                 Command::EvictProvider(method,expected,reply)=>{
                     let matched=core.providers.get(&method).copied()==Some(expected);
@@ -2752,7 +2689,7 @@ async fn run(
                     let _=reply.send(waiting);
                 }
                 Command::QuiescenceClients(reply) => {
-                    let mut clients:Vec<_>=core.peers.iter().map(|(id,peer)|crate::services::quiescence::ClientInfo {
+                    let mut clients:Vec<_>=core.peers.iter().map(|(id,peer)|crate::services::topology::quiescence::ClientInfo {
                         connection_id:*id,
                         label:if !peer.identity.plugin_id().is_empty(){format!("plugin {}",peer.identity.plugin_id())}else if peer.internal{"the hub's own loopback client".into()}else if peer.identity.authenticated_host(){"operator client".into()}else{format!("{}-tier client",peer.identity.scope())},
                         activity_seq:peer.activity_seq,
@@ -2763,9 +2700,15 @@ async fn run(
                     clients.sort_by_key(|client|client.connection_id);
                     let _=reply.send(clients);
                 }
+                Command::RegisteredHandlers(reply) => {
+                    let _ = reply.send(core.registrar.registered_methods().map(|(method, site)| (method.to_owned(), site.to_string())).collect());
+                }
+                Command::RegisteredContexts(reply) => {
+                    let _ = reply.send(core.registrar.registered_contexts().map(|(method, context)| (method.to_owned(), context)).collect());
+                }
                 Command::Health(reply) => {
-                    let names: BTreeSet<_> = core.providers.keys().chain(core.options.handlers.keys()).cloned().collect();
-                    let _ = reply.send(json!({"status":"ok", "subscribers":core.peers.len(), "methods":names.len(), "methodNames":names,"launchReady":core.launch_ready(),"mcpReady":core.options.mcp_ready.load(Ordering::Acquire)}));
+                    let names: BTreeSet<_> = core.providers.keys().chain(core.registrar.methods()).cloned().collect();
+                    let _ = reply.send(json!({"status":"ok", "subscribers":core.peers.len(), "methods":names.len(), "methodNames":names,"launchReady":core.launch_ready(),"mcpReady":core.mcp_ready.load(Ordering::Acquire)}));
                 }
                 Command::Frame(id, frame) => core.frame(id, *frame),
             }
@@ -2779,7 +2722,7 @@ async fn run(
         open.begin_close();
     }
     close_command_channel(commands);
-    if let Some(service) = &core.options.workflow_artifacts {
+    if let Some(service) = &core.services.workflow_artifacts {
         service.close().await;
     }
     if let Some(service) = provider_utilities {
@@ -2788,19 +2731,13 @@ async fn run(
     if let Some(task) = provider_utilities_task {
         let _ = task.await;
     }
-    if let Some(daemon) = external_claudemon {
-        daemon.close();
-    }
-    if let Some(task) = external_task {
-        let _ = task.await;
-    }
     if let Some(streams) = live_streams {
         streams.close();
     }
     if let Some(task) = live_stream_task {
         let _ = task.await;
     }
-    if let Some(terminals) = &core.options.terminals {
+    if let Some(terminals) = &core.services.terminals {
         terminals.close().await;
     }
     if let Some(watcher) = analytics_watcher {
@@ -2873,14 +2810,7 @@ async fn run(
     }
     core.jobs.abort_all();
     while core.jobs.join_next().await.is_some() {}
-    if let Some(service) = &core.options.replacement_service {
-        if let Err(error) = service.close().await {
-            if result.is_ok() {
-                result = Err(error);
-            }
-        }
-    }
-    if let Some(wakes) = &core.options.wakes {
+    if let Some(wakes) = &core.services.wakes {
         wakes.close();
     }
     if let Some(task) = wake_task {
@@ -2891,10 +2821,10 @@ async fn run(
         task.abort();
         let _ = task.await;
     }
-    if let Some(coordinator) = &core.options.spawn_coordinator {
+    if let Some(coordinator) = &core.services.spawn_coordinator {
         coordinator.close().await;
     }
-    if let Some(lifecycle) = &core.options.launch_lifecycle {
+    if let Some(lifecycle) = &core.services.lifecycle {
         lifecycle.close().await;
     }
     if let Some(task) = mcp_task {
@@ -2973,7 +2903,7 @@ mod launch_proof_tests {
         let (closed, _) = watch::channel(false);
         let peer = Peer {
             facade_access: None,
-            delegated: false,
+            delegated: None,
             wants_caller_context: false,
             close_code: Arc::new(AtomicU16::new(0)),
             network: Arc::new(AtomicBool::new(false)),
@@ -2998,25 +2928,17 @@ mod launch_proof_tests {
             caller: 1,
             provider: None,
             correlation: "caller-request".into(),
-            method: "agents.spawn".into(),
+            method: "launch.spawn".into(),
             deadline: Instant::now() + Duration::from_secs(10),
             selected_integration: Some("fixture".into()),
             launch_permit: None,
             launch_prepared: false,
         };
-        let core = Core {
-            federation: Default::default(),
-            peers: HashMap::from([(1, peer)]),
-            providers: BTreeMap::new(),
-            missing_reported: BTreeSet::new(),
-            pending: HashMap::from([(7, pending)]),
-            demand_counts: BTreeMap::new(),
-            seq: 7,
-            event_seq: 0,
-            options: Options::default(),
-            jobs: tokio::task::JoinSet::new(),
-            last_revalidation: Instant::now(),
-        };
+        let mut core = Core::fixture(Options::default());
+        core.peers = HashMap::from([(1, peer)]);
+        core.pending = HashMap::from([(7, pending)]);
+        core.seq = 7;
+        let core = core;
         let caller = Caller {
             call_id: 7,
             activity_seq: 0,
@@ -3027,6 +2949,7 @@ mod launch_proof_tests {
             scope: "operator".into(),
             plugin_id: String::new(),
             token_id: String::new(),
+            relay_scope: None,
         };
         (core, caller)
     }
@@ -3094,7 +3017,7 @@ mod launch_proof_tests {
                 .is_err()
         );
         let (mut core, caller) = fixture();
-        core.pending.get_mut(&7).unwrap().method = "hub:peer/agents.spawn".into();
+        core.pending.get_mut(&7).unwrap().method = "hub:peer/launch.spawn".into();
         assert!(
             core.begin_launch(&caller, "session".into(), "fixture".into())
                 .is_err()
@@ -3225,8 +3148,10 @@ mod conversation_overflow_tests {
     use super::*;
     #[tokio::test]
     async fn slow_peer_gets_ready_after_old_fragments_are_discarded_and_other_events_retained() {
-        let mut options = Options::default();
-        options.event_buffer = 3;
+        let options = Options {
+            event_buffer: 3,
+            ..Options::default()
+        };
         let hub = Hub::start(options).unwrap();
         hub.ready().await.unwrap();
         let handle = hub.handle();
@@ -3234,7 +3159,7 @@ mod conversation_overflow_tests {
         assert_eq!(peer.recv().await.unwrap().op, "hello");
         peer.send(Frame {
             op: "subscribe".into(),
-            topics: vec!["agent.conversation.one".into(), "fixture.other".into()],
+            topics: vec!["sessions.conversation.one".into(), "fixture.other".into()],
             ..Default::default()
         })
         .unwrap();
@@ -3245,14 +3170,14 @@ mod conversation_overflow_tests {
             .await
             .unwrap();
         for seq in 1..=3 {
-            handle.publish_wait(Event::new("agent.conversation.one","fixture",json!({"session_id":"one","seq":seq,"reset":false,"items":[{"kind":"assistant_text","text":format!("old-{seq}")}]}))).await.unwrap();
+            handle.publish_wait(Event::new("sessions.conversation.one","fixture",json!({"session_id":"one","seq":seq,"reset":false,"items":[{"kind":"assistant_text","text":format!("old-{seq}")}]}))).await.unwrap();
         }
         handle.health().await.unwrap();
         let other = peer.recv().await.unwrap().event.unwrap();
         assert_eq!(other.topic, "fixture.other");
         assert_eq!(other.data.unwrap()["keep"], true);
         let ready = peer.recv().await.unwrap().event.unwrap();
-        assert_eq!(ready.topic, "agent.conversation.one");
+        assert_eq!(ready.topic, "sessions.conversation.one");
         assert_eq!(
             ready.data.unwrap(),
             json!({"session_id":"one","ready":true})
@@ -3266,7 +3191,7 @@ mod conversation_overflow_tests {
         let next = json!({"session_id":"one","seq":4,"reset":false,"items":[{"kind":"assistant_text","text":"new"}]});
         handle
             .publish_wait(Event::new(
-                "agent.conversation.one",
+                "sessions.conversation.one",
                 "fixture",
                 next.clone(),
             ))

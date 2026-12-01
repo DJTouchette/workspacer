@@ -60,7 +60,7 @@
       "replacement": [
         "contracts/desktop-service-methods.json",
         "services/hub-rs/src/auth.rs",
-        "services/hub-rs/src/services/ui_assets.rs",
+        "services/hub-rs/src/services/shell/ui_assets.rs",
         "apps/desktop/tests/support/capabilityParameterDecisions.ts"
       ],
       "tests": [
@@ -85,8 +85,8 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/federation/config.rs",
-        "services/hub-rs/src/services/remote_admin.rs",
-        "services/hub-rs/src/services/uploads.rs",
+        "services/hub-rs/src/services/topology/remote_admin.rs",
+        "services/hub-rs/src/services/sessions/uploads.rs",
         "apps/desktop/tests/support/capabilityParameterDecisions.ts"
       ],
       "tests": [
@@ -99,8 +99,8 @@
         "apps/desktop/src/main/services/compositionRecord.test.ts",
         "apps/desktop/src/main/services/compositionObjectBearings.test.ts",
         "apps/desktop/src/main/services/compositionBearings.test.ts",
-        "services/hub-rs/src/services/uploads.rs",
-        "services/hub-rs/src/services/remote_admin.rs",
+        "services/hub-rs/src/services/sessions/uploads.rs",
+        "services/hub-rs/src/services/topology/remote_admin.rs",
         "services/hub-rs/src/federation/config.rs"
       ],
       "note": "All init-added records retained: owner-only files.receiveUpload plus copied upload-name decision, both peer-config methods, three network-admin methods, and inert remote.sharingInfo. Actual source bearings connect receiver authorization to Core may_call, peer config to owner(), and network dispatch to Network.call/guard/trusted; scoped operator/provider flags cannot invent authenticated_host. Existing Rust unit suites supply runtime evidence. No live cloud/network action was performed."

@@ -172,19 +172,19 @@ every derived `<dir>/*.md` — so a symlink you were allowed to write returned
 `remote-token`, which promotes a connection to trusted, which unlocks
 `/plugins/install`. `fs.read` of the identical symlink was refused, which is what
 proved containment was real and specifically bypassed. Same shape in
-`library.remove`, `layouts.list`, `sessions.list`, `library.save`.
+`library.remove`, `layoutPresets.list`, `library.save`.
 
 **Data becomes instruction.** `fs.write` a `.git/config` with `core.fsmonitor`,
 then `fs.listEntries` — git executes it. `fs.write` a `.claude/settings.json`, then
-`agents.spawn` runs its hooks. `fs.write` a `.opencode/plugin/*.js`, then
-`providers.listModels` executes it. `fs.write` a ripgrep `.ignore`, then
+`launch.spawn` runs its hooks. `fs.write` a `.opencode/plugin/*.js`, then
+`launch.models` executes it. `fs.write` a ripgrep `.ignore`, then
 `search.project` returns `.git/config`. In every case both calls were correctly
 confined.
 
 **The dangerous value is not a path.** `config.save` writes
 `agents.binaries.<provider>` — argv[0] of every spawned agent. `terminal.shell` is
 argv[0] of the next terminal the *local user* opens. `terminals.create` took an
-unvalidated `shell`. `agents.spawn`'s `mcpItemIds` names library items that become
+unvalidated `shell`. `launch.spawn`'s `mcpItemIds` names library items that become
 MCP server commands. No path analysis finds any of these.
 
 **Same bytes, different plane.** `plugin.loaded` (the full manifest: install argv,
@@ -277,8 +277,8 @@ the commit that shipped them.
    8 of 9 host-only rows.
 6. `BearsOnGrantedRoots` is the weakest Bearing kind and could not be made
    method-specific.
-7. Three inert composition claims remain prose (`claude.signal`,
-   `claude.handoffBrief`, `claude.handoffAgentBrief`) — pinned by name, and each
+7. Three inert composition claims remain prose (`sessions.signal`,
+   `launch.handoffBrief`, `launch.handoffAgentBrief`) — pinned by name, and each
    must say *NOTHING HERE IS MACHINE-CHECKED* in its own reason.
 8. Windows branches are untested (no Windows CI job). Case-insensitive filesystems
    are a recorded known gap.

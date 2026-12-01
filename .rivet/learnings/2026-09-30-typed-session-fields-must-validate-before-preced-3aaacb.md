@@ -3,8 +3,8 @@ title: Typed session fields must validate before precedence or engine requests
 date: 2026-09-30
 suggested_doc: claudemon-http-api
 related_paths:
-  - services/hub-rs/src/services/sessions.rs
-  - services/hub-rs/src/services/sessions/params.rs
+  - services/hub-rs/src/services/sessions/service.rs
+  - services/hub-rs/src/services/sessions/service/params.rs
   - services/hub-rs/tests/engine_adapter.rs
 promoted: false
 ---

@@ -3,8 +3,8 @@ title: Usage report valid cache and routing uncertainty are separate contracts
 date: 2026-09-29
 suggested_doc: usage-accounting
 related_paths:
-  - services/hub-rs/src/services/routing/sampler.rs
-  - services/hub-rs/src/services/routing/sampler/report_tests.rs
+  - services/hub-rs/src/services/usage/routing/sampler.rs
+  - services/hub-rs/src/services/usage/routing/sampler/report_tests.rs
 promoted: false
 ---
 

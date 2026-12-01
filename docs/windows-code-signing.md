@@ -45,13 +45,17 @@ Azure side is finished.
 
 `.github/workflows/release.yml`, Windows leg on a `v*` tag with the profile var set:
 1. `azure/login@v2` (OIDC, `id-token: write`, job runs in the `release` environment).
-2. electron-builder runs with `-c.win.azureSignOptions.*` overrides (endpoint +
-   account name baked in, profile + publisher from the repo variables).
-   electron-builder downloads the Trusted Signing dlib and authenticates via the
-   logged-in Azure session, signing the app exe + the NSIS/portable installers.
+2. `apps/native/scripts/sign-windows.ps1` signs `wks-native.exe` and
+   `workspacer-rust.exe` before packaging, through the `TrustedSigning`
+   PowerShell module and the logged-in Azure session (endpoint and account name
+   baked in, profile + publisher from the repo variables). It refuses a file
+   whose signature does not come back valid, or whose signer does not match
+   `AZURE_CODESIGN_PUBLISHER`.
+3. The NSIS installer is built, then signed by the same script.
 
-`electron-builder.yml` is intentionally left without `azureSignOptions` so local
-and PR builds stay unsigned; signing is injected only by the release workflow.
+Nothing else signs: local, PR and nightly builds stay unsigned. (Through
+v0.170.0, electron-builder's `azureSignOptions` signed the Electron installer
+with the same account and endpoint.)
 
 ## Rotating / revoking
 

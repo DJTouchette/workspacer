@@ -1,0 +1,147 @@
+//! The Workspace slice of the published view: the project registry and
+//! recency updates.
+use std::{collections::VecDeque, sync::Arc};
+
+use crate::requests::{Done, Slot, WorkspaceRequest};
+use crate::workspace::files::{FilePreview, Pictures, SaveOutcome};
+use crate::workspace::git::{CardDiff, DiffText, GitLog, GitStatus, TurnChanges};
+use crate::workspace::project_groups::Groups;
+use crate::workspace::project_links;
+use crate::workspace::projects::Registry;
+use crate::workspace::projects::{DirListing, Icons, Inspection, Listing};
+use crate::workspace::pull_requests::{BranchLookup, Detected, ProviderClis, Threads};
+
+#[derive(Clone, Debug, Default)]
+pub struct WorkspaceState {
+    /// Latest successful snapshot survives replacement/loading of request slots.
+    registry: Option<Arc<Registry>>,
+    /// `projectGroups.list`.
+    pub groups: Slot<Groups, WorkspaceRequest>,
+    /// A project save, answered with the refreshed list.
+    pub group_save: Slot<Groups, WorkspaceRequest>,
+    /// A project removal, answered with the refreshed list.
+    pub group_remove: Slot<Groups, WorkspaceRequest>,
+    /// Project links and the matrix the Hosts page draws; kept on screen
+    /// while a re-read runs.
+    pub links: Slot<project_links::Snapshot, WorkspaceRequest>,
+    /// A pull request's review threads; its request names the URL.
+    pub pr_threads: Slot<Threads, WorkspaceRequest>,
+    /// A reply, comment or resolution, answered with the refreshed threads.
+    pub pr_action: Slot<Threads, WorkspaceRequest>,
+    /// `git.status` for Review; its request names the folder.
+    pub changes: Slot<GitStatus, WorkspaceRequest>,
+    /// A working-tree file's diff or one commit's patch; its request says
+    /// which.
+    pub diff: Slot<DiffText, WorkspaceRequest>,
+    /// Recent commits for Review.
+    pub git_log: Slot<GitLog, WorkspaceRequest>,
+    /// A stage, unstage, commit, push, pull or discard.
+    pub git_action: Slot<Done, WorkspaceRequest>,
+    /// A finished turn's exact line counts.
+    pub turn_changes: Slot<TurnChanges, WorkspaceRequest>,
+    /// An HTML card's before/after text.
+    pub card_diff: Slot<CardDiff, WorkspaceRequest>,
+    /// Whether a folder exists on the hub and what git says; its request
+    /// names the folder, and a re-check of it keeps the answer up.
+    pub inspect: Slot<Inspection, WorkspaceRequest>,
+    /// One level of the hub's filesystem, for choosing a remote folder.
+    pub browse: Slot<Listing, WorkspaceRequest>,
+    /// Downloaded project icons; its request names the files.
+    pub icons: Slot<Icons, WorkspaceRequest>,
+    /// One directory of a file explorer; its request names it.
+    pub file_tree: Slot<DirListing, WorkspaceRequest>,
+    /// The open pull request for a folder's branch.
+    pub pr_branch: Slot<BranchLookup, WorkspaceRequest>,
+    /// The pull request provider a folder resolves to.
+    pub pr_detect: Slot<Detected, WorkspaceRequest>,
+    /// Whether `gh` and `az` are installed and signed in on the hub.
+    pub pr_providers: Slot<ProviderClis, WorkspaceRequest>,
+    /// A chat-linked file for the viewer; its request names it.
+    pub file_preview: Slot<FilePreview, WorkspaceRequest>,
+    /// An editor save; its request names the file.
+    pub file_save: Slot<SaveOutcome, WorkspaceRequest>,
+    /// A previewed document's pictures.
+    pub document_images: Slot<Pictures, WorkspaceRequest>,
+    /// A read of the shared project registry (`config.get`), as the
+    /// snapshot it answered; [`Self::registry`] keeps the newest of all.
+    pub projects: Slot<Registry, WorkspaceRequest>,
+    /// A pin, rename, removal or identity change; its request names it.
+    pub project_save: Slot<Registry, WorkspaceRequest>,
+    /// A launch's recency touch (each one also leaves a
+    /// [`ProjectTouchReceipt`]).
+    pub project_touch: Slot<Registry, WorkspaceRequest>,
+    /// A project link saved or removed, answered with the hub's links.
+    pub link_action: Slot<project_links::SavedLinks, WorkspaceRequest>,
+    /// Status only: a pull request (un)link lands on the session row's
+    /// `pullRequest` through the next snapshot.
+    pub pr_link: Slot<Done, WorkspaceRequest>,
+    /// Last 128 completed touches; pending touches are never evicted or coalesced.
+    pub touch_receipts: VecDeque<ProjectTouchReceipt>,
+}
+
+crate::typed_slots!(WorkspaceState {
+    "project-groups" => groups,
+    "project-group-save" => group_save,
+    "project-group-remove" => group_remove,
+    "project-links" => links,
+    "pr-threads" => pr_threads,
+    "pr-action" => pr_action,
+    "changes" => changes,
+    "diff" => diff,
+    "git-log" => git_log,
+    "git-action" => git_action,
+    "turn-changes" => turn_changes,
+    "card-diff" => card_diff,
+    "project-inspect" => inspect,
+    "project-browse" => browse,
+    "project-icons" => icons,
+    "file-tree" => file_tree,
+    "pr-branch" => pr_branch,
+    "pr-detect" => pr_detect,
+    "pr-providers" => pr_providers,
+    "file-preview" => file_preview,
+    "file-save" => file_save,
+    "document-images" => document_images,
+    "projects" => projects,
+    "project-save" => project_save,
+    "project-touch" => project_touch,
+    "link-action" => link_action,
+    "pr-link" => pr_link,
+});
+
+impl WorkspaceState {
+    /// The newest registry snapshot any read or write returned.
+    pub fn registry(&self) -> Option<&Arc<Registry>> {
+        self.registry.as_ref()
+    }
+
+    /// The newest project list the hub returned, from a read or from a
+    /// write (which answers with the refreshed list).
+    pub fn project_groups(&self) -> Option<&Groups> {
+        [&self.groups, &self.group_save, &self.group_remove]
+            .into_iter()
+            .filter_map(|slot| Some((slot.number, slot.ready()?)))
+            .max_by_key(|(number, _)| *number)
+            .map(|(_, groups)| groups)
+    }
+
+    /// Hold `registry` if it is newer (by revision) than the one held;
+    /// returns whether it was.
+    pub fn adopt_registry(&mut self, registry: Registry) -> bool {
+        if registry.revision <= self.registry.as_ref().map_or(0, |r| r.revision) {
+            return false;
+        }
+        self.registry = Some(Arc::new(registry));
+        true
+    }
+}
+
+/// Recent completed recency updates, including failures, attributed to the
+/// accepted launch's project and timestamp (not a later request in the slot).
+#[derive(Clone, Debug)]
+pub struct ProjectTouchReceipt {
+    pub number: u64,
+    pub path: String,
+    pub at: i64,
+    pub error: Option<String>,
+}

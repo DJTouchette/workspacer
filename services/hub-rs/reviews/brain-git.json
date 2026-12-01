@@ -4,11 +4,11 @@
       "sha256": "92fc0dbd541857613bcc6b41bbe9ee6c4b5ba61e07debdd5526cffae77a9aaf9",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/git.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/workspace/git.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/tests/git.rs"
       ],
       "review": {
@@ -30,11 +30,11 @@
       "sha256": "9e677d2286561bb1cbe755eb9d911d9f42518d2f66ec9953cc02a59cd430ce99",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/git.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/workspace/git.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/tests/git.rs"
       ],
       "review": {
@@ -51,11 +51,11 @@
       "sha256": "8a5ae198630b18a96a19b93180edda09f862265f1fffb56389609a1d885d69df",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/git.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/workspace/git.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/tests/git.rs"
       ],
       "review": {
@@ -74,11 +74,11 @@
       "sha256": "00163d081118e9b03b66479624912fb5fd3ab1e0e1ee30f32ea7714ecf0e3042",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/git.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/workspace/git.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/tests/git.rs"
       ],
       "review": {
@@ -94,11 +94,11 @@
       "sha256": "b88be500500a902dd18bd90a407b15b6fabb8ad838235721f1e3c7e561494e46",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/git.rs",
-        "services/hub-rs/src/services/owned_process.rs"
+        "services/hub-rs/src/services/workspace/git.rs",
+        "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/tests/git.rs"
       ],
       "review": {
@@ -117,11 +117,11 @@
       "sha256": "62c8f25dfc96efa92e7b0204ec5469d4516b22c201b962c92146e2de5aee5b20",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/git.rs",
-        "services/hub-rs/src/services/files.rs"
+        "services/hub-rs/src/services/workspace/git.rs",
+        "services/hub-rs/src/services/workspace/files.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/tests/git.rs"
       ],
       "review": {

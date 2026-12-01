@@ -3,7 +3,7 @@ title: Legacy fullAccess receipts report the resolved skip flag independently of
 date: 2026-09-29
 confidence: high
 related_paths:
-  - services/hub-rs/src/services/spawn_plan.rs
+  - services/hub-rs/src/services/launch/spawn_plan.rs
   - services/hub/cmd/brain/handlers.go
 promoted: false
 ---

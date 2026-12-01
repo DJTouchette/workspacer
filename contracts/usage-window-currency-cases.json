@@ -56,7 +56,7 @@
       "THE BLOCK REGISTRY. Every array-of-objects block in this file must be",
       "declared here and everything here must be a block - closure in both",
       "directions. Held by cmd/brain/corpusvocab_test.go and",
-      "apps/desktop/src/main/services/contractsVocabulary.test.ts."
+      "services/hub-rs/tests/corpus_vocabulary.rs."
     ],
     "blocks": {
       "cases": {
@@ -82,8 +82,7 @@
           ]
         },
         "loaders": [
-          "services/hub-rs/src/services/limits.rs::shared_currency_contract",
-          "apps/desktop/src/main/services/keepWarmLogic.test.ts::usage-window currency (cross-language contract)"
+          "services/hub-rs/src/services/usage/limits.rs::shared_currency_contract"
         ],
         "verdictField": "expect",
         "verdicts": {

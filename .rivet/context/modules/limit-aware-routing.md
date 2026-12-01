@@ -10,8 +10,6 @@ related_paths:
   - "services/hub/cmd/hub/main.go"
   - "services/hub/cmd/hub/routingceiling.go"
   - "services/hub/cmd/mcp/main.go"
-  - "apps/desktop/src/renderer/src/lib/fleetManager.ts"
-  - "apps/desktop/src/renderer/src/components/settings/SupervisorSection.tsx"
   - "docs/limit-aware-routing.md"
 owner: Damien Touchette
 last_reviewed: 2026-09-26
@@ -46,7 +44,7 @@ refusal reasons on the decision returned to callers.
 
 ## Selection versus spawn enforcement
 
-`routing.select` is a read-only selection RPC. A raw `agents.spawn` does not
+`routing.select` is a read-only selection RPC. A raw `launch.spawn` does not
 need a prior selection receipt; a decisionId is correlation metadata, not an
 authorization token. Nevertheless selection can be composed into a dispatch:
 `services/hub/cmd/mcp/workflow_dispatch.go` selects locally or through the paired

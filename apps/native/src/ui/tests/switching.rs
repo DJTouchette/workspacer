@@ -20,22 +20,22 @@ fn replies(texts: &[String]) -> Transcript {
 
 fn family() -> View {
     let mut view = state("a");
-    Arc::make_mut(&mut view.sessions)[0].subagents = Arc::new(serde_json::json!([
-        {"id": "t1", "description": "Long audit", "status": "complete", "completedAt": 2000},
-        {"id": "t2", "description": "Short check", "status": "complete", "completedAt": 2000}
-    ]));
+    Arc::make_mut(&mut view.sessions.roster)[0].subagents =
+        wks_native::wire::dto::session::subagent_inventory(&serde_json::json!([
+            {"id": "t1", "description": "Long audit", "status": "complete", "completedAt": 2000},
+            {"id": "t2", "description": "Short check", "status": "complete", "completedAt": 2000}
+        ]));
     view
 }
 
 fn viewing(agent: &str, transcript: Transcript) -> View {
-    View {
-        child: Some(wks_native::controller::ChildTarget {
-            parent: "a".into(),
-            agent: agent.into(),
-        }),
-        transcript,
-        ..family()
-    }
+    let mut view = family();
+    view.sessions.child = Some(wks_native::controller::ChildTarget {
+        parent: "a".into(),
+        agent: agent.into(),
+    });
+    view.conversation.transcript = transcript;
+    view
 }
 
 /// Every transcript numbers its rows from zero. A row keyed only by the
@@ -60,9 +60,10 @@ fn switching_paints_the_new_transcript_in_its_first_frame(cx: &mut TestAppContex
         .map(|n| format!("Paragraph {n} of the child's audit."))
         .collect::<Vec<_>>()
         .join("\n\n");
-    let parent = View {
-        transcript: replies(&["Parent reply.".into()]),
-        ..family()
+    let parent = {
+        let mut view = family();
+        view.conversation.transcript = replies(&["Parent reply.".into()]);
+        view
     };
     let short = show(parent.clone());
     let tall = show(viewing("t1", replies(&[long])));
@@ -91,7 +92,7 @@ fn switching_paints_the_new_transcript_in_its_first_frame(cx: &mut TestAppContex
 
 fn dense(count: usize, tag: &str) -> Transcript {
     let mut transcript = Transcript::default();
-    let items = wks_native::harness::dense_items(count, tag)
+    let items = wks_native::dev::fixture_hub::dense_items(count, tag)
         .into_iter()
         .map(|item| serde_json::from_value::<Item>(item).unwrap())
         .collect::<Vec<_>>();
@@ -115,9 +116,10 @@ fn bench_switch_frames(cx: &mut TestAppContext) {
         return;
     };
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
-    let parent = View {
-        transcript: dense(wks_native::controller::CONVERSATION_PAGE, "parent"),
-        ..family()
+    let parent = {
+        let mut view = family();
+        view.conversation.transcript = dense(wks_native::controller::CONVERSATION_PAGE, "parent");
+        view
     };
     let child = viewing("t1", dense(1000, "t1"));
     let sibling = viewing("t2", dense(1000, "t2"));
@@ -201,9 +203,10 @@ fn a_viewed_child_never_shows_its_parents_turn_durations(cx: &mut TestAppContext
             })
         })
     };
-    let parent = View {
-        transcript: timed("Parent finished."),
-        ..family()
+    let parent = {
+        let mut view = family();
+        view.conversation.transcript = timed("Parent finished.");
+        view
     };
     assert_eq!(
         labels(parent.clone()).len(),

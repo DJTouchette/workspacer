@@ -74,7 +74,7 @@ impl Host {
         if scope == "operator" {
             assert_eq!(
                 hello,
-                json!({"op":"hello", "scope":"operator", "methods":["*"], "spawnFullAccess":true})
+                json!({"op":"hello", "hubProtocol":workspacer_hub::protocol::HUB_PROTOCOL, "scope":"operator", "methods":["*"], "spawnFullAccess":true})
             );
         } else {
             assert_eq!(hello["op"], "hello");

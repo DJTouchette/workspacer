@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
+use workspacer_kernel::{events, methods};
 
 use crate::claudemon::{Claudemon, PtyChunk};
 use crate::config::Config;
@@ -21,7 +22,7 @@ use crate::library::LibraryItem;
 use crate::profiles::Profile;
 use crate::terminal::Term;
 use crate::theme::Theme;
-use crate::types::{Agent, StatusLine, Turn};
+use crate::types::{Agent, HostName, ProjectPath, Provider, SessionId, StatusLine, Turn};
 use base64::Engine as _;
 
 use tasks::{fetch_agents, fetch_projects, fetch_transcript};
@@ -68,10 +69,10 @@ pub struct App {
     /// an authoritative `provider` field ([`Agent::provider`]) that
     /// [`App::provider_for`] prefers; this map only bridges the gap before the
     /// first post-spawn refresh lands (and daemons too old to emit the field).
-    pub managed_providers: HashMap<String, String>,
+    pub managed_providers: HashMap<SessionId, Provider>,
     /// Last known permission mode per session, updated from each successful
     /// switch — the cycle advances from here.
-    pub perm_modes: HashMap<String, String>,
+    pub perm_modes: HashMap<SessionId, String>,
     /// A pane docked beside the agent tiles: the agent's own changed files.
     /// `None` when the content column is all agent.
     ///
@@ -87,11 +88,11 @@ pub struct App {
     /// Last-read runs per session. Read off disk on a refresh tick while the
     /// overlay is open (see [`crate::runs`]) — nothing is read for a session
     /// nobody is looking at.
-    pub runs: std::collections::HashMap<String, crate::runs::SessionRuns>,
+    pub runs: std::collections::HashMap<SessionId, crate::runs::SessionRuns>,
     /// The rename overlay, when open.
     pub rename: Option<RenameForm>,
     /// Custom per-cwd display names (persisted); empty when none set.
-    pub names: HashMap<String, String>,
+    pub names: HashMap<ProjectPath, String>,
     /// `config.projects` — the human's overrides for each project's mark, read
     /// off the hub bus. Empty is the normal, fully-supported state (no bus, or
     /// nobody has configured a project): [`crate::projects::resolve_project`]
@@ -111,18 +112,18 @@ pub struct App {
     /// What the last cleanup hid, and when — for its short-lived Undo.
     pub cleanup_undo: Option<(Vec<String>, Instant)>,
     /// Provider ids whose CLI the HOST has installed, from
-    /// `providers.checkAll`. `None` = no answer yet (or a hub/transport that
+    /// `launch.providers`. `None` = no answer yet (or a hub/transport that
     /// can't answer), which means every harness is offered — see
     /// [`crate::providers`]. Re-probed each time a provider picker opens, so a
     /// CLI installed mid-session shows up without a restart.
-    pub installed_providers: Option<Vec<String>>,
+    pub installed_providers: Option<Vec<Provider>>,
     /// The tier this bus connection authenticated as, off the hub's `hello`
     /// frame (`"operator"` for a host/operator token, the scoped tier
     /// otherwise, absent for a plugin token or before the greeting lands).
     /// Gates the wake — see [`App::can_wake_nodes`].
     pub bus_scope: Option<String>,
     /// Per-cwd scratchpad text (persisted).
-    pub notes: HashMap<String, String>,
+    pub notes: HashMap<ProjectPath, String>,
 
     pub connected: bool,
     pub should_quit: bool,
@@ -133,17 +134,17 @@ pub struct App {
     /// instant and correct (no re-attach / blank screen). Created lazily the
     /// first time you open an agent; fed continuously in the background by their
     /// PTY stream tasks; pruned when the session disappears.
-    pub terms: HashMap<String, Term>,
-    pub(super) term_tasks: HashMap<String, tokio::task::AbortHandle>,
+    pub terms: HashMap<SessionId, Term>,
+    pub(super) term_tasks: HashMap<SessionId, tokio::task::AbortHandle>,
     /// Sessions known to have no PTY (external/observed-only); they render the
     /// transcript instead of a terminal.
-    pub no_terminal: HashSet<String>,
+    pub no_terminal: HashSet<SessionId>,
     /// Tabs per open agent, keyed by the agent's (Claude) session id.
-    pub workspaces: HashMap<String, Workspace>,
+    pub workspaces: HashMap<SessionId, Workspace>,
     pub term_attached: bool,
     /// Pending `(cols, rows)` per session id, pushed to claudemon after the next
     /// draw whenever a (focused or watch) pane resized that session's emulator.
-    pub term_resizes: HashMap<String, (u16, u16)>,
+    pub term_resizes: HashMap<SessionId, (u16, u16)>,
 
     /// Agents tiled in the content area (their session ids). 0/1 entries render
     /// as a single pane (today's behavior); 2+ tile the content. `tile_focus`
@@ -177,7 +178,7 @@ pub struct App {
     /// Session ids seen in a non-stopped mode this run. Used to hide hydrated
     /// "orphan" sessions (stopped history claudemon replays on restart) while
     /// keeping sessions that stopped while we watched them.
-    pub seen_live: HashSet<String>,
+    pub seen_live: HashSet<SessionId>,
     /// The local hub's shared open set (`sessionOpen`). A stopped local
     /// session in it is Paused and stays listed. `None` off-bus or until read.
     pub open_sessions: Option<crate::open_sessions::OpenSessions>,
@@ -214,7 +215,7 @@ pub struct App {
     pub agents: Vec<Agent>,
     /// Claude's authoritative statusLine per session (context%/cost/model/rate
     /// limits), streamed live; preferred over transcript usage when present.
-    pub status_lines: HashMap<String, StatusLine>,
+    pub status_lines: HashMap<SessionId, StatusLine>,
     pub selected: usize,
 
     pub view: View,
@@ -224,7 +225,7 @@ pub struct App {
     /// to its call, deduping replays, and gluing token fragments all need the
     /// state that came before. Populated when a chat is opened; sessions we've
     /// never looked at cost nothing.
-    pub folds: std::collections::HashMap<String, crate::types::ConvFold>,
+    pub folds: std::collections::HashMap<SessionId, crate::types::ConvFold>,
     /// Memoized transcript render: the fully folded + wrapped lines for the
     /// current `turns`/`pending_echo` at a given width. The main loop draws on
     /// every event (PTY chunks, SSE nudges, keystrokes, the tick), so without
@@ -237,7 +238,7 @@ pub struct App {
     /// landing after a newer one would adopt a stale snapshot. The timestamp
     /// self-heals: a failed fetch sends nothing back, so the guard must not
     /// latch forever.
-    pub resyncing: std::collections::HashMap<String, Instant>,
+    pub resyncing: std::collections::HashMap<SessionId, Instant>,
     /// Cleared by [`App::invalidate_transcript_cache`] whenever the inputs
     /// change; the renderer refills it when the width differs.
     pub transcript_cache: Option<TranscriptCache>,
@@ -382,7 +383,7 @@ impl App {
     }
 
     /// The peer hub a session lives on, or `None` for local sessions.
-    pub(super) fn hub_of(&self, sid: &str) -> Option<String> {
+    pub(super) fn hub_of(&self, sid: &str) -> Option<HostName> {
         self.all_agents
             .iter()
             .find(|a| a.session_id == sid)
@@ -434,7 +435,7 @@ impl App {
                 return false;
             }
         }
-        self.resyncing.insert(session_id.to_string(), now);
+        self.resyncing.insert(SessionId::from(session_id), now);
         true
     }
 
@@ -446,7 +447,7 @@ impl App {
                 snapshot,
             } => {
                 self.resyncing.remove(&session_id);
-                self.adopt_snapshot(&session_id, &snapshot);
+                self.adopt_snapshot(session_id.as_str(), &snapshot);
                 if self.chat_session_id().as_deref() == Some(session_id.as_str()) {
                     self.retire_echo();
                     self.invalidate_transcript_cache();
@@ -533,11 +534,11 @@ impl App {
             AppMsg::OpenSessions(set) => self.adopt_open_sessions(set, false),
             AppMsg::CleanupDone(hidden) => self.cleanup_done(hidden),
             AppMsg::RemoteSeed { hub, agents } => {
-                self.remote.seed(&hub, agents);
+                self.remote.seed(hub.as_str(), agents);
                 self.fold_fleet();
             }
             AppMsg::HubDown { hub } => {
-                self.remote.set_offline(&hub);
+                self.remote.set_offline(hub.as_str());
                 self.fold_fleet();
             }
             AppMsg::InstalledProviders(found) => {
@@ -593,7 +594,7 @@ impl App {
 
     pub(super) fn workspace_mut(&mut self) -> Option<&mut Workspace> {
         let id = self.open_agent_id()?.to_string();
-        self.workspaces.get_mut(&id)
+        self.workspaces.get_mut(id.as_str())
     }
 
     pub fn active_tab(&self) -> Option<&Tab> {
@@ -645,7 +646,7 @@ impl App {
     pub fn apply_bus_event(&mut self, ev: crate::bus::BusEvent) {
         // Live terminal bytes: pty.bytes.<sessionId>, base64 in the event data.
         // Never federated (pty.* isn't a forwarded topic), so always local.
-        if let Some(sid) = ev.topic.strip_prefix("pty.bytes.") {
+        if let Some(sid) = ev.topic.strip_prefix(events::PTY_BYTES_PREFIX) {
             if let Some(b64) = ev.data.as_str() {
                 if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
                     self.feed_pty(crate::claudemon::PtyChunk {
@@ -661,7 +662,7 @@ impl App {
         // meaning untouched — the local fleet stays claudemon-sourced, and
         // double-sourcing it is the bug this branch exists to prevent.
         if let Some(hub) = ev.hub.clone() {
-            self.apply_remote_event(&hub, ev);
+            self.apply_remote_event(hub.as_str(), ev);
             return;
         }
         match ev.topic.as_str() {
@@ -680,6 +681,11 @@ impl App {
             // the wake does, because it is host-authority only and offering it
             // to a scoped token would be a control that dies on press.
             crate::bus::TOPIC_BUS_HELLO => {
+                // A hub of another release answers this TUI's calls with
+                // "unknown method"; the bus refuses them, and this says why.
+                if let Some(mismatch) = crate::bus::hello_protocol_mismatch(&ev.data) {
+                    self.set_toast(mismatch);
+                }
                 self.bus_scope = ev
                     .data
                     .get("scope")
@@ -690,28 +696,28 @@ impl App {
             // Seeded from `nodes.list`, patched from here — never polled. The
             // hub publishes only on a real change of state or detail, so every
             // event that arrives is worth acting on.
-            "node.state_changed" => {
+            events::NODE_STATE_CHANGED => {
                 if let Some(node) = ev.data.get("node").and_then(crate::nodes::node_from_row) {
                     self.apply_node_change(node);
                 }
             }
             // The list itself is refreshed from claudemon (see `refresh`); a bus
             // snapshot is just a nudge that something changed, so re-pull.
-            "agent.snapshot" => self.refresh(),
-            "agent.statusline" => self.apply_bus_status_line(ev),
+            events::SESSIONS_SNAPSHOT => self.refresh(),
+            events::SESSIONS_STATUSLINE => self.apply_bus_status_line(ev),
             crate::open_sessions::TOPIC_CHANGED => {
                 if let Some(set) = crate::open_sessions::OpenSessions::from_document(&ev.data) {
                     self.adopt_open_sessions(set, true);
                 }
             }
-            "hub.peer.connected" => {
+            events::HUB_PEER_CONNECTED => {
                 if let Some(peer) = ev.data.get("peer").and_then(|v| v.as_str()) {
                     self.remote.set_online(peer);
                     self.seed_peer(peer.to_string());
                     self.fold_fleet();
                 }
             }
-            "hub.peer.disconnected" => {
+            events::HUB_PEER_DISCONNECTED => {
                 if let Some(peer) = ev.data.get("peer").and_then(|v| v.as_str()) {
                     self.remote.set_offline(peer);
                     self.fold_fleet();
@@ -724,7 +730,7 @@ impl App {
     /// A hub-stamped (federated) event: fold it into the remote store.
     fn apply_remote_event(&mut self, hub: &str, ev: crate::bus::BusEvent) {
         match ev.topic.as_str() {
-            "agent.snapshot" => {
+            events::SESSIONS_SNAPSHOT => {
                 let Some(agent) = crate::federation::agent_from_snapshot(hub, &ev.data) else {
                     return; // rows without a sessionId can't be keyed
                 };
@@ -740,30 +746,29 @@ impl App {
                 // one refetch in flight per session (see `begin_resync`).
                 if self.chat_session_id().as_deref() == Some(sid.as_str())
                     && self.chat_mode == ChatMode::Transcript
-                    && self.begin_resync(&sid)
+                    && self.begin_resync(sid.as_str())
                 {
-                    self.load_transcript(sid);
+                    self.load_transcript(sid.into_string());
                 }
             }
             // Remote statuslines enrich remote rows exactly like local ones do
             // (session ids are UUIDs; cross-hub collision is accepted as
             // negligible, matching the desktop's keying decision).
-            "agent.statusline" => self.apply_bus_status_line(ev),
+            events::SESSIONS_STATUSLINE => self.apply_bus_status_line(ev),
             _ => {}
         }
     }
 
     fn apply_bus_status_line(&mut self, ev: crate::bus::BusEvent) {
-        let sid = ev
-            .data
-            .get("sessionId")
-            .and_then(|v| v.as_str())
-            .map(String::from);
-        let sl = ev.data.get("statusLine").cloned();
-        if let (Some(sid), Some(sl)) = (sid, sl) {
-            if let Ok(status) = serde_json::from_value::<StatusLine>(sl) {
-                self.apply_status_line(sid, status);
-            }
+        /// A `sessions.statusline` payload: whose status line, and the line.
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct StatusLineEvent {
+            session_id: SessionId,
+            status_line: StatusLine,
+        }
+        if let Ok(event) = <StatusLineEvent as serde::Deserialize>::deserialize(&ev.data) {
+            self.apply_status_line(event.session_id, event.status_line);
         }
     }
 
@@ -775,13 +780,19 @@ impl App {
         let tx = self.tx.clone();
         tokio::spawn(async move {
             use crate::open_sessions::OpenSessions;
-            let set = match bus.call("sessionOpen.get", serde_json::json!({})).await {
+            let set = match bus
+                .call(methods::SESSION_OPEN_GET, serde_json::json!({}))
+                .await
+            {
                 Ok(doc) => OpenSessions::from_document(&doc),
                 Err(_) => None,
             };
             let set = match set {
                 Some(set) => set,
-                None => match bus.call("sessions.kept", serde_json::json!({})).await {
+                None => match bus
+                    .call(methods::SESSIONS_KEPT, serde_json::json!({}))
+                    .await
+                {
                     Ok(doc) => OpenSessions::from_kept(&doc),
                     Err(_) => return,
                 },

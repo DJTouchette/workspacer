@@ -3,14 +3,14 @@
 //! reply, resolve and "Send to agent".
 use super::*;
 use serde_json::json;
-use wks_native::features::PrAction;
+use wks_native::workspace::requests::PrAction;
 
 const URL: &str = "https://github.com/o/r/pull/12";
 
 /// Session "a", linked to `URL` when `linked`.
 fn session_view(linked: bool) -> View {
     let mut view = state("a");
-    let session = &mut Arc::make_mut(&mut view.sessions)[0];
+    let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
     session.cwd = "/repo".into();
     if linked {
         session.merge(&json!({"compacting": false, "pullRequest": {
@@ -36,7 +36,7 @@ fn tap(visual: &mut VisualTestContext, selector: &'static str) {
     visual.run_until_parked();
 }
 
-fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Request> {
+fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<ContextRequest> {
     effects(commands)
         .into_iter()
         .filter_map(|c| match c {
@@ -78,7 +78,7 @@ fn a_linked_session_shows_its_pull_request_in_the_title(cx: &mut TestAppContext)
     tap(&mut visual, "title-pr");
     assert!(matches!(
         requests(&mut commands).as_slice(),
-        [Request::PrThreads { url }] if url == URL
+        [ContextRequest::Workspace(WorkspaceRequest::PrThreads { url })] if url == URL
     ));
     assert!(visual.debug_bounds("pr-header").is_some());
     assert!(
@@ -97,7 +97,7 @@ fn threads_resolve_reply_and_go_to_the_agent(cx: &mut TestAppContext) {
     request_state(
         &workspace,
         &mut visual,
-        Request::PrThreads { url: URL.into() },
+        ContextRequest::Workspace(WorkspaceRequest::PrThreads { url: URL.into() }),
         50,
         threads(),
     );
@@ -118,7 +118,7 @@ fn threads_resolve_reply_and_go_to_the_agent(cx: &mut TestAppContext) {
     tap(&mut visual, "pr-thread-T1-resolve");
     assert!(matches!(
         requests(&mut commands).as_slice(),
-        [Request::PrAction(PrAction::Resolve { url, thread, resolved: true })]
+        [ContextRequest::Workspace(WorkspaceRequest::PrAction(PrAction::Resolve { url, thread, resolved: true }))]
             if url == URL && thread == "T1"
     ));
     tap(&mut visual, "pr-thread-T1-reply");
@@ -126,7 +126,7 @@ fn threads_resolve_reply_and_go_to_the_agent(cx: &mut TestAppContext) {
     tap(&mut visual, "pr-thread-T1-reply-send");
     assert!(matches!(
         requests(&mut commands).as_slice(),
-        [Request::PrAction(PrAction::Reply { thread, body, .. })]
+        [ContextRequest::Workspace(WorkspaceRequest::PrAction(PrAction::Reply { thread, body, .. }))]
             if thread == "T1" && body == "Renamed in the next push"
     ));
     tap(&mut visual, "pr-send-unresolved");
@@ -166,16 +166,16 @@ fn an_unlinked_session_is_offered_its_branch_pull_request(cx: &mut TestAppContex
     tap(&mut visual, "session-pull-request");
     let sent = requests(&mut commands);
     assert!(
-        matches!(sent.as_slice(), [Request::PrForBranch { cwd }] if cwd == "/repo"),
+        matches!(sent.as_slice(), [ContextRequest::Workspace(WorkspaceRequest::PrForBranch { cwd })] if cwd == "/repo"),
         "{sent:?}"
     );
     assert!(visual.debug_bounds("pr-linker").is_some());
     request_state(
         &workspace,
         &mut visual,
-        Request::PrForBranch {
+        ContextRequest::Workspace(WorkspaceRequest::PrForBranch {
             cwd: "/repo".into(),
-        },
+        }),
         60,
         json!({"detected": {"branch": "feature/pr"}, "pullRequest": {
             "url": URL, "provider": "github", "repo": "o/r", "number": 12,
@@ -188,7 +188,7 @@ fn an_unlinked_session_is_offered_its_branch_pull_request(cx: &mut TestAppContex
     assert!(
         matches!(
             sent.as_slice(),
-            [Request::PrLink { session, url: Some(url) }, Request::PrThreads { .. }]
+            [ContextRequest::Workspace(WorkspaceRequest::PrLink { session, url: Some(url) }), ContextRequest::Workspace(WorkspaceRequest::PrThreads { .. })]
                 if session == "a" && url == URL
         ),
         "{sent:?}"
@@ -206,9 +206,10 @@ fn a_pasted_url_links_on_enter(cx: &mut TestAppContext) {
     effects(&mut commands);
     tap(&mut visual, "pr-link-url");
     assert!(
-        !requests(&mut commands)
-            .iter()
-            .any(|r| matches!(r, Request::PrLink { .. })),
+        !requests(&mut commands).iter().any(|r| matches!(
+            r,
+            ContextRequest::Workspace(WorkspaceRequest::PrLink { .. })
+        )),
         "an empty field links nothing"
     );
     visual.update(|window, cx| {
@@ -224,7 +225,7 @@ fn a_pasted_url_links_on_enter(cx: &mut TestAppContext) {
     assert!(
         matches!(
             sent.as_slice(),
-            [Request::PrLink { session, url: Some(url) }, Request::PrThreads { .. }]
+            [ContextRequest::Workspace(WorkspaceRequest::PrLink { session, url: Some(url) }), ContextRequest::Workspace(WorkspaceRequest::PrThreads { .. })]
                 if session == "a" && url == URL
         ),
         "{sent:?}"

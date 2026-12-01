@@ -123,6 +123,13 @@ pub fn update_records<T>(
     }
     Ok(result)
 }
+/// How long a writer queues behind the others before it reports the store
+/// as locked. Every holder does a durable replace (write, fsync, rename),
+/// which costs up to a few hundred milliseconds on Windows, and a burst of
+/// launches each mints its own credential: two seconds let the last of a
+/// dozen queued writers fail on a healthy machine. A wedged writer is still
+/// reported, and a dead one releases the lock with its process.
+const STORE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 // Keep a stable lock-file inode: unlinking it after unlock would let a waiter
 // hold the old inode while a newcomer acquires a different, unprotected file.
 pub(crate) struct StoreLock {
@@ -142,7 +149,7 @@ impl StoreLock {
             options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
         let file = options.open(&lock)?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + STORE_LOCK_WAIT;
         loop {
             match fs2::FileExt::try_lock_exclusive(&file) {
                 Ok(()) => return Ok(Self { _file: file }),
@@ -176,7 +183,7 @@ fn save_unlocked(path: &Path, records: &[Record]) -> Result<()> {
         tmp.as_file()
             .set_permissions(fs::Permissions::from_mode(0o600))?;
     }
-    // One write, not one per serialized token (see `services::atomic_json`).
+    // One write, not one per serialized token (see `services::platform::atomic_json`).
     let mut bytes = serde_json::to_vec_pretty(records)?;
     bytes.push(b'\n');
     tmp.write_all(&bytes)?;
@@ -369,23 +376,31 @@ pub(crate) fn spawn_keys() -> &'static [String] {
         })
         .keys
 }
-fn desktop_service(method: &str) -> bool {
+/// Owner-only methods (`ownerMethods` in contracts/desktop-service-methods.json,
+/// the methods the Electron app once served as `desktop.*`): only the
+/// authenticated, non-federated server owner may call them, whatever scope
+/// another token holds.
+pub fn owner_service(method: &str) -> bool {
+    owner_methods().any(|name| name == method)
+}
+/// Every owner-only method (see [`owner_service`]).
+pub fn owner_methods() -> impl Iterator<Item = &'static str> {
     static METHODS: OnceLock<Vec<String>> = OnceLock::new();
     METHODS
         .get_or_init(|| {
             let manifest: Value = serde_json::from_str(include_str!(
                 "../../../contracts/desktop-service-methods.json"
             ))
-            .expect("validated desktop service manifest");
+            .expect("validated owner method manifest");
             manifest["ownerMethods"]
                 .as_array()
                 .expect("owner methods")
                 .iter()
-                .map(|method| method.as_str().expect("desktop method name").to_owned())
+                .map(|method| method.as_str().expect("owner method name").to_owned())
                 .collect()
         })
         .iter()
-        .any(|name| name == method)
+        .map(String::as_str)
 }
 fn topic_spec(topic: &str) -> Option<&'static Topic> {
     let rows = &vocabulary().topics;
@@ -535,8 +550,13 @@ impl Identity {
         }
     }
     pub fn may_call(&self, method: &str) -> bool {
+        // No `desktop.*` method remains; one a provider registers anyway is
+        // nobody's to call.
         if method.starts_with("desktop.") {
-            return self.authenticated_host() && desktop_service(method);
+            return false;
+        }
+        if owner_service(method) {
+            return self.authenticated_host();
         }
         if method == "files.receiveUpload" {
             return self.authenticated_host();
@@ -566,13 +586,20 @@ impl Identity {
             return topic == "agent.dispatch.update"
                 && !self.federated
                 && (self.authenticated_host()
-                    || (self.scope() == "provider" && self.may_provide("agents.spawn")));
+                    || (self.scope() == "provider" && self.may_provide("launch.spawn")));
         }
         if self.trusted() {
             return true;
         }
         if let Some(spec) = topic_spec(topic) {
             return !spec.publisher.is_empty() && self.may_provide(&spec.publisher);
+        }
+        // An unregistered topic is a plugin's to publish, except one an
+        // earlier release published (`agent.snapshot`, `notify.post`,
+        // `sessions.stateChanged`, ...): a consumer written against that
+        // release would take a forged one for the hub's.
+        if crate::retired::is_retired_topic(topic) {
+            return false;
         }
         matches!(self.kind, Kind::Plugin { .. })
     }

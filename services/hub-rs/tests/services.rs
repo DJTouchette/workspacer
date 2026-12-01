@@ -3,10 +3,7 @@ use std::time::Duration;
 use workspacer_hub::{
     Caller, Hub, Options,
     client::Client,
-    services::{
-        layout::{Layout, scrub_boot_document},
-        usage_prefs::UsagePrefs,
-    },
+    services::shell::layout::{Layout, scrub_boot_document},
 };
 
 fn caller(trusted: bool) -> Caller {
@@ -20,6 +17,7 @@ fn caller(trusted: bool) -> Caller {
         scope: "operator".into(),
         plugin_id: String::new(),
         token_id: String::new(),
+        relay_scope: None,
     }
 }
 
@@ -52,13 +50,6 @@ async fn local_service_calls_events_and_persistence_survive_restart() {
         .unwrap();
     assert_eq!(event.topic, "layout.changed");
     assert_eq!(event.data, Some(saved.clone()));
-    assert_eq!(
-        client
-            .call("usage.setPacingSchedule", json!({"schedule":" FIVE_DAY "}))
-            .await
-            .unwrap()["schedule"],
-        "five_day"
-    );
     for params in [
         json!({"schedule":"seven_day"}),
         json!({"curve":"calendar"}),
@@ -77,20 +68,16 @@ async fn local_service_calls_events_and_persistence_survive_restart() {
         .call("config.save", json!({"ui":{"theme":"persisted"}}))
         .await
         .unwrap();
+    // The owner's own connection keeps a host-trusted key.
     let owner_saved = client
         .call(
-            "desktop.saveConfig",
-            json!({"partial":{"ui":{"fontSize":21}}}),
+            "config.save",
+            json!({"ui":{"fontSize":21},"terminal":{"shell":"/bin/owner-shell"}}),
         )
         .await
         .unwrap();
     assert_eq!(owner_saved["ui"]["fontSize"], 21);
-    assert!(
-        client
-            .call("desktop.saveConfig", json!({"ui":{"fontSize":23}}))
-            .await
-            .is_err()
-    );
+    assert_eq!(owner_saved["terminal"]["shell"], "/bin/owner-shell");
     hub.shutdown().unwrap();
     assert!(client.call("layout.get", json!({})).await.is_err());
     let mut options = Options::default();
@@ -100,13 +87,6 @@ async fn local_service_calls_events_and_persistence_survive_restart() {
     hub.ready().await.unwrap();
     let client = Client::connect(&hub.handle()).await.unwrap();
     assert_eq!(client.call("layout.get", json!({})).await.unwrap(), saved);
-    assert_eq!(
-        client
-            .call("usage.pacingSchedule", json!({}))
-            .await
-            .unwrap()["schedule"],
-        "five_day"
-    );
     assert_eq!(
         client.call("config.get", json!({})).await.unwrap()["ui"]["theme"],
         "persisted"
@@ -157,30 +137,54 @@ fn non_host_layout_scrubs_only_execution_bearing_agent_and_pane_fields() {
     assert_eq!(data["title"], "shell");
 }
 
-#[test]
-fn preference_write_failure_does_not_adopt_a_value_that_will_disappear_after_restart() {
+/// `config.save` keeps host-trusted keys only from the server owner's own
+/// connection (it absorbed the owner-only `desktop.saveConfig`), and the
+/// owner-only methods refuse an operator token whatever its scope.
+#[tokio::test]
+async fn host_trusted_config_and_owner_methods_answer_only_the_owner() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("usage-pacing.json");
-    let prefs = UsagePrefs::open(Some(path.clone()));
-    prefs
-        .set(&caller(true), json!({"schedule":"five_day"}))
+    let tokens = dir.path().join("tokens.json");
+    let operator = workspacer_hub::auth::mint(
+        &tokens,
+        workspacer_hub::auth::Scope::Operator,
+        "owner-only fixture",
+    )
+    .unwrap();
+    let mut options = Options::default();
+    options.token = "owner-only-owner".into();
+    options.scoped_tokens = Some(tokens);
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.data_dir = Some(dir.path().join("hub"));
+    options.config_dir = Some(dir.path().join("config"));
+    let hub = Hub::start(options).unwrap();
+    let address = hub.ready().await.unwrap().unwrap();
+    let remote = Client::connect_remote(&format!("ws://{address}/bus"), &operator.token)
+        .await
         .unwrap();
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    assert!(
-        prefs
-            .set(&caller(true), json!({"schedule":"seven_day"}))
-            .is_err()
-    );
-    assert_eq!(prefs.get(Value::Null).unwrap()["schedule"], "five_day");
-    assert!(
-        prefs
-            .set(&caller(false), json!({"schedule":"seven_day"}))
-            .is_err()
-    );
-    assert!(
-        prefs
-            .set(&caller(true), json!({"schedule":"nonsense"}))
-            .is_err()
-    );
+    let saved = remote
+        .call(
+            "config.save",
+            json!({"ui":{"fontSize":19},"terminal":{"shell":"/bin/operator-shell"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["ui"]["fontSize"], 19);
+    assert_ne!(saved["terminal"]["shell"], "/bin/operator-shell");
+    for method in workspacer_hub::auth::owner_methods() {
+        let refused = remote.call(method, json!({})).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("owner-only methods"),
+            "{method}: {refused}"
+        );
+    }
+    let owner = Client::connect(&hub.handle()).await.unwrap();
+    let saved = owner
+        .call(
+            "config.save",
+            json!({"terminal":{"shell":"/bin/owner-shell"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["terminal"]["shell"], "/bin/owner-shell");
+    hub.shutdown().unwrap();
 }

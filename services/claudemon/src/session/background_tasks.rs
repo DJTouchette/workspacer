@@ -958,8 +958,13 @@ pub struct OutputChunk {
 pub enum OutputError {
     /// No output file is known for the task (agents, or not yet announced).
     NoOutput,
-    /// The file is absent, not a regular file, or a symlink.
+    /// The file is not there (yet), or could not be read this time. While
+    /// the task runs this is a wait: the next read may succeed.
     Unavailable(String),
+    /// The path holds something this module never reads: a symlink, a
+    /// directory or another non-regular file. Final, running or not; it will
+    /// not turn into the task's log by waiting.
+    Refused(String),
 }
 
 /// Read up to `max` bytes of `path` from `offset` (None = the tail). Refuses
@@ -971,9 +976,7 @@ pub fn read_output(path: &Path, offset: Option<u64>, max: u64) -> Result<OutputC
     let meta = std::fs::symlink_metadata(path)
         .map_err(|e| OutputError::Unavailable(format!("output file: {e}")))?;
     if !meta.file_type().is_file() {
-        return Err(OutputError::Unavailable(
-            "output is not a regular file".into(),
-        ));
+        return Err(OutputError::Refused("output is not a regular file".into()));
     }
     let mut file =
         open_no_follow(path).map_err(|e| OutputError::Unavailable(format!("output file: {e}")))?;
@@ -1332,9 +1335,78 @@ pub fn sample_process(
     }
 }
 
+/// The pid-proof retries in flight, one per session, each with the instant
+/// it gives up (see the Claude stream driver's `retry_task_proofs`). A task
+/// frame that arrives while one runs moves its deadline out instead of
+/// starting another, so a shell announced late in a window still gets the
+/// whole window to reach its redirect. Held per [`super::SessionStore`].
+#[derive(Default)]
+pub struct ProofRetries(dashmap::DashMap<String, tokio::time::Instant>);
+
+impl ProofRetries {
+    /// Give `session` until at least `deadline`. True when no retry was in
+    /// flight, so the caller starts one; false when the running one now
+    /// lasts until `deadline` (or later).
+    pub fn begin_or_extend(&self, session: &str, deadline: tokio::time::Instant) -> bool {
+        match self.0.entry(session.to_owned()) {
+            dashmap::Entry::Occupied(mut entry) => {
+                if *entry.get() < deadline {
+                    entry.insert(deadline);
+                }
+                false
+            }
+            dashmap::Entry::Vacant(entry) => {
+                entry.insert(deadline);
+                true
+            }
+        }
+    }
+    /// The running retry's deadline for `session`.
+    pub fn deadline(&self, session: &str) -> Option<tokio::time::Instant> {
+        self.0.get(session).map(|d| *d)
+    }
+    /// End `session`'s retry if its deadline is still `seen`. False when a
+    /// newer frame moved it meanwhile: the retry keeps going.
+    pub fn finish(&self, session: &str, seen: tokio::time::Instant) -> bool {
+        self.0
+            .remove_if(session, |_, deadline| *deadline == seen)
+            .is_some()
+    }
+    /// End `session`'s retry whatever its deadline (its task was dropped).
+    pub fn abandon(&self, session: &str) {
+        self.0.remove(session);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A task announced late in a retry's window extends it: the shell that
+    /// reaches its redirect after the first window closed is still proven.
+    #[test]
+    fn a_later_task_frame_extends_the_running_proof_retry() {
+        let retries = ProofRetries::default();
+        let start = tokio::time::Instant::now();
+        let window = std::time::Duration::from_secs(10);
+        assert!(retries.begin_or_extend("s", start + window));
+        let late = start + std::time::Duration::from_millis(9_900);
+        assert!(
+            !retries.begin_or_extend("s", late + window),
+            "one retry per session"
+        );
+        assert_eq!(retries.deadline("s"), Some(late + window));
+        // The retry that read the first deadline may not end it now.
+        assert!(!retries.finish("s", start + window));
+        assert!(retries.finish("s", late + window));
+        assert_eq!(retries.deadline("s"), None);
+        // An earlier deadline never shortens a running retry.
+        assert!(retries.begin_or_extend("s", late + window));
+        assert!(!retries.begin_or_extend("s", start + window));
+        assert_eq!(retries.deadline("s"), Some(late + window));
+        retries.abandon("s");
+        assert!(retries.begin_or_extend("s", start));
+    }
     use serde_json::json;
 
     /// An absolute CLI-layout tasks dir on every platform.
@@ -1809,12 +1881,12 @@ mod tests {
             std::os::unix::fs::symlink(&secret, &link).unwrap();
             assert!(matches!(
                 read_output(&link, None, 10),
-                Err(OutputError::Unavailable(_))
+                Err(OutputError::Refused(_))
             ));
         }
         assert!(matches!(
             read_output(&dir.0, None, 10),
-            Err(OutputError::Unavailable(_))
+            Err(OutputError::Refused(_))
         ));
         assert!(matches!(
             read_output(&dir.join("missing.output"), None, 10),

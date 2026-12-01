@@ -148,13 +148,12 @@
     <section id="building" class="doc">
 <h2>building from source</h2>
 <p>This page is for people building work{spacer} from the repo or extending it. If you just want to <em>use</em> it, the <a href="docs.html">operational docs</a> are what you want.</p>
-<p>work{spacer} is a monorepo. Four Rust components are the product, and one older app sits beside them:</p>
+<p>work{spacer} is a monorepo. Four Rust components are the product:</p>
 <ul>
 <li><code>apps/native</code>: <strong>the native app</strong>, <code>wks-native</code>. A GPUI window with no webview in it. This is the product.</li>
 <li><code>services/hub-rs</code>: <strong>the hub</strong>. The event bus, the capability router, the shared services, the plugin system and the MCP facade. It builds as a library (the <code>workspacer-hub</code> crate) and as the <code>workspacer-rust</code> executable, installed under the name <code>workspacer</code>.</li>
 <li><code>services/claudemon</code>: <strong>the session engine</strong>. It owns agent sessions, PTYs and the per-provider adapters. Also a library and a <code>claudemon</code> executable.</li>
 <li><code>apps/tui</code>: <code>wks-tui</code>, a terminal client on the same bus.</li>
-<li><code>apps/desktop</code>: the Electron app. <strong>Deprecated</strong>: v0.170.0 was its final release and the release workflow no longer builds it, so new work goes into the native app. Everything about it lives in <a href="#electron">its own section</a> at the end of this page.</li>
 </ul>
 <p>The root <code>Makefile</code> is the single entry point; every target delegates into the right component directory.</p>
 <h3>toolchains</h3>
@@ -216,24 +215,24 @@ make clean                # remove build artifacts across all components</code><
 <h3>three ways it runs</h3>
 <ul>
 <li><strong><code>wks-native --local</code>.</strong> The app starts the same hub and engine as a library, on a dedicated OS thread with its own Tokio runtime, never on the UI thread. The UI sends bounded, typed commands and reads the latest immutable view through a watch channel. State lives in <em>Workspacer Native</em> (<em>Workspacer Native Rust Preview</em> in builds before the rename) under the platform's local-data directory (or wherever <code>--rust-local-dir</code> points), and the listeners take loopback ports the OS hands out rather than the fixed ones above (the bus remembers the one it first got, so a shared link keeps working across restarts). Closing the window quits unless <code>--keep-running</code> is set, and quitting joins the hub and the engine before the process exits, including the provider processes they own.</li>
-<li><strong><code>workspacer serve</code>.</strong> The same backend with no window: one process owning the engine, the bus, the services and the facade. <code>--hub-only</code> starts the control plane without an engine, and <code>--external-claudemon</code> lets a hub-only server borrow a daemon someone else owns. This is what runs on a box with no desktop.</li>
+<li><strong><code>workspacer serve</code>.</strong> The same backend with no window: one process owning the engine, the bus, the services and the facade. <code>--hub-only</code> starts the control plane without an engine (the Fly hub runs this way), and <code>--upstream &lt;bus URL&gt;</code> runs a worker that owns an engine and serves it to that hub through an outbound provider relay (a Fly Node). Other options set the ports (<code>--hub-port</code>, <code>--claudemon-api-port</code>, <code>--mcp-port</code>, <code>--no-mcp</code>) and the directories (<code>--plugins-dir</code>, <code>--data-dir</code>, <code>--jobs-file</code>); <code>workspacer serve --help</code> lists them all. This is what runs on a box with no desktop.</li>
 <li><strong><code>wks-native</code> with no flag, or <code>--bus</code>.</strong> A client and nothing else. It attaches to a hub that already exists and leaves that hub running when it exits.</li>
 </ul>
-<div class="callout"><strong>If you remember three processes.</strong> Earlier versions of this page described an Electron app supervising two daemons, a Go hub, a separate <code>brain</code> provider and a private Node companion. The Go hub, the brain and the companion are gone from the tree: the Rust hub owns their jobs in one runtime. The Go source survives only as a pinned historical checkout used as a test oracle (<code>scripts/reference/README.md</code>). The Electron app is still here for one more release, and described <a href="#electron">below</a>.</div>
+<div class="callout"><strong>If you remember three processes.</strong> Earlier versions of this page described an Electron app supervising two daemons, a Go hub, a separate <code>brain</code> provider and a private Node companion. The Go hub, the brain and the companion are gone from the tree: the Rust hub owns their jobs in one runtime. The Go source survives only as a pinned historical checkout used as a test oracle (<code>scripts/reference/README.md</code>). The Electron app has been removed too; see <a href="#electron">below</a>.</div>
 <h3>the hub bus</h3>
 <p>Each client opens <strong>one</strong> bidirectional WebSocket to <code>ws://&lt;addr&gt;/bus</code> and exchanges JSON frames. Publish and subscribe share the same pipe, unlike the engine's SSE-down / POST-up split, because it keeps plugins simple. The frames and topic matching live in <code>src/protocol.rs</code>; the bus actor and the router in <code>src/runtime.rs</code>.</p>
 <p><strong>Pub/sub.</strong> Subscribe to topics, publish events:</p>
-<pre><code>client → hub:   {"op":"subscribe","topics":["agent.*"]}
+<pre><code>client → hub:   {"op":"subscribe","topics":["sessions.*"]}
                 {"op":"publish","event":{"type":"myplugin.tick","source":"myplugin","data":{...}}}
 hub → client:   {"op":"event","event":{...}}</code></pre>
-<p>Topic patterns are exact (<code>agent.snapshot</code>), namespace wildcard (<code>agent.*</code>), or all (<code>*</code>). The event envelope is <code>{ id, type, source, time, data }</code>, plus <code>hub</code> when the event came from a federated peer; the hub stamps <code>id</code> and <code>time</code> if you leave them blank. Fan-out never blocks: a subscriber that falls behind misses events instead of stalling everyone else.</p>
+<p>Topic patterns are exact (<code>sessions.snapshot</code>), namespace wildcard (<code>sessions.*</code>), or all (<code>*</code>). The event envelope is <code>{ id, type, source, time, data }</code>, plus <code>hub</code> when the event came from a federated peer; the hub stamps <code>id</code> and <code>time</code> if you leave them blank. Fan-out never blocks: a subscriber that falls behind misses events instead of stalling everyone else.</p>
 <p><strong>Capabilities (RPC).</strong> The same socket carries request/reply. A provider registers method names; a caller calls them; the hub routes the call to whoever owns the method and the reply back, correlating by a global id:</p>
 <pre><code>provider → hub: {"op":"register","methods":["myplugin.lookup"]}
 caller   → hub: {"op":"call","id":"req-1","method":"myplugin.lookup","params":{...}}
 hub → provider: {"op":"call","id":"&lt;global&gt;","method":"myplugin.lookup","params":{...}}
 provider → hub: {"op":"result","id":"&lt;global&gt;","result":{...}}
 hub → caller:   {"op":"result","id":"req-1","result":{...}}</code></pre>
-<p>The router is <strong>single-owner per method</strong>, and a registration is released when its connection drops. Most methods a client calls (<code>agents.spawn</code>, <code>agents.sendMessage</code>, <code>sessions.snapshots</code>, <code>sessions.conversation</code>, <code>claude.approve</code>, <code>claude.answer</code>) are answered by the hub's own services, which take precedence over anything registered from outside. External providers add to that: a plugin sidecar answering methods in its own namespace, for example. The MCP facade is just another caller, re-exposing capabilities as MCP tools.</p>
+<p>The router is <strong>single-owner per method</strong>, and a registration is released when its connection drops. Most methods a client calls (<code>launch.spawn</code>, <code>sessions.sendMessage</code>, <code>sessions.snapshots</code>, <code>sessions.conversation</code>, <code>sessions.approve</code>, <code>sessions.answer</code>) are answered by the hub's own services, which take precedence over anything registered from outside. External providers add to that: a plugin sidecar answering methods in its own namespace, for example. The MCP facade is just another caller, re-exposing capabilities as MCP tools.</p>
 <h3>tokens</h3>
 <p>The bus is authenticated, and different credentials carry different provenance:</p>
 <ul>
@@ -245,13 +244,13 @@ hub → caller:   {"op":"result","id":"req-1","result":{...}}</code></pre>
 <p><code>&lt;configDir&gt;</code> is <code>$XDG_CONFIG_HOME/workspacer</code> or <code>~/.config/workspacer</code> on Linux and macOS, and <code>%APPDATA%\workspacer</code> on Windows. The native app's <code>--local</code> mode keeps its own copy inside its data directory instead.</p>
 <p>Remote access is opt-in. A standalone hub listens on loopback until <code>--host</code> says otherwise. In the native app, Settings → Remote puts the hub behind Tailscale HTTPS for devices on your tailnet and creates pairing links at one of three access levels: read-only, triage, or full control.</p>
 <h3>shutdown and supervision</h3>
-<p>The hub supervises plugin sidecars (below) and nothing else: there is no sibling process to restart, because there are no sibling processes. An interrupt or SIGTERM to <code>workspacer serve</code> shuts the owned backend down, and a second signal may force the exit. The native app does the equivalent on Quit. A borrowed daemon (<code>--external-claudemon</code>) is left alive when the borrower exits.</p>
+<p>The hub supervises plugin sidecars (below) and nothing else: there is no sibling process to restart, because there are no sibling processes. An interrupt or SIGTERM to <code>workspacer serve</code> shuts the owned backend down, and a second signal may force the exit. The native app does the equivalent on Quit.</p>
     </section>
 
     <section id="providers" class="doc">
 <h2>how agents are driven</h2>
 <p>The hub launches four coding agents: Claude Code, Codex, GitHub Copilot and OpenCode. A spawn that names no provider gets Claude. A spawn that names <code>pi</code> is refused, because Pi's CLI has no MCP bridge and so cannot receive the work{spacer} tools every agent is given. The planning and launch code is <code>services/hub-rs/src/services/{spawn_plan,agent_spawn,agent_lifecycle}.rs</code>.</p>
-<p>Who can start what depends on the client. The native app's New Agent offers Claude Code and Codex. All four are reachable through the <code>agents.spawn</code> capability and the <code>spawn_agent</code> tool, which is how an agent spawns a child on another provider.</p>
+<p>Who can start what depends on the client. The native app's New Agent offers Claude Code and Codex. All four are reachable through the <code>launch.spawn</code> capability and the <code>spawn_agent</code> tool, which is how an agent spawns a child on another provider.</p>
 <h3>two transports</h3>
 <p>A session is either a terminal or a managed stream.</p>
 <p><strong>PTY.</strong> The provider's own interactive CLI runs inside a pseudo-terminal the engine owns, and clients attach a terminal view to it.</p>
@@ -269,7 +268,7 @@ hub → caller:   {"op":"result","id":"req-1","result":{...}}</code></pre>
 <p><strong>Approvals and questions.</strong> A managed adapter parks the provider's request and surfaces it as a pending approval or question, and the answer you give is sent back to the agent. On Claude stream and Codex each card carries an id, and the engine refuses an answer addressed to a card other than the one on screen, so a late click can't land on a newer request.</p>
 <p><strong>Interrupt.</strong> On managed sessions an interrupt is structural, not a signal to a terminal: Codex gets <code>turn/interrupt</code>, OpenCode gets <code>POST /session/:id/abort</code>. The turn stops and the session stays.</p>
 <h3>what every agent is handed</h3>
-<p>Before a launch the hub checks that its MCP facade is ready, mints the session a bearer token, and injects the facade into the agent's MCP configuration. The agent gets the work{spacer} tools and every enabled plugin's tools. It also gets work{spacer}'s own skills, among them <code>spawn-agent</code>: written once to a content-addressed directory under <code>~/.workspacer/agent-skills</code> and handed to that session only, as a plugin directory for Claude, as an extra skill root for Codex's app-server, and as a line of instructions naming each skill file for Copilot and OpenCode. Nothing is written into your project. The code is <code>services/hub-rs/src/services/launch_instructions.rs</code> and <code>session_facade.rs</code>.</p>
+<p>Before a launch the hub checks that its MCP facade is ready, mints the session a bearer token, and injects the facade into the agent's MCP configuration. The agent gets the work{spacer} tools and every enabled plugin's tools. It also gets work{spacer}'s own skills, among them <code>spawn-agent</code>: written once to a content-addressed directory under <code>~/.workspacer/agent-skills</code> and handed to that session only, as a plugin directory for Claude, as an extra skill root for Codex's app-server, and as a line of instructions naming each skill file for Copilot and OpenCode. Nothing is written into your project. The code is <code>services/hub-rs/src/services/launch/launch_instructions.rs</code> and <code>session_facade.rs</code>.</p>
     </section>
 
     <section id="plugins" class="doc">
@@ -370,10 +369,10 @@ services/hub-rs/target/release/workspacer-rust serve
 <p>A hub can link to named peer hubs and republish their sessions onto its own bus, so every client keeps its one connection while the agents span machines. The code is <code>services/hub-rs/src/federation.rs</code>; design notes are in <code>docs/hub-federation.md</code>.</p>
 <ul>
 <li><strong>Links are ordinary bus clients.</strong> Each peer in <code>&lt;configDir&gt;/peers.json</code> (<code>name</code>, <code>url</code>, <code>token</code>, and an optional <code>dispatch</code> flag) gets an outbound bus connection holding a scoped token the peer minted. The peer needs no concept of federation; the token's tier is the ceiling on the whole link. Tokens stay in that file, never in argv or <code>config.yaml</code>.</li>
-<li><strong>Events forward off an allowlist</strong> (<code>agent.*</code>, <code>workflow.*</code>, <code>host.*</code>, <code>queue.*</code>), stamped with the peer's name in the envelope's <code>hub</code> field. Payloads are never rewritten. Everything else stays home on purpose: a peer's <code>layout.changed</code> would clobber the local layout, and its <code>command.*</code> events would drive this machine's UI. An event that already carries a stamp is dropped, never forwarded again.</li>
-<li><strong>Calls qualify:</strong> <code>hub:work/claude.approve</code> forwards to peer "work", with a 25-second budget for an ordinary call. A scoped credential is checked against the bare method. Plugin identities stay local and cannot be used as federation credentials.</li>
+<li><strong>Events forward off an allowlist</strong> (<code>sessions.*</code>, <code>agent.dispatch.*</code>, <code>workflow.*</code>, <code>hosts.*</code>, <code>queue.*</code>), stamped with the peer's name in the envelope's <code>hub</code> field. Payloads are never rewritten. Everything else stays home on purpose: a peer's <code>layout.changed</code> would clobber the local layout, and its <code>command.*</code> events would drive this machine's UI. An event that already carries a stamp is dropped, never forwarded again.</li>
+<li><strong>Calls qualify:</strong> <code>hub:work/sessions.approve</code> forwards to peer "work", with a 25-second budget for an ordinary call. A scoped credential is checked against the bare method. Plugin identities stay local and cannot be used as federation credentials.</li>
 <li><strong>Dispatch is a separate opt-in.</strong> Linking a peer lets you see and drive its sessions. Letting this hub start new work on it needs <code>dispatch</code> set on that peer.</li>
-<li><strong>Reachability is first-class:</strong> <code>hub.peer.connected</code> and <code>hub.peer.disconnected</code> events let clients mark a peer's sessions as offline instead of losing them, and <code>federation.peers</code> (view tier) reports each link's state. Changing the peer list (<code>federation.savePeersConfig</code>) needs the host token and replaces the live links without a restart.</li>
+<li><strong>Reachability is first-class:</strong> <code>hub.peer.connected</code> and <code>hub.peer.disconnected</code> events let clients mark a peer's sessions as offline instead of losing them, and <code>federation.peers</code> (view tier) reports each link's state. The peer list is read from the host's peers file when the hub starts.</li>
 <li><strong>In the native app</strong> peers show up on the Hosts screen and in New Agent's <em>Run on</em> switch.</li>
 <li><strong>Try it on one machine:</strong> from the repository root, <code>cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test federation</code> exercises isolated real hubs, forwarding and reconnect. This is a local contract test, not a cloud rollout.</li>
 </ul>
@@ -381,30 +380,7 @@ services/hub-rs/target/release/workspacer-rust serve
 
     <section id="electron" class="doc">
 <h2>the electron app</h2>
-<div class="callout legacy"><strong>Deprecated.</strong> The Electron app in <code>apps/desktop</code> is deprecated: v0.170.0 was its final release, and the release workflow no longer builds it. New work goes into the native app. This section is here so the code stays explainable, not as a recommendation.</div>
-<p>It is an Electron main process, a React renderer, and two child processes it supervises. Some things exist only here: tiled panes, the embedded browser, plugin panes and the Plugins Manager, the brief board, and the Fleet Manager launcher. The Fleet Manager is not being brought to the native app.</p>
-<h3>build and run</h3>
-<pre><code>make install      # cd apps/desktop &amp;&amp; npm install
-make dev          # the app in dev mode, with hot reload
-make dev-share    # the same loop with remote sharing forced on
-./dev             # thin wrapper around npm run dev
-make build-desktop
-make package      # electron-builder installers, into apps/desktop/release/
-make test-desktop # npm test</code></pre>
-<p><code>make install</code> also runs <code>electron-rebuild</code> against <code>better-sqlite3</code> so the native module matches your Electron version. <code>make dev</code> builds <code>workspacer-rust</code> and a release <code>claudemon</code>, builds the main process, starts the Vite renderer on <code>http://localhost:5173</code>, waits for it, then launches Electron. The Playwright suite (<code>npm run test:e2e</code>) is not part of <code>make test</code>.</p>
-<p><strong>GPU.</strong> Some Linux GPUs render the Chromium surface as speckled garbage, or crash Electron's GPU process on launch. <code>make dev</code> therefore sets <code>WORKSPACER_DISABLE_GPU=1</code> by default, which calls <code>disableHardwareAcceleration()</code> and adds <code>--disable-gpu-compositing</code>. Run <code>make dev WORKSPACER_DISABLE_GPU=0</code> to test real-GPU paths. None of this applies to the native app, which has no Chromium in it.</p>
-<h3>who spawns what</h3>
-<p>Electron main supervises two children:</p>
-<ul>
-<li><code>claudemonDaemon.ts</code> spawns <code>claudemon serve --hook-port 7890 --api-port 7891</code>.</li>
-<li><code>hubDaemon.ts</code> spawns <code>workspacer-rust … serve --hub-only --external-claudemon …</code>: the Rust hub as a control plane that borrows the engine Electron already started. Electron then registers its own desktop services with that hub.</li>
-</ul>
-<p>In dev the binaries come from <code>services/claudemon/target/release/claudemon</code> and <code>services/hub-rs/target/release/workspacer-rust</code>; packaged, from <code>&lt;resourcesPath&gt;/claudemon/</code> and <code>&lt;resourcesPath&gt;/hub/</code>. Before spawning, each supervisor probes the port's <code>/health</code>. A <em>healthy</em> service already there, such as a running <code>workspacer serve</code>, is <strong>adopted</strong>: no spawn, no supervision, never signaled on quit.</p>
-<p>Owned children restart with backoff (<code>RestartBackoff</code> in <code>lib/daemonUtils.ts</code>): one second, doubling to a thirty-second cap, giving up after ten consecutive failures, with the counter reset once a child has stayed up for a minute.</p>
-<h3>remote sharing</h3>
-<p>Sharing is a runtime toggle in the app. <code>WORKSPACER_REMOTE_SHARE=1</code> forces it on at launch (default bind <code>0.0.0.0:7895</code>), and <code>WORKSPACER_REMOTE_ADDR=host:port</code> overrides the bind address, which is worth pinning to a tailnet IP. Both variables are read by Electron's launcher, not by the hub. When the built web renderer is present the hub also serves it at <code>/app</code>, which is this same React interface in a browser.</p>
-<h3>one agent, one card</h3>
-<p>The Electron and web clients mirror their layout through a hub-owned shared document, last writer wins. Two helpers in <code>agentIdentity.ts</code> keep that from multiplying cards: <code>agentIdForSession(sessionId)</code> derives the card id from the session id, so every client produces the same one, and <code>dedupeBySessionId</code> collapses any cards that still share a session whenever a layout is taken in. The native app has no layout document and does not take part in this.</p>
+<div class="callout legacy"><strong>Removed.</strong> The Electron app (v0.170.0 was its final release) and its React renderer, which the hub also served as the <code>/app</code> browser client, have been deleted from the repository. Browsers use the hub's built-in <code>/remote</code> page and phones use <code>/m</code>. The native app imports what an Electron install left on disk. Docs for people still running the last Electron release are on the <a href="docs-electron.html">Electron app docs</a> page.</div>
     </section>
 
     <div class="foot">work{spacer} :: build &amp; internals :: <a href="docs.html">operational docs →</a> :: <a href="enterprise.html#pilot" data-contact-open>contact</a></div>

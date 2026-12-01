@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FILES=(
   "services/claudemon/README.md"
   "services/hub-rs/MIGRATION.md"
-  "apps/desktop/README.md"
+  "apps/native/README.md"
   "apps/tui/README.md"
 )
 

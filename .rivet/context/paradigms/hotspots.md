@@ -1,13 +1,6 @@
 ---
 tags: [risk, refactoring, hotspots, dependencies]
 related_paths:
-  - "apps/desktop/src/renderer/src/hooks/useConfig.ts"
-  - "apps/desktop/src/main/services/claudeSessionStore.ts"
-  - "apps/desktop/src/renderer/src/types/claudeSession.ts"
-  - "apps/desktop/src/main/services/configService.ts"
-  - "apps/desktop/src/renderer/src/types/pane.ts"
-  - "apps/desktop/src/main/shared/ipcChannels.ts"
-  - "apps/desktop/src/main/shared/ipcTypes.ts"
   - "services/claudemon/src/session/state.rs"
 owner: Damien Touchette
 last_reviewed: 2026-09-26
@@ -23,44 +16,34 @@ fan-in/churn table is not a current risk assessment. From the repository root:
 ```bash
 rivet recon refresh
 rivet recon hotspots --max 10 --human
-rivet recon related apps/desktop/src/main/services/claudeSessionStore.ts --human
-rivet recon context apps/desktop/src/main/services/claudeSessionStore.ts --human
+rivet recon related services/hub-rs/src/services/shell/config.rs --human
+rivet recon context services/hub-rs/src/services/shell/config.rs --human
 ```
 
 Use the file relevant to the task for the last two commands. `related` and
 `context` expect files, not directories. Check unresolved imports, parse status,
 and analysis caveats before interpreting fan-in as complete. A root such as
-`App.tsx` can have low fan-in and still coordinate many critical behaviors.
+`apps/native/src/main.rs` can have low fan-in and still coordinate many critical
+behaviors.
 
 ## Clusters to inspect together
 
-- **Configuration:** the TypeScript `configService` and Go brain writer both
-  persist configuration. They refresh and merge under the cross-process lock
-  pinned by `contracts/config-lock.json`; mtime refresh alone does not prevent
-  competing writes. Renderer minimal patches protect unrelated settings.
-  Shared TS services also run in the headless Node companion. See
-  [configuration](../domains/config.md).
-- **Sessions:** Rust `SessionState`, the desktop store, and renderer snapshots
-  are related but distinct models. Changes affect pending approvals, model and
+- **Configuration:** the Rust config service persists configuration (an
+  installed Electron 0.170.0 can too). Writers refresh and merge under the
+  cross-process lock pinned by `contracts/config-lock.json`; mtime refresh alone
+  does not prevent competing writes. See [configuration](../domains/config.md).
+- **Sessions:** Rust `SessionState`, the hub's session projections and client
+  snapshots are related but distinct models. Changes affect pending approvals, model and
   context provenance, aliveness, managed transports, and federation. A stopped
   daemon row can remain resumable even when omitted from a live client view.
   See [session lifecycle](../domains/session-lifecycle.md).
-- **Pane and IPC boundary:** `Record<PaneType, ...>` icon/title maps are
-  exhaustive; the rendering switch has a runtime fallback and is not a
-  compiler-enforced exhaustiveness check. Menus are another registration step.
-  Keep channel constants, payloads, handlers, preload, and backend mappings in
-  agreement. See [pane system](../modules/pane-system.md) and
-  [IPC boundary](../modules/ipc-boundary.md).
-- **Bus authority:** router, capspec, token store, desktop/brain registrations,
-  and facade tool schemas jointly determine behavior. Ambient agent/plugin
+- **Bus authority:** router, capability registrations, token store and facade
+  tool schemas jointly determine behavior. Ambient agent/plugin
   access does not remove host-owner administration gates or remote view/triage
   policy. See [the control plane](../modules/hub-bus-control-plane.md).
 - **Federation:** session IDs and cwd values must retain their owning hub.
   Per-session methods that bypass qualification can act on the wrong machine.
-  Check both desktop federation handling and the web backend.
-- **Renderer orchestration:** inspect the actual callbacks, hooks, and state
-  owners in `App.tsx` for the change at hand. Historical line counts or an old
-  decomposition review do not establish that current code is irreducible.
+  Check the hub's federation handling and every client that qualifies calls.
 
 ## Validation scope
 
@@ -83,13 +66,13 @@ behavioral claims. Neither checker establishes semantic accuracy by itself.
 ## Runtime cost (machine load, not change risk)
 
 The native app embeds the hub and claudemon, so their background loops share
-the GUI process. `logs/perf.jsonl` (see `apps/native/src/perf.rs`) samples app
+the GUI process. `logs/perf.jsonl` (see `apps/native/src/shell/perf.rs`) samples app
 CPU by thread, the agents it spawned, system load, renders/s, controller steps
 and hub-call latency; check it before guessing.
 
 Background cadences after the 2026-10 cost pass (keep them event-driven or
 change-detected; regressions here slow the whole machine, not just the app):
-- Analytics watcher (`hub-rs/src/services/analytics/watcher.rs`): a background
+- Analytics watcher (`hub-rs/src/services/usage/analytics/watcher.rs`): a background
   pass at most every 5 s while engine updates arrive, else every 60 s; archived
   sessions every 5 min; one transaction per pass, `synchronous=NORMAL`, rows
   written only when changed (`store::unchanged`); a live transcript re-folds at

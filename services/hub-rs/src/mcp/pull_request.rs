@@ -2,7 +2,19 @@
 //! linked pull request, so an agent never has to carry its URL around.
 use crate::client::Client;
 use anyhow::{Result, anyhow, bail};
+use serde::Deserialize;
 use serde_json::{Value, json};
+use workspacer_kernel::{SessionId, methods};
+
+/// The fields every pull request tool reads before its own.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Target {
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    include_resolved: Option<bool>,
+}
 
 pub(super) fn handles(name: &str) -> bool {
     matches!(
@@ -19,7 +31,7 @@ pub(super) fn handles(name: &str) -> bool {
 pub(super) fn method(name: &str) -> Option<&'static str> {
     Some(match name {
         "pull_request" => "pr.threads",
-        "link_pull_request" => "pr.link",
+        "link_pull_request" => "sessions.linkPullRequest",
         "reply_pull_request" => "pr.reply",
         "resolve_pull_request_thread" => "pr.resolve",
         "comment_pull_request" => "pr.comment",
@@ -37,7 +49,10 @@ fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
 
 async fn linked(client: &Client, session: &str) -> Result<Option<Value>> {
     let reply = client
-        .call("pr.session", json!({"sessionId": session}))
+        .call(
+            methods::SESSIONS_PULL_REQUEST,
+            json!({"sessionId": session}),
+        )
         .await?;
     Ok(Some(reply["pullRequest"].clone()).filter(|link| link["url"].is_string()))
 }
@@ -59,9 +74,11 @@ pub(super) async fn call(
     params: Value,
     caller: &str,
 ) -> Result<Value> {
-    let session = params["sessionId"]
-        .as_str()
-        .map(str::trim)
+    let target: Target = crate::runtime::params::parse(params.clone())?;
+    let session = target
+        .session_id
+        .as_ref()
+        .map(|id| id.as_str().trim())
         .filter(|s| !s.is_empty())
         .unwrap_or(caller)
         .to_owned();
@@ -72,7 +89,7 @@ pub(super) async fn call(
         "pull_request" => {
             let Some(link) = linked(client, &session).await? else {
                 let snapshot = client
-                    .call("sessions.snapshot", json!({"sessionId": session}))
+                    .call(methods::SESSIONS_SNAPSHOT, json!({"sessionId": session}))
                     .await?;
                 let cwd = snapshot["cwd"]
                     .as_str()
@@ -82,7 +99,7 @@ pub(super) async fn call(
                     Value::Null
                 } else {
                     client
-                        .call("pr.forBranch", json!({"cwd": cwd}))
+                        .call(methods::PR_FOR_BRANCH, json!({"cwd": cwd}))
                         .await
                         .unwrap_or_else(|error| json!({"error": error.to_string()}))
                 };
@@ -95,8 +112,10 @@ pub(super) async fn call(
                 }));
             };
             let url = link["url"].as_str().unwrap_or_default();
-            let mut threads = client.call("pr.threads", json!({"url": url})).await?;
-            if params["includeResolved"] != true
+            let mut threads = client
+                .call(methods::PR_THREADS, json!({"url": url}))
+                .await?;
+            if target.include_resolved != Some(true)
                 && let Some(list) = threads["threads"].as_array_mut()
             {
                 list.retain(|t| t["resolved"] != true);
@@ -112,7 +131,7 @@ pub(super) async fn call(
         "link_pull_request" => {
             client
                 .call(
-                    "pr.link",
+                    "sessions.linkPullRequest",
                     json!({"sessionId": session, "url": text(&params, "url")?, "source": "agent"}),
                 )
                 .await

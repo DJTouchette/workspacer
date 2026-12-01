@@ -72,7 +72,7 @@ async fn shipped_editor_pane_reads_ambient_paths_but_cannot_claim_host_authority
     }
     send(
         &mut socket,
-        json!({"op":"register","methods":["fs.read","agents.spawn"]}),
+        json!({"op":"register","methods":["fs.read","launch.spawn"]}),
     )
     .await;
     let refused = frame(&mut socket).await;
@@ -120,77 +120,4 @@ async fn shipped_editor_pane_reads_ambient_paths_but_cannot_claim_host_authority
         .await
         .unwrap()
         .unwrap();
-}
-
-#[tokio::test]
-async fn external_sse_crosses_bridge_broker_and_websocket_with_stamped_envelope() {
-    use axum::{
-        Router,
-        body::{Body, Bytes},
-        response::Response,
-        routing::get,
-    };
-    let (release, ready) = tokio::sync::watch::channel(false);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let app = Router::new().route("/events", get(move || {
-        let mut ready = ready.clone();
-        async move {
-            let stream = futures_util::stream::once(async move {
-                if !*ready.borrow() { ready.changed().await.unwrap(); }
-                Ok::<_, std::io::Error>(Bytes::from_static(b"event: session.update\ndata: {\"session_id\":\"spine\",\"event\":\"Stop\",\"state\":{\"mode\":\"input\"}}\n\n"))
-            }).chain(futures_util::stream::pending::<Result<Bytes, std::io::Error>>());
-            Response::builder().header("content-type", "text/event-stream").body(Body::from_stream(stream)).unwrap()
-        }
-    }));
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let mut options = Options::default();
-    options.control_plane_only = true;
-    options.listen = Some("127.0.0.1:0".parse().unwrap());
-    options.token = "spine-fixture".into();
-    options.external_claudemon_url = Some(url.clone());
-    let hub = Hub::start(options).unwrap();
-    let address = hub.ready().await.unwrap().unwrap();
-    let (mut socket, _) =
-        tokio_tungstenite::connect_async(format!("ws://{address}/bus?token=spine-fixture"))
-            .await
-            .unwrap();
-    assert_eq!(frame(&mut socket).await.op, "hello");
-    send(&mut socket, json!({"op":"subscribe","topics":["agent.*"]})).await;
-    assert_eq!(frame(&mut socket).await.op, "subscribed");
-    release.send_replace(true);
-    let received = frame(&mut socket).await;
-    assert_eq!(received.op, "event");
-    let event = received.event.unwrap();
-    assert_eq!(event.topic, "agent.state_changed");
-    assert_eq!(event.source, "claudemon");
-    assert!(!event.id.is_empty());
-    assert!(
-        chrono::DateTime::parse_from_rfc3339(&event.time).is_ok(),
-        "{}",
-        event.time
-    );
-    assert_eq!(
-        event.data,
-        Some(json!({"sessionId":"spine","hookEvent":"Stop","mode":"input"}))
-    );
-    socket.close(None).await.unwrap();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || hub.shutdown()),
-    )
-    .await
-    .unwrap()
-    .unwrap()
-    .unwrap();
-    // Borrowed SSE ownership does not stop the external HTTP server.
-    assert!(
-        reqwest::get(format!("{url}/events"))
-            .await
-            .unwrap()
-            .status()
-            .is_success()
-    );
-    server.abort();
-    let _ = server.await;
 }

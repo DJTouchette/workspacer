@@ -1,0 +1,329 @@
+//! Claude Code hooks: the deferred-hook gate (parked PreToolUse decisions),
+//! hook ingest, and the statusLine / API-request telemetry they carry.
+
+use super::*;
+
+impl SessionStore {
+    pub fn set_gate(&self, session_id: &str, on: bool) {
+        if on {
+            self.gates.insert(session_id.to_string(), true);
+        } else {
+            self.gates.remove(session_id);
+            // If we're disabling the gate while a decision is parked, drop the
+            // sender so the hook handler falls through to passthrough.
+            self.decisions.remove(session_id);
+        }
+    }
+
+    pub fn gate_enabled(&self, session_id: &str) -> bool {
+        self.gates.get(session_id).map(|e| *e).unwrap_or(false)
+    }
+
+    /// Park a decision channel for this session and flip mode to Approval.
+    /// Returns a receiver the caller awaits; another caller (typically
+    /// `/decide` or `/approve`) resolves it via `resolve_decision`.
+    pub fn park_decision(
+        &self,
+        session_id: &str,
+        tool: Option<String>,
+        raw: Value,
+    ) -> oneshot::Receiver<Value> {
+        let (tx, rx) = oneshot::channel();
+        // If there's already a pending decision, drop the old sender so
+        // its waiter falls through. Shouldn't happen in practice because
+        // Claude blocks on the hook, but keeps us safe under re-entrancy.
+        self.decisions.insert(session_id.to_string(), tx);
+
+        // Flip the observable state to Approval and surface the tool info
+        // in `pending` so clients can render the right picker.
+        let updated = {
+            if let Some(mut state) = self.states.get_mut(session_id) {
+                let summary = raw
+                    .get("tool_input")
+                    .and_then(|ti| ti.get("command").or_else(|| ti.get("description")))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                // The PTY hook gateway is this session's primary feed — the
+                // same feed `SessionState::apply` speaks for — so it parks
+                // through the same funnel rather than writing the slot behind
+                // it. (No `mcp_ask` shim is registered for a PTY session, so
+                // this park has never had a rival; going through the funnel is
+                // what keeps that true rather than merely observed.)
+                state.park_pending(
+                    SessionMode::Approval,
+                    Pending::Approval {
+                        tool: tool.clone(),
+                        summary,
+                        raw,
+                    },
+                );
+                Some(state.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(state) = updated {
+            let _ = self.update_tx.send(SessionUpdate {
+                session_id: session_id.to_string(),
+                event: "PreToolUse".to_string(),
+                state,
+            });
+        }
+        rx
+    }
+
+    pub fn resolve_decision(&self, session_id: &str, decision: Value) -> bool {
+        if let Some(engine) = self.engines.bound(session_id) {
+            return engine.resolve(self, session_id, decision);
+        }
+        self.native_resolve_decision(session_id, decision)
+    }
+    pub(crate) fn native_resolve_decision(&self, session_id: &str, decision: Value) -> bool {
+        match self.decisions.remove(session_id) {
+            Some((_, tx)) => tx.send(decision).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn has_pending_decision(&self, session_id: &str) -> bool {
+        self.decisions.contains_key(session_id)
+    }
+
+    pub fn clear_pending_decision(&self, session_id: &str) {
+        self.decisions.remove(session_id);
+    }
+
+    pub fn ingest(&self, mut event: HookEvent) -> SessionState {
+        // Keep-warm pings run a real headless `claude`, so Claude Code fires the
+        // user's hooks (SessionStart/Stop/…) against our `/hook` endpoint just
+        // like any session. Drop them wholesale — no state row, no `hook_tx` /
+        // `update_tx` broadcast — so a warm can never surface in the sidebar,
+        // recent list, or fleet. The ping is recorded in the `heartbeats` table
+        // instead (see `daemon::heartbeat`). The id is pinned via
+        // `claude --session-id`, so it arrives verbatim with no alias to resolve.
+        if self.heartbeat_ids.contains(&event.session_id) {
+            return SessionState::new(event.session_id.clone(), event.cwd.clone());
+        }
+
+        // Alias resolution: if claude's session_id has already been mapped to
+        // our canonical (spawn-side) id, rewrite. For the first SessionStart of
+        // a spawn, register the alias by looking up the pending spawn by cwd.
+        if let Some(canonical) = self.aliases.get(&event.session_id).map(|e| e.clone()) {
+            event.session_id = canonical;
+        } else if !self.states.contains_key(&event.session_id) && event.event == "SessionStart" {
+            // Only guess by cwd when we don't already know this id. When the
+            // caller pinned `--session-id`, claude's hook id *is* our spawn id
+            // (already in `states`), so we must skip the cwd guess — otherwise a
+            // sibling spawn sharing the cwd could steal this session's hooks.
+            if let Some(cwd) = event.cwd.clone() {
+                if let Some((_, canonical)) = self.pending_spawns_by_cwd.remove(&cwd) {
+                    self.aliases
+                        .insert(event.session_id.clone(), canonical.clone());
+                    event.session_id = canonical;
+                }
+            }
+        }
+
+        // Broadcast the *post-aliasing* event so subscribers see the canonical
+        // session_id Workspacer (and other clients) already know about.
+        let _ = self.hook_tx.send(event.clone());
+
+        // Managed sessions own their mode state machine in the driver (the
+        // stream driver via the control protocol; codex/opencode/pi via their
+        // native events) — a hook must not fight it, and the PTY flush
+        // pipeline it feeds has no PTY here. Claude Code still runs the user's
+        // hooks for headless stream sessions, so this path is hit routinely:
+        // keep the hooks as enrichment only — capture `transcript_path` (the
+        // `/transcript` endpoint needs it) and rely on the rebroadcast above.
+        let managed = self.channels.inputs.contains_key(&event.session_id)
+            || self
+                .states
+                .get(&event.session_id)
+                .is_some_and(|s| s.transport == Transport::Stream);
+        if managed {
+            if let Some(mut entry) = self.states.get_mut(&event.session_id) {
+                if let Some(tp) = event
+                    .payload
+                    .get("transcript_path")
+                    .and_then(Value::as_str)
+                    .filter(|_| {
+                        event.payload.get("agent_id").is_none()
+                            || matches!(event.event.as_str(), "SubagentStart" | "SubagentStop")
+                    })
+                {
+                    entry.transcript_path = Some(tp.to_string());
+                }
+                entry.updated_at = OffsetDateTime::now_utc();
+                let changed = crate::session::claude_subagents::hook(&mut entry, &event);
+                let state = entry.clone();
+                drop(entry);
+                if changed {
+                    let _ = self.update_tx.send(SessionUpdate {
+                        session_id: event.session_id.clone(),
+                        event: event.event.clone(),
+                        state: state.clone(),
+                    });
+                }
+                return state;
+            }
+            // Managed input registered but no state row (teardown race) —
+            // fall through to the normal path, which creates one.
+        }
+
+        let (state, became_input, became_stopped) = {
+            let fresh_epoch = self.fresh_context_telemetry_epoch();
+            let mut entry = self
+                .states
+                .entry(event.session_id.clone())
+                .or_insert_with(|| SessionState::new(event.session_id.clone(), event.cwd.clone()));
+            // Hook-adopted Claude sessions have no spawn registration to stamp
+            // them. Hydrated rows also deserialize this process-local field as
+            // zero. Assign exactly once for this live process before telemetry.
+            if entry.context_telemetry_epoch == 0 {
+                entry.context_telemetry_epoch = fresh_epoch;
+                entry.status_line = None;
+            }
+            let prev_mode = entry.mode;
+            entry.apply(&event);
+            let became_input = entry.mode == SessionMode::Input && prev_mode != SessionMode::Input;
+            let became_stopped = entry.mode == SessionMode::Stopped;
+            (entry.clone(), became_input, became_stopped)
+        };
+        // Drain or drop any queued chat messages — done outside the `states`
+        // entry lock above (flush touches `pty.wrappers`, not `states`).
+        if became_input {
+            // Stamp the transition so the scheduled flush can settle relative
+            // to it: a send into a long-idle prompt injects immediately, a send
+            // racing this very transition waits out the composer redraw.
+            self.input_since
+                .insert(event.session_id.clone(), tokio::time::Instant::now());
+            self.schedule_pending_flush(&event.session_id);
+        } else if became_stopped {
+            self.clear_pending_messages(&event.session_id);
+        }
+        if matches!(event.event.as_str(), "SessionStart" | "SessionEnd" | "Stop") {
+            self.wake_held_asks(&event.session_id, &state);
+        }
+        let _ = self.update_tx.send(SessionUpdate {
+            session_id: event.session_id.clone(),
+            event: event.event.clone(),
+            state: state.clone(),
+        });
+        state
+    }
+
+    /// Apply a Claude Code statusLine payload to its session.
+    ///
+    /// The statusLine JSON carries Claude's *own* session id (same id its hooks
+    /// use), so we resolve it through the same alias map `ingest` builds —
+    /// landing on the canonical (spawn-side) id Workspacer knows. No-op if the
+    /// session isn't registered yet: the statusLine command fires repeatedly,
+    /// so the next tick lands once `SessionStart` has created the alias. Returns
+    /// the updated state (and broadcasts a `StatusLine` update) when matched.
+    pub fn ingest_status_line(&self, raw: &Value) -> Option<SessionState> {
+        let sid = raw.get("session_id").and_then(Value::as_str)?;
+        let canonical = self
+            .aliases
+            .get(sid)
+            .map(|e| e.clone())
+            .unwrap_or_else(|| sid.to_string());
+
+        let mut status = StatusLine::from_claude_json(raw);
+        let state = {
+            let mut entry = self.states.get_mut(&canonical)?;
+            let session = entry.value_mut();
+            if session.provider.is_claude() {
+                let root = session.claude_config_root();
+                self.patch_rate_limits(&mut status, &root);
+            }
+            reconcile_model_telemetry(session, &mut status);
+            reconcile_context_health(session, &mut status);
+            session.status_line = Some(status.clone());
+            session.updated_at = OffsetDateTime::now_utc();
+            session.clone()
+        };
+        let _ = self.status_tx.send(StatusLineUpdate {
+            session_id: canonical,
+            cwd: state.cwd.clone(),
+            status_line: status,
+        });
+        Some(state)
+    }
+
+    /// Attach model/usage/cost telemetry to a managed session (the adapter's
+    /// equivalent of Claude's statusLine). Broadcasts on the status channel.
+    pub fn apply_status_line(
+        &self,
+        session_id: &str,
+        mut status: StatusLine,
+    ) -> Option<SessionState> {
+        let state = {
+            let mut entry = self.states.get_mut(session_id)?;
+            if entry.provider.is_claude() {
+                let root = entry.claude_config_root();
+                self.patch_rate_limits(&mut status, &root);
+            }
+            reconcile_model_telemetry(&mut entry, &mut status);
+            reconcile_context_health(&mut entry, &mut status);
+            entry.status_line = Some(status.clone());
+            entry.updated_at = OffsetDateTime::now_utc();
+            entry.clone()
+        };
+        let _ = self.status_tx.send(StatusLineUpdate {
+            session_id: session_id.to_string(),
+            cwd: state.cwd.clone(),
+            status_line: status,
+        });
+        Some(state)
+    }
+
+    /// Record one API request a live provider frame reported, for the
+    /// session's prompt-cache warmth (see [`crate::session::prompt_cache`]). Quiet: no
+    /// broadcast of its own, because the request belongs to a turn whose
+    /// mode transitions already publish the row.
+    pub fn note_api_request(
+        &self,
+        session_id: &str,
+        request: crate::session::prompt_cache::RequestObservation,
+    ) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            let next = request.after(entry.last_api_request.as_ref());
+            entry.last_api_request = Some(next);
+        }
+    }
+
+    /// Record the agent's current plan and surface it to clients.
+    ///
+    /// Two effects, one call so there's a single emission path: (1) store the
+    /// plan on the session state (auto-serialized in `GET /sessions/:id`), and
+    /// (2) push a `plan` conversation item onto `conv` so the live SSE delta and
+    /// any resync replay both deliver it. Last-write-wins: each call fully
+    /// replaces the prior plan. Storing on the state is skipped (but the item is
+    /// still pushed) if the session isn't registered — the conversation log is
+    /// keyed independently, so a plan never gets lost on a timing edge.
+    pub fn set_plan(
+        &self,
+        conv: &ConversationStore,
+        session_id: &str,
+        plan: Plan,
+    ) -> Option<SessionState> {
+        let item = ConversationItem::Plan {
+            steps: plan.steps.clone(),
+            updated_at: plan.updated_at.clone(),
+        };
+        let state = self.states.get_mut(session_id).map(|mut entry| {
+            entry.plan = Some(plan);
+            entry.updated_at = OffsetDateTime::now_utc();
+            entry.clone()
+        });
+        conv.push(session_id, vec![item]);
+        if let Some(state) = &state {
+            let _ = self.update_tx.send(SessionUpdate {
+                session_id: session_id.to_string(),
+                event: "Plan".to_string(),
+                state: state.clone(),
+            });
+        }
+        state
+    }
+}

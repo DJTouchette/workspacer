@@ -67,9 +67,7 @@ file and the icons from `packaging/icons/`.
 
 Node 22 is a packaging tool dependency. `scripts/resolve-nsis.mjs` finds the
 NSIS compiler: `MAKENSIS` if set, then `makensis` on `PATH`, then the standard
-install folders under Program Files, and only then the copy electron-builder
-downloads under `apps/desktop/node_modules`. GitHub's Windows runners ship
-NSIS, so CI needs no `node_modules`.
+install folders under Program Files. GitHub's Windows runners ship NSIS.
 The smoke test requires a disposable Windows user. It checks install/upgrade,
 payload hashes, the shortcut, installed standalone CLI, embedded backend readiness,
 joined shutdown and uninstall/data retention with Node absent from PATH. It does
@@ -160,7 +158,7 @@ make test-native    # native UI/protocol and embedded-engine lifecycle tests
 Use **New session** (`Ctrl/Cmd+N`). It opens a conversation that has not
 started yet, laid out like a live one rather than as a form:
 
-- **Title capsule** (top): the project, then "New agent". The project reopens
+- **Title capsule** (top): the project, then "New session". The project reopens
   the chooser.
 - **The page**: where the agent will work — the project's mark and name, its
   pin, and one line with what the hub reports about the folder (branch and
@@ -185,7 +183,7 @@ started yet, laid out like a live one rather than as a form:
 
 The page answers one question at a time. **More options** swaps it for the
 agent's other settings: **effort** (with the model list's reload), context
-window, an optional session name and Agent setup;
+window, an optional session name and Provider setup;
 choosing **Custom model…** opens them on the exact-ID field. The project in
 the capsule swaps the page for the chooser, which is also what a draft with no
 project opens on, search focused. It lists the hub's pinned and recent
@@ -206,8 +204,8 @@ the hub's own filesystem for a remote one (or when the dialog is unavailable).
 The captures with hosts use `native-harness serve --catalog`, then
 `smoke.py --bus … --new-session`.
 
-Custom model accepts an exact ID or alias. **Start agent** opens the real agent
-conversation. **Settings → Agents** saves separate default access modes for
+Custom model accepts an exact ID or alias. **Start session** opens the real agent
+conversation. **Settings → Providers** saves separate default access modes for
 Claude and Codex, initially Ask to approve. Claude also offers Accept
 edits, Plan mode, and Full access; Codex offers Ask to approve and Full access.
 The provider CLI must be installed and signed in on the hub. Failed launches retain the form. If the connection drops
@@ -228,18 +226,18 @@ providers clears incompatible model/context choices and applies that provider's
 saved default access mode.
 These are provider-native permissions, separate from Workspacer plugin access.
 
-**Settings → Agents → Name sessions automatically** and **Title model** are
+**Settings → Providers → Name sessions automatically** and **Title model** are
 the hub's shared `agents.autoTitle` (the same fields desktop Settings → Session
 edits), read when Settings opens and changed one field at a time with a
 readback check. A session you start without a name asks its hub for one
-(`autoTitle: true` on `agents.spawn`); after the first answer the owning hub
+(`autoTitle: true` on `launch.spawn`); after the first answer the owning hub
 writes one title with the chosen harness ("Agent's own" by default, or a pinned
 Claude/Codex) and that harness's model from its live catalog, records it with
 the launch, and the sidebar, title pill and History show it. A name you type at
 launch or save under Session details always wins. A model the CLI rejects is
 not swapped: the session keeps the first line of your request.
 
-**Settings → Agents → Child agents start with full access** is different: it
+**Settings → Providers → Child sessions start with full access** is different: it
 is the hub's shared `agents.childFullAccess` (off unless you turn it on),
 read each time Settings opens and changed with a readback check. Children are
 launched by the hub, so the choice applies to every client of that hub. When
@@ -281,10 +279,10 @@ URLs**. Config directory rules match the existing clients (`APPDATA` on Windows;
 `XDG_CONFIG_HOME`, otherwise `~/.config`, on Unix including macOS). Local credentials
 are never automatically forwarded to an explicitly remote hub.
 
-The client connects to existing sessions and creates sessions via `agents.spawn`.
+The client connects to existing sessions and creates sessions via `launch.spawn`.
 Existing-hub mode does not own or stop backend processes on exit. The connected hub needs a provider for `sessions.snapshots`,
-`sessions.conversation`, `agents.sendMessage`, `claude.approve`, `claude.answer`,
-`claude.signal`, and `agents.spawn`; background-task logs and stops use
+`sessions.conversation`, `sessions.sendMessage`, `sessions.approve`, `sessions.answer`,
+`sessions.signal`, and `launch.spawn`; background-task logs and stops use
 `sessions.taskOutput` and `sessions.taskStop` when the hub offers them.
 
 ## Typography
@@ -397,7 +395,7 @@ local-data directory: `%LOCALAPPDATA%\Workspacer Native` on Windows,
 `~/.local/share/Workspacer Native` on Linux (`$XDG_DATA_HOME` if set).
 
 Preview builds called it `Workspacer Native Rust Preview`. The first launch of
-a current build renames that folder (`src/data_dir.rs`):
+a current build renames that folder (`src/shell/data_dir.rs`):
 
 - If only the preview folder exists, it is renamed with its contents.
 - If the new folder exists but is an empty directory, it is removed and the
@@ -411,11 +409,11 @@ a current build renames that folder (`src/data_dir.rs`):
 Nothing is merged and nothing is deleted. Device-local settings (session
 names, archives, bookmarks) are filed under a scope key that still contains
 the preview path, on purpose, so they stay attached to the same install after
-the rename (`RustOptions::settings_scope` in `src/host/rust_local.rs`).
+the rename (`RustOptions::settings_scope` in `src/embedded/rust_local.rs`).
 
 ### One running copy
 
-One app runs per data folder (`src/instance.rs`). Starting it again brings the
+One app runs per data folder (`src/shell/instance.rs`). Starting it again brings the
 first window forward and exits, instead of failing on the session database's
 lock. The running copy listens on a loopback port and records it with a random
 token in `instance.json` in the data folder; the only thing a second launch can
@@ -446,14 +444,11 @@ Either way the current `config`, `hub` and `state.db` are first moved to a
 import in place fails, they are moved back and the app starts with the data it
 had. The backup folder is never deleted by the app.
 
-### The `/app` web client
+### Browser and phone clients
 
-The native packages do not include the full web client. The embedded hub
-serves it at `/app` only when `WORKSPACER_WEBAPP_DIR` names a folder with a
-built web client (`index.html`), or a `web` folder sits beside the binary.
-Without one, `/app` answers 404 with a short explanation of where to get it;
-the phone client at `/m` works either way. `workspacer serve` from the server
-bundle includes the web client.
+The embedded hub serves the browser client at `/remote` and the phone client at
+`/m`; both are compiled into it. The full `/app` web client was deleted with
+the Electron app.
 
 ## Remote access over Tailscale
 
@@ -539,7 +534,7 @@ Transcript rendering is described below.
   Skill, subagent and workflow calls have specialized labels and use reported
   inventory/status when the connected backend supplies it.
 - User messages preserve literal text. Assistant messages retain Markdown/code.
-  Chat links route through one classifier (`src/links.rs`): `http`/`https` open
+  Chat links route through one classifier (`src/conversation/links.rs`): `http`/`https` open
   the system browser; any other scheme is refused with a visible notice. File
   links (Markdown, HTML cards, tool file targets, image thumbnails) resolve
   relative paths against the session's cwd, keep `:line[:col]`, `:a-b` and
@@ -565,7 +560,7 @@ Transcript rendering is described below.
   `./run.sh`) and whole inline code spans (`` `package.json` ``) are links too,
   opening in the file viewer like a written link: Markdown rendered, images
   shown, everything else as source, at the `:line` when one is given. The
-  detector (`src/path_detect.rs`, a port of desktop `lib/filePathDetect.ts`)
+  detector (`src/conversation/path_detect.rs`, a port of desktop `lib/filePathDetect.ts`)
   is lexical and conservative: prose needs a separator and a file-like name,
   and URLs, domains, globs, flags and directories never link. Relative paths
   resolve against the session's working directory on click.
@@ -584,7 +579,7 @@ Transcript rendering is described below.
   that exist on this computer Open in default app and Show in folder; web
   and reference links offer Copy link, commits Copy hash. Esc, clicking away
   or switching sessions closes the menu.
-- The file viewer (`src/ui/file_viewer.rs`) is one pane per window shown
+- The file viewer (`src/ui/workspace/file_viewer.rs`) is one pane per window shown
   three ways, identically for source, images and Markdown and in its
   loading/error states. When the window leaves the conversation at least
   400 px beside it, the viewer slides in from the right as a docked panel and
@@ -788,7 +783,7 @@ filesystem. Sessions belong to a project by their working directory.
 **Edit name and icon** (the palette button on a project row) sets the
 project's identity in that same shared registry, in the desktop's own fields:
 `label` (display name), `icon` (an emoji or one or two letters) and an icon URL
-(`favicon`). The hub downloads the URL once (`desktop.downloadProjectIcon`:
+(`favicon`). The hub downloads the URL once (`ui.downloadProjectIcon`:
 http(s) image types up to 2 MiB) and records its content-addressed copy as
 `iconFile`; native reads that copy through `ui.asset` and draws it, scaled to a
 small PNG, in place of the emoji/initials. SVG icons keep the emoji/initials
@@ -800,10 +795,10 @@ of the directory is updated together, colour/workflow/pins are kept, and
 read on every connection so names and icons appear without opening Projects.
 
 Opening a project filters the session sidebar to that project's sessions and
-opens one of them (or the New Agent form when it has none); **All** clears the
+opens one of them (or the New Session form when it has none); **All** clears the
 project filter. A project can run any number of agents: every project row has
-**New agent**, the sidebar's project filter has **+**, and `n` on a highlighted
-Projects row does the same. Each opens the New Agent form on that folder even
+**New session**, the sidebar's project filter has **+**, and `n` on a highlighted
+Projects row does the same. Each opens the New Session form on that folder even
 when agents already run there; nothing launches until you confirm the form.
 The sidebar search matches session names/paths and project paths. Keyboard
 navigation follows the filtered list and keeps the highlighted row in view.
@@ -874,12 +869,12 @@ be expanded, and attachment controls share the composer action row.
   match, and it composes with the **All sessions / Archived** toggle. ↑/↓ (or
   `j`/`k`, `g g`/`G` in Vim mode) move a highlight and Enter opens it; `Esc`
   clears the search, then leaves the page. The logic lives in
-  `src/history.rs`. Open reads an existing conversation; Resume opens a launch
+  `src/sessions/history.rs`. Open reads an existing conversation; Resume opens a launch
   form with its identity, known model/context, and Ask permissions. Creation is
   explicit. Claude and Codex resumes are supported.
   **Session…** renames, archives/restores, and offers a confirmed **End session**;
   Interrupt remains a separate control. Names are saved on this device, scoped
-  to the connection; where the hub offers `agents.rename` the name is also sent
+  to the connection; where the hub offers `sessions.rename` the name is also sent
   there, so every client shows it and a Codex session's own thread is renamed
   (a hub without it leaves the device name and says so). Archives are the hub's shared `sessionArchive` document, so a
   session archived here also leaves the web sidebar (and the other way round);
@@ -978,13 +973,13 @@ be expanded, and attachment controls share the composer action row.
   PowerShell 7, Command Prompt, WSL and Git Bash on Windows; bash, zsh and fish
   elsewhere. It is the hub's shared `terminal.shell`, the same setting desktop
   Settings → Terminal edits, so it follows the hub (a remote hub lists its own
-  shells), is saved through the owner-only `desktop.saveConfig` (it is argv[0]
-  of a host process, so `config.save` drops it and non-owner clients see a
-  refusal) and is checked on readback. The controller reads it fresh before
+  shells), is saved through `config.save` on the owner's own connection (it
+  is argv[0] of a host process, so anyone else's save drops it and the
+  readback check reports it) and is checked on readback. The controller reads it fresh before
   every `terminals.create` and sends it as `shell`; the hub still refuses
   anything that is not one of the host's login shells. Shells already running
   keep theirs; Restart starts the new one.
-- **Agent setup** is available in Settings, the welcome state and the launch form.
+- **Provider setup** is available in Settings, the welcome state and the launch form.
   It reports installed CLIs and allows an explicit connection check (which may use
   provider allowance). Sign-in stays with each CLI. A setup detour preserves a
   pending resume. Local mode offers a native project-folder picker; remote paths
@@ -1007,7 +1002,7 @@ be expanded, and attachment controls share the composer action row.
   a deny with your note, so Claude revises the plan from your feedback.
 - **Deny with note…** on a Claude or Codex approval card opens a one-line box:
   Enter (or **Deny and tell it**) denies the tool and hands the agent your note
-  (`claude.approve` with a `reason`; Claude's stream deny message or PTY hook
+  (`sessions.approve` with a `reason`; Claude's stream deny message or PTY hook
   block reason; Codex declines and then receives the note as a user message,
   `Denied …: note`, which shows in the chat like any other), so it can change
   course. The composer draft is untouched, and the box closes when that
@@ -1023,7 +1018,7 @@ be expanded, and attachment controls share the composer action row.
   (`pendingApproval.alwaysOptions`), the card shows one button per grant in the
   hub's exact words, such as **Always allow Bash(npm test:*) this session** or
   **Allow all edits this session**, beside **Allow once**. Choosing one allows
-  this request and grants exactly that option (`claude.approve` with
+  this request and grants exactly that option (`sessions.approve` with
   `decision: "yes"`, `alwaysOption` and `requestId`). There is no generic
   "Allow all" button: the hub now treats a bare `"always"` as a plain allow.
   An "Allow all edits" grant changes the CLI's own mode, which the title chip
@@ -1052,7 +1047,7 @@ be expanded, and attachment controls share the composer action row.
   OS settings still govern delivery. The Windows installer registers
   a dedicated Workspacer Native notification identity.
 - **Notices from agents and the hub.** An agent's `notify` call, and the hub's
-  own notices (a job that is proposed or fails), arrive as `notify.post` and
+  own notices (a job that is proposed or fails), arrive as `notifications.posted` and
   show as a notice in the window. When the window is in the background they
   also raise an OS notification, unless the notice is `silent` or `inAppOnly`.
   Clicking one opens the session it names, if any. A notice's `url` and pane
@@ -1101,14 +1096,14 @@ be expanded, and attachment controls share the composer action row.
   when the catalog has that exact ID, never a near match — and its effort, and
   lists the efforts the provider reports for the chosen model (Claude's
   `--effort` ladder; Codex's per-model catalog). **Apply** sends only what
-  changed: `claude.setModel` for the model and context, then `claude.setEffort`
+  changed: `sessions.setModel` for the model and context, then `sessions.setEffort`
   for the effort (the hub routes it to Claude's `/effort` or Codex's thread
   settings). An unchanged form sends nothing. Accepted, queued and refused
   changes are reported, including a model change accepted with its effort
   refused; a refusal reads **Model/Effort/Access change refused: …** and the
   title chip keeps the hub's recorded value (Claude stream sessions now refuse
   a live switch the CLI rejects). Drafts are untouched. The same page's **Access** row switches the
-  running session's mode live, on one click (`claude.setPermissionMode`;
+  running session's mode live, on one click (`sessions.setPermissionMode`;
   Claude's four modes, Codex's Ask to approve / Full access). The daemon
   drives and verifies it, and its refusal, such as Claude full access for a
   session launched with approvals on, appears as the notice. A mode other than
@@ -1117,13 +1112,13 @@ be expanded, and attachment controls share the composer action row.
   or requested one. A Codex session whose Codex offers plan mode
   (`collaborationMode` on its row) also gets **Plan mode** / **Leave plan
   mode** under Access: plan mode rides beside Ask/Full access rather than
-  replacing it (`claude.setPermissionMode` with `plan`, and back with the
+  replacing it (`sessions.setPermissionMode` with `plan`, and back with the
   session's `ask`/`yolo`), a **Plan** chip shows on the title while it is on,
   and a refusal (Codex without the opt-in) is shown as the notice. A handoff
   from a Codex session in plan mode starts the Claude successor in Plan mode.
 - **Context and history.** Session details has a **Context and history**
-  card: **Compact context** (`claude.compact`, with optional instructions for
-  what the summary keeps) and **Fork session** (`agents.fork`), which opens
+  card: **Compact context** (`sessions.compact`, with optional instructions for
+  what the summary keeps) and **Fork session** (`launch.fork`), which opens
   the new session as soon as the hub has made it. At 90% context the title's
   context notice also offers **Compact now**. While the provider compacts, a
   **Compacting…** chip sits in the title capsule; the chat then shows a divider,
@@ -1137,7 +1132,7 @@ be expanded, and attachment controls share the composer action row.
   one still running; a refusal or an answer slower than 35 seconds offers
   **Retry**, which only previews again); **Undo from here** on Codex, which
   after a confirmation drops that message and every later turn
-  (`claude.revert`); and **Fork from here**, a new session with the
+  (`sessions.revert`); and **Fork from here**, a new session with the
   conversation before that message (not on a stopped Codex session, which
   needs its live driver to find the fork point; **Fork session** still works). When the agent reports delivery
   receipts, the bubble also says **Queued by the agent**, **Started** or
@@ -1148,12 +1143,12 @@ be expanded, and attachment controls share the composer action row.
 - **Codex extras** on Session details (Codex sessions): **Goal** shows the
   thread's goal, status and usage, with **Pause/Resume goal**, **Mark
   complete**, **Clear goal**, and a field to set or update it with an optional
-  token budget (`agents.setGoal` / `agents.clearGoal`); a **Goal · Active**
+  token budget (`sessions.setGoal` / `sessions.clearGoal`); a **Goal · Active**
   chip on the title opens it. **Review changes** starts a Codex review of the
   uncommitted changes, against a branch, of one commit, or with your own
-  instructions (`agents.review`); the review runs in the conversation. On
+  instructions (`sessions.review`); the review runs in the conversation. On
   Windows, a sandbox that is not set up says so in the title capsule with
-  **Set up sandbox** (`agents.windowsSandboxSetup`), also on Session details.
+  **Set up sandbox** (`sessions.windowsSandboxSetup`), also on Session details.
 - **Provider status.** When the agent reports them, the title capsule shows
   a running hook (**Hook: lint**), failed MCP servers (**MCP · 1 failed**,
   which opens Session details, where an **MCP servers** card lists each
@@ -1161,7 +1156,7 @@ be expanded, and attachment controls share the composer action row.
   reconnect reloads every MCP server of the session, and the card says so),
   and fast mode
   (**Fast**, **Fast · cooling down**, **Fast off**; a click toggles it with
-  `claude.setFastMode` unless the CLI says it is unavailable, and the chip
+  `sessions.setFastMode` unless the CLI says it is unavailable, and the chip
   follows what the CLI reports). After **Stop**, the notice names any of your
   messages that will still run (they are never sent again), and any that were
   cancelled; when the CLI could not say, the notice says that instead. A queued send
@@ -1183,7 +1178,7 @@ be expanded, and attachment controls share the composer action row.
   one. On Windows **Install and
   restart** downloads the native installer and verifies its size and, when
   GitHub's API supplies one, its SHA-256 digest. Unsaved editor changes are saved or discarded first. A hidden
-  Windows PowerShell helper (`src/update_helper.ps1`, parameters from a JSON
+  Windows PowerShell helper (`src/shell/update_helper.ps1`, parameters from a JSON
   plan, never from script text) must report that it is waiting before the app
   quits; otherwise the app stays open and says why. It is started with
   `CREATE_NO_WINDOW` and must leave the app's job object; if Windows refuses
@@ -1217,9 +1212,9 @@ windows compact the header, approval details, and composer to preserve transcrip
 space. Without a selected session, the welcome state takes the full content area.
 New-session fields and long approval details remain scrollable.
 
-Every non-chat screen (Settings, Projects, New Agent, Changes, Session details,
-Agent setup, Change model, Session history, Jobs) is built from the same pieces in
-`src/ui/chrome.rs`: `page_view` (scrolling body, caption-safe top inset and a
+Every non-chat screen (Settings, Projects, New Session, Changes, Session details,
+Provider setup, Change model, Session history, Jobs) is built from the same pieces in
+`src/ui/kit/chrome.rs`: `page_view` (scrolling body, caption-safe top inset and a
 window drag strip where the app draws its own caption), `page_header` (back
 action, overline, title and description, trailing actions on the title row),
 `card`, `notice_line` with a `Tone` (loading, success, warning, error and info
@@ -1380,56 +1375,71 @@ composer's Enter binding taking precedence over the send shortcut.
 
 ## Code map
 
+The library and `src/ui/` share one layout by bounded context (see
+`docs/architecture/domain-model.md` §4): `sessions/`, `conversation/`, `launch/`,
+`fleet/`, `usage/`, `workspace/`, `topology/` and `shell/`, plus `embedded/` and
+`dev/` in the library and `kit/` (shared widgets and design tokens) in the UI.
+`src/wire/` is the anti-corruption layer to the hub: the socket (`bus.rs`), the
+call surface (`backend.rs`) and row parsing (`dto/`); bus method and event
+names come from the shared kernel (`crates/workspacer-kernel`, re-exported as
+`wks_native::kernel`), as do the id newtypes and the `Provider`, `Transport`
+and `SessionMode` enums. `controller.rs` and `features.rs` stay at the top for
+now; the Work queue still lives in `src/topology/hosts.rs`.
+
 | File | Responsibility |
 | --- | --- |
-| `src/bus.rs` | Socket ownership, authentication, subscriptions, deadlines, reconnects |
-| `src/model.rs` | Session projection and bounded, sequence-aware transcript reducer |
+| `src/wire/bus.rs` | Socket ownership, authentication, subscriptions, deadlines, reconnects |
+| `src/wire/dto/session.rs` | Session rows (aliases, partial reconciliations) parsed into the Session read model |
+| `src/sessions/session.rs` | Session projection: the sidebar and control fields of a hub row |
+| `src/conversation/transcript.rs` | Bounded, sequence-aware transcript reducer (`Item`, `Delta`, `Row`, `Transcript`) |
+| `src/launch/model_catalog.rs` | Model naming and the versions Claude's aliases resolve to |
+| `src/usage/` | Account usage windows (`accounts.rs`), a session's usage windows, prompt cache and context reading |
 | `src/controller.rs` | Selection, RPC lifecycle, snapshot/event reconciliation, UI mailbox |
 | `src/ui.rs` | Workspace state, keyboard dispatch, view updates and page routing |
-| `src/ui/conversation.rs` | Conversation page: transcript, floating header, dock (approval, questions, composer) |
-| `src/ui/features.rs` | Secondary pages: session details, setup, model |
-| `src/history.rs` | Session history grouped by project (worktrees to their repository), ordering and search |
-| `src/ui/recent.rs` | Session history page: search field, folding groups, Show more, keyboard cursor |
-| `src/ui/questions.rs` | Pending question sets: picker, answers and submission |
-| `src/queue.rs` | A session's hub-owned message queue from its row, and the `sessions.queue*` calls |
-| `src/ui/queue.rs` | Queue panel above the composer: edit, reorder, remove, send now, paused and may-have-been-sent |
-| `src/questions.rs` | Codex async questions and their reply envelope |
-| `src/ui/async_questions.rs` | Async question cards in the transcript and replies read as answers |
-| `src/session_controls.rs` | Card ids and stale-card refusals, Always allow options, compaction labels, rewind previews |
-| `src/elicitation.rs` | Recognises MCP elicitations (form consent, links) on the question card |
-| `src/codex_extras.rs` | Codex goal, Windows sandbox, review targets and goal changes |
-| `src/provider_status.rs` | Delivery receipts, MCP servers, running hooks, fast mode, interrupt receipts |
-| `src/ui/session_tools.rs` | Thinking rows, per-message rewind/undo/fork, Session page context/Codex/MCP cards, title status chips |
-| `src/plan.rs` | The agent's task list (TodoWrite, Task tools, Codex plans) and which plan is current |
-| `src/ui/plan.rs` | Task list pinned under the title and its transcript markers |
-| `src/ui/attachments.rs` | Draft attachments: picking, pasting, uploads and thumbnails |
-| `src/ui/archive.rs` | Archive and restore, shared through the hub |
-| `src/jobs.rs` | Hub jobs as the Jobs view reads them, and the owner's approve/pause payloads |
-| `src/ui/jobs.rs` | Jobs screen: review, approve, pause, run and remove (agents author jobs) |
-| `src/hosts.rs` | Host work queue model (`docs/host-work-queue.md`): `host.resources`, `queue.list`/`targets`/`config` replies and `host.resources`/`queue.changed` events folded into a live overlay; unknown metrics render as "—", never 0; older hubs read as unsupported |
-| `src/ui/hosts.rs` | Hosts screen (`g o`, sidebar): a card per host (this hub, then peers) with pressure meters, memory/disk, slots, gate and reasons, and its queue with Cancel on queued items; the owner's Limits editor; the New Agent host picker's targets |
-| `src/project_groups.rs` | Projects as named groups of folders (`projectGroups.list`): membership by longest folder (worktrees and workers resolve to their repository's project), editor drafts |
-| `src/ui/project_groups.rs` | Project cards and editor on Projects, the `group:<id>` sidebar filter and its helpers, pending counts |
+| `src/ui/conversation/mod.rs` | Conversation page: transcript, floating header, dock (approval, questions, composer) |
+| `src/ui/shell/features.rs` | Secondary pages: session details, setup, model |
+| `src/sessions/history.rs` | Session history grouped by project (worktrees to their repository), ordering and search |
+| `src/ui/sessions/history.rs` | Session history page: search field, folding groups, Show more, keyboard cursor |
+| `src/ui/sessions/questions.rs` | Pending question sets: picker, answers and submission |
+| `src/sessions/message_queue.rs` | A session's hub-owned message queue from its row, and the `sessions.queue*` calls |
+| `src/ui/sessions/message_queue.rs` | Queue panel above the composer: edit, reorder, remove, send now, paused and may-have-been-sent |
+| `src/sessions/questions.rs` | Codex async questions and their reply envelope |
+| `src/ui/sessions/async_questions.rs` | Async question cards in the transcript and replies read as answers |
+| `src/sessions/session_controls.rs` | Card ids and stale-card refusals, Always allow options, compaction labels, rewind previews |
+| `src/sessions/elicitation.rs` | Recognises MCP elicitations (form consent, links) on the question card |
+| `src/sessions/codex_extras.rs` | Codex goal, Windows sandbox, review targets and goal changes |
+| `src/sessions/provider_status.rs` | Delivery receipts, MCP servers, running hooks, fast mode, interrupt receipts |
+| `src/ui/sessions/session_tools.rs` | Thinking rows, per-message rewind/undo/fork, Session page context/Codex/MCP cards, title status chips |
+| `src/conversation/plan.rs` | The agent's task list (TodoWrite, Task tools, Codex plans) and which plan is current |
+| `src/ui/conversation/plan.rs` | Task list pinned under the title and its transcript markers |
+| `src/ui/sessions/attachments.rs` | Draft attachments: picking, pasting, uploads and thumbnails |
+| `src/ui/sessions/archive.rs` | Archive and restore, shared through the hub |
+| `src/fleet/jobs.rs` | Hub jobs as the Jobs view reads them, and the owner's approve/pause payloads |
+| `src/ui/fleet/jobs.rs` | Jobs screen: review, approve, pause, run and remove (agents author jobs) |
+| `src/topology/hosts.rs` | Host work queue model (`docs/host-work-queue.md`): `hosts.resources`, `queue.list`/`targets`/`config` replies and `hosts.resources`/`queue.changed` events folded into a live overlay; unknown metrics render as "—", never 0; older hubs read as unsupported |
+| `src/ui/topology/hosts.rs` | Hosts screen (`g o`, sidebar): a card per host (this hub, then peers) with pressure meters, memory/disk, slots, gate and reasons, and its queue with Cancel on queued items; the owner's Limits editor; the New Agent host picker's targets |
+| `src/workspace/project_groups.rs` | Projects as named groups of folders (`projectGroups.list`): membership by longest folder (worktrees and workers resolve to their repository's project), editor drafts |
+| `src/ui/workspace/project_groups.rs` | Project cards and editor on Projects, the `group:<id>` sidebar filter and its helpers, pending counts |
 | `src/ui/tests.rs`, `src/ui/tests/` | Workspace UI tests, one file per area, with shared fixtures |
-| `src/ui/navigation.rs` | Projects view, shared navigation and focus handling |
-| `src/links.rs` | Chat link classification, path/line resolution, preview bounds and errors |
-| `src/ui/file_viewer.rs` | Link routing and the file editor / image / Markdown viewer (docked, sheet, popped-out window), saves and unsaved-edit guards |
-| `src/ui/explorer.rs` | Lazy, cached file tree shared by the editor and the review |
-| `src/ui/review.rs` | Git-style Changes review with the file explorer on the right |
-| `src/diff.rs` | Unified diff parsing into numbered rows |
-| `src/terminal.rs` | Per-agent shell protocol: output feed, key encoding, emulator, remembered shells |
-| `src/ui/terminal.rs` | Terminal panel and popped-out terminal window |
-| `src/background_tasks.rs` | A session's background tasks and the bounded, follow-able task log |
-| `src/ui/tasks.rs` | Background-task chip, task list and live log panel |
-| `src/ui/settings.rs` | Categorized, searchable settings |
-| `src/ui/default_shell.rs` | Settings → Workspace default terminal shell (hub's `terminal.shell`) |
-| `src/remote.rs` | Tailscale sharing and pairing state, phone links, QR modules |
-| `src/ui/remote.rs` | Settings → Remote panel |
-| `src/navigation.rs` | Project grouping and persistent native preferences |
-| `src/usage.rs` | Account usage windows from `usage.report` |
-| `src/ui/usage.rs` | Sidebar usage strip, hover card and detail modal |
-| `src/harness.rs` | Isolated protocol fixture |
-| `src/live.rs` | Explicit disposable live-provider exercise |
+| `src/ui/shell/navigation.rs` | Projects view, shared navigation and focus handling |
+| `src/conversation/links.rs` | Chat link classification, path/line resolution, preview bounds and errors |
+| `src/ui/workspace/file_viewer.rs` | Link routing and the file editor / image / Markdown viewer (docked, sheet, popped-out window), saves and unsaved-edit guards |
+| `src/ui/workspace/explorer.rs` | Lazy, cached file tree shared by the editor and the review |
+| `src/ui/workspace/review.rs` | Git-style Changes review with the file explorer on the right |
+| `src/conversation/diff.rs` | Unified diff parsing into numbered rows |
+| `src/sessions/terminal.rs` | Per-agent shell protocol: output feed, key encoding, emulator, remembered shells |
+| `src/ui/sessions/terminal.rs` | Terminal panel and popped-out terminal window |
+| `src/sessions/background_tasks.rs` | A session's background tasks and the bounded, follow-able task log |
+| `src/ui/sessions/background_tasks.rs` | Background-task chip, task list and live log panel |
+| `src/ui/shell/settings.rs` | Categorized, searchable settings |
+| `src/ui/sessions/default_shell.rs` | Settings → Workspace default terminal shell (hub's `terminal.shell`) |
+| `src/topology/remote.rs` | Tailscale sharing and pairing state, phone links, QR modules |
+| `src/ui/topology/remote.rs` | Settings → Remote panel |
+| `src/shell/navigation.rs` | Project grouping and persistent native preferences |
+| `src/usage/accounts.rs` | Account usage windows from `usage.report` |
+| `src/ui/usage/mod.rs` | Sidebar usage strip, hover card and detail modal |
+| `src/dev/fixture_hub.rs`, `src/dev/fixture_hub/catalog.rs` | Isolated protocol fixture hub (also `--demo`) and its feature-page catalog |
+| `src/dev/live.rs` | Explicit disposable live-provider exercise |
 | `src/bin/native-harness.rs` | Repeatable fixture and benchmark commands |
 | `tests/protocol.rs` | Wire-level and controller regressions |
 
@@ -1438,7 +1448,7 @@ test pass; run the complete native-client suites above.
 
 ## UI commands from the hub
 
-The controller subscribes to `facade.openTerminal`, `notify.post` and the
+The controller subscribes to `facade.openTerminal`, `notifications.posted` and the
 supported `command.*` topics. It retains up to 32 bounded display requests until a visible workspace
 consumes them. A headless controller never turns these events into a process,
 agent launch or claim that a pane opened. Foreign-hub commands are excluded;
@@ -1458,7 +1468,7 @@ The native equivalents use existing screens:
 | `analytics` | Open the usage panel. |
 | `browser` with an `http(s)` URL | Offer the page: **Open in browser** opens it in the system browser. Nothing is opened on receipt, and other schemes are refused. |
 | `facade.openTerminal` | Offer the command: the notice shows it and where it is for, and **Run in terminal** types it into a session's terminal. Nothing runs on receipt. |
-| `notify.post` | Show the notice in the window; raise an OS notification when the window is in the background and the notice is not `silent`/`inAppOnly`. Never navigates. |
+| `notifications.posted` | Show the notice in the window; raise an OS notification when the window is in the background and the notice is not `silent`/`inAppOnly`. Never navigates. |
 | `command.run_action` | Apply supported session navigation, new-session form, settings, review and inspector actions. Decision and session-control verbs are refused. |
 
 The `new-terminal` / `toggle-terminal` actions show or toggle the selected
@@ -1522,7 +1532,7 @@ for Workspacer and a terminal icon for provider-native work. Cards show reported
 status, model, tools, tokens, estimated cost, activity and elapsed time; missing
 measurements remain blank. Dispatch acknowledgement stays separate from child
 completion. Children without a reliable dispatch anchor remain in a small
-**Child agents** section rather than being attached to an unrelated call.
+**Child sessions** section rather than being attached to an unrelated call.
 
 Select a Workspacer child to open its session. Select a provider-native child to
 open a bounded, read-only transcript beneath its card; **Refresh** reads its latest

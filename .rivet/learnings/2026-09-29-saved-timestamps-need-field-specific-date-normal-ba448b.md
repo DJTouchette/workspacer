@@ -3,7 +3,7 @@ title: Saved timestamps need field-specific Date normalization instead of empty 
 date: 2026-09-29
 suggested_doc: renderer-backend-seam
 related_paths:
-  - services/hub-rs/src/services/stores/yaml_strings.rs
+  - services/hub-rs/src/services/shell/stores/yaml_strings.rs
   - apps/desktop/src/main/lib/providerParity.ts
 promoted: false
 ---

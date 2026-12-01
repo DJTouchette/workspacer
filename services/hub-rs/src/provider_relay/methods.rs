@@ -7,22 +7,19 @@ const CATALOG: &[&str] = &[
     "config.reload",
     "config.getPath",
     "config.save",
-    "claude.listModels",
-    "claude.profiles.list",
-    "claude.profiles.add",
-    "claude.profiles.update",
-    "claude.profiles.remove",
+    "launch.models",
+    "profiles.list",
+    "profiles.add",
+    "profiles.update",
+    "profiles.remove",
     "library.list",
     "library.save",
     "library.remove",
-    "layouts.list",
-    "layouts.save",
-    "layouts.delete",
-    "sessions.list",
-    "sessions.load",
-    "sessions.save",
-    "sessions.delete",
-    "claude.sessionsForDir",
+    "layoutPresets.list",
+    "layoutPresets.load",
+    "layoutPresets.save",
+    "layoutPresets.delete",
+    "sessions.forDirectory",
     "fs.listDir",
     "fs.read",
     "fs.write",
@@ -31,38 +28,37 @@ const CATALOG: &[&str] = &[
 ];
 const FULL: &[&str] = &[
     "files.receiveUpload",
-    "agents.list",
-    "fleetWorkflows.request",
-    "agents.spawn",
-    "agents.fork",
-    "agents.sendMessage",
-    "agents.review",
-    "agents.setGoal",
-    "agents.clearGoal",
-    "agents.windowsSandboxSetup",
-    "agents.rename",
+    "workflows.request",
+    "launch.spawn",
+    "launch.fork",
+    "sessions.sendMessage",
+    "sessions.review",
+    "sessions.setGoal",
+    "sessions.clearGoal",
+    "sessions.windowsSandboxSetup",
+    "sessions.rename",
     "terminals.create",
-    "claude.approve",
-    "claude.answer",
-    "claude.signal",
-    "claude.gate",
-    "claude.compact",
-    "claude.rewindFiles",
-    "claude.revert",
-    "claude.setPermissionMode",
-    "claude.setEffort",
-    "claude.setModel",
-    "claude.handoffBrief",
-    "claude.handoffAgentBrief",
-    "claude.handoffSummaryBrief",
+    "sessions.approve",
+    "sessions.answer",
+    "sessions.signal",
+    "sessions.gate",
+    "sessions.compact",
+    "sessions.rewindFiles",
+    "sessions.revert",
+    "sessions.setPermissionMode",
+    "sessions.setEffort",
+    "sessions.setModel",
+    "launch.handoffBrief",
+    "launch.handoffAgentBrief",
+    "launch.handoffSummaryBrief",
     "sessions.transcript",
     "sessions.conversation",
     "sessions.subagentConversation",
     "sessions.taskOutput",
     "sessions.taskStop",
     "sessions.mcpStatus",
-    "claude.mcpReconnect",
-    "claude.setFastMode",
+    "sessions.mcpReconnect",
+    "sessions.setFastMode",
     "sessions.queueAdd",
     "sessions.queueUpdate",
     "sessions.queueRemove",
@@ -80,24 +76,22 @@ const FULL: &[&str] = &[
     "sessions.recent",
     "sessions.history",
     "sessions.forget",
-    "agents.reportProgress",
-    "agents.notifyWhen",
-    "agents.close",
-    "agents.orphans",
-    "agents.reparent",
+    "fleet.reportProgress",
+    "fleet.notifyWhen",
+    "sessions.close",
+    "sessions.orphans",
+    "sessions.reparent",
     "agents.dispatchReplay",
     "agents.dispatchPrepare",
     "fleet.dispatchCapabilities",
     "fleet.dispatchTargets",
     "fleet.selectDispatchModel",
-    "brief.append",
-    "brief.check",
-    "brief.archive",
+    "briefs.append",
+    "briefs.check",
+    "briefs.archive",
     "terminals.open",
-    "providers.listModels",
-    "providers.checkAll",
-    "app.getCwd",
-    "app.supervisorHome",
+    "launch.providers",
+    "fs.cwd",
     "fs.readImage",
     "fs.watch",
     "fs.unwatch",
@@ -107,7 +101,6 @@ const FULL: &[&str] = &[
     "git.diff",
     "git.numstat",
     "git.commitDiff",
-    "git.commitNumstat",
     "git.stage",
     "git.unstage",
     "git.commit",
@@ -122,19 +115,18 @@ const FULL: &[&str] = &[
     "pr.reply",
     "pr.comment",
     "pr.resolve",
-    "pr.link",
-    "pr.unlink",
-    "pr.session",
+    "sessions.linkPullRequest",
+    "sessions.unlinkPullRequest",
+    "sessions.pullRequest",
     "usage.refresh",
     "notifications.post",
     "analytics.summary",
     "analytics.recent",
-    "ui.fonts",
     "ui.asset",
 ];
 pub(super) const TOPICS: &[&str] = &[
-    "agent.snapshot",
-    "agent.statusline",
+    "sessions.snapshot",
+    "sessions.statusline",
     "pty.bytes.*",
     "fs.changed",
     "library.changed",
@@ -149,20 +141,9 @@ pub(super) fn offered(scope: Scope, available: &BTreeSet<String>) -> BTreeMap<St
     let mut allowed: BTreeSet<String> = CATALOG.iter().map(|method| (*method).into()).collect();
     if scope == Scope::Full {
         allowed.extend(FULL.iter().map(|method| (*method).into()));
-        let vocabulary: serde_json::Value =
-            serde_json::from_str(include_str!("../../assets/hub-vocabulary.json")).unwrap();
-        allowed.extend(
-            vocabulary["methods"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|method| {
-                    method
-                        .as_str()
-                        .filter(|method| method.starts_with("desktop."))
-                        .map(str::to_string)
-                }),
-        );
+        // The owner-only methods (once `desktop.*`): the full relay offers
+        // them, and the central hub still answers them only to its owner.
+        allowed.extend(crate::auth::owner_methods().map(str::to_string));
     }
     let mut methods = allowed
         .into_iter()
@@ -186,7 +167,7 @@ pub(super) fn event_allowed(
     accepted: &BTreeSet<String>,
     demand: &BTreeSet<String>,
 ) -> bool {
-    if topic.starts_with("agent.conversation.") {
+    if topic.starts_with("sessions.conversation.") {
         return demand.contains(topic) && accepted.contains("sessions.conversation");
     }
     if !TOPICS
@@ -214,7 +195,6 @@ pub(super) fn event_allowed(
     if !publisher.is_empty() {
         accepted.contains(publisher)
     } else {
-        accepted.contains("fleetWorkflows.request")
-            || accepted.contains("desktop.fleetWorkflowRequest")
+        accepted.contains("workflows.request")
     }
 }

@@ -2,7 +2,7 @@
 title: Workflow revision echoes must normalize numeric representation without resetting CAS
 date: 2026-09-30
 related_paths:
-  - services/hub-rs/src/services/config.rs
+  - services/hub-rs/src/services/shell/config.rs
   - services/hub-rs/tests/workflows.rs
 promoted: false
 ---

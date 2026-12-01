@@ -9,11 +9,12 @@
 //!
 //! This is the seam that lets the TUI stop talking to claudemon directly and
 //! mirror the desktop app: capability calls (spawn/message/approve/…) become
-//! `call`s, and live updates (`agent.snapshot`, `pty.bytes.<id>`,
-//! `agent.statusline`) arrive as events. Subscriptions are remembered and
+//! `call`s, and live updates (`sessions.snapshot`, `pty.bytes.<id>`,
+//! `sessions.statusline`) arrive as events. Subscriptions are remembered and
 //! re-sent on reconnect.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
@@ -22,6 +23,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
+use workspacer_kernel::methods;
+
+use crate::types::{HostName, SessionId};
 
 /// A delivered bus event.
 #[derive(Clone, Debug)]
@@ -31,8 +35,8 @@ pub struct BusEvent {
     /// Which peer hub the event came from, stamped on the ENVELOPE by the local
     /// hub's federation link (`hub: "<peerName>"`). `None` means local — the
     /// payload itself is never rewritten, so discriminating on this field is
-    /// the only way to tell a remote `agent.snapshot` from a local one.
-    pub hub: Option<String>,
+    /// the only way to tell a remote `sessions.snapshot` from a local one.
+    pub hub: Option<HostName>,
 }
 
 /// Synthetic topic delivered once per successful (re)connect, before any real
@@ -65,6 +69,17 @@ enum Command {
 #[derive(Clone)]
 pub struct BusClient {
     cmd_tx: mpsc::UnboundedSender<Command>,
+    /// Why the connected hub cannot be used: its hello stated another hub
+    /// protocol. Calls are refused with this instead of reaching a hub that
+    /// would answer each with "unknown method".
+    incompatible: Arc<Mutex<Option<String>>>,
+}
+
+/// Why this TUI cannot drive the hub whose `hello` this is: it states another
+/// hub protocol (`hubProtocol`; absent is 1, a build from before the
+/// number). `None` when both speak this build's protocol.
+pub fn hello_protocol_mismatch(hello: &Value) -> Option<String> {
+    workspacer_kernel::app_protocol_mismatch(hello.get("hubProtocol").and_then(Value::as_u64))
 }
 
 impl BusClient {
@@ -76,12 +91,27 @@ impl BusClient {
     ) -> (BusClient, mpsc::UnboundedReceiver<BusEvent>) {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
-        tokio::spawn(run(url, token, cmd_rx, event_tx));
-        (BusClient { cmd_tx }, event_rx)
+        let incompatible = Arc::new(Mutex::new(None));
+        tokio::spawn(run(url, token, cmd_rx, event_tx, incompatible.clone()));
+        (
+            BusClient {
+                cmd_tx,
+                incompatible,
+            },
+            event_rx,
+        )
     }
 
     /// Invoke a capability and await its result.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        if let Some(reason) = self
+            .incompatible
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Err(anyhow!("{reason}; request was not sent"));
+        }
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
             .send(Command::Call {
@@ -119,6 +149,7 @@ async fn run(
     token: Option<String>,
     mut cmd_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::UnboundedSender<BusEvent>,
+    incompatible: Arc<Mutex<Option<String>>>,
 ) {
     let dial = dial_url(&url, &token);
     let mut topics: Vec<String> = Vec::new();
@@ -181,6 +212,15 @@ async fn run(
                     Some(Ok(m)) if !m.is_close() => {
                         if let Message::Text(txt) = m {
                             if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                                if v.get("op").and_then(Value::as_str) == Some("hello") {
+                                    let mismatch = hello_protocol_mismatch(&v);
+                                    if let Some(reason) = &mismatch {
+                                        for (_, tx) in pending.drain() {
+                                            let _ = tx.send(Err(anyhow!("{reason}")));
+                                        }
+                                    }
+                                    *incompatible.lock().unwrap_or_else(|e| e.into_inner()) = mismatch;
+                                }
                                 handle_frame(v, &mut pending, &event_tx);
                             }
                         }
@@ -237,7 +277,7 @@ fn handle_frame(
                     .get("hub")
                     .and_then(|h| h.as_str())
                     .filter(|h| !h.is_empty())
-                    .map(String::from);
+                    .map(HostName::from);
                 let _ = event_tx.send(BusEvent { topic, data, hub });
             }
         }
@@ -254,6 +294,18 @@ fn handle_frame(
         }
         _ => {} // subscribed / unsubscribed acks
     }
+}
+
+/// The new session's id from a `launch.spawn` reply (`{"sessionId": …}`).
+fn launched_id(reply: Value) -> Result<SessionId> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Launched {
+        session_id: SessionId,
+    }
+    serde_json::from_value::<Launched>(reply)
+        .map(|launched| launched.session_id)
+        .map_err(|_| anyhow!("launch.spawn returned no sessionId"))
 }
 
 /// Routes agent-driving capability calls through the bus when connected, else
@@ -276,7 +328,7 @@ pub struct Driver {
     /// name: capability calls go out hub-qualified (`hub:<peer>/<method>`) and
     /// the claudemon fallback is refused — there is no local daemon that knows
     /// the session. `None` is the local path, unchanged.
-    pub hub: Option<String>,
+    pub hub: Option<HostName>,
 }
 
 impl Driver {
@@ -293,7 +345,7 @@ impl Driver {
         match (&self.bus, &self.hub) {
             (Some(b), _) => b
                 .call(
-                    &self.method("agents.sendMessage"),
+                    &self.method(methods::SESSIONS_SEND_MESSAGE),
                     json!({ "sessionId": sid, "text": text }),
                 )
                 .await
@@ -304,7 +356,7 @@ impl Driver {
     }
 
     pub async fn answer_text(&self, sid: &str, text: &str) -> Result<()> {
-        // Remote: `claude.answer` is not reliably available across federation
+        // Remote: `sessions.answer` is not reliably available across federation
         // (the peer's provider set varies) — the chosen text goes down the
         // ordinary message path instead, which every peer provides.
         if self.hub.is_some() {
@@ -312,7 +364,10 @@ impl Driver {
         }
         match &self.bus {
             Some(b) => b
-                .call("claude.answer", json!({ "sessionId": sid, "text": text }))
+                .call(
+                    methods::SESSIONS_ANSWER,
+                    json!({ "sessionId": sid, "text": text }),
+                )
                 .await
                 .map(|_| ()),
             None => self.claudemon.answer_text(sid, text).await,
@@ -320,7 +375,7 @@ impl Driver {
     }
 
     pub async fn answer_all(&self, sid: &str, answers: Vec<String>) -> Result<()> {
-        // Remote: no `claude.answer` — the collected answers travel as one
+        // Remote: no `sessions.answer` — the collected answers travel as one
         // message, newline-joined in question order (the caller has already
         // resolved digit picks to their labels; see `remote_answers`).
         if self.hub.is_some() {
@@ -329,7 +384,7 @@ impl Driver {
         match &self.bus {
             Some(b) => b
                 .call(
-                    "claude.answer",
+                    methods::SESSIONS_ANSWER,
                     json!({ "sessionId": sid, "answers": answers }),
                 )
                 .await
@@ -340,7 +395,7 @@ impl Driver {
 
     pub async fn answer_option(&self, sid: &str, option: u64) -> Result<()> {
         // Remote pick-by-number needs the option's TEXT (there is no
-        // `claude.answer` across federation); the App resolves the label and
+        // `sessions.answer` across federation); the App resolves the label and
         // routes through `answer_text`, so reaching here remotely is a bug.
         if self.hub.is_some() {
             return Err(anyhow!(
@@ -350,7 +405,7 @@ impl Driver {
         match &self.bus {
             Some(b) => b
                 .call(
-                    "claude.answer",
+                    methods::SESSIONS_ANSWER,
                     json!({ "sessionId": sid, "option": option }),
                 )
                 .await
@@ -366,7 +421,7 @@ impl Driver {
                 if let Some(r) = reason {
                     params["reason"] = json!(r);
                 }
-                b.call(&self.method("claude.approve"), params)
+                b.call(&self.method(methods::SESSIONS_APPROVE), params)
                     .await
                     .map(|_| ())
             }
@@ -379,7 +434,7 @@ impl Driver {
         match (&self.bus, &self.hub) {
             (Some(b), _) => b
                 .call(
-                    &self.method("claude.signal"),
+                    &self.method(methods::SESSIONS_SIGNAL),
                     json!({ "sessionId": sid, "signal": signal }),
                 )
                 .await
@@ -401,7 +456,7 @@ impl Driver {
         cwd: String,
         profile: &crate::profiles::Profile,
         resume_session_id: Option<String>,
-    ) -> Result<String> {
+    ) -> Result<SessionId> {
         let stream = self.transport == crate::config::Transport::Stream;
         let profile_model = crate::profiles::profile_model(profile);
         match &self.bus {
@@ -425,11 +480,8 @@ impl Driver {
                         }
                     }
                 }
-                let res = b.call("agents.spawn", params).await?;
-                res.get("sessionId")
-                    .and_then(|s| s.as_str())
-                    .map(String::from)
-                    .ok_or_else(|| anyhow!("agents.spawn returned no sessionId"))
+                let res = b.call(methods::LAUNCH_SPAWN, params).await?;
+                launched_id(res)
             }
             None if stream => {
                 let session_id = resume_session_id
@@ -467,7 +519,7 @@ impl Driver {
             Some(b) => {
                 let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
                 b.call(
-                    "sessions.terminalInput",
+                    methods::SESSIONS_TERMINAL_INPUT,
                     json!({ "sessionId": sid, "bytesB64": b64 }),
                 )
                 .await
@@ -482,7 +534,7 @@ impl Driver {
         match &self.bus {
             Some(b) => b
                 .call(
-                    "sessions.terminalResize",
+                    methods::SESSIONS_TERMINAL_RESIZE,
                     json!({ "sessionId": sid, "cols": cols, "rows": rows }),
                 )
                 .await
@@ -491,7 +543,7 @@ impl Driver {
         }
     }
 
-    /// Live model/effort switch. On the bus this is `claude.setModel`, qualified
+    /// Live model/effort switch. On the bus this is `sessions.setModel`, qualified
     /// for remote sessions; REST otherwise. The canonical pair is derived by the
     /// same Rust contract as spawn while the marker stays in `model` only.
     pub async fn set_model(
@@ -516,7 +568,10 @@ impl Driver {
                 if let Some(e) = effort {
                     params["effort"] = json!(e);
                 }
-                let value = check_ok(b.call(&self.method("claude.setModel"), params).await?)?;
+                let value = check_ok(
+                    b.call(&self.method(methods::SESSIONS_SET_MODEL), params)
+                        .await?,
+                )?;
                 Ok(crate::claudemon::ModelSwitchOutcome::from_wire(&value))
             }
             None if self.hub.is_some() => Err(anyhow!("remote session but no hub bus connection")),
@@ -525,13 +580,13 @@ impl Driver {
     }
 
     /// Live permission-mode switch; returns the mode the daemon settled on. Bus
-    /// path is `claude.setPermissionMode`, REST otherwise.
+    /// path is `sessions.setPermissionMode`, REST otherwise.
     pub async fn set_permission_mode(&self, sid: &str, mode: &str) -> Result<String> {
         match &self.bus {
             Some(b) => {
                 let v = check_ok(
                     b.call(
-                        "claude.setPermissionMode",
+                        methods::SESSIONS_SET_PERMISSION_MODE,
                         json!({ "sessionId": sid, "mode": mode }),
                     )
                     .await?,
@@ -545,13 +600,13 @@ impl Driver {
         }
     }
 
-    /// Build a cross-provider handoff brief. Bus path is `claude.handoffBrief`,
+    /// Build a cross-provider handoff brief. Bus path is `launch.handoffBrief`,
     /// REST otherwise. Returns the markdown + persisted path.
     pub async fn handoff(&self, sid: &str) -> Result<crate::claudemon::HandoffBrief> {
         match &self.bus {
             Some(b) => {
                 let v = check_ok(
-                    b.call("claude.handoffBrief", json!({ "sessionId": sid }))
+                    b.call(methods::LAUNCH_HANDOFF_BRIEF, json!({ "sessionId": sid }))
                         .await?,
                 )?;
                 Ok(crate::claudemon::HandoffBrief {
@@ -568,7 +623,7 @@ impl Driver {
     }
 
     /// Spawn a managed (Codex/OpenCode/Pi) session and return its id. On the bus
-    /// this rides `agents.spawn` with a `provider` param (which routes to the
+    /// this rides `launch.spawn` with a `provider` param (which routes to the
     /// managed spawn path); note the bus path forces approvals *on* — a remote
     /// caller can't auto-bypass, so `yolo` is honoured only over REST.
     pub async fn spawn_managed(
@@ -578,7 +633,7 @@ impl Driver {
         model: Option<&str>,
         effort: Option<&str>,
         yolo: bool,
-    ) -> Result<String> {
+    ) -> Result<SessionId> {
         match &self.bus {
             Some(b) => {
                 let mut params = json!({ "provider": provider, "cwd": cwd });
@@ -596,11 +651,8 @@ impl Driver {
                 if let Some(e) = effort {
                     params["effort"] = json!(e);
                 }
-                let res = check_ok(b.call("agents.spawn", params).await?)?;
-                res.get("sessionId")
-                    .and_then(|s| s.as_str())
-                    .map(String::from)
-                    .ok_or_else(|| anyhow!("agents.spawn returned no sessionId"))
+                let res = check_ok(b.call(methods::LAUNCH_SPAWN, params).await?)?;
+                launched_id(res)
             }
             None => {
                 self.claudemon
@@ -638,7 +690,10 @@ mod tests {
         let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
         let (mut write, mut read) = ws.split();
         let _ = write
-            .send(Message::Text(json!({ "op": "hello" }).to_string()))
+            .send(Message::Text(
+                json!({ "op": "hello", "hubProtocol": workspacer_kernel::HUB_PROTOCOL })
+                    .to_string(),
+            ))
             .await;
         while let Some(Ok(msg)) = read.next().await {
             if let Message::Text(txt) = msg {
@@ -650,7 +705,7 @@ mod tests {
                         let _ = write.send(Message::Text(reply.to_string())).await;
                     }
                     Some("subscribe") => {
-                        let ev = json!({ "op": "event", "event": { "type": "agent.snapshot", "data": { "session_id": "s1" } } });
+                        let ev = json!({ "op": "event", "event": { "type": "sessions.snapshot", "data": { "session_id": "s1" } } });
                         let _ = write.send(Message::Text(ev.to_string())).await;
                     }
                     _ => {}
@@ -668,14 +723,14 @@ mod tests {
         let (client, mut events) = BusClient::connect(format!("ws://{addr}/bus"), None);
 
         let res = client
-            .call("agents.list", json!({ "x": 1 }))
+            .call("sessions.snapshots", json!({ "x": 1 }))
             .await
             .expect("call should succeed");
         assert_eq!(res["ok"], json!(true));
         assert_eq!(res["echo"]["x"], json!(1));
 
         client
-            .subscribe(vec!["agent.snapshot".to_string()])
+            .subscribe(vec!["sessions.snapshot".to_string()])
             .unwrap();
         // The synthetic connect notification always precedes real events.
         let ev = tokio::time::timeout(Duration::from_secs(3), events.recv())
@@ -694,7 +749,7 @@ mod tests {
             .await
             .expect("event within 3s")
             .expect("event channel open");
-        assert_eq!(ev.topic, "agent.snapshot");
+        assert_eq!(ev.topic, "sessions.snapshot");
         assert_eq!(ev.data["session_id"], json!("s1"));
         assert_eq!(ev.hub, None, "no envelope stamp means local");
     }
@@ -714,7 +769,7 @@ mod tests {
             let (mut write, _read) = ws.split();
             let _ = write
                 .send(Message::Text(
-                    json!({ "op": "hello", "scope": "triage", "methods": ["agents.list"] })
+                    json!({ "op": "hello", "scope": "triage", "methods": ["sessions.snapshots"], "hubProtocol": workspacer_kernel::HUB_PROTOCOL })
                         .to_string(),
                 ))
                 .await;
@@ -728,6 +783,54 @@ mod tests {
         assert_eq!(ev.topic, TOPIC_BUS_HELLO);
         assert_eq!(ev.data["scope"], json!("triage"));
         assert_eq!(ev.hub, None, "the greeting is never a peer's");
+    }
+
+    /// A hub of another hub protocol (absent: a build from before the
+    /// number) gets no call: each is refused with the mismatch, which the
+    /// republished greeting also carries for the app to show.
+    #[tokio::test]
+    async fn a_hub_of_another_protocol_gets_no_calls() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (seen_tx, mut seen) = mpsc::unbounded_channel::<Value>();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut write, mut read) = ws.split();
+            let _ = write
+                .send(Message::Text(
+                    json!({ "op": "hello", "scope": "operator" }).to_string(),
+                ))
+                .await;
+            while let Some(Ok(Message::Text(txt))) = read.next().await {
+                let _ = seen_tx.send(serde_json::from_str(&txt).unwrap());
+            }
+        });
+        let (client, mut events) = BusClient::connect(format!("ws://{addr}/bus"), None);
+        assert_eq!(next_event(&mut events).await.topic, TOPIC_BUS_CONNECTED);
+        let hello = next_event(&mut events).await;
+        assert_eq!(hello.topic, TOPIC_BUS_HELLO);
+        let mismatch = hello_protocol_mismatch(&hello.data).expect("protocol 1 is another");
+        assert!(
+            mismatch.contains("older Workspacer (hub protocol 1"),
+            "{mismatch}"
+        );
+        let error = client
+            .call("sessions.snapshots", Value::Null)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("older Workspacer"), "{error}");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), seen.recv())
+                .await
+                .is_err(),
+            "no call reached the hub"
+        );
+        assert_eq!(
+            hello_protocol_mismatch(&json!({"hubProtocol": workspacer_kernel::HUB_PROTOCOL})),
+            None
+        );
     }
 
     // A fake hub that answers every call with `result` and records (method,
@@ -776,7 +879,7 @@ mod tests {
     /// A driver whose session lives on peer hub `work`.
     fn remote_driver(addr: std::net::SocketAddr) -> Driver {
         let mut drv = bus_driver(addr);
-        drv.hub = Some("work".to_string());
+        drv.hub = Some("work".into());
         drv
     }
 
@@ -795,7 +898,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "agents.sendMessage");
+        assert_eq!(method, "sessions.sendMessage");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["text"], json!("hello"));
     }
@@ -815,7 +918,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.approve");
+        assert_eq!(method, "sessions.approve");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["decision"], json!("yes"));
         assert_eq!(params["reason"], json!("reviewed"));
@@ -825,7 +928,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.answer");
+        assert_eq!(method, "sessions.answer");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["option"], json!(2));
 
@@ -837,7 +940,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.answer");
+        assert_eq!(method, "sessions.answer");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["answers"], json!(["2", "free text"]));
     }
@@ -865,7 +968,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "agents.spawn");
+        assert_eq!(method, "launch.spawn");
         assert_eq!(params["cwd"], json!("/tmp/proj"));
         assert_eq!(params["profileId"], json!("work"));
         assert_eq!(params["model"], json!("opus[1m]"));
@@ -888,7 +991,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.setModel");
+        assert_eq!(method, "sessions.setModel");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["model"], json!("gpt-5"));
         assert_eq!(params["modelIdentity"], json!("gpt-5"));
@@ -923,7 +1026,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "hub:work/claude.setModel");
+        assert_eq!(method, "hub:work/sessions.setModel");
         assert_eq!(params["model"], json!("opus[1m]"));
         assert_eq!(params["modelIdentity"], json!("opus"));
         assert_eq!(params["contextWindow"], json!(1_000_000_u64));
@@ -958,7 +1061,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.setPermissionMode");
+        assert_eq!(method, "sessions.setPermissionMode");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["mode"], json!("plan"));
     }
@@ -984,7 +1087,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "agents.spawn");
+        assert_eq!(method, "launch.spawn");
         assert_eq!(params["transport"], json!("stream"));
         assert_eq!(params["cwd"], json!("/w"));
     }
@@ -1023,7 +1126,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.handoffBrief");
+        assert_eq!(method, "launch.handoffBrief");
         assert_eq!(params["sessionId"], json!("s1"));
     }
 
@@ -1043,7 +1146,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "agents.spawn");
+        assert_eq!(method, "launch.spawn");
         assert_eq!(params["provider"], json!("codex"));
         assert_eq!(params["cwd"], json!("/w"));
         assert_eq!(params["model"], json!("gpt-5"));
@@ -1088,7 +1191,7 @@ mod tests {
                 if v.get("op").and_then(|o| o.as_str()) == Some("subscribe") {
                     for hub in [json!("work"), json!(""), Value::Null] {
                         let ev = json!({ "op": "event", "event": {
-                            "id": "e1", "type": "agent.snapshot", "source": "hub",
+                            "id": "e1", "type": "sessions.snapshot", "source": "hub",
                             "hub": hub, "data": { "sessionId": "r1" }
                         }});
                         let _ = write.send(Message::Text(ev.to_string())).await;
@@ -1098,11 +1201,11 @@ mod tests {
         });
 
         let (client, mut events) = BusClient::connect(format!("ws://{addr}/bus"), None);
-        client.subscribe(vec!["agent.*".to_string()]).unwrap();
+        client.subscribe(vec!["sessions.*".to_string()]).unwrap();
 
         assert_eq!(next_event(&mut events).await.topic, TOPIC_BUS_CONNECTED);
         let stamped = next_event(&mut events).await;
-        assert_eq!(stamped.hub.as_deref(), Some("work"));
+        assert_eq!(stamped.hub.as_ref().map(|h| h.as_str()), Some("work"));
         assert_eq!(stamped.data["sessionId"], json!("r1"));
         // An empty or null stamp is not a hub — both are local.
         assert_eq!(next_event(&mut events).await.hub, None);
@@ -1135,18 +1238,18 @@ mod tests {
         drv.signal("r1", "SIGINT").await.expect("signal ok");
 
         let (method, params) = next_call(&mut rx).await;
-        assert_eq!(method, "hub:work/agents.sendMessage");
+        assert_eq!(method, "hub:work/sessions.sendMessage");
         assert_eq!(params["sessionId"], json!("r1"));
         assert_eq!(params["text"], json!("hello"));
         let (method, params) = next_call(&mut rx).await;
-        assert_eq!(method, "hub:work/claude.approve");
+        assert_eq!(method, "hub:work/sessions.approve");
         assert_eq!(params["decision"], json!("yes"));
         let (method, params) = next_call(&mut rx).await;
-        assert_eq!(method, "hub:work/claude.signal");
+        assert_eq!(method, "hub:work/sessions.signal");
         assert_eq!(params["signal"], json!("SIGINT"));
     }
 
-    /// Across federation there is no `claude.answer`: answer text (and a
+    /// Across federation there is no `sessions.answer`: answer text (and a
     /// collected multi-answer set) rides the peer's message path instead.
     #[tokio::test]
     async fn remote_driver_answers_via_the_message_path() {
@@ -1164,13 +1267,13 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "hub:work/agents.sendMessage");
+        assert_eq!(method, "hub:work/sessions.sendMessage");
         assert_eq!(params["text"], json!("Option B"));
         let (method, params) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "hub:work/agents.sendMessage");
+        assert_eq!(method, "hub:work/sessions.sendMessage");
         assert_eq!(params["text"], json!("Option A\nfree text"));
 
         // Pick-by-number has no meaning in a chat message; the caller must
@@ -1212,19 +1315,19 @@ mod tests {
 
         let (client, _events) = BusClient::connect(format!("ws://{addr}/bus"), None);
         client
-            .subscribe(vec!["agent.snapshot".into(), "pty.bytes.s1".into()])
+            .subscribe(vec!["sessions.snapshot".into(), "pty.bytes.s1".into()])
             .expect("subscribe ok");
 
         let first = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("first subscribe within 3s")
             .expect("recorder open");
-        assert_eq!(first, vec!["agent.snapshot", "pty.bytes.s1"]);
+        assert_eq!(first, vec!["sessions.snapshot", "pty.bytes.s1"]);
 
         let second = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("re-subscribe within 3s")
             .expect("recorder open");
-        assert_eq!(second, vec!["agent.snapshot", "pty.bytes.s1"]);
+        assert_eq!(second, vec!["sessions.snapshot", "pty.bytes.s1"]);
     }
 }

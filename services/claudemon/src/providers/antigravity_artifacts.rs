@@ -606,22 +606,12 @@ pub fn scan_session_in(
 
 /// Apply an [`ArtifactSnapshot`] onto a live Antigravity `SessionState`.
 /// Returns `true` if any visible field changed.
+/// The live path goes through [`SessionStore::record_subagent_artifacts`],
+/// which applies the same replacement to the stored row and publishes it.
+///
+/// [`SessionStore::record_subagent_artifacts`]: crate::session::SessionStore::record_subagent_artifacts
 pub fn apply_snapshot(state: &mut SessionState, snap: ArtifactSnapshot) -> bool {
-    let mut changed = false;
-    if state.subagents != snap.subagents {
-        state.subagents = snap.subagents;
-        changed = true;
-    }
-    if state.background_task_list != snap.tasks {
-        state.background_task_list = snap.tasks;
-        changed = true;
-    }
-    let next_count = state.managed_background_count();
-    if state.background_tasks != next_count {
-        state.background_tasks = next_count;
-        changed = true;
-    }
-    changed
+    state.replace_subagents_and_tasks(snap.subagents, snap.tasks)
 }
 
 /// Strip Antigravity's `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` or
@@ -813,27 +803,36 @@ mod tests {
         std::fs::create_dir_all(&child_logs).unwrap();
         std::fs::create_dir_all(&tasks_dir).unwrap();
         std::fs::write(tasks_dir.join("task-42.log"), "building...\ndone\n").unwrap();
+        // Finished rows leave the list `FINISHED_RETENTION_MS` after they end,
+        // measured from now: the transcript's steps are stamped in the last
+        // few minutes, so the completed subagent is still a row whenever the
+        // test runs (a fixed date made it vanish two hours after it was set).
+        let minute = time::OffsetDateTime::now_utc() - time::Duration::minutes(5);
+        let minute = &minute
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap()[..16];
+        let recent = |lines: &str| lines.replace("2026-11-20T20:15", minute);
 
         std::fs::write(
             parent_logs.join("transcript.jsonl"),
-            concat!(
+            recent(concat!(
                 "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-20T20:15:19Z\",\"tool_calls\":[{\"name\":\"invoke_subagent\",\"args\":{\"Model\":\"\\\"flash_lite\\\"\",\"Prompt\":\"\\\"Inspect parser\\\"\",\"Role\":\"\\\"Code Researcher\\\"\",\"TypeName\":\"\\\"research\\\"\"}}]}\n",
                 "{\"step_index\":2,\"type\":\"GENERIC\",\"created_at\":\"2026-11-20T20:15:23Z\",\"content\":\"Created At: 2026-11-20\\nCreated the following subagent:\\n{\\n  \\\"conversationId\\\":  \\\"3c420f73-677d-49be-9db8-b6b052119ca5\\\",\\n  \\\"logAbsoluteUri\\\": \\\"file:///ignored\\\"\\n}\\n\"}\n",
                 "{\"step_index\":3,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-20T20:15:24Z\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"\\\"cargo test\\\"\",\"toolSummary\":\"\\\"Run tests\\\"\"}}]}\n",
                 "{\"step_index\":4,\"type\":\"GENERIC\",\"status\":\"RUNNING\",\"created_at\":\"2026-11-20T20:15:25Z\",\"content\":\"Created At: 2026-11-20\\nTool is running as a background task with task id: 9ccfacae-3593-4fbe-94a2-34b3a3d643b1/task-42\\nTask Description: cargo test\\nTask logs are available at: file:///ignored\"}\n",
                 "{\"step_index\":5,\"type\":\"SYSTEM_MESSAGE\",\"created_at\":\"2026-11-20T20:15:30Z\",\"content\":\"<SYSTEM_MESSAGE>\\n[Message] timestamp=2026-11-20T20:15:30Z sender=3c420f73-677d-49be-9db8-b6b052119ca5 priority=MESSAGE_PRIORITY_HIGH content=OK\\n</SYSTEM_MESSAGE>\"}\n"
-            ),
+            )),
         )
         .unwrap();
 
         std::fs::write(
             child_logs.join("transcript.jsonl"),
-            concat!(
+            recent(concat!(
                 "{\"step_index\":0,\"type\":\"SYSTEM_MESSAGE\",\"created_at\":\"2026-11-20T20:15:23Z\",\"content\":\"<SYSTEM_MESSAGE>\\n[Message] timestamp=2026-11-20T20:15:23Z sender=9ccfacae-3593-4fbe-94a2-34b3a3d643b1 priority=MESSAGE_PRIORITY_HIGH content=Inspect parser\\n</SYSTEM_MESSAGE>\"}\n",
                 "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-20T20:15:24Z\",\"model\":\"gemini-3.5-flash-lite\",\"input_tokens\":5000,\"cache_read_tokens\":1000,\"output_tokens\":200,\"thinking\":\"Checking files\",\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"\\\"src/lib.rs\\\"\"}}]}\n",
                 "{\"step_index\":2,\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-11-20T20:15:25Z\",\"content\":\"Created At: 2026-11-20\\nCompleted At: 2026-11-20\\nfn main() {}\"}\n",
                 "{\"step_index\":3,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-20T20:15:26Z\",\"model\":\"gemini-3.5-flash-lite\",\"input_tokens\":1000,\"cache_read_tokens\":4000,\"output_tokens\":50,\"content\":\"Looks good!\"}\n"
-            ),
+            )),
         )
         .unwrap();
 

@@ -1,12 +1,12 @@
-//! Independent current TypeScript-writer bytes; not Rust-produced seed data and
-//! not a claim about every historical version or unknown root-envelope field.
+//! Bytes written by the retired Electron app's TypeScript stores, which the Rust
+//! stores still import from those installs; not Rust-produced seed data and not
+//! a claim about every historical version or unknown root-envelope field.
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use workspacer_hub::services::{
-    fleet_review::ReviewStore,
-    manager_replacements::ReplacementState,
-    task_store::{TaskStore, revision},
+    fleet::manager_replacements::ReplacementState,
+    fleet::task_store::{TaskStore, revision},
 };
 fn capture(name: &str) -> (Vec<u8>, Value) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -17,14 +17,18 @@ fn capture(name: &str) -> (Vec<u8>, Value) {
     assert_eq!(manifest["artifacts"].as_object().unwrap().len(), 3);
     assert_eq!(manifest["sources"].as_object().unwrap().len(), 6);
     for (source, expected) in manifest["sources"].as_object().unwrap() {
-        assert_eq!(
-            format!(
-                "{:x}",
-                Sha256::digest(std::fs::read(root.join(source)).unwrap())
-            ),
-            expected.as_str().unwrap(),
-            "writer source drift: {source}"
-        );
+        let expected = expected.as_str().unwrap();
+        assert!(expected.len() == 64 && expected.bytes().all(|c| c.is_ascii_hexdigit()));
+        // The writers and the capture script were deleted with the Electron
+        // app; the recorded hashes stay as provenance. A source that comes back
+        // must still be the captured one.
+        if let Ok(bytes) = std::fs::read(root.join(source)) {
+            assert_eq!(
+                format!("{:x}", Sha256::digest(bytes)),
+                expected,
+                "writer source drift: {source}"
+            );
+        }
     }
     let bytes = std::fs::read(directory.join(name)).unwrap();
     assert_eq!(
@@ -102,49 +106,7 @@ fn typescript_task_history_import_keeps_ids_metrics_and_owner_cas_across_rewrite
     assert!(reopened.requests("foreign").unwrap().is_empty());
 }
 #[test]
-fn typescript_git_review_import_survives_absent_worktree_and_preserves_access() {
-    let (bytes, original) = capture("fleet-review.json");
-    assert!(original.get("readers").is_none());
-    let record = &original["records"][0];
-    assert!(
-        !Path::new(record["allocatedCwd"].as_str().unwrap()).exists(),
-        "capture generator removes its isolated worktree"
-    );
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("fleet-review.json");
-    std::fs::write(&file, &bytes).unwrap();
-    let store = ReviewStore::new(dir.path().into(), dir.path().join("home"));
-    let mut request = json!({"ownerSessionId":"manager","workerSessionId":"review-worker","evidenceId":record["id"],"file":"result.txt"});
-    let response = store.read(&request);
-    assert_eq!(response["ok"], true);
-    assert_eq!(response["evidence"], *record);
-    assert!(
-        response["evidence"]["files"][0]["diff"]
-            .as_str()
-            .unwrap()
-            .contains("+after retained review")
-    );
-    request["ownerSessionId"] = json!("foreign");
-    assert_eq!(store.read(&request)["ok"], false);
-    assert_eq!(
-        std::fs::read(&file).unwrap(),
-        bytes,
-        "reads/refusals do not rewrite immutable capture"
-    );
-    store.adopt_owner("manager", "successor").unwrap();
-    drop(store);
-    let reopened = ReviewStore::new(dir.path().into(), dir.path().join("home"));
-    for owner in ["manager", "successor"] {
-        request["ownerSessionId"] = json!(owner);
-        assert_eq!(reopened.read(&request)["evidence"], *record);
-    }
-    request["ownerSessionId"] = json!("foreign");
-    assert_eq!(reopened.read(&request)["ok"], false);
-    let saved: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-    assert_eq!(saved["records"], original["records"]);
-}
-#[test]
-fn typescript_replacement_import_recovers_uncertain_delivery_without_replay() {
+fn typescript_replacement_import_settles_without_replay() {
     let (bytes, original) = capture("manager-replacements.json");
     assert!(original.get("pendingSignatures").is_none());
     let dir = tempfile::tempdir().unwrap();
@@ -158,28 +120,27 @@ fn typescript_replacement_import_recovers_uncertain_delivery_without_replay() {
         bytes,
         "opening alone must not rewrite"
     );
-    state.recover_status().unwrap();
-    let recovered = state.get(id).unwrap();
-    assert_eq!(recovered["phase"], "recovery-required");
-    assert_eq!(recovered["bound"], false);
-    assert_eq!(recovered["deliveries"][0]["status"], "uncertain");
-    assert_eq!(recovered["launch"], original["operations"][0]["launch"]);
-    assert_eq!(recovered["metadata"], original["operations"][0]["metadata"]);
-    assert_eq!(recovered["finishes"], original["operations"][0]["finishes"]);
-    assert!(!state.acknowledged("delivery"));
+    // The capture is a committed handoff caught mid-activation. Only the
+    // dropped desktop board could finish it, so startup settles it on the
+    // successor; the in-flight kickoff becomes uncertain and is not replayed.
+    let tasks = TaskStore::open(dir.path().join("dispatch-history.json")).unwrap();
+    state.settle_abandoned(&tasks).unwrap();
+    let settled = state.get(id).unwrap();
+    assert_eq!(settled["phase"], "complete");
+    assert_eq!(settled["deliveries"][0]["status"], "uncertain");
+    assert_eq!(settled["launch"], original["operations"][0]["launch"]);
+    assert_eq!(settled["metadata"], original["operations"][0]["metadata"]);
+    assert_eq!(settled["finishes"], original["operations"][0]["finishes"]);
     assert!(state.assert_resume("old").is_err());
-    assert!(state.assert_resume("new").is_err());
+    assert!(state.assert_resume("new").is_ok());
     assert_eq!(state.wake_target("old").unwrap(), "new");
-    assert_eq!(state.launch("old").unwrap(), original["launches"]["old"]);
     assert_eq!(
         state.metadata("queued-child").unwrap(),
         original["pendingMetadata"]["queued-child"]
     );
     drop(state);
     let again = ReplacementState::open(file).unwrap();
-    again.recover_status().unwrap();
+    again.settle_abandoned(&tasks).unwrap();
     let repeat = again.get(id).unwrap();
-    assert_eq!(repeat["deliveries"], recovered["deliveries"]);
-    assert_eq!(repeat["phase"], "recovery-required");
-    assert!(!again.acknowledged("delivery"));
+    assert_eq!(repeat, settled);
 }

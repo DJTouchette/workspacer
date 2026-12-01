@@ -13,7 +13,7 @@ fn plan_item(steps: serde_json::Value, at: &str) -> Item {
 
 fn with_items(items: Vec<Item>) -> View {
     let mut next = state("a");
-    next.transcript.snapshot(ConversationSnapshot {
+    next.conversation.transcript.snapshot(ConversationSnapshot {
         seq: items.len() as u64,
         first_seq: 1,
         items,
@@ -83,7 +83,7 @@ fn the_task_list_is_pinned_with_progress_and_folds(cx: &mut TestAppContext) {
         text: "Earlier work scrolled out".into(),
         ..Default::default()
     }]);
-    Arc::make_mut(&mut next.sessions)[0].merge(&serde_json::json!({
+    Arc::make_mut(&mut next.sessions.roster)[0].merge(&serde_json::json!({
         "plan": {"steps":[{"content":"From the row","status":"pending"}]}
     }));
     show(&workspace, &mut visual, next);
@@ -128,8 +128,8 @@ fn driver_notices_are_their_own_subdued_rows(cx: &mut TestAppContext) {
     ]))
     .unwrap();
     let mut next = with_items(Vec::new());
-    next.transcript = Transcript::default();
-    next.transcript.snapshot_for_transport(
+    next.conversation.transcript = Transcript::default();
+    next.conversation.transcript.snapshot_for_transport(
         ConversationSnapshot {
             seq: 3,
             first_seq: 1,
@@ -138,6 +138,7 @@ fn driver_notices_are_their_own_subdued_rows(cx: &mut TestAppContext) {
         true,
     );
     let roles = next
+        .conversation
         .transcript
         .rows
         .iter()

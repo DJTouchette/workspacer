@@ -65,7 +65,7 @@ pub(super) fn render_sidebar(f: &mut Frame, area: Rect, app: &App) {
         // Remote sessions carry their hub, so a fleet spanning machines stays
         // legible: `[work]` in accent while live, dimmed when tombstoned.
         if let Some(h) = &a.hub {
-            name_spans.push(hub_tag(t, h, a.hub_offline));
+            name_spans.push(hub_tag(t, h.as_str(), a.hub_offline));
         }
         // Harpoon pin badge: the 1-based slot, so `<leader>N` is discoverable.
         if let Some(slot) = app.harpoon.iter().position(|s| s == &a.session_id) {
@@ -75,7 +75,7 @@ pub(super) fn render_sidebar(f: &mut Frame, area: Rect, app: &App) {
             ));
         }
         let name = Line::from(name_spans);
-        let stats = derive_stats(a, app.status_lines.get(&a.session_id));
+        let stats = derive_stats(a, app.status_lines.get(a.session_id.as_str()));
         let meta = Line::from(Span::styled(
             meta_line(a, &stats),
             Style::default().fg(t.dim),
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(sc("unknown"), ok());
     }
 
-    /// "other" — emitted by Agent::state() for any unrecognised AgentMode;
+    /// "other" — emitted by Agent::state() for any unrecognised SessionMode;
     /// falls to ok (catch-all).
     #[test]
     fn state_color_other_is_ok() {

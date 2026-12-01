@@ -14,7 +14,7 @@ impl App {
         };
         let remote = self.is_remote_session(&sid);
         let provider = self.provider_for(&sid);
-        let managed = provider != "claude";
+        let managed = !provider.is_claude();
         let cwd = self
             .target_agent()
             .and_then(|a| a.cwd.clone())
@@ -22,7 +22,7 @@ impl App {
         self.picker = Some(Picker {
             title: format!("model · {provider}"),
             kind: PickerKind::Model {
-                provider: provider.clone(),
+                provider: provider.to_string(),
                 effort: None,
             },
             session_id: sid.clone(),
@@ -38,7 +38,7 @@ impl App {
             let tx = self.tx.clone();
             tokio::spawn(async move {
                 let models = cm
-                    .provider_models(&provider, &cwd)
+                    .provider_models(provider.as_str(), cwd.as_str())
                     .await
                     .unwrap_or_default();
                 let _ = tx.send(AppMsg::PickerModels {
@@ -77,16 +77,18 @@ impl App {
         self.probe_providers();
         let source = self.target_agent().map(|a| a.provider.clone());
         let items: Vec<PickerItem> = self
-            .offered_providers(source.as_deref())
+            .offered_providers(source.as_ref())
             .iter()
             .map(|p| PickerItem {
-                id: (*p).to_string(),
-                label: (*p).to_string(),
+                id: p.to_string(),
+                label: p.to_string(),
             })
             .collect();
         let mut picker = Picker {
             title: "hand off to".into(),
-            kind: PickerKind::Handoff { cwd },
+            kind: PickerKind::Handoff {
+                cwd: cwd.into_string(),
+            },
             session_id: sid,
             query: String::new(),
             items,
@@ -216,6 +218,7 @@ impl App {
     /// the brief into its composer (pasted, unsent) like the library-spawn flow;
     /// a managed successor receives it as its first message.
     pub(in crate::app) fn do_handoff(&mut self, sid: String, cwd: String, target: String) {
+        let target = Provider::from(target);
         let drv = self.driver();
         let tx = self.tx.clone();
         let default_profile = self
@@ -240,7 +243,7 @@ impl App {
                  left off — don't start over or redo completed steps. Reply with a one-paragraph \
                  summary of the state and your next step."
             );
-            if target == "claude" {
+            if target.is_claude() {
                 let Some(profile) = default_profile else {
                     let _ = tx.send(AppMsg::Toast("no claude profile to hand off to".into()));
                     return;
@@ -248,14 +251,17 @@ impl App {
                 match drv.spawn(cwd, &profile, None).await {
                     Ok(new_sid) => {
                         let _ = tx.send(AppMsg::Toast(format!("Handed off → {target}")));
-                        seed_prompt(&drv.claudemon, &tx, &new_sid, &prompt).await;
+                        seed_prompt(&drv.claudemon, &tx, new_sid.as_str(), &prompt).await;
                     }
                     Err(e) => {
                         let _ = tx.send(AppMsg::Toast(format!("Successor spawn failed: {e}")));
                     }
                 }
             } else {
-                match drv.spawn_managed(&target, &cwd, None, None, false).await {
+                match drv
+                    .spawn_managed(target.as_str(), &cwd, None, None, false)
+                    .await
+                {
                     Ok(new_sid) => {
                         let _ = tx.send(AppMsg::ManagedSpawned {
                             session_id: new_sid.clone(),
@@ -264,7 +270,7 @@ impl App {
                         let _ = tx.send(AppMsg::Toast(format!("Handed off → {target}")));
                         // Managed adapters boot asynchronously; the message
                         // pipeline queues until the agent is ready, so this lands.
-                        let _ = drv.message(&new_sid, &prompt).await;
+                        let _ = drv.message(new_sid.as_str(), &prompt).await;
                         fetch_agents(&drv.claudemon, &tx).await;
                     }
                     Err(e) => {
@@ -284,12 +290,12 @@ impl App {
             self.set_toast("no agent selected");
             return;
         };
-        // `claude.setPermissionMode` isn't routed across federation.
+        // `sessions.setPermissionMode` isn't routed across federation.
         if self.is_remote_session(&sid) {
             self.set_toast("remote session — change its mode on its own machine");
             return;
         }
-        let managed = self.provider_for(&sid) != "claude";
+        let managed = !self.provider_for(&sid).is_claude();
         let cycle: &[&str] = if managed {
             &["ask", "yolo"]
         } else {
@@ -297,7 +303,7 @@ impl App {
         };
         let cur = self
             .perm_modes
-            .get(&sid)
+            .get(sid.as_str())
             .map(String::as_str)
             .unwrap_or(cycle[0]);
         let idx = cycle.iter().position(|m| *m == cur).unwrap_or(0);
@@ -309,7 +315,7 @@ impl App {
             match drv.set_permission_mode(&sid2, &next).await {
                 Ok(mode) => {
                     let _ = tx.send(AppMsg::PermissionMode {
-                        session_id: sid2,
+                        session_id: sid2.into(),
                         mode,
                     });
                 }

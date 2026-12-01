@@ -4,7 +4,7 @@ date: 2026-09-29
 suggested_doc: usage-accounting
 related_paths:
   - services/hub-rs/src/services/mod.rs
-  - services/hub-rs/src/services/workflow_artifacts/mod.rs
+  - services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs
 promoted: false
 ---
 

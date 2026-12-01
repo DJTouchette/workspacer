@@ -5,7 +5,7 @@ mod caller;
 mod last_exit;
 mod methods;
 use crate::{
-    Handle, Options,
+    Handle,
     client::{Client, DisconnectReason},
     protocol::{Event, Frame, ProviderCaller},
 };
@@ -70,7 +70,7 @@ impl Config {
             "full worker relay requires a separate upstream caller credential"
         );
         anyhow::ensure!(
-            self.node_id.is_empty() || crate::services::nodes::valid_id(&self.node_id),
+            self.node_id.is_empty() || crate::services::topology::nodes::valid_id(&self.node_id),
             "invalid provider node identity"
         );
         Ok(())
@@ -92,8 +92,8 @@ pub(crate) struct Relay {
     stop: watch::Sender<bool>,
     resume: watch::Sender<u64>,
     status: Mutex<Status>,
-    last_exit: Option<crate::services::nodes::ExitRecord>,
-    caller: Option<Arc<UpstreamCaller>>,
+    last_exit: Option<crate::services::topology::nodes::ExitRecord>,
+    pub(crate) caller: Option<Arc<UpstreamCaller>>,
 }
 struct LocalCaller {
     client: Client,
@@ -230,7 +230,10 @@ impl Relay {
             }
         }
         anyhow::ensure!(cache.len() < 128, "provider caller capacity reached");
-        let connection = self.hub.connect_provider_caller(proof.clone()).await?;
+        let connection = self
+            .hub
+            .connect_provider_caller(proof.clone(), self.config.scope)
+            .await?;
         let caller = Arc::new(LocalCaller {
             client: Client::from_connection(connection),
             active: AtomicUsize::new(0),
@@ -277,28 +280,30 @@ impl Relay {
             send(
                 socket,
                 &Frame {
-                    topics: vec!["agent.conversation.".into()],
+                    topics: vec!["sessions.conversation.".into()],
                     ..Frame::op("demand")
                 },
             )
             .await?;
         }
         // Initial/reconnect fleet state is a read, not replay of any accepted mutation.
-        if accepted.contains("sessions.snapshots") && !previous.contains("sessions.snapshots") {
-            if let Ok(rows) = events.call("sessions.snapshots", Value::Null).await {
-                if let Some(rows) = rows.as_array() {
-                    for row in rows {
-                        let event = Event::new("agent.snapshot", "brain", row.clone());
-                        send(
-                            socket,
-                            &Frame {
-                                event: Some(event),
-                                ..Frame::op("publish")
-                            },
-                        )
-                        .await?;
-                    }
-                }
+        if accepted.contains("sessions.snapshots")
+            && !previous.contains("sessions.snapshots")
+            && let Ok(rows) = events
+                .call(workspacer_kernel::methods::SESSIONS_SNAPSHOTS, Value::Null)
+                .await
+            && let Some(rows) = rows.as_array()
+        {
+            for row in rows {
+                let event = Event::new("sessions.snapshot", "brain", row.clone());
+                send(
+                    socket,
+                    &Frame {
+                        event: Some(event),
+                        ..Frame::op("publish")
+                    },
+                )
+                .await?;
             }
         }
         Ok(())
@@ -316,11 +321,17 @@ impl Relay {
             .await
             .map_err(|_| anyhow!("upstream provider hello timed out"))??;
         anyhow::ensure!(hello.op == "hello", "upstream did not send hello");
+        if let Some(mismatch) =
+            crate::protocol::hub_protocol_mismatch("the upstream hub", hello.hub_protocol)
+        {
+            return Err(mismatch.into());
+        }
         send(
             socket,
             &Frame {
                 methods: offered.keys().cloned().collect(),
                 wants_caller_context: true,
+                hub_protocol: crate::protocol::HUB_PROTOCOL,
                 ..Frame::op("register")
             },
         )
@@ -349,16 +360,20 @@ impl Relay {
         let mut registration_retry =
             tokio::time::interval_at(Instant::now() + retry_period, retry_period);
         registration_retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let result=async{loop{if *stop.borrow(){return Ok(())}if let Some(caller)=&self.caller{if caller.paused(){return Err(DisconnectReason::RemoteClose{code:Some(crate::client::MACHINE_STOP_CLOSE_CODE),reason:"upstream caller paused".into()}.into())}if !caller.connected(){bail!("upstream caller unavailable")}}tokio::select!{biased;
+        let result=async{loop{if *stop.borrow(){return Ok(())}
+        if let Some(caller)=&self.caller{if caller.paused(){return Err(DisconnectReason::RemoteClose{code:Some(crate::client::MACHINE_STOP_CLOSE_CODE),reason:"upstream caller paused".into()}.into())}
+        if !caller.connected(){bail!("upstream caller unavailable")}}tokio::select!{biased;
    _=stop.changed()=>return Ok(()),
-   _=async{caller_state.as_mut().unwrap().changed().await},if caller_state.is_some()=>{if self.caller.as_ref().is_some_and(|caller|caller.paused()){return Err(DisconnectReason::RemoteClose{code:Some(crate::client::MACHINE_STOP_CLOSE_CODE),reason:"upstream caller paused".into()}.into())}if self.caller.as_ref().is_some_and(|caller|!caller.connected()){bail!("upstream caller unavailable")}},
-   _=registration_retry.tick(),if accepted.len()<offered.len()=>{send(socket,&Frame{methods:offered.keys().cloned().collect(),wants_caller_context:true,..Frame::op("register")}).await?;},
-   Some(reply)=tasks.join_next()=>{if let Ok(reply)=reply{if reply.generation==generation && cancellations.get(&reply.id).is_some_and(|(id,_)|*id==reply.attempt){cancellations.remove(&reply.id);active_ids.remove(&reply.id);let frame=match reply.result{Ok(value)=>Frame{id:reply.id,result:Some(value),..Frame::op("result")},Err(error)=>Frame::error(reply.id,error.to_string())};send(socket,&frame).await?;}}},
+   _=async{caller_state.as_mut().unwrap().changed().await},if caller_state.is_some()=>{if self.caller.as_ref().is_some_and(|caller|caller.paused()){return Err(DisconnectReason::RemoteClose{code:Some(crate::client::MACHINE_STOP_CLOSE_CODE),reason:"upstream caller paused".into()}.into())}
+   if self.caller.as_ref().is_some_and(|caller|!caller.connected()){bail!("upstream caller unavailable")}},
+   _=registration_retry.tick(),if accepted.len()<offered.len()=>{send(socket,&Frame{methods:offered.keys().cloned().collect(),wants_caller_context:true,hub_protocol:crate::protocol::HUB_PROTOCOL,..Frame::op("register")}).await?;},
+   Some(reply)=tasks.join_next()=>{if let Ok(reply)=reply&& reply.generation==generation && cancellations.get(&reply.id).is_some_and(|(id,_)|*id==reply.attempt){cancellations.remove(&reply.id);active_ids.remove(&reply.id);let frame=match reply.result{Ok(value)=>Frame{id:reply.id,result:Some(value),..Frame::op("result")},Err(error)=>Frame::error(reply.id,error.to_string())};send(socket,&frame).await?;}},
    incoming=receive(socket)=>{
     let frame=incoming?;match frame.op.as_str(){
      "registered"=>{let next=self.accept_registration(frame,offered)?;Self::start_registered_feeds(socket,events,&next,&accepted).await?;if accepted.contains("sessions.conversation")&&!next.contains("sessions.conversation"){demand.clear();events.topics(base.clone()).await?;}accepted=next;},
      "call"=>{if frame.id.is_empty()||frame.id.len()>200{bail!("invalid upstream call identity")};if !accepted.contains(&frame.method){send(socket,&Frame::error(frame.id,"method was not registered by this provider")).await?;continue}
-      if frame.method=="brain.info"{let mut info=json!({"provider":"brain","runtime":"rust","scope":self.config.scope});if !self.config.node_id.is_empty(){info["node"]=self.config.node_id.clone().into();}if let Some(exit)=&self.last_exit{info["lastExit"]=serde_json::to_value(exit)?;}send(socket,&Frame{id:frame.id,result:Some(info),..Frame::op("result")}).await?;continue}
+      if frame.method=="brain.info"{let mut info=json!({"provider":"brain","runtime":"rust","scope":self.config.scope});if !self.config.node_id.is_empty(){info["node"]=self.config.node_id.clone().into();}
+      if let Some(exit)=&self.last_exit{info["lastExit"]=serde_json::to_value(exit)?;}send(socket,&Frame{id:frame.id,result:Some(info),..Frame::op("result")}).await?;continue}
       if tasks.len()>=64||active_ids.contains(&frame.id){send(socket,&Frame::error(frame.id,"provider is busy or call identity is already active")).await?;continue}
       let Some(proof)=frame.provider_caller else{send(socket,&Frame::error(frame.id,"broker-verified provider caller context is required")).await?;continue};if closed_callers.contains(&proof.connection_id){send(socket,&Frame::error(frame.id,"original caller disconnected; request was not admitted")).await?;continue}
       let caller=match self.caller(proof,&mut callers).await{Ok(caller)=>caller,Err(error)=>{send(socket,&Frame::error(frame.id,error.to_string())).await?;continue}};caller.active.fetch_add(1,Ordering::AcqRel);let active=Active(caller);let method=offered[&frame.method].clone();let timeout=crate::protocol::provider_timeout(&method,Duration::from_secs(30));let id=frame.id;active_ids.insert(id.clone());let params=frame.params.unwrap_or(Value::Null);
@@ -366,12 +381,12 @@ impl Relay {
      },
      "cancel"=>{if frame.caller_context_version!=1{bail!("invalid negotiated cancellation")};if let Some((_,task))=cancellations.remove(&frame.id){active_ids.remove(&frame.id);task.abort();}},
      "callerClosed"=>{if frame.caller_context_version!=1{bail!("invalid caller lifecycle frame")};let id=frame.id.parse::<u64>().map_err(|_|anyhow!("invalid caller lifecycle identity"))?;closed_callers.insert(id);callers.retain(|proof,caller|{if proof.connection_id==id{caller.client.close();false}else{true}});if closed_callers.len()>4096{closed_callers.pop_first();}},
-     "demand"=>{if frame.topic.starts_with("agent.conversation.")&&!frame.topic.contains('*')&&frame.topic.len()<=256&&accepted.contains("sessions.conversation"){if frame.demand{if demand.len()<256-base.len(){demand.insert(frame.topic);}}else{demand.remove(&frame.topic);}let mut topics=base.clone();topics.extend(demand.iter().cloned());events.topics(topics).await?;}},
+     "demand"=>{if frame.topic.starts_with("sessions.conversation.")&&!frame.topic.contains('*')&&frame.topic.len()<=256&&accepted.contains("sessions.conversation"){if frame.demand{if demand.len()<256-base.len(){demand.insert(frame.topic);}}else{demand.remove(&frame.topic);}let mut topics=base.clone();topics.extend(demand.iter().cloned());events.topics(topics).await?;}},
      "error"=>{},
      _=>{}
     }
    },
-   event=stream.recv()=>match event{Ok(event)=>{if event.hub.is_empty()&&methods::event_allowed(&event.topic,&accepted,&demand){send(socket,&Frame{event:Some(event),..Frame::op("publish")}).await?;}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{if accepted.contains("sessions.snapshots"){if let Ok(rows)=events.call("sessions.snapshots",Value::Null).await{if let Some(rows)=rows.as_array(){for row in rows{send(socket,&Frame{event:Some(Event::new("agent.snapshot","brain",row.clone())),..Frame::op("publish")}).await?;}}}}let mut topics=base.clone();topics.extend(demand.iter().cloned());events.topics(BTreeSet::new()).await?;events.topics(topics).await?;},Err(_)=>bail!("local provider event stream closed")},
+   event=stream.recv()=>match event{Ok(event)=>{if event.hub.is_empty()&&methods::event_allowed(&event.topic,&accepted,&demand){send(socket,&Frame{event:Some(event),..Frame::op("publish")}).await?;}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{if accepted.contains("sessions.snapshots")&& let Ok(rows)=events.call(workspacer_kernel::methods::SESSIONS_SNAPSHOTS,Value::Null).await&& let Some(rows)=rows.as_array(){for row in rows{send(socket,&Frame{event:Some(Event::new("sessions.snapshot","brain",row.clone())),..Frame::op("publish")}).await?;}}let mut topics=base.clone();topics.extend(demand.iter().cloned());events.topics(BTreeSet::new()).await?;events.topics(topics).await?;},Err(_)=>bail!("local provider event stream closed")},
    _=sweep.tick()=>callers.retain(|_,caller|caller.active.load(Ordering::Acquire)>0||caller.last.lock().unwrap().elapsed()<Duration::from_secs(60)),
   }}}.await;
         // Close cached identities even while active calls hold Arc clones. Local
@@ -465,17 +480,26 @@ impl Relay {
                 .err()
                 .and_then(|error| error.downcast_ref::<DisconnectReason>())
                 .is_some_and(DisconnectReason::is_power_paused);
+            let mismatch = result
+                .as_ref()
+                .err()
+                .and_then(|error| error.downcast_ref::<crate::protocol::HubProtocolMismatch>())
+                .map(ToString::to_string);
             {
                 let mut status = self.status.lock().unwrap();
                 status.connected = false;
                 status.paused = paused;
                 status.registered_methods.clear();
-                status.detail = if paused {
-                    "upstream is stopping; explicit resume is required"
-                } else {
-                    "upstream disconnected; calls are never replayed"
+                if let Some(reason) = &mismatch
+                    && status.detail != *reason
+                {
+                    eprintln!("provider relay: refused upstream: {reason}");
                 }
-                .into();
+                status.detail = match &mismatch {
+                    Some(reason) => reason.clone(),
+                    None if paused => "upstream is stopping; explicit resume is required".into(),
+                    None => "upstream disconnected; calls are never replayed".into(),
+                };
             }
             if *stop.borrow() {
                 break;
@@ -552,26 +576,36 @@ impl Owner {
         self.relay.close();
     }
 }
-pub(crate) fn install(mut options: Options, hub: Handle) -> Result<(Options, Option<Owner>)> {
-    let Some(config) = options.provider_relay.clone() else {
-        return Ok((options, None));
+/// Starts the provider relay a host configured, curating with `layout` (the
+/// central hub's, for a full-scope relay). The owner carries the upstream
+/// caller the MCP facade forwards through.
+pub(crate) fn install(
+    registrar: &mut crate::Registrar,
+    config: Option<Config>,
+    hub: Handle,
+    layout: Option<Arc<std::sync::RwLock<Value>>>,
+) -> Result<Option<Owner>> {
+    let Some(config) = config else {
+        return Ok(None);
     };
-    let relay = Relay::new(config, hub, options.upstream_layout.clone())?;
-    options.upstream_caller = relay.caller.clone();
+    let relay = Relay::new(config, hub, layout)?;
     let caller_task = relay
         .caller
         .clone()
         .map(|caller| tokio::spawn(caller.run()));
-    for method in ["providerRelay.status", "providerRelay.resume"] {
+    for (method, resume) in [
+        ("providerRelay.status", false),
+        ("providerRelay.resume", true),
+    ] {
         let relay = relay.clone();
-        options = options.handler(method, move |caller, _| {
+        registrar.handler(method, move |caller, _| {
             let relay = relay.clone();
             async move {
                 anyhow::ensure!(
                     caller.authenticated_host,
                     "provider relay administration requires the actual host"
                 );
-                if method == "providerRelay.resume" {
+                if resume {
                     relay.resume();
                 }
                 Ok(relay.status())
@@ -580,14 +614,11 @@ pub(crate) fn install(mut options: Options, hub: Handle) -> Result<(Options, Opt
     }
     let running = relay.clone();
     let task = tokio::spawn(running.run());
-    Ok((
-        options,
-        Some(Owner {
-            relay,
-            task,
-            caller_task,
-        }),
-    ))
+    Ok(Some(Owner {
+        relay,
+        task,
+        caller_task,
+    }))
 }
 #[cfg(test)]
 mod tests;

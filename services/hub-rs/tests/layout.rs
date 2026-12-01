@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
-use workspacer_hub::{Caller, Hub, Options, client::Client, services::layout::Layout};
+use workspacer_hub::{Caller, Hub, Options, client::Client, services::shell::layout::Layout};
 
 fn caller(trusted: bool) -> Caller {
     Caller {
@@ -13,6 +13,7 @@ fn caller(trusted: bool) -> Caller {
         scope: "operator".into(),
         plugin_id: String::new(),
         token_id: String::new(),
+        relay_scope: None,
     }
 }
 

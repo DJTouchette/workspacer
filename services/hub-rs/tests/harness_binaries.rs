@@ -1,6 +1,6 @@
 #![cfg(unix)]
 //! `agents.binaries.<provider>` reaches the engine's own probes: the
-//! model-picker's `providers.listModels` runs the configured launcher, picks
+//! model-picker's `launch.models` runs the configured launcher, picks
 //! up a changed or cleared override without a restart, and never runs a path
 //! a bus caller supplied.
 use claudemon::{
@@ -14,7 +14,7 @@ use std::{
     process::Command,
     time::Duration,
 };
-use workspacer_hub::{Options, backend::Backend, client::Client, services::config::Config};
+use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
 
 const FIXTURE: &str = "WKS_HARNESS_BINARIES_FIXTURE";
 
@@ -118,7 +118,7 @@ async fn run(root: PathBuf) {
     let list = async || -> Vec<String> {
         let rows: Value = client
             .call(
-                "providers.listModels",
+                "launch.models",
                 json!({"provider":"opencode","cwd":root,"bin":attacker}),
             )
             .await

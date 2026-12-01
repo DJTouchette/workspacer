@@ -1,0 +1,116 @@
+//! Launch replies read into the Launch slice's slots: provider setup checks,
+//! provider CLI reports and updates, forks.
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::decode::{exactly_true, lenient, object};
+use crate::kernel::SessionId;
+use crate::launch::state::{CliReport, CliRow, CliUpdated, Forked, Setup, UpdatePlan};
+use crate::requests::Reply;
+
+/// `sessions.spawn`'s receipt: the new session and whether its first
+/// message was queued with it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Spawned {
+    #[serde(default, deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(default, deserialize_with = "exactly_true")]
+    pub message_queued: bool,
+}
+
+impl Spawned {
+    pub fn parse(reply: &Value) -> Self {
+        object(reply)
+    }
+
+    /// The session the hub made, when it named one.
+    pub fn session(&self) -> Option<&SessionId> {
+        self.session_id.as_ref().filter(|id| !id.is_empty())
+    }
+}
+
+/// The provider CLIs found on the hub's host (`agents.installed`, or a
+/// setup reply's `installed`): `(provider, found)`, rows missing either
+/// skipped; `None` unless an array.
+pub fn installed<C: FromIterator<(String, bool)>>(rows: &Value) -> Option<C> {
+    #[derive(Default, Deserialize)]
+    struct Row {
+        #[serde(default, deserialize_with = "lenient")]
+        provider: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        found: Option<bool>,
+    }
+    Some(
+        rows.as_array()?
+            .iter()
+            .filter_map(|row| {
+                let row: Row = object(row);
+                Some((row.provider?, row.found?))
+            })
+            .collect(),
+    )
+}
+
+fn text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
+}
+
+/// `{installed, readiness, readinessError}` (see `LaunchRequest::Setup`).
+impl Reply for Setup {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Setup {
+            installed: installed(&reply["installed"]).unwrap_or_default(),
+            readiness: text(&reply["readiness"]["state"]),
+            readiness_error: text(&reply["readinessError"]),
+        })
+    }
+}
+
+/// `crate::launch::provider_cli::report`'s rows; no answer unless an array.
+impl Reply for CliReport {
+    fn parse(reply: &Value) -> Option<Self> {
+        let rows = reply.as_array()?;
+        Some(CliReport(
+            rows.iter()
+                .map(|row| CliRow {
+                    provider: text(&row["provider"]).unwrap_or_default(),
+                    custom_bin: text(&row["customBin"]).unwrap_or_default(),
+                    local: row["local"] == true,
+                    auto_path: text(&row["autoPath"]),
+                    resolved_path: text(&row["resolvedPath"]),
+                    source: text(&row["source"]),
+                    env_var: text(&row["envVar"]),
+                    error: text(&row["error"]),
+                    version: text(&row["version"]),
+                    version_error: text(&row["versionError"]),
+                    update: UpdatePlan {
+                        runnable: row["update"]["runnable"] == true,
+                        display: text(&row["update"]["display"]).unwrap_or_default(),
+                        command: row["update"]["command"] == true,
+                        method: text(&row["update"]["method"]).unwrap_or_default(),
+                    },
+                })
+                .collect(),
+        ))
+    }
+}
+
+/// `crate::launch::provider_cli::update`'s answer.
+impl Reply for CliUpdated {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(CliUpdated {
+            before: text(&reply["before"]),
+            after: text(&reply["after"]),
+        })
+    }
+}
+
+/// `launch.fork`: the new session's id.
+impl Reply for Forked {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Forked {
+            session: super::session::named_session(reply)?,
+        })
+    }
+}

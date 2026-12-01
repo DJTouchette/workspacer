@@ -107,6 +107,18 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         session_id TEXT PRIMARY KEY, metadata TEXT NOT NULL
     )",
     )?;
+    // The launch preambles a prepending driver was handed (`kind = 'exact'`)
+    // and the fork sources whose preambles a session's transcript copies
+    // (`kind = 'origin'`), so a replay can take them back off (see
+    // `session::launch_preamble`). Unversioned for the rollback reason above:
+    // an older binary never reads it.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS launch_preambles (
+        session_id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,
+        recorded_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, kind, value)
+    )",
+    )?;
     // History pages order by (last_event_at, id) with a keyset cursor; the
     // v2 index has no id tiebreak. An index is invisible to an older binary.
     conn.execute_batch(

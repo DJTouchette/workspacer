@@ -4,11 +4,11 @@
       "sha256": "a637b56066b6a7395d0cffb54eea504c2adff47ccc49989aafd75088996094b1",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/lib/fileLock.ts"
       ],
       "tests": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/config.rs",
         "apps/desktop/src/main/lib/fileLock.test.ts",
         "apps/desktop/src/main/lib/configLock.test.ts",
@@ -23,24 +23,24 @@
         "intentionalChanges": [
           "RAII replaces callback-scoped Go release. Config diagnostic text is not an ownership token; existing brief owner-token behavior is unchanged. Per-side wait budgets remain intentionally different."
         ],
-        "validation": "2026-09-29 Linux: eight services::config unit tests passed in /tmp/workspacer-configlock-rust-audit.log; all20 config integration tests passed in /tmp/workspacer-configlock-integration-audit.log (separate unfiltered invocation). Direct brief stale-directory deadline test passed in /tmp/workspacer-configlock-brief-audit.log. Desktop new fault-injected test first failed against old code (/tmp/workspacer-filelock-before.log), then92 tests in fileLock/configLock/configService passed (/tmp/workspacer-configlock-ts-audit.log); remaining350 witness-selected consumer tests passed (/tmp/workspacer-lock-consumers-ts-audit.log). Rust witness mapping incomplete, so owning targets were selected explicitly. Windows runtime/ACL behavior remains a platform gate; OS error classification is checked for the compiled host."
+        "validation": "2026-09-29 Linux: eight services::shell::config unit tests passed in /tmp/workspacer-configlock-rust-audit.log; all20 config integration tests passed in /tmp/workspacer-configlock-integration-audit.log (separate unfiltered invocation). Direct brief stale-directory deadline test passed in /tmp/workspacer-configlock-brief-audit.log. Desktop new fault-injected test first failed against old code (/tmp/workspacer-filelock-before.log), then92 tests in fileLock/configLock/configService passed (/tmp/workspacer-configlock-ts-audit.log); remaining350 witness-selected consumer tests passed (/tmp/workspacer-lock-consumers-ts-audit.log). Rust witness mapping incomplete, so owning targets were selected explicitly. Windows runtime/ACL behavior remains a platform gate; OS error classification is checked for the compiled host."
       }
     },
     "services/hub/cmd/brain/configlock_test.go": {
       "sha256": "fc2b021cc8f4b364aac4a2fd6d30572a13b53cd310116f1e0c578ccfcaad7f08",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/lib/fileLock.ts",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/config.rs",
         "apps/desktop/src/main/lib/fileLock.test.ts",
         "apps/desktop/src/main/lib/configLock.test.ts",
         "apps/desktop/src/main/services/configService.test.ts",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ],
       "review": {
         "behaviors": [
@@ -51,18 +51,18 @@
         "intentionalChanges": [
           "RAII replaces callback-scoped Go release. Config diagnostic text is not an ownership token; existing brief owner-token behavior is unchanged. Per-side wait budgets remain intentionally different."
         ],
-        "validation": "2026-09-29 Linux: eight services::config unit tests passed in /tmp/workspacer-configlock-rust-audit.log; all20 config integration tests passed in /tmp/workspacer-configlock-integration-audit.log (separate unfiltered invocation). Direct brief stale-directory deadline test passed in /tmp/workspacer-configlock-brief-audit.log. Desktop new fault-injected test first failed against old code (/tmp/workspacer-filelock-before.log), then92 tests in fileLock/configLock/configService passed (/tmp/workspacer-configlock-ts-audit.log); remaining350 witness-selected consumer tests passed (/tmp/workspacer-lock-consumers-ts-audit.log). Rust witness mapping incomplete, so owning targets were selected explicitly. Windows runtime/ACL behavior remains a platform gate; OS error classification is checked for the compiled host."
+        "validation": "2026-09-29 Linux: eight services::shell::config unit tests passed in /tmp/workspacer-configlock-rust-audit.log; all20 config integration tests passed in /tmp/workspacer-configlock-integration-audit.log (separate unfiltered invocation). Direct brief stale-directory deadline test passed in /tmp/workspacer-configlock-brief-audit.log. Desktop new fault-injected test first failed against old code (/tmp/workspacer-filelock-before.log), then92 tests in fileLock/configLock/configService passed (/tmp/workspacer-configlock-ts-audit.log); remaining350 witness-selected consumer tests passed (/tmp/workspacer-lock-consumers-ts-audit.log). Rust witness mapping incomplete, so owning targets were selected explicitly. Windows runtime/ACL behavior remains a platform gate; OS error classification is checked for the compiled host."
       }
     },
     "services/hub/cmd/brain/config_writefailure_test.go": {
       "sha256": "d00b45e83ad305dd75dfea1209ee5175b1fb44839fe730e057b20e8ae1bfb09b",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/lib/fileLock.ts"
       ],
       "tests": [
-        "services/hub-rs/src/services/config.rs",
+        "services/hub-rs/src/services/shell/config.rs",
         "services/hub-rs/tests/config.rs",
         "apps/desktop/src/main/lib/fileLock.test.ts",
         "apps/desktop/src/main/lib/configLock.test.ts",
@@ -77,7 +77,7 @@
         "intentionalChanges": [
           "RAII replaces callback-scoped Go release. Config diagnostic text is not an ownership token; existing brief owner-token behavior is unchanged. Per-side wait budgets remain intentionally different."
         ],
-        "validation": "2026-09-29 Linux: eight services::config unit tests passed in /tmp/workspacer-configlock-rust-audit.log; all20 config integration tests passed in /tmp/workspacer-configlock-integration-audit.log (separate unfiltered invocation). Direct brief stale-directory deadline test passed in /tmp/workspacer-configlock-brief-audit.log. Desktop new fault-injected test first failed against old code (/tmp/workspacer-filelock-before.log), then92 tests in fileLock/configLock/configService passed (/tmp/workspacer-configlock-ts-audit.log); remaining350 witness-selected consumer tests passed (/tmp/workspacer-lock-consumers-ts-audit.log). Rust witness mapping incomplete, so owning targets were selected explicitly. Windows runtime/ACL behavior remains a platform gate; OS error classification is checked for the compiled host."
+        "validation": "2026-09-29 Linux: eight services::shell::config unit tests passed in /tmp/workspacer-configlock-rust-audit.log; all20 config integration tests passed in /tmp/workspacer-configlock-integration-audit.log (separate unfiltered invocation). Direct brief stale-directory deadline test passed in /tmp/workspacer-configlock-brief-audit.log. Desktop new fault-injected test first failed against old code (/tmp/workspacer-filelock-before.log), then92 tests in fileLock/configLock/configService passed (/tmp/workspacer-configlock-ts-audit.log); remaining350 witness-selected consumer tests passed (/tmp/workspacer-lock-consumers-ts-audit.log). Rust witness mapping incomplete, so owning targets were selected explicitly. Windows runtime/ACL behavior remains a platform gate; OS error classification is checked for the compiled host."
       }
     }
   }

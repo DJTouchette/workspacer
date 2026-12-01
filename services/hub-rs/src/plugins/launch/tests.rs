@@ -173,17 +173,18 @@ async fn enabled_hook_uses_bound_permit_after_facade_and_sends_only_context() {
     assert_eq!(plan.request["env"]["API_SECRET"], "private-secret");
     assert_eq!(plan.request["env"]["ROUTE"], "http://localhost");
     assert_eq!(probe.0.load(Ordering::SeqCst), 1);
-    let contexts = host.contexts.lock().unwrap();
-    assert_eq!(
-        contexts[0],
-        json!({"version":1,"agent":"codex","cwd":"/project","model":"model-one","resume":true,"provider":{"id":"openai"}})
-    );
-    assert!(
-        !serde_json::to_string(&*contexts)
-            .unwrap()
-            .contains("private")
-    );
-    drop(contexts);
+    {
+        let contexts = host.contexts.lock().unwrap();
+        assert_eq!(
+            contexts[0],
+            json!({"version":1,"agent":"codex","cwd":"/project","model":"model-one","resume":true,"provider":{"id":"openai"}})
+        );
+        assert!(
+            !serde_json::to_string(&*contexts)
+                .unwrap()
+                .contains("private")
+        );
+    }
     assert!(host.consumed.load(Ordering::SeqCst));
     assert!(service.pending.lock().unwrap().is_empty());
     service.revoke("session-one", "generation").await.unwrap();
@@ -213,7 +214,7 @@ async fn revoked_owner_reply_cannot_apply_patch_and_claude_never_probes_codex() 
 }
 #[tokio::test]
 async fn canceled_preparation_after_slow_hook_never_attempts_engine_and_revokes_credentials() {
-    use crate::services::agent_lifecycle::{LaunchEngine, Lifecycle, Phase};
+    use crate::services::launch::agent_lifecycle::{LaunchEngine, Lifecycle, Phase};
     struct Engine(AtomicUsize);
     impl LaunchEngine for Engine {
         fn sessions(&self) -> Operation<'_, Value> {

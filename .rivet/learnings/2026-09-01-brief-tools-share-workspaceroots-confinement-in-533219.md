@@ -12,7 +12,7 @@ promoted: false
 # Brief tools share workspaceRoots confinement in the desktop provider
 
 ## Observation
-The desktop hub capability paths for brief.append, brief.check, and brief.archive all call assertPathAllowed with the shared workspaceRoots() output before touching the brief files. A platform-specific fix in that root/normalization layer therefore covers all three tools without expanding arbitrary filesystem access.
+The desktop hub capability paths for briefs.append, briefs.check, and briefs.archive all call assertPathAllowed with the shared workspaceRoots() output before touching the brief files. A platform-specific fix in that root/normalization layer therefore covers all three tools without expanding arbitrary filesystem access.
 
 ## Impact
 Fixing an individual brief service would leave the other two tools and other shared callers inconsistent.

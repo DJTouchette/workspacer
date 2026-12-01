@@ -118,9 +118,13 @@ impl Manifest {
                 .iter()
                 .filter_map(Value::as_str)
                 .filter_map(|method| method.split('.').next())
+                .chain(crate::retired::namespaces().iter().copied())
                 .map(str::to_owned)
                 .collect()
         });
+        // Current namespaces, and those an earlier release used (`claude`,
+        // `desktop`, `layouts`, `agent`, ...): a plugin claiming one could
+        // answer calls older clients, jobs or prompts still make there.
         if reserved.contains(self.id.split('.').next().unwrap_or("")) {
             bail!("plugin cannot claim a core/provider namespace");
         }
@@ -202,15 +206,14 @@ impl Manifest {
                     if id.is_empty() || !seen.insert(id) {
                         bail!("empty or duplicate contribution");
                     }
-                    if field == "widgets" {
-                        if let Some(sizes) = item.get("sizes").and_then(Value::as_array) {
-                            if sizes.iter().any(|s| {
-                                !s.as_str()
-                                    .is_some_and(|s| ["small", "medium", "large"].contains(&s))
-                            }) {
-                                bail!("unknown widget size");
-                            }
-                        }
+                    if field == "widgets"
+                        && let Some(sizes) = item.get("sizes").and_then(Value::as_array)
+                        && sizes.iter().any(|s| {
+                            !s.as_str()
+                                .is_some_and(|s| ["small", "medium", "large"].contains(&s))
+                        })
+                    {
+                        bail!("unknown widget size");
                     }
                 }
             }

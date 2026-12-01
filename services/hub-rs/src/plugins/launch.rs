@@ -5,8 +5,8 @@ use super::manifest::Manifest;
 use crate::{
     Handle, LaunchPermit,
     services::{
-        agent_lifecycle::{LaunchPreparation, Operation},
-        spawn_plan::Plan,
+        launch::agent_lifecycle::{LaunchPreparation, Operation},
+        launch::spawn_plan::Plan,
     },
 };
 use anyhow::{Result, anyhow, bail};
@@ -276,14 +276,12 @@ pub(crate) struct Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let removed = self.owner.remove(&self.permit);
-        if removed {
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                let host = self.owner.host.clone();
-                let permit = self.permit.clone();
-                runtime.spawn(async move {
-                    let _ = host.check(&permit, true).await;
-                });
-            }
+        if removed && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let host = self.owner.host.clone();
+            let permit = self.permit.clone();
+            runtime.spawn(async move {
+                let _ = host.check(&permit, true).await;
+            });
         }
     }
 }

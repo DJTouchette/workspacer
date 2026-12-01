@@ -2,23 +2,28 @@
 //! in Needs you as Finished, and looking at it on a focused window clears the
 //! mark once.
 use super::*;
-use wks_native::{features::Request, navigation::SessionSection};
+use wks_native::{requests::SessionsRequest, shell::navigation::SessionSection};
 
-fn unseen(version: i64, ids: &[&str]) -> Option<Arc<serde_json::Value>> {
+fn unseen(version: i64, ids: &[&str]) -> Option<wks_native::sessions::sets::UnseenSet> {
     let unseen: serde_json::Map<_, _> = ids
         .iter()
         .map(|id| (id.to_string(), serde_json::json!(1000)))
         .collect();
-    Some(Arc::new(
-        serde_json::json!({"version":version,"unseen":unseen}),
-    ))
+    Some(
+        wks_native::wire::dto::session_sets::unseen_set(
+            &serde_json::json!({"version":version,"unseen":unseen}),
+        )
+        .unwrap(),
+    )
 }
 
 fn marks(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<String> {
     archive_effects(commands)
         .into_iter()
         .filter_map(|c| match c {
-            Command::Request(Request::MarkSeen { session }) => Some(session),
+            Command::Request(wks_native::requests::ContextRequest::Sessions(
+                SessionsRequest::MarkSeen { session },
+            )) => Some(session),
             _ => None,
         })
         .collect()
@@ -34,14 +39,17 @@ fn a_finished_turn_needs_you_until_it_is_looked_at_on_a_focused_window(cx: &mut 
         visual.run_until_parked();
     };
     let mut view = state("a");
-    view.session_unseen = unseen(1, &["a", "b"]);
+    view.sessions.set_unseen(unseen(1, &["a", "b"]));
     show(view.clone(), &mut visual);
     workspace.read_with(&visual, |this, cx| {
         let sections = this.session_sections(cx);
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0].0, SessionSection::NeedsYou);
         let p = this.palette();
-        assert_eq!(this.status_of(&this.view.sessions[1], p).0, "Finished");
+        assert_eq!(
+            this.status_of(&this.view.sessions.roster[1], p).0,
+            "Finished"
+        );
     });
     // A background window is not looking at anything.
     assert!(marks(&mut commands).is_empty());
@@ -55,18 +63,18 @@ fn a_finished_turn_needs_you_until_it_is_looked_at_on_a_focused_window(cx: &mut 
     );
 
     // The hub clears it: a, seen, is Idle and Inactive; b still needs you.
-    view.session_unseen = unseen(2, &["b"]);
+    view.sessions.set_unseen(unseen(2, &["b"]));
     show(view.clone(), &mut visual);
     workspace.read_with(&visual, |this, cx| {
         let p = this.palette();
-        assert_eq!(this.status_of(&this.view.sessions[0], p).0, "Idle");
+        assert_eq!(this.status_of(&this.view.sessions.roster[0], p).0, "Idle");
         let sections = this.session_sections(cx);
         assert_eq!(sections[0], (SessionSection::NeedsYou, vec![(1, 0)]));
         assert_eq!(sections[1], (SessionSection::Inactive, vec![(0, 0)]));
     });
     // A session that is working again is Working, whatever its old mark.
     let mut working = view.clone();
-    Arc::make_mut(&mut working.sessions)[1].state = "responding".into();
+    Arc::make_mut(&mut working.sessions.roster)[1].mode = Some("responding".into());
     show(working, &mut visual);
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.session_sections(cx)[0].0, SessionSection::Working);
@@ -81,14 +89,14 @@ fn a_finished_turn_needs_you_until_it_is_looked_at_on_a_focused_window(cx: &mut 
 fn a_session_waiting_on_delegated_work_says_so(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = state("a");
-    view.session_unseen = unseen(1, &["a", "b"]);
+    view.sessions.set_unseen(unseen(1, &["a", "b"]));
     {
-        let sessions = Arc::make_mut(&mut view.sessions);
+        let sessions = Arc::make_mut(&mut view.sessions.roster);
         // b spawned a Workspacer session that is mid-turn.
         sessions.push(Session {
             id: "worker".into(),
             parent_session_id: "b".into(),
-            state: "responding".into(),
+            mode: Some("responding".into()),
             ..Default::default()
         });
         // a only runs a background shell.
@@ -103,7 +111,7 @@ fn a_session_waiting_on_delegated_work_says_so(cx: &mut TestAppContext) {
     show(view.clone(), &mut visual);
     workspace.read_with(&visual, |this, cx| {
         let p = this.palette();
-        let s = &this.view.sessions;
+        let s = &this.view.sessions.roster;
         // Neither unopened turn is in Needs you while its work goes on.
         let sections = this.session_sections(cx);
         assert_eq!(sections.len(), 1);
@@ -114,22 +122,22 @@ fn a_session_waiting_on_delegated_work_says_so(cx: &mut TestAppContext) {
         assert!(!this.shows_working(&s[0]));
     });
     // Seen, the shell's session names its task; the worker done, b is Finished.
-    view.session_unseen = unseen(2, &["b"]);
-    Arc::make_mut(&mut view.sessions)[2].state = "input".into();
+    view.sessions.set_unseen(unseen(2, &["b"]));
+    Arc::make_mut(&mut view.sessions.roster)[2].mode = Some("input".into());
     show(view.clone(), &mut visual);
     workspace.read_with(&visual, |this, cx| {
         let p = this.palette();
-        let s = &this.view.sessions;
+        let s = &this.view.sessions.roster;
         assert_eq!(this.status_of(&s[0], p), ("Background task", p.busy));
         assert_eq!(this.status_of(&s[1], p).0, "Finished");
         assert!(!this.shows_working(&s[1]));
         assert_eq!(this.session_sections(cx)[0].0, SessionSection::NeedsYou);
     });
     // Offline, the last fleet seen proves nothing.
-    view.connected = false;
-    Arc::make_mut(&mut view.sessions)[2].state = "responding".into();
+    view.shell.connected = false;
+    Arc::make_mut(&mut view.sessions.roster)[2].mode = Some("responding".into());
     show(view, &mut visual);
     workspace.read_with(&visual, |this, _| {
-        assert!(!this.shows_working(&this.view.sessions[1]));
+        assert!(!this.shows_working(&this.view.sessions.roster[1]));
     });
 }

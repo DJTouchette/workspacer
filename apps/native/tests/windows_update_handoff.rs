@@ -22,7 +22,7 @@ mod windows {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
-    use wks_native::updates::{Handoff, Timeouts, hand_off};
+    use wks_native::shell::updates::{InstallerHelper, Timeouts, hand_off};
 
     const VERSION: &str = "9.9.9";
     const PREVIOUS: &str = "9.9.8";
@@ -100,7 +100,8 @@ mod windows {
             std::thread::sleep(Duration::from_millis(50));
         }
         // The production plan for this process, with fixture state and timeouts.
-        let mut handoff = Handoff::current(root.join("download").join(SETUP), VERSION).unwrap();
+        let mut handoff =
+            InstallerHelper::current(root.join("download").join(SETUP), VERSION).unwrap();
         handoff.state_dir = root.join("state");
         handoff.timeouts = timeouts();
         match hand_off(&handoff) {
@@ -485,10 +486,10 @@ mod windows {
     fn a_helper_that_cannot_start_keeps_the_app_open(driver: &Path) {
         let case = Case::new(driver, "no-helper");
         let mut handoff =
-            Handoff::current(case.root.join("download").join(SETUP), VERSION).unwrap();
+            InstallerHelper::current(case.root.join("download").join(SETUP), VERSION).unwrap();
         handoff.state_dir = case.root.join("state");
         handoff.timeouts = timeouts();
-        let missing = Handoff {
+        let missing = InstallerHelper {
             installer: case.root.join("missing.exe"),
             ..handoff.clone()
         };
@@ -496,7 +497,7 @@ mod windows {
             hand_off(&missing)
                 .err()
                 .unwrap()
-                .is::<wks_native::updates::MissingInstaller>()
+                .is::<wks_native::shell::updates::MissingInstaller>()
         );
         handoff.powershell = case.root.join("missing").join("powershell.exe");
         assert!(hand_off(&handoff).is_err(), "a missing helper is an error");

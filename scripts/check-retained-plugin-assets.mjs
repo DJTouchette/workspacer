@@ -10,10 +10,13 @@ const manifest = JSON.parse(fs.readFileSync(path.join(root, 'plugins/examples.pr
 assert.match(manifest.referenceCommit, /^[0-9a-f]{40}$/);
 assert.equal(manifest.files.length, 13);
 const destinations = new Set();
-for (const row of [...manifest.files, manifest.routingFixture]) {
+// The routing-preferences fixture that used to ride here was a renderer test
+// fixture and was deleted with the Electron app.
+assert.equal(manifest.routingFixture, undefined);
+for (const row of manifest.files) {
   assert(!destinations.has(row.destination)); destinations.add(row.destination);
   assert(row.source.startsWith('services/hub/'));
-  assert(row.destination.startsWith('plugins/examples/') || row.destination === 'apps/desktop/tests/fixtures/routing-preferences-view.json');
+  assert(row.destination.startsWith('plugins/examples/'));
   for (const name of [row.source, row.destination]) assert(!name.split('/').includes('..'));
   const hash = (file) => createHash('sha256').update(fs.readFileSync(path.join(root, file))).digest('hex');
   // Original bytes are optional only after the separately reviewed deletion.
@@ -21,4 +24,4 @@ for (const row of [...manifest.files, manifest.routingFixture]) {
   if (row.destinationSha256) assert(row.relocationReason?.trim(), 'relocated bytes need a reviewed reason');
   assert.equal(hash(row.destination), row.destinationSha256 ?? row.sha256, row.destination);
 }
-console.log('Retained plugin13 + routing fixture1 byte/provenance checks passed.');
+console.log('Retained plugin13 byte/provenance checks passed.');

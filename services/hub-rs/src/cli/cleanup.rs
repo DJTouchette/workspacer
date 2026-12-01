@@ -4,7 +4,7 @@
 //! running this beside a live backend is safe; it still needs that backend's
 //! claudemon API for session state, and skips everything without it.
 use super::CommandLine;
-use crate::services::worktrees::{
+use crate::services::workspace::worktrees::{
     artifact_cleanup::{Options, cleanup_worktree_artifacts, load_worktree_cleanup_state},
     artifact_cleanup_scheduler::{min_age, root},
 };

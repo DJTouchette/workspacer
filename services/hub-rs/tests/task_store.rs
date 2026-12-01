@@ -2,13 +2,13 @@ use anyhow::bail;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use workspacer_hub::services::{
-    manager_requests::{ManagerRequests, WorkflowPin},
-    task_store::{OwnerLookup, TaskStore, dependency_state, revision},
+    fleet::manager_requests::{ManagerRequests, WorkflowPin},
+    fleet::task_store::{OwnerLookup, TaskStore, dependency_state, revision},
 };
 fn fixture_cwd(dir: &tempfile::TempDir) -> String {
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    workspacer_hub::services::paths::canonicalize(&project)
+    workspacer_hub::services::platform::paths::canonicalize(&project)
         .unwrap()
         .to_string_lossy()
         .into_owned()
@@ -144,14 +144,18 @@ fn manager_fixture() -> (
     let service = ManagerRequests::new(store.clone(), lookup, pins);
     (dir, store, service, live)
 }
+/// A request an earlier build captured and delivered. Nothing captures new
+/// ones since the desktop composer went; the inbox still serves stored ones.
 fn submitted(service: &ManagerRequests, content: &str, status: &str) -> String {
-    let c = service.prepare("manager", content, false).unwrap();
-    let id = c["requestId"].as_str().unwrap();
-    let d = service.begin_delivery("manager", id).unwrap().unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
     service
-        .finish_delivery(id, d["deliveryId"].as_str().unwrap(), status)
+        .store
+        .transaction(|h| {
+            h.requests.push(json!({"requestId":id,"ownerSessionId":"manager","sourceSessionId":"manager","sourceCwd":"/project","createdAt":"2026-09-28T00:00:00Z","digest":"0".repeat(64),"delivery":status,"attempts":[{"deliveryId":"attempt","status":status,"at":"2026-09-28T00:00:00Z"}],"userContent":content,"revision":2}));
+            Ok(())
+        })
         .unwrap();
-    id.into()
+    id
 }
 fn create(key: &str, cwd: &str) -> Value {
     json!({"key":key,"kind":"create","title":key,"cwd":cwd,"provenance":"explicit","reason":"User requested work"})
@@ -160,14 +164,11 @@ fn resolve(service: &ManagerRequests, id: &str, intents: Value) -> Value {
     service.handle(json!({"op":"resolveRequest","requestId":id,"expectedRevision":service.request("manager",id).unwrap()["revision"],"intents":intents}),"manager")
 }
 #[test]
-fn request_delivery_uncertainty_never_replays_and_resolution_is_idempotent() {
+fn uncertain_request_resolution_is_idempotent() {
     let (dir, store, service, _) = manager_fixture();
     let project_cwd = fixture_cwd(&dir);
     let cwd = project_cwd.as_str();
-    let capture = service.prepare("manager", "two features", false).unwrap();
-    let id = capture["requestId"].as_str().unwrap();
-    service.begin_delivery("manager", id).unwrap().unwrap();
-    assert!(service.begin_delivery("manager", id).unwrap().is_none());
+    let id = &submitted(&service, "two features", "unknown");
     let first = resolve(
         &service,
         id,
@@ -292,13 +293,13 @@ fn outcome_acceptance_requires_exact_current_evidence_and_unblocks_dependents() 
     store.accept(json!({"owner":owner(cwd),"taskId":first,"workflowStepId":"implement","workflowReservationToken":token,"sessionId":"worker","projectCwd":cwd,"executionCwd":cwd}),||Ok(())).unwrap();
     store.release_workflow_dispatch(first, &token).unwrap();
     store
-        .validated("worker", "valid", None, Some(json!({"done":true})))
+        .validated("worker", "valid", Some(json!({"done":true})))
         .unwrap();
     let current = store.task(first).unwrap().unwrap();
     let accepted=service.handle(json!({"op":"acceptTaskOutcome","taskId":first,"cwd":cwd,"expectedTaskRevision":revision(&current),"reason":"Verified tests and diff"}),"manager");
     assert_eq!(accepted["ok"], true, "{accepted}");
     assert_eq!(accepted["readyTasks"][0]["taskId"], second);
-    store.validated("worker", "invalid", None, None).unwrap();
+    store.validated("worker", "invalid", None).unwrap();
     assert_eq!(
         dependency_state(
             &store.task(second).unwrap().unwrap(),
@@ -309,14 +310,8 @@ fn outcome_acceptance_requires_exact_current_evidence_and_unblocks_dependents() 
 }
 
 #[test]
-fn rejected_delivery_can_retry_but_unknown_cannot_and_pending_content_is_bounded() {
+fn pending_request_content_is_deferred_and_bounded() {
     let (_dir, _store, service, _) = manager_fixture();
-    let id = submitted(&service, "retry me", "rejected");
-    let retry = service.begin_delivery("manager", &id).unwrap().unwrap();
-    service
-        .finish_delivery(&id, retry["deliveryId"].as_str().unwrap(), "unknown")
-        .unwrap();
-    assert!(service.begin_delivery("manager", &id).unwrap().is_none());
     let large = "x".repeat(17 * 1024);
     let large_id = submitted(&service, &large, "accepted");
     let pending = service.handle(json!({"op":"requestInbox","view":"pending"}), "manager");
@@ -340,7 +335,7 @@ fn source_mapping_rejects_identifier_substrings_and_foreign_links() {
     let dir = tempfile::tempdir().unwrap();
     let project_cwd = fixture_cwd(&dir);
     let cwd = project_cwd.as_str();
-    use workspacer_hub::services::task_store::references::map_request;
+    use workspacer_hub::services::fleet::task_store::references::map_request;
     let mut intent = create("feature", cwd);
     intent["references"] = json!([{"kind":"ticket","id":"TASK-1"}]);
     assert!(map_request("Please fix éTASK-1 and TASK-1-extra", &[intent.clone()]).is_err());
@@ -419,11 +414,15 @@ fn unchanged_observation_poll_does_not_advance_cas_revision_or_write_disk() {
         .unwrap()
         .unwrap();
     let snapshot = json!({"sessionId":"worker","status":"active","ambientState":"idle","statusLine":{"totalInputTokens":0,"costUSD":0}});
-    store.observe_batch(&[snapshot.clone()]).unwrap();
+    store
+        .observe_batch(std::slice::from_ref(&snapshot))
+        .unwrap();
     let id = receipt["taskId"].as_str().unwrap();
     let first = store.task(id).unwrap().unwrap();
     let raw = std::fs::read(&path).unwrap();
-    store.observe_batch(&[snapshot.clone()]).unwrap();
+    store
+        .observe_batch(std::slice::from_ref(&snapshot))
+        .unwrap();
     assert_eq!(
         revision(&store.task(id).unwrap().unwrap()),
         revision(&first)
@@ -463,43 +462,6 @@ fn accepted_attempt_recovery_does_not_reapply_new_dispatch_policy() {
     std::fs::create_dir(&other).unwrap();
     foreign["projectCwd"] = json!(other);
     assert!(store.accept(foreign, || Ok(())).is_err());
-}
-
-#[test]
-fn host_capture_during_transfer_intent_cannot_be_stranded_after_task_adoption() {
-    use workspacer_hub::services::manager_replacements::ReplacementState;
-    let (dir, store, service, _) = manager_fixture();
-    let project_cwd = fixture_cwd(&dir);
-    let cwd = project_cwd.as_str();
-    let state = ReplacementState::open(dir.path().join("manager-replacements.json")).unwrap();
-    service.set_replacements(state.clone());
-    let prior = service
-        .prepare("manager", "before transfer", false)
-        .unwrap();
-    state.edit(|d|{d.operations.push(json!({"operationId":uuid::Uuid::new_v4().to_string(),"sourceSessionId":"manager","successorSessionId":"successor","phase":"transferring","transferIntent":true,"committed":false,"bound":false,"paneId":"pane","workspaceId":"workspace","workerIds":[],"taskIds":[],"launch":{"options":{"manager":true,"toolScope":"operator","cwd":cwd}},"metadata":[],"signatures":{},"finishes":{},"deliveries":[]}));Ok(())}).unwrap();
-    store.adopt("manager", "successor").unwrap();
-    let fresh = service
-        .prepare("manager", "between adoption and ACK", false)
-        .unwrap();
-    let id = fresh["requestId"].as_str().unwrap();
-    assert_eq!(
-        service.request("successor", id).unwrap()["ownerSessionId"],
-        "successor"
-    );
-    assert_eq!(
-        service.request("successor", id).unwrap()["sourceSessionId"],
-        "manager"
-    );
-    assert!(service.begin_delivery("manager", id).unwrap().is_some());
-    assert!(
-        service
-            .host_request("manager", prior["requestId"].as_str().unwrap())
-            .is_ok()
-    );
-    assert_eq!(
-        service.handle(json!({"op":"requestContent","requestId":id}), "manager")["ok"],
-        false
-    );
 }
 
 #[test]
@@ -559,7 +521,7 @@ fn windows_project_aliases_preserve_task_owner_revision_and_distinct_project_gua
     let other = dir.path().join("DifferentProject");
     std::fs::create_dir(&project).unwrap();
     std::fs::create_dir(&other).unwrap();
-    let canonical = workspacer_hub::services::paths::canonicalize(&project).unwrap();
+    let canonical = workspacer_hub::services::platform::paths::canonicalize(&project).unwrap();
     let canonical = canonical.to_str().unwrap();
     let plain = canonical.strip_prefix(r"\\?\").unwrap_or(canonical);
     let git_style = plain.replace('\\', "/").to_lowercase();

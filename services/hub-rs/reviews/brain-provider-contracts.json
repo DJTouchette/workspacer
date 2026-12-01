@@ -4,11 +4,11 @@
       "status": "ported",
       "sha256": "81a25ddd9d7847aff7913500d6538ba04d5a83c13560f5190d797b4e53fc8d2d",
       "replacement": [
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "contracts/context-health-cases.json"
       ],
       "tests": [
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/claudemon/src/providers/codex.rs",
         "apps/desktop/src/main/services/thresholdWatch.test.ts"
       ],
@@ -28,8 +28,8 @@
       "status": "ported",
       "sha256": "bf13563c2655291a016dd7d3f3a194c83573f49ef87832b54f8b63c77b048450",
       "replacement": [
-        "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/stores.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
         "contracts/filename-slug-cases.json"
       ],
       "tests": [
@@ -50,9 +50,9 @@
       "status": "ported",
       "sha256": "e8e87065e092a69c36cc5a0cfc85c742965cc310985fab2eef6e9dbb98ca0659",
       "replacement": [
-        "services/hub-rs/src/services/stores.rs",
-        "services/hub-rs/src/services/stores/yaml_strings.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
+        "services/hub-rs/src/services/shell/stores/yaml_strings.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "apps/desktop/src/main/lib/providerParity.ts",
         "apps/desktop/src/main/services/layoutService.ts",
         "apps/desktop/src/main/services/sessionService.ts",
@@ -70,7 +70,7 @@
         "behaviors": [
           "Read every primitive and real-lister assertion. New Rust consumer executes the frozen4 order/7 scalar/10 suffix vectors with separate observed floors. Actual library.list and fs.listDir consume fixture inputs including the astral UTF8 ordering control; real saved-state rows cover descending timestamps and strict numeric/container fallback. Mixed .md casing derives the same IDs, and blank titles fall back to IDs.",
           "Measured the original missing behaviors before fixing: whitespace-only library title stayed blank, and Rust/desktop disagreed on unquoted YAML timestamps. Title fallback now checks exactly space/tab/LF/VT/FF/CR, preserving padded nonblank text, NEL and BOM; actual markdown-file controls cover them.",
-          "Existing Rust saves used unquoted timestamps. New upgrade tests reproduce that writer form, preserve date visibility/order and unchanged sessions.load documents, and verify LIST does not rewrite source files. Valid implicit or explicitly tagged timestamp values normalize only in LIST; quoted/explicit-string values remain exact. Generic scalar/title coercion remains strict.",
+          "Existing Rust saves used unquoted timestamps. New upgrade tests reproduce that writer form, preserve date visibility/order and unchanged layoutPresets.load documents, and verify LIST does not rewrite source files. Valid implicit or explicitly tagged timestamp values normalize only in LIST; quoted/explicit-string values remain exact. Generic scalar/title coercion remains strict.",
           "Safe yaml-rust parser events recover only root timestamp/createdAt style, aliases and tag directives. The exact installed js-yaml scalar grammar\u2014not broad chrono parsing\u2014drives normalization, including two-digit minute/second requirements, date-only width, Date.UTC year0..99 behavior, calendar overflow, offset subtraction, fractional millisecond truncation and extended-year ISO output. Invalid explicit timestamp tags are omitted from LIST without rewriting files.",
           "New saves retain the human YAML emitter and quote only the generated root timestamp using parser-reported character-to-byte span plus exact-value verification. The actual Stores producer emits two real saved documents and68 actual LIST projections; the desktop CLI decodes those exact bytes with installed js-yaml and checks all type/projection results. Original Go yaml.v3 separately decoded both actual new saves with string timestamps and identical document contents.",
           "Active fixture loaders now point at real Rust replay/public-lister tests while retaining original Go pointers as referenceLoaders. All frozen JSON case bytes and Go source files remain unchanged. Existing source guard remains122 methods/126 dangerous bindings/23 opaque with zero errors."
@@ -102,10 +102,10 @@
   "readyToStage": [
     "services/hub-rs/Cargo.toml",
     "services/hub-rs/Cargo.lock",
-    "services/hub-rs/src/services/stores.rs",
-    "services/hub-rs/src/services/stores/yaml_strings.rs",
-    "services/hub-rs/src/services/library.rs",
-    "services/hub-rs/src/services/thresholds.rs",
+    "services/hub-rs/src/services/shell/stores.rs",
+    "services/hub-rs/src/services/shell/stores/yaml_strings.rs",
+    "services/hub-rs/src/services/workspace/library.rs",
+    "services/hub-rs/src/services/fleet/thresholds.rs",
     "services/hub-rs/tests/provider_parity.rs",
     "services/hub-rs/tests/stores.rs",
     "services/hub-rs/tests/library.rs",

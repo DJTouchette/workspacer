@@ -5,8 +5,8 @@
 #
 # Build it first with `make build-native`. This used to start the Electron
 # AppImage with remote sharing forced on (WORKSPACER_REMOTE_SHARE=1); the native
-# app does not read that variable, so nothing is forced here. That Electron
-# loop is still `make dev-share`.
+# app does not read that variable, so nothing is forced here. The Electron app
+# has since been deleted.
 set -euo pipefail
 BINARY="$(dirname "$0")/apps/native/target/release/wks-native"
 if [[ ! -x "$BINARY" ]]; then

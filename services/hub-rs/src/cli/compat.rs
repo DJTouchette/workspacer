@@ -82,15 +82,13 @@ where
                     || args.get(index + 1).is_some_and(|next| {
                         next.to_str().is_some_and(|next| !next.starts_with('-'))
                     });
-                if consumes {
-                    if let Some(next) = args.get(index + 1) {
-                        // An equals separator makes a leading-dash value literal
-                        // to Clap, just as Go's flag parser treats the next argv.
-                        // Append the OsString itself so non-UTF8 filenames survive.
-                        flag.push("=");
-                        flag.push(next);
-                        value = true;
-                    }
+                if consumes && let Some(next) = args.get(index + 1) {
+                    // An equals separator makes a leading-dash value literal
+                    // to Clap, just as Go's flag parser treats the next argv.
+                    // Append the OsString itself so non-UTF8 filenames survive.
+                    flag.push("=");
+                    flag.push(next);
+                    value = true;
                 }
             }
             out.push(flag);
@@ -111,7 +109,6 @@ pub(super) fn boolean(value: &str) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::cli::{Command, CommandLine, TokenCommand};
     #[test]
     fn legacy_aliases_preserve_flag_values_inline_values_and_end_of_options() {

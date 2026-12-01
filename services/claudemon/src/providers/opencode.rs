@@ -470,6 +470,52 @@ fn usage_from(v: &Value) -> Option<AgentUpdate> {
     })
 }
 
+// ── Provider port ───────────────────────────────────────────────────────────
+
+/// OpenCode's [`ProviderAdapter`](super::adapter::ProviderAdapter): a managed
+/// driver with a live model catalog and nothing else the engine branches on.
+pub struct OpenCodeAdapter;
+
+/// The one OpenCode adapter, returned by [`super::adapter::managed_adapter`].
+pub static ADAPTER: OpenCodeAdapter = OpenCodeAdapter;
+
+impl super::adapter::ProviderAdapter for OpenCodeAdapter {
+    fn provider(&self) -> crate::session::state::Provider {
+        crate::session::state::Provider::OpenCode
+    }
+
+    /// OpenCode has no system-prompt channel wired: the first prompt
+    /// carries them.
+    fn prepends_instructions(&self) -> bool {
+        true
+    }
+
+    fn spawn(&self, launch: super::adapter::ManagedLaunch<'_>) {
+        spawn_session(
+            launch.store.clone(),
+            launch.conv.clone(),
+            launch.session_id.to_string(),
+            launch.payload.cwd.clone(),
+            launch.payload.model.clone(),
+            launch.bin,
+            launch.payload.yolo,
+            launch.facade,
+        )
+    }
+
+    fn lists_models(&self) -> bool {
+        true
+    }
+
+    fn list_models<'a>(
+        &self,
+        bin: &'a str,
+        cwd: &'a str,
+    ) -> super::adapter::BoxFuture<'a, anyhow::Result<Vec<ModelInfo>>> {
+        Box::pin(list_models(bin, cwd))
+    }
+}
+
 // ── Live client ─────────────────────────────────────────────────────────────
 
 /// Spawn and drive an OpenCode-managed session in the background. Returns

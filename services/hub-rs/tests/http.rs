@@ -32,9 +32,7 @@ async fn health_hides_topology_and_websocket_checks_credentials_host_and_origin(
         private["methodNames"],
         json!([
             "federation.peers",
-            "federation.peersConfig",
             "federation.resumePeer",
-            "federation.savePeersConfig",
             "files.upload",
             "fixture.echo",
             "fleet.dispatchTargets",
@@ -44,7 +42,6 @@ async fn health_hides_topology_and_websocket_checks_credentials_host_and_origin(
             "plugins.tools",
             "remote.pairingInfo",
             "remote.setSharing",
-            "remote.sharingInfo",
             "remote.tailscaleInfo",
             "remote.tailscaleServe",
             "remote.tokenGetOrCreate",

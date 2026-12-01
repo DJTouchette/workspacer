@@ -12,7 +12,6 @@
           "expected"
         ],
         "loaders": [
-          "apps/desktop/src/main/shared/fleetMessages.test.ts::portableFleetMessageContracts",
           "services/hub-rs/tests/fleet_messages.rs::shared_fleet_message_contracts"
         ]
       },
@@ -23,7 +22,6 @@
           "expected"
         ],
         "loaders": [
-          "apps/desktop/src/main/shared/fleetMessages.test.ts::portableFleetMessageContracts",
           "services/hub-rs/tests/fleet_messages.rs::shared_fleet_message_contracts"
         ]
       }

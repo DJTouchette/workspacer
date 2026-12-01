@@ -1,22 +1,31 @@
 //! Settings pages, hub settings, remote sharing, updates and alerts.
 use super::*;
 
-/// Settings → Agents shows the hub's child-agent access setting as read
+/// Settings → Providers shows the hub's child-agent access setting as read
 /// (never assumed), and the switch asks the hub to change it.
 #[gpui::test]
 fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext) {
-    use wks_native::features::{Request, RequestState};
+    use wks_native::requests::ShellRequest;
+
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
-    let read = std::iter::from_fn(|| commands.try_recv().ok())
-        .any(|c| matches!(c, Command::Request(Request::ChildAccess { set: None })));
+    let read = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+        matches!(
+            c,
+            Command::Request(ContextRequest::Shell(ShellRequest::ChildAccess {
+                set: None
+            }))
+        )
+    });
     assert!(read, "opening Settings reads the hub's setting");
     visual.run_until_parked();
     assert!(visual.debug_bounds("setting-child-access").is_some());
@@ -26,16 +35,14 @@ fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestApp
         assert_eq!(this.extras.child_access, None)
     });
     let mut next = state("a");
-    next.requests.insert(
-        "child-access",
-        RequestState {
-            number: 1,
-            request: Request::ChildAccess { set: None },
-            loading: false,
-            value: Arc::new(serde_json::json!({"childFullAccess":false,"fleetFullAccess":true})),
-            error: None,
-        },
-    );
+    next.shell.child_access = (RequestState {
+        number: 1,
+        request: ShellRequest::ChildAccess { set: None }.into(),
+        loading: false,
+        value: Arc::new(serde_json::json!({"childFullAccess":false,"fleetFullAccess":true})),
+        error: None,
+    })
+    .into();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(next), window, cx))
     });
@@ -50,22 +57,20 @@ fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestApp
     );
     visual.run_until_parked();
     let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::ChildAccess { set }) => Some(set),
+        Command::Request(ContextRequest::Shell(ShellRequest::ChildAccess { set })) => Some(set),
         _ => None,
     });
     assert_eq!(set, Some(Some(true)));
     // A refused save leaves the last confirmed value in place.
     let mut refused = state("a");
-    refused.requests.insert(
-        "child-access",
-        RequestState {
-            number: 2,
-            request: Request::ChildAccess { set: Some(true) },
-            loading: false,
-            value: Arc::new(serde_json::Value::Null),
-            error: Some("operator scope required".into()),
-        },
-    );
+    refused.shell.child_access = (RequestState {
+        number: 2,
+        request: ShellRequest::ChildAccess { set: Some(true) }.into(),
+        loading: false,
+        value: Arc::new(serde_json::Value::Null),
+        error: Some("operator scope required".into()),
+    })
+    .into();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(refused), window, cx);
@@ -74,37 +79,42 @@ fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestApp
     });
 }
 
-/// Settings → Agents shows the hub's job access setting as read and the
+/// Settings → Providers shows the hub's job access setting as read and the
 /// switch asks the hub to change it; a refused save keeps the last value.
 #[gpui::test]
 fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext) {
-    use wks_native::features::{Request, RequestState};
+    use wks_native::requests::ShellRequest;
+
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
-    let read = std::iter::from_fn(|| commands.try_recv().ok())
-        .any(|c| matches!(c, Command::Request(Request::JobAccess { set: None })));
+    let read = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+        matches!(
+            c,
+            Command::Request(ContextRequest::Shell(ShellRequest::JobAccess { set: None }))
+        )
+    });
     assert!(read, "opening Settings reads the hub's setting");
     visual.simulate_resize(size(px(1000.), px(2000.)));
     visual.run_until_parked();
     assert!(visual.debug_bounds("setting-job-access").is_some());
     let mut next = state("a");
-    next.requests.insert(
-        "job-access",
-        RequestState {
-            number: 1,
-            request: Request::JobAccess { set: None },
-            loading: false,
-            value: Arc::new(serde_json::json!({"jobFullAccess":false})),
-            error: None,
-        },
-    );
+    next.shell.job_access = (RequestState {
+        number: 1,
+        request: ShellRequest::JobAccess { set: None }.into(),
+        loading: false,
+        value: Arc::new(serde_json::json!({"jobFullAccess":false})),
+        error: None,
+    })
+    .into();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(next), window, cx))
     });
@@ -119,21 +129,19 @@ fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext)
     );
     visual.run_until_parked();
     let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::JobAccess { set }) => Some(set),
+        Command::Request(ContextRequest::Shell(ShellRequest::JobAccess { set })) => Some(set),
         _ => None,
     });
     assert_eq!(set, Some(Some(true)));
     let mut refused = state("a");
-    refused.requests.insert(
-        "job-access",
-        RequestState {
-            number: 2,
-            request: Request::JobAccess { set: Some(true) },
-            loading: false,
-            value: Arc::new(serde_json::Value::Null),
-            error: Some("operator scope required".into()),
-        },
-    );
+    refused.shell.job_access = (RequestState {
+        number: 2,
+        request: ShellRequest::JobAccess { set: Some(true) }.into(),
+        loading: false,
+        value: Arc::new(serde_json::Value::Null),
+        error: Some("operator scope required".into()),
+    })
+    .into();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(refused), window, cx);
@@ -142,22 +150,31 @@ fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext)
     });
 }
 
-/// Settings → Agents: skipping external MCP servers is the hub's shared
+/// Settings → Providers: skipping external MCP servers is the hub's shared
 /// `agents.ignoreExternalMcp`, read on open and kept on a refused save.
 #[gpui::test]
 fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext) {
-    use wks_native::features::{Request, RequestState};
+    use wks_native::requests::ShellRequest;
+
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
-    let read = std::iter::from_fn(|| commands.try_recv().ok())
-        .any(|c| matches!(c, Command::Request(Request::ExternalMcp { set: None })));
+    let read = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+        matches!(
+            c,
+            Command::Request(ContextRequest::Shell(ShellRequest::ExternalMcp {
+                set: None
+            }))
+        )
+    });
     assert!(read, "opening Settings reads the hub's setting");
     visual.simulate_resize(size(px(1000.), px(2000.)));
     visual.run_until_parked();
@@ -168,16 +185,14 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
     visual.run_until_parked();
     assert!(visual.debug_bounds("setting-external-mcp").is_some());
     let mut next = state("a");
-    next.requests.insert(
-        "external-mcp",
-        RequestState {
-            number: 1,
-            request: Request::ExternalMcp { set: None },
-            loading: false,
-            value: Arc::new(serde_json::json!({"ignoreExternalMcp":false})),
-            error: None,
-        },
-    );
+    next.shell.external_mcp = (RequestState {
+        number: 1,
+        request: ShellRequest::ExternalMcp { set: None }.into(),
+        loading: false,
+        value: Arc::new(serde_json::json!({"ignoreExternalMcp":false})),
+        error: None,
+    })
+    .into();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(next), window, cx))
     });
@@ -192,21 +207,19 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
     );
     visual.run_until_parked();
     let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::ExternalMcp { set }) => Some(set),
+        Command::Request(ContextRequest::Shell(ShellRequest::ExternalMcp { set })) => Some(set),
         _ => None,
     });
     assert_eq!(set, Some(Some(true)));
     let mut refused = state("a");
-    refused.requests.insert(
-        "external-mcp",
-        RequestState {
-            number: 2,
-            request: Request::ExternalMcp { set: Some(true) },
-            loading: false,
-            value: Arc::new(serde_json::Value::Null),
-            error: Some("operator scope required".into()),
-        },
-    );
+    refused.shell.external_mcp = (RequestState {
+        number: 2,
+        request: ShellRequest::ExternalMcp { set: Some(true) }.into(),
+        loading: false,
+        value: Arc::new(serde_json::Value::Null),
+        error: Some("operator scope required".into()),
+    })
+    .into();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(refused), window, cx);
@@ -220,7 +233,10 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
 /// last confirmed choice when the hub refuses.
 #[gpui::test]
 fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut TestAppContext) {
-    use wks_native::features::{Request, RequestState};
+    use wks_native::requests::SessionsRequest;
+
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -230,24 +246,27 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
             this.settings_section = settings::SettingsSection::Workspace;
         })
     });
-    let read = std::iter::from_fn(|| commands.try_recv().ok())
-        .any(|c| matches!(c, Command::Request(Request::TerminalShell { set: None })));
+    let read = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+        matches!(
+            c,
+            Command::Request(ContextRequest::Sessions(SessionsRequest::TerminalShell {
+                set: None
+            }))
+        )
+    });
     assert!(read, "opening Settings reads the hub's shells");
     visual.simulate_resize(size(px(1000.), px(1600.)));
     visual.run_until_parked();
     assert!(visual.debug_bounds("setting-terminal-shell").is_some());
     let shells = |number, request, value: serde_json::Value, error: Option<&str>| {
         let mut next = state("a");
-        next.requests.insert(
-            "terminal-shell",
-            RequestState {
-                number,
-                request,
-                loading: false,
-                value: Arc::new(value),
-                error: error.map(str::to_owned),
-            },
-        );
+        next.put_request(RequestState {
+            number,
+            request,
+            loading: false,
+            value: Arc::new(value),
+            error: error.map(str::to_owned),
+        });
         Arc::new(next)
     };
     let listed = serde_json::json!({"shell":"wsl.exe","default":"powershell.exe","listError":null,"shells":[
@@ -261,7 +280,7 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
             this.update_view(
                 shells(
                     1,
-                    Request::TerminalShell { set: None },
+                    ContextRequest::Sessions(SessionsRequest::TerminalShell { set: None }),
                     listed.clone(),
                     None,
                 ),
@@ -272,70 +291,90 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
     });
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.extras.terminal_shell.as_ref(), Some(&listed))
+        assert_eq!(
+            this.extras.terminal_shell.as_deref(),
+            <wks_native::sessions::terminal::ShellSettings as wks_native::requests::Reply>::parse(
+                &listed
+            )
+            .as_ref()
+        )
     });
     // Picking the configured shell again sends nothing.
     let wsl = visual.debug_bounds("terminal-shell-2").unwrap();
     visual.simulate_click(wsl.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     assert!(
-        !std::iter::from_fn(|| commands.try_recv().ok())
-            .any(|c| matches!(c, Command::Request(Request::TerminalShell { set: Some(_) })))
+        !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Sessions(SessionsRequest::TerminalShell {
+                set: Some(_)
+            }))
+        ))
     );
     let git = visual.debug_bounds("terminal-shell-3").unwrap();
     visual.simulate_click(git.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::TerminalShell { set: Some(path) }) => Some(path),
+        Command::Request(ContextRequest::Sessions(SessionsRequest::TerminalShell {
+            set: Some(path),
+        })) => Some(path),
         _ => None,
     });
     assert_eq!(set.as_deref(), Some(r"C:\Program Files\Git\bin\bash.exe"));
-    // A refused save (not the hub's owner) keeps the confirmed choice and
+    // A save the hub dropped (not the hub's owner) keeps the confirmed choice and
     // says why.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(
                 shells(
                     2,
-                    Request::TerminalShell {
+                    ContextRequest::Sessions(SessionsRequest::TerminalShell {
                         set: Some(r"C:\Program Files\Git\bin\bash.exe".into()),
-                    },
+                    }),
                     serde_json::Value::Null,
-                    Some("desktop services require the authenticated server owner's connection"),
+                    Some("The hub did not save the setting (its config may be busy); try again"),
                 ),
                 window,
                 cx,
             );
-            assert_eq!(this.extras.terminal_shell.as_ref(), Some(&listed));
+            assert_eq!(
+            this.extras.terminal_shell.as_deref(),
+            <wks_native::sessions::terminal::ShellSettings as wks_native::requests::Reply>::parse(&listed).as_ref()
+        );
         })
     });
     visual.run_until_parked();
     assert!(visual.debug_bounds("terminal-shell-status").is_some());
 }
 
-/// Settings → Agents shows the hub's automatic-title settings as read,
+/// Settings → Providers shows the hub's automatic-title settings as read,
 /// changes one field per action, offers the edited harness's live
 /// catalog (plus a configured ID it does not list, never substituted), and
 /// keeps the last confirmed state when the hub refuses a change.
 #[gpui::test]
 fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut TestAppContext) {
-    use wks_native::features::{Request, RequestState, TitleChange};
+    use wks_native::requests::SessionsRequest;
+
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
+    use wks_native::sessions::titles::TitleChange;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
-            this.settings.default_provider = wks_native::navigation::Provider::Codex;
+            this.settings.default_provider = wks_native::kernel::Provider::Codex;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     let opened: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
-    assert!(
-        opened
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::Titles { set: None })))
-    );
+    assert!(opened.iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Sessions(SessionsRequest::Titles {
+            set: None
+        }))
+    )));
     // The default agent's harness is edited first, with its own catalog.
     assert!(opened.iter().any(|c| matches!(c, Command::LoadModels { key, .. } if key.provider == "codex" && key.cwd.is_empty())));
     visual.simulate_resize(size(px(1000.), px(1900.)));
@@ -344,7 +383,7 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
     assert!(visual.debug_bounds("setting-title-model").is_some());
     let titles = |number, value: serde_json::Value, error: Option<&str>| {
         let mut next = state("a");
-        next.catalog = wks_native::launch::Catalog {
+        next.launch.catalog = wks_native::launch::Catalog {
             key: CatalogKey {
                 provider: "codex".into(),
                 cwd: String::new(),
@@ -357,16 +396,13 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
             }],
             ..Default::default()
         };
-        next.requests.insert(
-            "titles",
-            RequestState {
-                number,
-                request: Request::Titles { set: None },
-                loading: false,
-                value: Arc::new(value),
-                error: error.map(str::to_owned),
-            },
-        );
+        next.put_request(RequestState {
+            number,
+            request: SessionsRequest::Titles { set: None }.into(),
+            loading: false,
+            value: Arc::new(value),
+            error: error.map(str::to_owned),
+        });
         Arc::new(next)
     };
     let read = serde_json::json!({"enabled":true,"provider":"","models":{"codex":"gpt-legacy-pinned"},"legacyModel":"haiku"});
@@ -377,7 +413,13 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
     });
     visual.run_until_parked();
     workspace.read_with(&visual, |this, cx| {
-        assert_eq!(this.extras.titles.as_ref(), Some(&read));
+        assert_eq!(
+            this.extras.titles.as_deref(),
+            <wks_native::sessions::titles::TitleSettings as wks_native::requests::Reply>::parse(
+                &read
+            )
+            .as_ref()
+        );
         assert_eq!(this.title_harness(), "codex");
         let picker = this.extras.title_picker.read(cx);
         // The configured ID is shown as chosen even though the catalog
@@ -392,7 +434,7 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
     visual.simulate_click(pin.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
-    assert!(sent.iter().any(|c| matches!(c, Command::Request(Request::Titles { set: Some(TitleChange::Provider(p)) }) if p == "codex")));
+    assert!(sent.iter().any(|c| matches!(c, Command::Request(ContextRequest::Sessions(SessionsRequest::Titles { set: Some(TitleChange::Provider(p)) })) if p == "codex")));
     // Switch to the Codex tab to pick Codex's title model from its live catalog.
     let codex_tab = visual.debug_bounds("agents-tab-codex").unwrap();
     visual.simulate_click(codex_tab.center(), gpui::Modifiers::none());
@@ -410,7 +452,9 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
     visual.simulate_keystrokes("enter up enter");
     visual.run_until_parked();
     let picked = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::Titles { set: Some(change) }) => Some(change),
+        Command::Request(ContextRequest::Sessions(SessionsRequest::Titles {
+            set: Some(change),
+        })) => Some(change),
         _ => None,
     });
     assert_eq!(
@@ -432,7 +476,9 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
     );
     visual.run_until_parked();
     let off = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::Titles { set: Some(change) }) => Some(change),
+        Command::Request(ContextRequest::Sessions(SessionsRequest::Titles {
+            set: Some(change),
+        })) => Some(change),
         _ => None,
     });
     assert_eq!(off, Some(TitleChange::Enabled(false)));
@@ -444,7 +490,10 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
                 window,
                 cx,
             );
-            assert_eq!(this.extras.titles.as_ref(), Some(&read));
+            assert_eq!(
+            this.extras.titles.as_deref(),
+            <wks_native::sessions::titles::TitleSettings as wks_native::requests::Reply>::parse(&read).as_ref()
+        );
         })
     });
     visual.run_until_parked();
@@ -576,7 +625,7 @@ fn background_turn_end_alerts_once_without_posting_a_real_toast(cx: &mut TestApp
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut next = state("b");
-                Arc::make_mut(&mut next.sessions)[0].state = session_state.into();
+                Arc::make_mut(&mut next.sessions.roster)[0].mode = Some(session_state.into());
                 this.update_view(Arc::new(next), window, cx);
             })
         });
@@ -660,20 +709,17 @@ fn available_update_shows_a_pill_and_installs_from_about(cx: &mut TestAppContext
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.requests.insert(
-                "updates",
-                wks_native::features::RequestState {
-                    number: 1,
-                    request: wks_native::features::Request::Updates,
-                    loading: false,
-                    value: Arc::new(serde_json::json!({
-                        "channel":"nightly","installed":"0.169.0-nightly.1",
-                        "latest":"0.170.0-nightly.1","update_available":true,
-                        "installable":true,"asset":asset.clone()
-                    })),
-                    error: None,
-                },
-            );
+            next.put_request(wks_native::requests::RequestState {
+                number: 1,
+                request: wks_native::requests::ShellRequest::Updates.into(),
+                loading: false,
+                value: Arc::new(serde_json::json!({
+                    "channel":"nightly","installed":"0.169.0-nightly.1",
+                    "latest":"0.170.0-nightly.1","update_available":true,
+                    "installable":true,"asset":asset.clone()
+                })),
+                error: None,
+            });
             this.update_view(Arc::new(next), window, cx)
         })
     });
@@ -689,7 +735,9 @@ fn available_update_shows_a_pill_and_installs_from_about(cx: &mut TestAppContext
     visual.simulate_click(install.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     let requested = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(wks_native::features::Request::DownloadUpdate { asset }) => Some(asset),
+        Command::Request(ContextRequest::Shell(
+            wks_native::requests::ShellRequest::DownloadUpdate { asset },
+        )) => Some(asset),
         _ => None,
     });
     assert_eq!(requested, Some(asset));
@@ -697,9 +745,13 @@ fn available_update_shows_a_pill_and_installs_from_about(cx: &mut TestAppContext
 
 #[gpui::test]
 fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext) {
-    use wks_native::features::Request;
+    use wks_native::requests::ShellRequest;
+
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
-    let started: Arc<std::sync::Mutex<Vec<wks_native::updates::Handoff>>> = Default::default();
+    let started: Arc<std::sync::Mutex<Vec<wks_native::shell::updates::InstallerHelper>>> =
+        Default::default();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let helper_alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
     workspace.update(&mut visual, |this, _| {
@@ -711,9 +763,9 @@ fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext)
                 anyhow::bail!("helper exited before it was ready")
             }
             let alive = helper_alive.clone();
-            Ok(wks_native::updates::ReadyHelper::for_test(move || {
-                Ok(alive.load(std::sync::atomic::Ordering::SeqCst))
-            }))
+            Ok(wks_native::shell::updates::ReadyHelper::for_test(
+                move || Ok(alive.load(std::sync::atomic::Ordering::SeqCst)),
+            ))
         });
     });
     visual.update(|window, cx| {
@@ -746,9 +798,9 @@ fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext)
     request_state(
         &workspace,
         &mut visual,
-        Request::DownloadUpdate {
+        ContextRequest::Shell(ShellRequest::DownloadUpdate {
             asset: serde_json::json!({"version": "0.170.0"}),
-        },
+        }),
         2,
         serde_json::json!({"installer": installer, "version": "0.170.0"}),
     );
@@ -766,13 +818,13 @@ fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext)
     request_state(
         &workspace,
         &mut visual,
-        Request::SaveFile {
+        ContextRequest::Workspace(WorkspaceRequest::SaveFile {
             session: "a".into(),
             path: "/repo/src/lib.rs".into(),
             contents: "Xone\n".into(),
             base: "one\n".into(),
             force: false,
-        },
+        }),
         5,
         serde_json::json!({"saved": true, "contents": "Xone\n"}),
     );
@@ -806,9 +858,10 @@ fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext)
     assert_eq!(started.lock().unwrap().len(), 2);
     assert_eq!(notice(&mut visual), "Closing to install 0.170.0…");
     assert!(
-        !effects(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::DownloadUpdate { .. }))),
+        !effects(&mut commands).iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Shell(ShellRequest::DownloadUpdate { .. }))
+        )),
         "never downloaded again"
     );
 
@@ -848,7 +901,7 @@ fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext)
     workspace.update(&mut visual, |this, _| {
         this.extras.update_helper_ready = None;
         this.extras.update_starter =
-            Arc::new(|_| Err(wks_native::updates::MissingInstaller.into()));
+            Arc::new(|_| Err(wks_native::shell::updates::MissingInstaller.into()));
     });
     visual.update(|window, cx| workspace.update(cx, |this, cx| this.install_update(window, cx)));
     visual.run_until_parked();
@@ -863,9 +916,9 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     // Tall enough that the pairing list is on screen without scrolling.
     visual.simulate_resize(size(px(1000.), px(1400.)));
-    let remote = |value: serde_json::Value| wks_native::features::RequestState {
+    let remote = |value: serde_json::Value| wks_native::requests::RequestState {
         number: 1,
-        request: wks_native::features::Request::Remote,
+        request: wks_native::requests::TopologyRequest::Remote.into(),
         loading: false,
         value: Arc::new(value),
         error: None,
@@ -875,16 +928,14 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
             this.show_screen(Screen::Settings, window, cx);
             this.enter_settings_section(settings::SettingsSection::Remote, cx);
             let mut next = state("a");
-            next.requests.insert(
-                "remote",
-                remote(serde_json::json!({
-                    "tailscale":{"available":true,"magicName":"node.tailnet.ts.net",
-                        "serveActive":true,"canServe":true},
-                    "pairing":{"scope":"operator","canManageTokens":true},
-                    "tokens":[{"token":"t-view","scope":"view",
-                        "label":"Remote Control: view","created":"2026-10-02T10:00:00Z"}]
-                })),
-            );
+            next.topology.remote = (remote(serde_json::json!({
+                "tailscale":{"available":true,"magicName":"node.tailnet.ts.net",
+                    "serveActive":true,"canServe":true},
+                "pairing":{"scope":"operator","canManageTokens":true},
+                "tokens":[{"token":"t-view","scope":"view",
+                    "label":"Remote Control: view","created":"2026-10-02T10:00:00Z"}]
+            })))
+            .into();
             this.update_view(Arc::new(next), window, cx)
         })
     });
@@ -898,9 +949,10 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
             .collect::<Vec<_>>()
     };
     assert!(
-        sent(&mut commands)
-            .iter()
-            .any(|r| matches!(r, wks_native::features::Request::Remote)),
+        sent(&mut commands).iter().any(|r| matches!(
+            r,
+            ContextRequest::Topology(wks_native::requests::TopologyRequest::Remote)
+        )),
         "opening Remote reads live Tailscale state"
     );
     // Triage is the default and has no pairing yet.
@@ -909,7 +961,7 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     visual.simulate_click(create.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     assert!(sent(&mut commands).iter().any(|r| matches!(r,
-        wks_native::features::Request::RemoteAction(wks_native::remote::Action::Pair(scope)) if scope == "triage")));
+        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Pair(scope))) if scope == "triage")));
 
     visual.update(|_, cx| {
         workspace.update(cx, |this, cx| {
@@ -933,7 +985,7 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     visual.simulate_click(revoke.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     assert!(sent(&mut commands).iter().any(|r| matches!(r,
-        wks_native::features::Request::RemoteAction(wks_native::remote::Action::Revoke(token)) if token == "t-view")));
+        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Revoke(token))) if token == "t-view")));
 }
 
 /// Settings → Custom themes: a new theme forks the one in use, a typed hex
@@ -941,7 +993,7 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
 /// choosing a built-in leaves the custom theme. The gallery then opens.
 #[gpui::test]
 fn custom_theme_editor_repaints_live_and_falls_back_to_built_ins(cx: &mut TestAppContext) {
-    use wks_native::appearance::Corners;
+    use wks_native::shell::appearance::Corners;
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -1103,12 +1155,12 @@ fn match_system_keeps_a_theme_for_light_and_one_for_dark(cx: &mut TestAppContext
 
 #[test]
 fn settings_written_before_match_system_load_with_it_off() {
-    let old: wks_native::navigation::Settings =
+    let old: wks_native::shell::navigation::Settings =
         serde_json::from_str(r#"{"text_size":16,"reduce_motion":true}"#).unwrap();
     assert!(!old.match_system);
     assert_eq!(old.system_light, Appearance::Light);
     assert_eq!(old.system_dark, Appearance::Dark);
-    let saved = serde_json::to_value(wks_native::navigation::Settings {
+    let saved = serde_json::to_value(wks_native::shell::navigation::Settings {
         match_system: true,
         system_dark: Appearance::TokyoNight,
         ..Default::default()
@@ -1118,40 +1170,39 @@ fn settings_written_before_match_system_load_with_it_off() {
     assert_eq!(saved["system_light"], "light");
 }
 
-/// Settings → Agents splits general/hub policy from per-harness tabs (Claude,
+/// Settings → Providers splits general/hub policy from per-harness tabs (Claude,
 /// Codex, Antigravity), syncs each harness tab's title catalog even when
 /// titles are pinned elsewhere, lets a harness be set as default from its tab,
 /// and keeps Settings search finding entries from every tab.
 #[gpui::test]
 fn agents_settings_tabs_group_per_harness_options_and_keep_search_working(cx: &mut TestAppContext) {
-    use wks_native::features::{Request, RequestState};
+    use wks_native::requests::SessionsRequest;
+
+    use wks_native::requests::RequestState;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1000.), px(1200.)));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut next = state("a");
-            next.requests.insert(
-                "titles",
-                RequestState {
-                    number: 1,
-                    request: Request::Titles { set: None },
-                    loading: false,
-                    value: Arc::new(serde_json::json!({
-                        "enabled": true,
-                        "provider": "claude",
-                        "models": {
-                            "claude": "claude-haiku-4-5",
-                            "codex": "gpt-5.4-mini",
-                            "antigravity": "gemini-flash"
-                        }
-                    })),
-                    error: None,
-                },
-            );
+            next.put_request(RequestState {
+                number: 1,
+                request: SessionsRequest::Titles { set: None }.into(),
+                loading: false,
+                value: Arc::new(serde_json::json!({
+                    "enabled": true,
+                    "provider": "claude",
+                    "models": {
+                        "claude": "claude-haiku-4-5",
+                        "codex": "gpt-5.4-mini",
+                        "antigravity": "gemini-flash"
+                    }
+                })),
+                error: None,
+            });
             this.update_view(Arc::new(next), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     visual.run_until_parked();
@@ -1262,7 +1313,10 @@ fn agents_settings_tabs_group_per_harness_options_and_keep_search_working(cx: &m
 /// Update that only a click starts.
 #[gpui::test]
 fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppContext) {
-    use wks_native::features::{Request, RequestState};
+    use wks_native::requests::LaunchRequest;
+
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1000.), px(1800.)));
     visual.update(|window, cx| {
@@ -1270,24 +1324,27 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
-    let read = std::iter::from_fn(|| commands.try_recv().ok())
-        .any(|c| matches!(c, Command::Request(Request::HarnessBinaries { set: None })));
-    assert!(read, "opening Settings reads the harness binaries");
+    let read = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+        matches!(
+            c,
+            Command::Request(ContextRequest::Launch(LaunchRequest::ProviderClis {
+                set: None
+            }))
+        )
+    });
+    assert!(read, "opening Settings reads the provider CLIs");
     let reply = |number, request, value: serde_json::Value, error: Option<&str>| {
         let mut next = state("a");
-        next.requests.insert(
-            "harness-binaries",
-            RequestState {
-                number,
-                request,
-                loading: false,
-                value: Arc::new(value),
-                error: error.map(str::to_owned),
-            },
-        );
+        next.put_request(RequestState {
+            number,
+            request,
+            loading: false,
+            value: Arc::new(value),
+            error: error.map(str::to_owned),
+        });
         Arc::new(next)
     };
     let rows = serde_json::json!([
@@ -1306,7 +1363,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
             this.update_view(
                 reply(
                     1,
-                    Request::HarnessBinaries { set: None },
+                    ContextRequest::Launch(LaunchRequest::ProviderClis { set: None }),
                     rows.clone(),
                     None,
                 ),
@@ -1334,7 +1391,9 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     click(&mut visual, "binary-path-clear-codex");
     visual.run_until_parked();
     let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::HarnessBinaries { set: Some(set) }) => Some(set),
+        Command::Request(ContextRequest::Launch(LaunchRequest::ProviderClis {
+            set: Some(set),
+        })) => Some(set),
         _ => None,
     });
     assert_eq!(set, Some(("codex".to_owned(), String::new())));
@@ -1342,8 +1401,12 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     click(&mut visual, "harness-update-codex");
     visual.run_until_parked();
     assert!(
-        !std::iter::from_fn(|| commands.try_recv().ok())
-            .any(|c| matches!(c, Command::Request(Request::HarnessUpdate { .. })))
+        !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Launch(
+                LaunchRequest::ProviderCliUpdate { .. }
+            ))
+        ))
     );
 
     // Claude: a path that doesn't exist is refused here, before any save.
@@ -1362,7 +1425,9 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     assert!(
         !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
             c,
-            Command::Request(Request::HarnessBinaries { set: Some(_) })
+            Command::Request(ContextRequest::Launch(LaunchRequest::ProviderClis {
+                set: Some(_)
+            }))
         ))
     );
     workspace.read_with(&visual, |this, _| {
@@ -1375,7 +1440,9 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     click(&mut visual, "harness-update-claude");
     visual.run_until_parked();
     let update = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::HarnessUpdate { provider }) => Some(provider),
+        Command::Request(ContextRequest::Launch(LaunchRequest::ProviderCliUpdate { provider })) => {
+            Some(provider)
+        }
         _ => None,
     });
     assert_eq!(update.as_deref(), Some("claude"));
@@ -1386,16 +1453,20 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
             this.update_view(
                 reply(
                     2,
-                    Request::HarnessBinaries {
+                    ContextRequest::Launch(LaunchRequest::ProviderClis {
                         set: Some(("claude".into(), "/opt/claude".into())),
-                    },
+                    }),
                     serde_json::Value::Null,
-                    Some("desktop services require the authenticated server owner's connection"),
+                    Some("The hub did not save the setting (its config may be busy); try again"),
                 ),
                 window,
                 cx,
             );
-            assert_eq!(this.extras.harness_binaries.as_ref(), Some(&rows));
+            assert_eq!(
+                this.extras.provider_clis.as_deref(),
+                <wks_native::launch::state::CliReport as wks_native::requests::Reply>::parse(&rows)
+                    .as_ref()
+            );
             assert_eq!(
                 this.extras.binary_error.as_ref().map(|(p, _)| p.as_str()),
                 Some("claude")
@@ -1416,7 +1487,7 @@ fn binary_path_field_fills_its_row_and_wraps_when_narrow(cx: &mut TestAppContext
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     visual.run_until_parked();

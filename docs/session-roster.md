@@ -2,6 +2,10 @@
 
 Status: in implementation (2026-11-01; amended the same day: no sidebar time window, Hide = archive, permanent history)
 
+The Electron app and its `/app` web client have since been deleted. The
+"desktop" rows and the Desktop main / Desktop renderer steps below describe
+that removed client; there is no external-claudemon provider any more.
+
 ## Problem
 
 Native drops sessions that are still around, and every client lists a
@@ -22,7 +26,7 @@ several places, by different rules:
 Concrete failures:
 
 1. A stopped session that is not in desktop's layout is hidden from the list,
-   **and its final stopped `agent.snapshot` is never published**
+   **and its final stopped `sessions.snapshot` is never published**
    (`visible()` also gates `publish`, `live_streams`, `queue`,
    `pull_requests`). Native shows it live until the next 30s fleet read, then
    it disappears.
@@ -37,9 +41,8 @@ Concrete failures:
 ### 1. One roster policy (shared contract)
 
 `contracts/session-roster-cases.json` holds vector cases. hub-rs
-(`services/hub-rs/src/services/roster.rs`) and desktop TS
-(`apps/desktop/src/main/services/sessionRoster.ts`) implement the same pure
-function and both load the vectors in tests.
+(`services/hub-rs/src/services/sessions/roster.rs`) implements the pure function
+and loads the vectors in tests (the deleted Electron app had a TypeScript twin).
 
 ```
 listed(row, ctx) -> bool
@@ -79,13 +82,12 @@ render them as Starting instead of guessing from `unknown`.
 
 `sessionOpen` is the shared sidebar: which sessions every client shows. It is
 a hub-owned document modelled on `sessionArchive`
-(`services/hub-rs/src/services/session_open.rs`, persisted to
+(`services/hub-rs/src/services/sessions/session_open.rs`, persisted to
 `<data>/session-open.json`):
 
 ```
 { version, open: { sessionId: sinceMs }, ended: { sessionId: endedAtMs } }
 sessionOpen.get  -> document
-sessionOpen.set { sessionId, open: bool } -> document   (idempotent, persist-then-publish; low-level)
 event sessionOpen.changed (whole document)
 ```
 
@@ -107,12 +109,10 @@ The hub maintains it itself, so every client agrees:
 - **Hide = archive.** `sessionArchive` archiving an id removes it from `open`
   and `ended`. Restoring it adds it back to `open`, with an `ended` mark if
   the row is stopped. Every client's Hide/Close calls `sessionArchive.set`.
-- `sessionOpen.set` is a low-level escape hatch (pin, or unpin without
-  archiving). UIs use the archive.
 - Capped at `MAX_OPEN = 10_000`. Past the cap, the oldest *ended* entries are
   evicted first, then the oldest overall. Ids are validated like the archive's.
 
-Observation comes from the hub bus `agent.snapshot` stream, so it works both
+Observation comes from the hub bus `sessions.snapshot` stream, so it works both
 with an embedded engine and when desktop main is the session provider.
 
 Migration: when `session-open.json` does not exist, seed it once with:
@@ -194,9 +194,8 @@ seen, including hidden (archived) ones, which are labelled as such.
   `name` uses the same precedence as `sessions.recent`: launch label, then
   cwd rename, then auto title. `archived` keeps its legacy meaning
   (claudemon's 7-day flag); `hidden` is the user's Hide. With an engine, the
-  hub's `live_controls` serves both methods. When desktop main is the session
-  provider (external claudemon), desktop main serves them from the same
-  claudemon routes. `sessions.recent` keeps its shape and is served from the
+  hub's `live_controls` serves both methods. A hub-only hub has no engine:
+  its upstream worker, which owns one, serves them. `sessions.recent` keeps its shape and is served from the
   first page.
 - **Sidebar ids idle more than 7 days.** The roster fills an `open` id with no
   in-memory row from `GET /sessions/{id}` (cached, refreshed on
@@ -260,7 +259,7 @@ approval does. The hub keeps that as shared view state too, in
 `session-seen.json`: `{version, unseen: {sessionId: finishedAtMs}}`.
 
 - **Marked by the hub only.** The open set's observer feeds every row it sees
-  to `services/hub-rs/src/services/session_seen.rs`. A mark is added only on
+  to `services/hub-rs/src/services/sessions/session_seen.rs`. A mark is added only on
   an OBSERVED working → idle/stopped transition in this hub run. A row that is
   already idle when first seen (upgrade, restart, reconnect) marks nothing,
   and a pending approval or question pauses the turn rather than ending it.
@@ -271,7 +270,7 @@ approval does. The hub keeps that as shared view state too, in
   under the sidebar's Needs you heading. Once seen, an idle session reads
   **Idle**. A decision or a new turn outranks the mark. Native marks the open
   conversation seen when its window is focused, once per finished turn.
-  Desktop, web and the CLI do not read the marks yet.
+  Web and the CLI do not read the marks yet.
 
 ### Clients in scope
 
@@ -279,9 +278,7 @@ Every surface renders the same roster, Paused/Ended/Starting, Hide = archive
 and the cleanup prompt:
 
 - **native:** `apps/native`
-- **web:** `/app` (the desktop renderer built for the browser, `webBackend.ts`),
-  `/m-next`, `/m` and `/remote` (`services/hub-rs/assets/web/remote.html`)
-- **desktop:** the Electron app
+- **web:** `/m-next`, `/m` and `/remote` (`services/hub-rs/assets/web/remote.html`)
 - **CLI:** `apps/tui`
 
 claudemon's built-in `watch` TUI reads claudemon directly, with no hub, and
@@ -290,7 +287,7 @@ stays a raw process view.
 ## Non-goals / follow-ups
 
 - No `agent.removed` topic yet. Clients still converge on removal by re-reading
-  the list. `agents.close` publishing nothing is a pre-existing gap.
+  the list. `sessions.close` publishing nothing is a pre-existing gap.
 - Quiescence on hub-only/peer hubs will now see `starting` stream rows as
   `session-unknown` blockers. That matches the engine path, which already reads
   raw rows.

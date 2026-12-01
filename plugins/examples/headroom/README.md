@@ -60,9 +60,11 @@ The adapter uses the supervisor-issued `HUB_TOKEN` and merged `WKS_SETTINGS`.
 It does not read the host's shared hub token. It registers only its declared
 `workspacer.headroom.prepareLaunch` method and uses Node 22+ built-ins at runtime.
 
-From the repository root, after installing desktop development dependencies:
+From the repository root, with the `ws` package resolvable from this directory
+(the test's fake bus; the adapter itself needs only Node built-ins):
 
 ```sh
+npm install --no-save --prefix plugins/examples/headroom ws
 node --test plugins/examples/headroom/adapter.test.mjs
 cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test plugin_manager
 ```

@@ -13,7 +13,7 @@ use workspacer_hub::{
     Options, Status,
     backend::Backend,
     client::Client,
-    services::{config::Config, library::Library},
+    services::{shell::config::Config, workspace::library::Library},
 };
 fn rows(root: &Path, id: &str) -> Vec<Value> {
     std::fs::read_to_string(root.join(format!("received-{id}.jsonl")))
@@ -161,7 +161,7 @@ async fn run(root: PathBuf) {
             params["resultSchema"] =
                 json!({"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}});
         }
-        let receipt = client.call("agents.spawn", params).await.unwrap();
+        let receipt = client.call("launch.spawn", params).await.unwrap();
         assert_eq!(receipt["messageQueued"], true);
         let id = receipt["sessionId"].as_str().unwrap();
         until(async || {
@@ -183,13 +183,28 @@ async fn run(root: PathBuf) {
                 json!([])
             }
         );
-        if selected {
-            assert!(received.iter().any(|row| {
-                row["message"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("STRUCTURED RESULT CONTRACT"))
-            }));
-        }
+        // The launch's contracts ride Claude's system prompt, joined to the
+        // profile's in its one `--append-system-prompt`; the first message is
+        // only the message.
+        let args: Vec<&str> = ready["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let prompts: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "--append-system-prompt")
+            .map(|pair| pair[1])
+            .collect();
+        assert_eq!(prompts.len(), 1, "{args:?}");
+        assert!(prompts[0].starts_with("profile-without-facade"));
+        assert_eq!(prompts[0].contains("STRUCTURED RESULT CONTRACT"), selected);
+        assert!(!received.iter().any(|row| {
+            row["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("STRUCTURED RESULT CONTRACT"))
+        }));
         assert!(
             !tokens.exists(),
             "disabled facade minted or created a credential store"
@@ -199,7 +214,7 @@ async fn run(root: PathBuf) {
     assert!(
         client
             .call(
-                "agents.spawn",
+                "launch.spawn",
                 json!({"cwd":project,"provider":"pi","message":"must refuse"})
             )
             .await

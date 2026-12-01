@@ -8,8 +8,8 @@ use std::{
     },
 };
 use workspacer_hub::services::{
-    task_store::OwnerLookup,
-    wakes::{Capture, Delivery, Inventory, Wakes},
+    fleet::task_store::OwnerLookup,
+    fleet::wakes::{Capture, Delivery, Inventory, Wakes},
 };
 struct Fixture {
     wakes: Arc<Wakes>,
@@ -28,7 +28,7 @@ impl Fixture {
     }
     fn with_history(
         manager: bool,
-        history: Option<Arc<workspacer_hub::services::task_store::TaskStore>>,
+        history: Option<Arc<workspacer_hub::services::fleet::task_store::TaskStore>>,
     ) -> Self {
         let rows = Arc::new(Mutex::new(BTreeMap::from([
             (
@@ -223,9 +223,9 @@ async fn escalation_and_completion_are_distinct_batches() -> Result<()> {
 #[test]
 fn account_overage_alone_never_mislabels_a_success_as_failure() {
     let row = json!({"statusLine":{"overageOutOfCredits":true}});
-    assert!(workspacer_hub::services::wakes::failure_reason(&row, "Tests pass").is_none());
+    assert!(workspacer_hub::services::fleet::wakes::failure_reason(&row, "Tests pass").is_none());
     assert_eq!(
-        workspacer_hub::services::wakes::failure_reason(
+        workspacer_hub::services::fleet::wakes::failure_reason(
             &row,
             "⚠️ Error: API Error: 529 Overloaded"
         )
@@ -233,7 +233,7 @@ fn account_overage_alone_never_mislabels_a_success_as_failure() {
         "API Error: 529 Overloaded"
     );
     assert!(
-        workspacer_hub::services::wakes::failure_reason(
+        workspacer_hub::services::fleet::wakes::failure_reason(
             &row,
             "⚠️ Error: You're out of usage credits"
         )
@@ -354,7 +354,7 @@ async fn boot_priming_and_first_sightings_preserve_opposite_block_and_finish_rul
         row["ambientState"] = json!("waiting_input");
         row.clone()
     };
-    f.wakes.prime(&[row.clone()]);
+    f.wakes.prime(std::slice::from_ref(&row));
     f.wakes.observe(&row, 100);
     f.wakes.tick(20100).await?;
     f.wakes.tick(21600).await?;
@@ -486,7 +486,7 @@ async fn backstop_obeys_three_minute_grace_parent_activity_and_busy_state() -> R
 
 #[tokio::test]
 async fn manager_finish_wake_uses_committed_workflow_state_and_current_owner() -> Result<()> {
-    use workspacer_hub::services::task_store::TaskStore;
+    use workspacer_hub::services::fleet::task_store::TaskStore;
     for (manager, owner, expected) in [
         (true, "parent", true),
         (false, "parent", false),
@@ -563,7 +563,7 @@ async fn a_failed_escalation_group_does_not_silence_completed_workers() -> Resul
 
 #[tokio::test]
 async fn failure_marker_is_separate_from_valid_terminal_contract_and_outcome() -> Result<()> {
-    use workspacer_hub::services::task_store::TaskStore;
+    use workspacer_hub::services::fleet::task_store::TaskStore;
     for escalation in [false, true] {
         let dir = tempfile::tempdir()?;
         let history = Arc::new(TaskStore::open(dir.path().join("history.json"))?);
@@ -729,7 +729,7 @@ async fn terminal_wire_distinguishes_stopped_failed_long_and_invalid_escalation(
 
 #[test]
 fn failure_reader_replays_marker_reason_overage_and_remedy_contract() {
-    use workspacer_hub::services::{fleet_messages, wakes::failure_reason};
+    use workspacer_hub::services::{fleet::fleet_messages, fleet::wakes::failure_reason};
     let corpus: Value = serde_json::from_str(include_str!(
         "../../../contracts/agent-error-marker-cases.json"
     ))

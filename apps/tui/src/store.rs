@@ -1,7 +1,8 @@
 //! Shared helper for the TUI's small JSON stores (names, pins, notes).
 //!
-//! They all live under `$XDG_CONFIG_HOME/workspacer/`, a directory the Electron
-//! app creates and the standalone `wks-tui` never did. On a TUI-only machine
+//! They all live under `$XDG_CONFIG_HOME/workspacer/`, a directory `workspacer
+//! serve` creates (the Electron app did too) and the standalone `wks-tui` never
+//! did. On a TUI-only machine
 //! every save failed with ENOENT — permanently, not transiently — while the UI
 //! toasted "Renamed". Creating the parent is one line; not creating it cost
 //! every rename, pin and hand-typed note the user ever made.
@@ -60,9 +61,9 @@ mod tests {
         let file = cfg.join("tui-names.json");
 
         let mut names = HashMap::new();
-        names.insert("/work/repo".to_string(), "backend".to_string());
+        names.insert("/work/repo".into(), "backend".to_string());
         crate::names::save_at(&file, &names)
-            .expect("a machine that has never run the Electron app must still be able to rename");
+            .expect("a machine that has never run a hub must still be able to rename");
 
         assert!(file.is_file(), "the rename never reached disk");
         assert_eq!(
@@ -79,7 +80,7 @@ mod tests {
         assert!(cfg.join("tui-pins.json").is_file());
 
         let mut notes = HashMap::new();
-        notes.insert("/work/a".to_string(), "# scratch".to_string());
+        notes.insert("/work/a".into(), "# scratch".to_string());
         crate::notes::save_at(&cfg.join("tui-notes.json"), &notes).expect("notes");
         assert!(cfg.join("tui-notes.json").is_file());
     }

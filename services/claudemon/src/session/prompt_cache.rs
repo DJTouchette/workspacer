@@ -30,7 +30,7 @@ use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::state::SessionState;
+use super::state::{Provider, SessionState};
 use super::usage::Usage;
 
 /// Claude's default cache lifetime, and what an untagged write is assumed to
@@ -142,9 +142,9 @@ pub fn now_ms() -> i64 {
 /// The session's prompt-cache picture, or `None` when there is nothing to
 /// say: no request seen yet, or a provider whose caching we cannot describe.
 pub fn derive(state: &SessionState, usage: &Usage) -> Option<PromptCache> {
-    match state.provider.as_str() {
-        "claude" => claude(state, usage),
-        "codex" => codex(state),
+    match state.provider {
+        Provider::Claude => claude(state, usage),
+        Provider::Codex => codex(state),
         _ => None,
     }
 }

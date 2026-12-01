@@ -9,7 +9,7 @@ import unittest
 
 SCRIPT = Path(__file__).with_name('check-doc-drift.sh')
 DOCUMENTS = ['services/claudemon/README.md', 'services/hub-rs/MIGRATION.md',
-             'apps/desktop/README.md', 'apps/tui/README.md']
+             'apps/native/README.md', 'apps/tui/README.md']
 
 class DocumentationGuard(unittest.TestCase):
     def setUp(self):

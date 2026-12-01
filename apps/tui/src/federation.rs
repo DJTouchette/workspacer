@@ -1,13 +1,13 @@
 //! Federated fleet state: remote sessions that live on peer hubs.
 //!
-//! The local hub republishes peer hubs' `agent.*` events with the peer's name
+//! The local hub republishes peer hubs' `sessions.*` events with the peer's name
 //! stamped on the event ENVELOPE (`hub: "<peer>"`; payload untouched, absent =
 //! local), publishes `hub.peer.connected` / `hub.peer.disconnected` lifecycle
 //! events, and routes qualified capability calls (`hub:<peer>/<method>`) over
 //! the federation link. This module holds the client half of that:
 //!
 //! - [`RemoteFleet`]: the per-hub session store the app merges into its agent
-//!   list. Fed by hub-stamped `agent.snapshot` events, seeded (and re-seeded on
+//!   list. Fed by hub-stamped `sessions.snapshot` events, seeded (and re-seeded on
 //!   `hub.peer.connected`) via `federation.peers` + `hub:<peer>/sessions.snapshots`.
 //! - [`agent_from_snapshot`]: the camelCase hub-snapshot row → [`Agent`]
 //!   translation. The TUI's `Agent` is claudemon's snake_case REST shape; the
@@ -23,12 +23,17 @@
 
 use std::collections::BTreeMap;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
+use workspacer_kernel::methods;
 
 use crate::app::AppMsg;
 use crate::bus::BusClient;
-use crate::types::{Agent, AgentMode, CacheSplit, Pending, Question, RequestedSelection, Usage};
+use crate::types::{
+    lenient, Agent, CacheSplit, HostName, Pending, ProjectPath, Provider, Question,
+    RequestedSelection, SessionId, SessionMode, SessionStatus, Transport, Usage,
+};
 
 // ── the per-hub session store ───────────────────────────────────────────────
 
@@ -36,7 +41,7 @@ use crate::types::{Agent, AgentMode, CacheSplit, Pending, Question, RequestedSel
 struct HubState {
     /// Last-known sessions on this hub, keyed by session id. Kept (as
     /// tombstones) while the hub is offline; replaced wholesale on reseed.
-    sessions: BTreeMap<String, Agent>,
+    sessions: BTreeMap<SessionId, Agent>,
     /// True between `hub.peer.disconnected` and the next sign of life.
     offline: bool,
 }
@@ -45,7 +50,7 @@ struct HubState {
 /// deterministic, so merged rows don't jitter between polls.
 #[derive(Debug, Default, Clone)]
 pub struct RemoteFleet {
-    hubs: BTreeMap<String, HubState>,
+    hubs: BTreeMap<HostName, HubState>,
 }
 
 impl RemoteFleet {
@@ -55,7 +60,7 @@ impl RemoteFleet {
     /// stamped event is proof of life, and the event stream alone can't
     /// backfill what was missed.
     pub fn upsert(&mut self, hub: &str, agent: Agent) -> bool {
-        let state = self.hubs.entry(hub.to_string()).or_default();
+        let state = self.hubs.entry(HostName::from(hub)).or_default();
         let needs_seed = state.offline || state.sessions.is_empty();
         state.offline = false;
         let agent = match state.sessions.get(&agent.session_id) {
@@ -72,7 +77,7 @@ impl RemoteFleet {
     /// reseed refreshes state without stripping the enrichment an earlier rich
     /// desktop row carried. Marks the hub online.
     pub fn seed(&mut self, hub: &str, agents: Vec<Agent>) {
-        let state = self.hubs.entry(hub.to_string()).or_default();
+        let state = self.hubs.entry(HostName::from(hub)).or_default();
         state.offline = false;
         let prev = std::mem::take(&mut state.sessions);
         state.sessions = agents
@@ -89,14 +94,14 @@ impl RemoteFleet {
 
     /// `hub.peer.disconnected`: keep the sessions, flag them as tombstones.
     pub fn set_offline(&mut self, hub: &str) {
-        self.hubs.entry(hub.to_string()).or_default().offline = true;
+        self.hubs.entry(HostName::from(hub)).or_default().offline = true;
     }
 
     /// `hub.peer.connected`: back online. Sessions stay as-is until the reseed
     /// (triggered by the caller) replaces them — a gap with an empty sidebar
     /// would read as the fleet dying on reconnect.
     pub fn set_online(&mut self, hub: &str) {
-        self.hubs.entry(hub.to_string()).or_default().offline = false;
+        self.hubs.entry(HostName::from(hub)).or_default().offline = false;
     }
 
     /// Every remote session, hub-tagged and with the tombstone flag stamped
@@ -118,7 +123,7 @@ impl RemoteFleet {
     /// Stopped rows don't count: a brain re-serves claudemon's whole resumable
     /// history as sparse ended rows, and "work ● 100" would read as a hundred
     /// agents running on the peer.
-    pub fn summary(&self) -> Vec<(String, bool, usize)> {
+    pub fn summary(&self) -> Vec<(HostName, bool, usize)> {
         self.hubs
             .iter()
             .map(|(name, s)| {
@@ -179,7 +184,37 @@ fn fold_row(prev: &Agent, mut next: Agent) -> Agent {
 
 // ── snapshot row → Agent ────────────────────────────────────────────────────
 
-/// Build a TUI [`Agent`] from one hub snapshot row (an `agent.snapshot` event
+/// The identity and lifecycle keys of a hub snapshot row, typed. Every field
+/// but `sessionId` is [`lenient`]: a key with an unexpected type reads as
+/// absent instead of failing the whole row, which is how the row was always
+/// read. The nested `usage` and pending-work objects are mapped by hand in
+/// [`agent_from_snapshot`], since they are reshaped rather than read.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotHead {
+    /// Required: a row without one has nothing to key on.
+    session_id: SessionId,
+    #[serde(default, deserialize_with = "lenient")]
+    cwd: Option<ProjectPath>,
+    #[serde(default, deserialize_with = "lenient")]
+    provider: Option<String>,
+    /// The hub's lifecycle stamp; `ended` wins over everything else.
+    #[serde(default, deserialize_with = "lenient")]
+    status: Option<SessionStatus>,
+    #[serde(default, deserialize_with = "lenient")]
+    ambient_state: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    label: Option<String>,
+    /// The harness's spelling of `label`.
+    #[serde(default, deserialize_with = "lenient")]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    sparse: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    starting: Option<bool>,
+}
+
+/// Build a TUI [`Agent`] from one hub snapshot row (an `sessions.snapshot` event
 /// payload or a `sessions.snapshots` element), stamped with its hub.
 ///
 /// Two producers publish rows, and both map here:
@@ -196,15 +231,8 @@ fn fold_row(prev: &Agent, mut next: Agent) -> Agent {
 ///
 /// Returns `None` only for rows without a `sessionId` (nothing to key on).
 pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
-    let sparse = row.get("sparse").and_then(Value::as_bool) == Some(true);
-    let session_id = row.get("sessionId")?.as_str()?.to_string();
-
-    let str_of = |key: &str| {
-        row.get(key)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-    };
+    let head = SnapshotHead::deserialize(row).ok()?;
+    let non_empty = |text: Option<String>| text.filter(|s| !s.is_empty());
 
     // Pending work: the question list deserializes verbatim (the snapshot's
     // `pendingQuestions` spells `multi_select`/`options`/`label` exactly like
@@ -229,7 +257,7 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         (None, None) => None,
     };
 
-    let mode = remote_mode(row, pending.as_ref());
+    let mode = remote_mode(&head, pending.as_ref());
 
     let usage = row.get("usage").filter(|v| !v.is_null()).map(|u| Usage {
         model: u.get("model").and_then(Value::as_str).map(String::from),
@@ -274,12 +302,14 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
     Some(Agent {
         execution_engine: field("executionEngine", "execution_engine")
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
-        session_id,
-        cwd: str_of("cwd"),
-        provider: str_of("provider").unwrap_or_else(|| "claude".to_string()),
+        session_id: head.session_id,
+        cwd: head.cwd.filter(|cwd| !cwd.is_empty()),
+        provider: non_empty(head.provider)
+            .map(Provider::from)
+            .unwrap_or_default(),
         // No local PTY can exist for a remote session whatever its transport
         // is at home, and "stream" is exactly the TUI's transcript-only path.
-        transport: "stream".to_string(),
+        transport: Transport::Stream,
         mode,
         pending,
         // Rich rows spell it `totalToolCalls`; a sparse brain row keeps
@@ -296,44 +326,40 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         usage,
         requested_selection,
         resolved_context_window,
-        hub: Some(hub.to_string()),
+        hub: Some(HostName::from(hub)),
         hub_offline: false,
         // The harness spells the label `name`; the real snapshot says `label`.
-        label: str_of("label").or_else(|| str_of("name")),
-        sparse,
+        label: non_empty(head.label).or_else(|| non_empty(head.name)),
+        sparse: head.sparse == Some(true),
         // Per row on purpose (not folded by presence): the hub sends the flag
         // only while the row is Starting, so a later row without it ends it.
-        starting: row.get("starting").and_then(Value::as_bool) == Some(true),
+        starting: head.starting == Some(true),
         paused: false,
     })
 }
 
 /// Resolve a hub snapshot's `status` + `ambientState` (+ pending work) into
-/// the TUI's [`AgentMode`] vocabulary. Pending work wins over the ambient
+/// the TUI's [`SessionMode`] vocabulary. Pending work wins over the ambient
 /// state — an approval card must render whatever the ambient string says.
-fn remote_mode(row: &Value, pending: Option<&Pending>) -> AgentMode {
-    if row.get("status").and_then(Value::as_str) == Some("ended") {
-        return AgentMode::Stopped;
+fn remote_mode(head: &SnapshotHead, pending: Option<&Pending>) -> SessionMode {
+    if head.status.as_ref().is_some_and(SessionStatus::is_ended) {
+        return SessionMode::Stopped;
     }
     match pending {
-        Some(Pending::Question { .. }) => return AgentMode::Question,
-        Some(Pending::Approval { .. }) => return AgentMode::Approval,
+        Some(Pending::Question { .. }) => return SessionMode::Question,
+        Some(Pending::Approval { .. }) => return SessionMode::Approval,
         None => {}
     }
-    match row
-        .get("ambientState")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-    {
+    match head.ambient_state.as_deref().unwrap_or("") {
         // "working" is the harness's spelling; "background" is a busy subagent.
-        "thinking" | "streaming" | "working" | "background" => AgentMode::Responding,
-        "waiting_approval" => AgentMode::Approval,
+        "thinking" | "streaming" | "working" | "background" => SessionMode::Responding,
+        "waiting_approval" => SessionMode::Approval,
         // The desktop folds "at the prompt" into idle/waiting_input; both are
         // the TUI's `input` (a session awaiting its next message counts as
         // needing you, exactly like a local one).
-        "waiting_input" | "idle" => AgentMode::Input,
-        "" => AgentMode::Unknown,
-        _ => AgentMode::Other,
+        "waiting_input" | "idle" => SessionMode::Input,
+        "" => SessionMode::Unknown,
+        other => SessionMode::Other(other.to_owned()),
     }
 }
 
@@ -344,7 +370,7 @@ fn remote_mode(row: &Value, pending: Option<&Pending>) -> AgentMode {
 /// federation (or none at all) answers with an error and the TUI behaves
 /// exactly as before.
 pub async fn seed_remote_fleet(bus: BusClient, tx: UnboundedSender<AppMsg>) {
-    let Ok(peers) = bus.call("federation.peers", json!({})).await else {
+    let Ok(peers) = bus.call(methods::FEDERATION_PEERS, json!({})).await else {
         return;
     };
     let Some(peers) = peers.as_array() else {
@@ -356,7 +382,7 @@ pub async fn seed_remote_fleet(bus: BusClient, tx: UnboundedSender<AppMsg>) {
         };
         if peer.get("connected").and_then(Value::as_bool) != Some(true) {
             let _ = tx.send(AppMsg::HubDown {
-                hub: name.to_string(),
+                hub: HostName::from(name),
             });
             continue;
         }
@@ -369,7 +395,10 @@ pub async fn seed_remote_fleet(bus: BusClient, tx: UnboundedSender<AppMsg>) {
 /// serves nothing else). An empty roster is still sent: stale rows must drop.
 pub async fn seed_peer(bus: &BusClient, hub: &str, tx: &UnboundedSender<AppMsg>) {
     let Ok(rows) = bus
-        .call(&format!("hub:{hub}/sessions.snapshots"), json!({}))
+        .call(
+            &format!("hub:{hub}/{}", methods::SESSIONS_SNAPSHOTS),
+            json!({}),
+        )
         .await
     else {
         return;
@@ -383,7 +412,7 @@ pub async fn seed_peer(bus: &BusClient, hub: &str, tx: &UnboundedSender<AppMsg>)
         })
         .unwrap_or_default();
     let _ = tx.send(AppMsg::RemoteSeed {
-        hub: hub.to_string(),
+        hub: HostName::from(hub),
         agents,
     });
 }
@@ -393,13 +422,13 @@ pub async fn seed_peer(bus: &BusClient, hub: &str, tx: &UnboundedSender<AppMsg>)
 /// local fold adopts), and deliver it as an ordinary transcript snapshot.
 pub async fn fetch_remote_conversation(
     bus: BusClient,
-    hub: String,
+    hub: HostName,
     session_id: String,
     tx: UnboundedSender<AppMsg>,
 ) {
     let Ok(v) = bus
         .call(
-            &format!("hub:{hub}/sessions.conversation"),
+            &format!("hub:{hub}/{}", methods::SESSIONS_CONVERSATION),
             json!({ "sessionId": session_id }),
         )
         .await
@@ -407,7 +436,7 @@ pub async fn fetch_remote_conversation(
         return;
     };
     let _ = tx.send(AppMsg::Transcript {
-        session_id,
+        session_id: session_id.into(),
         snapshot: Box::new(v),
     });
 }
@@ -436,9 +465,9 @@ mod tests {
     fn maps_a_rich_snapshot_row() {
         let a = agent_from_snapshot("work", &rich_row()).expect("mapped");
         assert_eq!(a.session_id, "r1");
-        assert_eq!(a.hub.as_deref(), Some("work"));
+        assert_eq!(a.hub.as_ref().map(|h| h.as_str()), Some("work"));
         assert_eq!(a.cwd_str(), "/peer/proj");
-        assert_eq!(a.mode, AgentMode::Responding);
+        assert_eq!(a.mode, SessionMode::Responding);
         assert!(a.is_busy());
         assert_eq!(a.tool_calls, 7);
         assert_eq!(a.label.as_deref(), Some("api refactor"));
@@ -472,10 +501,10 @@ mod tests {
         let a = agent_from_snapshot("work", &sparse_brain_row()).expect("mapped");
         assert!(a.sparse, "the mark drives the fold semantics");
         assert_eq!(a.session_id, "b1");
-        assert_eq!(a.hub.as_deref(), Some("work"));
+        assert_eq!(a.hub.as_ref().map(|h| h.as_str()), Some("work"));
         assert_eq!(a.cwd_str(), "/srv/api");
         assert_eq!(a.provider, "codex");
-        assert_eq!(a.mode, AgentMode::Responding);
+        assert_eq!(a.mode, SessionMode::Responding);
         assert_eq!(a.tool_calls, 4, "claudemon's snake `tool_calls` counts");
         assert_eq!(a.label, None, "no enrichment — the UI derives from cwd");
         let u = a.usage.as_ref().expect("usage");
@@ -493,7 +522,7 @@ mod tests {
         row["pendingApproval"] =
             json!({ "toolName": "Bash", "toolInput": { "command": "make test" } });
         let a = agent_from_snapshot("work", &row).expect("mapped");
-        assert_eq!(a.mode, AgentMode::Approval);
+        assert_eq!(a.mode, SessionMode::Approval);
         assert!(a.needs_you());
         let (tool, raw) = a.approval().expect("approval pending");
         assert_eq!(tool, "Bash");
@@ -545,6 +574,33 @@ mod tests {
     fn rows_without_a_session_id_are_skipped() {
         assert!(agent_from_snapshot("work", &json!({ "cwd": "/x" })).is_none());
         assert!(agent_from_snapshot("work", &json!("not-an-object")).is_none());
+        assert!(agent_from_snapshot("work", &json!({ "sessionId": 7 })).is_none());
+    }
+
+    /// The typed head keeps the row's old leniency: a key of the wrong type
+    /// reads as absent, it does not cost the whole row.
+    #[test]
+    fn wrongly_typed_keys_read_as_absent() {
+        let a = agent_from_snapshot(
+            "work",
+            &json!({
+                "sessionId": "w1", "cwd": 5, "provider": ["codex"], "status": 3,
+                "ambientState": "streaming", "label": "", "name": "runner",
+                "sparse": "yes", "starting": 1
+            }),
+        )
+        .expect("only sessionId is required");
+        assert_eq!(a.session_id, "w1");
+        assert_eq!(a.cwd, None);
+        assert_eq!(a.provider, Provider::Claude);
+        assert_eq!(
+            a.mode,
+            SessionMode::Responding,
+            "a bad status is not `ended`"
+        );
+        assert_eq!(a.label.as_deref(), Some("runner"));
+        assert!(!a.sparse && !a.starting);
+        assert_eq!(a.hub, Some(HostName::from("work")));
     }
 
     #[test]
@@ -557,7 +613,7 @@ mod tests {
             "pendingApproval": { "toolName": "Bash", "toolInput": { "command": "npm test" }, "timestamp": 1 }
         });
         let a = agent_from_snapshot("work", &row).expect("mapped");
-        assert_eq!(a.mode, AgentMode::Approval);
+        assert_eq!(a.mode, SessionMode::Approval);
         assert_eq!(a.label.as_deref(), Some("web tests"));
         let (tool, raw) = a.approval().expect("approval pending");
         assert_eq!(tool, "Bash");
@@ -574,7 +630,7 @@ mod tests {
             ]
         });
         let a = agent_from_snapshot("work", &row).expect("mapped");
-        assert_eq!(a.mode, AgentMode::Question);
+        assert_eq!(a.mode, SessionMode::Question);
         let qs = a.questions().expect("questions");
         assert_eq!(qs.len(), 1);
         assert!(qs[0].multi_select);
@@ -595,14 +651,17 @@ mod tests {
             let row = json!({ "sessionId": "s", "ambientState": ambient });
             agent_from_snapshot("h", &row).unwrap().mode
         };
-        assert_eq!(mode("thinking"), AgentMode::Responding);
-        assert_eq!(mode("streaming"), AgentMode::Responding);
-        assert_eq!(mode("working"), AgentMode::Responding);
-        assert_eq!(mode("background"), AgentMode::Responding);
-        assert_eq!(mode("waiting_approval"), AgentMode::Approval);
-        assert_eq!(mode("waiting_input"), AgentMode::Input);
-        assert_eq!(mode("idle"), AgentMode::Input);
-        assert_eq!(mode("someday-new-state"), AgentMode::Other);
+        assert_eq!(mode("thinking"), SessionMode::Responding);
+        assert_eq!(mode("streaming"), SessionMode::Responding);
+        assert_eq!(mode("working"), SessionMode::Responding);
+        assert_eq!(mode("background"), SessionMode::Responding);
+        assert_eq!(mode("waiting_approval"), SessionMode::Approval);
+        assert_eq!(mode("waiting_input"), SessionMode::Input);
+        assert_eq!(mode("idle"), SessionMode::Input);
+        assert_eq!(
+            mode("someday-new-state"),
+            SessionMode::Other("someday-new-state".into())
+        );
     }
 
     // ── fleet merge + tombstones ────────────────────────────────────────────
@@ -653,7 +712,7 @@ mod tests {
         let live: Vec<String> = fleet
             .agents()
             .iter()
-            .map(|a| a.session_id.clone())
+            .map(|a| a.session_id.to_string())
             .collect();
         assert_eq!(live, vec!["s1"]);
     }
@@ -665,10 +724,10 @@ mod tests {
         fleet.seed("alpha", vec![remote("alpha", "a2"), remote("alpha", "a1")]);
         fleet.set_offline("zeta");
 
-        let ids: Vec<(Option<String>, String)> = fleet
+        let ids: Vec<(Option<HostName>, String)> = fleet
             .agents()
             .iter()
-            .map(|a| (a.hub.clone(), a.session_id.clone()))
+            .map(|a| (a.hub.clone(), a.session_id.to_string()))
             .collect();
         assert_eq!(
             ids,
@@ -681,10 +740,7 @@ mod tests {
         );
         assert_eq!(
             fleet.summary(),
-            vec![
-                ("alpha".to_string(), true, 2),
-                ("zeta".to_string(), false, 1)
-            ]
+            vec![("alpha".into(), true, 2), ("zeta".into(), false, 1)]
         );
     }
 
@@ -711,7 +767,7 @@ mod tests {
         let a = &fleet.agents()[0];
         assert_eq!(
             a.mode,
-            AgentMode::Input,
+            SessionMode::Input,
             "live state comes from the sparse row"
         );
         assert!(a.pending.is_none());
@@ -744,7 +800,7 @@ mod tests {
         rich["pendingApproval"] =
             json!({ "toolName": "Bash", "toolInput": { "command": "rm -rf x" } });
         fleet.upsert("work", agent_from_snapshot("work", &rich).unwrap());
-        assert_eq!(fleet.agents()[0].mode, AgentMode::Approval);
+        assert_eq!(fleet.agents()[0].mode, SessionMode::Approval);
 
         let sparse = json!({
             "sessionId": "r1", "sparse": true, "status": "active",
@@ -754,7 +810,7 @@ mod tests {
         fleet.upsert("work", agent_from_snapshot("work", &sparse).unwrap());
         let a = &fleet.agents()[0];
         assert!(a.pending.is_none(), "the approval was decided at home");
-        assert_eq!(a.mode, AgentMode::Responding);
+        assert_eq!(a.mode, SessionMode::Responding);
     }
 
     #[test]
@@ -919,7 +975,7 @@ mod tests {
         assert_eq!(agents.len(), 2);
         assert!(agents
             .iter()
-            .all(|a| a.sparse && a.hub.as_deref() == Some("brainy")));
+            .all(|a| a.sparse && a.hub.as_ref().map(|h| h.as_str()) == Some("brainy")));
 
         // Tombstones work for sparse rows like any other…
         fleet.set_offline("brainy");
@@ -931,7 +987,7 @@ mod tests {
         let agents = fleet.agents();
         assert_eq!(agents.len(), 1);
         assert_eq!(agents[0].session_id, "s1");
-        assert_eq!(agents[0].mode, AgentMode::Input);
+        assert_eq!(agents[0].mode, SessionMode::Input);
         assert!(!agents[0].hub_offline);
     }
 
@@ -973,6 +1029,6 @@ mod tests {
         .unwrap();
         let mut fleet = RemoteFleet::default();
         fleet.seed("work", vec![remote("work", "s1"), ghost]);
-        assert_eq!(fleet.summary(), vec![("work".to_string(), true, 1)]);
+        assert_eq!(fleet.summary(), vec![("work".into(), true, 1)]);
     }
 }

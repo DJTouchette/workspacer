@@ -6,7 +6,7 @@ use super::*;
 impl App {
     /// Record that a session has no PTY and drop its (useless) warm terminal. If
     /// it's the open chat in terminal mode, fall back to the transcript.
-    pub(in crate::app) fn mark_no_terminal(&mut self, session_id: String) {
+    pub(in crate::app) fn mark_no_terminal(&mut self, session_id: SessionId) {
         self.no_terminal.insert(session_id.clone());
         self.terms.remove(&session_id);
         if let Some(h) = self.term_tasks.remove(&session_id) {
@@ -16,14 +16,14 @@ impl App {
             self.chat_mode = ChatMode::Transcript;
             self.term_attached = false;
             self.chat_follow = true;
-            self.load_transcript(session_id);
+            self.load_transcript(session_id.into_string());
         }
     }
 
     /// Feed a PTY chunk into its session's emulator. Feeds background terminals
     /// too, so every cached agent stays current even while you're elsewhere.
     pub fn feed_pty(&mut self, chunk: PtyChunk) {
-        if let Some(term) = self.terms.get_mut(&chunk.session_id) {
+        if let Some(term) = self.terms.get_mut(chunk.session_id.as_str()) {
             term.feed(&chunk.bytes);
         }
     }
@@ -34,11 +34,11 @@ impl App {
         if self.term_resizes.is_empty() {
             return;
         }
-        let pending: Vec<(String, (u16, u16))> = self.term_resizes.drain().collect();
+        let pending: Vec<(SessionId, (u16, u16))> = self.term_resizes.drain().collect();
         let drv = self.driver();
         tokio::spawn(async move {
             for (sid, (cols, rows)) in pending {
-                let _ = drv.resize(&sid, cols, rows).await;
+                let _ = drv.resize(sid.as_str(), cols, rows).await;
             }
         });
     }
@@ -49,7 +49,9 @@ impl App {
     /// re-opening an agent reuses the already-current terminal instead of
     /// re-attaching (which is what caused the blank re-open).
     pub(in crate::app) fn ensure_terminal(&mut self, session_id: String) {
-        if self.terms.contains_key(&session_id) || self.no_terminal.contains(&session_id) {
+        if self.terms.contains_key(session_id.as_str())
+            || self.no_terminal.contains(session_id.as_str())
+        {
             return;
         }
         // Headless stream sessions have no PTY by construction — never open
@@ -58,10 +60,10 @@ impl App {
         // Remote (peer-hub) sessions likewise: their PTY, if any, lives on
         // another machine, and the local attach capability doesn't know them.
         if self.is_stream_session(&session_id) || self.is_remote_session(&session_id) {
-            self.no_terminal.insert(session_id);
+            self.no_terminal.insert(session_id.into());
             return;
         }
-        self.terms.insert(session_id.clone(), Term::new());
+        self.terms.insert(session_id.as_str().into(), Term::new());
 
         // Bus mode: attach the lease (which replays the ring buffer) and keep it
         // alive; the bytes arrive as pty.bytes.<id> events (see apply_bus_event).
@@ -70,7 +72,7 @@ impl App {
             let handle = tokio::spawn(async move {
                 let _ = bus
                     .call(
-                        "sessions.attachTerminal",
+                        methods::SESSIONS_ATTACH_TERMINAL,
                         serde_json::json!({ "sessionId": sid }),
                     )
                     .await;
@@ -78,20 +80,21 @@ impl App {
                     tokio::time::sleep(std::time::Duration::from_secs(10)).await;
                     // A false keepalive means the lease lapsed — re-attach to re-prime.
                     let lapsed = matches!(
-                        bus.call("sessions.terminalKeepalive", serde_json::json!({ "sessionId": sid })).await,
+                        bus.call(methods::SESSIONS_TERMINAL_KEEPALIVE, serde_json::json!({ "sessionId": sid })).await,
                         Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(false)
                     );
                     if lapsed {
                         let _ = bus
                             .call(
-                                "sessions.attachTerminal",
+                                methods::SESSIONS_ATTACH_TERMINAL,
                                 serde_json::json!({ "sessionId": sid }),
                             )
                             .await;
                     }
                 }
             });
-            self.term_tasks.insert(session_id, handle.abort_handle());
+            self.term_tasks
+                .insert(session_id.into(), handle.abort_handle());
             return;
         }
 
@@ -113,7 +116,7 @@ impl App {
                     // No PTY for this session — tell the app to use the
                     // transcript and stop trying.
                     Ok(StreamEnd::NoPty) => {
-                        let _ = msg_tx.send(AppMsg::TerminalUnavailable(sid.clone()));
+                        let _ = msg_tx.send(AppMsg::TerminalUnavailable(sid.as_str().into()));
                         return;
                     }
                     Ok(StreamEnd::Disconnected) | Err(_) => {}
@@ -130,12 +133,13 @@ impl App {
                 backoff = (backoff * 2).min(MAX_BACKOFF);
             }
         });
-        self.term_tasks.insert(session_id, handle.abort_handle());
+        self.term_tasks
+            .insert(session_id.into(), handle.abort_handle());
     }
 
     /// Drop cached terminals (and their stream tasks) for sessions that no
     /// longer exist, so we don't leak connections for ended agents.
-    pub(in crate::app) fn prune_terminals(&mut self, live: &HashSet<String>) {
+    pub(in crate::app) fn prune_terminals(&mut self, live: &HashSet<SessionId>) {
         self.terms.retain(|sid, _| live.contains(sid));
         self.term_tasks.retain(|sid, handle| {
             let keep = live.contains(sid);
@@ -171,7 +175,7 @@ impl App {
                     self.set_toast("headless session — no terminal");
                     return;
                 }
-                if self.no_terminal.contains(&sid) {
+                if self.no_terminal.contains(sid.as_str()) {
                     self.set_toast("no terminal — external session (transcript only)");
                     return;
                 }
@@ -183,7 +187,7 @@ impl App {
 
     /// Add a freshly-spawned shell as a tab under its agent and switch to it.
     pub(in crate::app) fn add_shell_tab(&mut self, agent_id: String, session_id: String) {
-        if let Some(ws) = self.workspaces.get_mut(&agent_id) {
+        if let Some(ws) = self.workspaces.get_mut(agent_id.as_str()) {
             let n = ws.tabs.iter().filter(|t| t.kind == TabKind::Shell).count() + 1;
             ws.tabs.push(Tab {
                 title: format!("sh{n}"),

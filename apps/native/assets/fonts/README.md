@@ -9,8 +9,9 @@ They are also embedded in the executable and accessible with
 - [Inter](https://rsms.me/inter/): `Inter-LICENSE.txt`
 - [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono): `JetBrainsMono-LICENSE.txt`
 
-The TTF files are losslessly decompressed from the existing desktop WOFF2 assets
-in `apps/desktop/src/renderer/src/assets/fonts`. GPUI needs SFNT font data.
+The TTF files are losslessly decompressed from the variable WOFF2 releases of
+both fonts (the files the retired Electron renderer shipped). GPUI needs SFNT
+font data.
 To regenerate them, install the `woff2_decompress` utility and run:
 
 ```sh

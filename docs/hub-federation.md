@@ -29,8 +29,6 @@ Current source and validation:
 - `services/hub-rs/src/federation.rs` and `src/federation/config.rs` — peer
   links, retained configuration, reconnect and forwarding.
 - `services/hub-rs/src/cli/serve.rs` — standalone peer configuration.
-- `apps/desktop/src/main/services/hubClient.ts` and `federationBridge.ts` —
-  desktop connection and remote session projection.
 
 ```sh
 cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test federation
@@ -152,14 +150,14 @@ and is called out as a phase below, not hand-waved.
 ### 3. Methods are hub-qualified; loop prevention is a tree invariant
 
 `router.providers` is `map[string]uint64` — one method, one provider connection
-(`rpc.go:69`). Two hubs both providing `agents.spawn` is a genuine collision, and
+(`rpc.go:69`). Two hubs both providing `launch.spawn` is a genuine collision, and
 the existing hijack guard (`rpc.go:179`) will correctly refuse the second
 registration rather than silently misroute it. So remote capabilities must be
 registered under a qualified name:
 
 ```
-agents.spawn              → local, unchanged
-hub:work/agents.spawn     → routed over the federation link to peer "work"
+launch.spawn              → local, unchanged
+hub:work/launch.spawn     → routed over the federation link to peer "work"
 ```
 
 Local methods keep their bare names, so nothing existing changes and the
@@ -172,6 +170,31 @@ that arrived over a federation link. No hop lists, no path vectors. If peers can
 link to each other this gets genuinely hard, so make it unrepresentable rather
 than solvable.
 
+### 4. Both hubs speak one hub protocol
+
+Federation, remote dispatch and a Node's provider relay exchange bus method
+and event names, so both ends must be the same release. Every hub states its
+`HUB_PROTOCOL` (`services/hub-rs/src/protocol.rs`) as `hubProtocol` in the
+`hello` it sends each connection; a build before the number existed sends
+none and reads as 1.
+
+- A federation link asks for its protocol in the URL (`?peer=1&hubProtocol=2`).
+  The peer refuses another one (HTTP 409, logged), and the linking hub
+  refuses a peer whose `hello` states another one. The reason (for example
+  "peer laptop runs an older Workspacer (hub protocol 1, this hub speaks 2);
+  update both hubs to the same release") is logged once, shown as `error`
+  on that peer in `federation.peers`, and returned by every qualified call
+  (`hub:laptop/...`) and remote dispatch to it; the link retries every
+  minute.
+- A Node's relay refuses an upstream hub of another protocol and shows the
+  reason as its `providerRelay.status` detail; the central hub refuses a relay
+  registration (its `brain.info` probe) that states another protocol, or none.
+
+Protocol 2 is the bus renames of domain model section 5a (session controls
+`sessions.*`, remote dispatch asks for `launch.spawn`, federation forwards
+`sessions.*` and `hosts.*`). Bump it with any rename of a name that crosses
+between hubs.
+
 ## Constraints the existing code imposes
 
 These are the sharp edges found by reading the bus, and each one is a place a
@@ -179,7 +202,7 @@ naive implementation breaks:
 
 - **Tier allowlists are exact names, not globs.** `authtoken.go`'s `viewMethods`
   / `triageMethods` are deliberately exact-match so a broadly-named new method
-  can't sneak into a low tier. A qualified `hub:work/agents.list` therefore fails
+  can't sneak into a low tier. A qualified `hub:work/sessions.snapshots` therefore fails
   closed for every `view` and `triage` token. The fix must be deliberate: strip
   the `hub:<peer>/` prefix, run the existing tier check against the bare method,
   and refuse if the peer name isn't a configured peer. Do *not* relax the
@@ -223,11 +246,11 @@ New `services/hub/internal/federation/`, wired in `cmd/hub/main.go`.
 
 The original Go component exposed a repeatable `-peer` development flag. The
 Rust server uses `workspacer serve --peers-file /absolute/path/peers.json`
-(default: the Workspacer configuration directory), or the owner-only
-`federation.peersConfig` / `federation.savePeersConfig` capabilities. The file is
-a JSON array of `{ "name": "work", "url": "ws://host:7895/bus", "token": "…",
-"dispatch": false }`; omitted `dispatch` means false. Saving through the owner
-API updates the live links; editing the file directly takes effect at startup.
+(default: the Workspacer configuration directory). The file is a JSON array of
+`{ "name": "work", "url": "ws://host:7895/bus", "token": "…", "dispatch": false }`;
+omitted `dispatch` means false. Edits take effect at the next hub start: the
+Electron-only peer editor (`federation.peersConfig` / `federation.savePeersConfig`)
+was dropped.
 The old credential-in-argv `-peer` parser is not part of the Rust CLI.
 
 In the original implementation plan, each peer gets a
@@ -236,7 +259,7 @@ inbound envelope and republishing to the local broker. Mark the connection as a
 federation link so its events are never re-forwarded.
 
 *Done when:* two hubs on one machine, one configured as the other's peer, and a
-`agent.snapshot` published on the peer arrives on the local bus with
+`sessions.snapshot` published on the peer arrives on the local bus with
 `hub: "work"`.
 
 ### Phase 3 — Qualified capability routing
@@ -248,8 +271,8 @@ Register each peer's advertised capabilities under `hub:<peer>/<method>`. On
 forward over that peer's `busclient` with a reduced timeout. Relay the result or
 error back to the caller unchanged.
 
-*Done when:* `hub:work/agents.list` returns the peer's agents; a `view` token can
-call it and cannot call `hub:work/agents.spawn`; an unknown peer prefix is
+*Done when:* `hub:work/sessions.snapshots` returns the peer's agents; a `view` token can
+call it and cannot call `hub:work/launch.spawn`; an unknown peer prefix is
 refused rather than treated as a literal method name.
 
 ### Phase 4 — Reachability and the unreachable-hub problem
@@ -268,7 +291,8 @@ brings them back live, with no loss of layout state across the gap.
 
 ### Phase 5 — Audit the "every session is local" assumption
 
-Everywhere that consumes `agent.*` events.
+Everywhere that consumes `agent.*` events (the session feed is `sessions.*`
+today).
 
 Path-bearing capabilities operate on the machine that answers the call. A peer
 session's `cwd` is meaningless on the local machine, so
@@ -313,8 +337,8 @@ capabilities that cannot act on its machine are hidden rather than failing.
 
 ## Known limitation: a peer's remote nodes are invisible
 
-Federation forwards only `agent.*`, `workflow.*` and (for the host work
-queue, `docs/host-work-queue.md`) `host.*` and `queue.*` (`FORWARD_TOPICS` in
+Federation forwards only `sessions.*`, `agent.dispatch.*`, `workflow.*` and (for the host work
+queue, `docs/host-work-queue.md`) `hosts.*` and `queue.*` (`FORWARD_TOPICS` in
 `services/hub-rs/src/federation.rs`), and no
 client issues a qualified `hub:<peer>/nodes.list` call to a peer hub. A remote
 worker node, such as a Fly node registered in a hub's `nodes.json`, is tracked

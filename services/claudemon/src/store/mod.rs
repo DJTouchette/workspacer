@@ -301,6 +301,84 @@ impl Db {
             .map_err(Into::into)
     }
 
+    /// Record the exact instructions a prepending driver was handed for
+    /// `session_id` (see `session::launch_preamble`). Idempotent; best-effort
+    /// like this store's other spawn-time writes: a failure leaves only the
+    /// guarded fallback to strip that launch.
+    pub fn record_launch_preamble(&self, session_id: &str, instructions: &str) {
+        self.record_launch_preamble_row(session_id, "exact", instructions);
+    }
+
+    /// `session_id` is a fork of `source`: its transcript copies the
+    /// source's messages, so the source's preambles (and its own origins')
+    /// strip there too.
+    pub fn inherit_launch_preambles(&self, session_id: &str, source: &str) {
+        let Ok(guard) = self.conn.lock() else {
+            return;
+        };
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        if let Err(err) = guard.execute(
+            "INSERT OR IGNORE INTO launch_preambles (session_id, kind, value, recorded_at)
+             SELECT ?1, kind, value, ?3 FROM launch_preambles WHERE session_id = ?2
+             UNION ALL SELECT ?1, 'origin', ?2, ?3",
+            params![session_id, source, now],
+        ) {
+            tracing::warn!(session = %session_id, ?err, "recording a fork's launch preambles failed");
+        }
+    }
+
+    fn record_launch_preamble_row(&self, session_id: &str, kind: &str, value: &str) {
+        let Ok(guard) = self.conn.lock() else {
+            return;
+        };
+        if let Err(err) = guard.execute(
+            "INSERT OR IGNORE INTO launch_preambles (session_id, kind, value, recorded_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                session_id,
+                kind,
+                value,
+                OffsetDateTime::now_utc().unix_timestamp()
+            ],
+        ) {
+            tracing::warn!(session = %session_id, ?err, "recording a launch preamble failed");
+        }
+    }
+
+    /// Everything recorded for `session_id`'s launch preambles.
+    pub fn launch_preambles(&self, session_id: &str) -> crate::session::launch_preamble::Preambles {
+        let mut known = crate::session::launch_preamble::Preambles::default();
+        let Ok(guard) = self.conn.lock() else {
+            return known;
+        };
+        let rows = guard
+            .prepare_cached(
+                "SELECT kind, value FROM launch_preambles WHERE session_id = ?1
+                 ORDER BY recorded_at, kind, value",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([session_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+            });
+        match rows {
+            Ok(rows) => {
+                for (kind, value) in rows {
+                    match kind.as_str() {
+                        "exact" => known.exact.push(value),
+                        "origin" => known.origins.push(value),
+                        _ => {}
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(session = %session_id, ?err, "reading launch preambles failed")
+            }
+        }
+        known
+    }
+
     /// Record the model a session was ASKED for, so a daemon restart rehydrates
     /// it (see [`RestoredSession::requested_model`]).
     ///
@@ -501,9 +579,14 @@ fn upsert_session_tx(tx: &Connection, event: &HookEvent, facts: SpawnFacts<'_>) 
     // The first thing the user asked, for History titles and search. Only the
     // first one sticks; the transcript stays the authority for the rest.
     if event.event == "UserPromptSubmit" {
+        // What the user typed, never a launch preamble an older Claude
+        // stream session prepended to it.
         if let Some(prompt) = payload
             .get("prompt")
             .and_then(Value::as_str)
+            .map(|prompt| {
+                crate::session::launch_preamble::strip_guarded(session_id, prompt).unwrap_or(prompt)
+            })
             .and_then(history::clip_prompt)
         {
             tx.execute(
@@ -2067,6 +2150,68 @@ mod tests {
         }
         let row = db.history_row("s").unwrap().unwrap();
         assert_eq!(row.first_prompt.as_deref(), Some("fix the login bug"));
+        std::fs::remove_file(&tmp).ok();
+    }
+
+    /// A launch preamble an older Claude stream session prepended never
+    /// becomes History's first prompt: stripped on the way in, hidden on the
+    /// way out for rows recorded before (clipped, they are often all
+    /// preamble).
+    #[test]
+    fn history_first_prompts_never_show_a_launch_preamble() {
+        let tmp = tempfile_path();
+        let db = Db::open(&tmp).unwrap();
+        let header = |id: &str| {
+            format!("You are running inside Workspacer session {id} with access to the local workspacer MCP facade.\nUse the workspacer MCP tools when they are relevant to the task. Your tool scope for this session is operator.\nWorkspacer provides these skills: read /x/SKILL.md first.")
+        };
+        let mut e = ev("UserPromptSubmit", "new");
+        e.payload.insert(
+            "prompt".into(),
+            json!(format!("{}\n\nsay hi", header("new"))),
+        );
+        db.record_event(&e).unwrap();
+        let row = db.history_row("new").unwrap().unwrap();
+        assert_eq!(row.first_prompt.as_deref(), Some("say hi"));
+
+        db.record_event(&ev("SessionStart", "old")).unwrap();
+        let clipped: String = header("old").chars().take(200).collect();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE sessions SET first_prompt = ?1 WHERE id = 'old'",
+                [&clipped],
+            )
+            .unwrap();
+        let row = db.history_row("old").unwrap().unwrap();
+        assert_eq!(row.to_json()["first_prompt"], Value::Null);
+        std::fs::remove_file(&tmp).ok();
+    }
+
+    #[test]
+    fn launch_preambles_are_recorded_inherited_by_a_fork_and_forgotten() {
+        let tmp = tempfile_path();
+        let db = Db::open(&tmp).unwrap();
+        db.record_launch_preamble("src", "A\n\nB");
+        db.record_launch_preamble("src", "A\n\nB");
+        db.record_launch_preamble("src", "C");
+        db.inherit_launch_preambles("fork", "src");
+        let src = db.launch_preambles("src");
+        assert_eq!(src.exact.len(), 2);
+        assert!(src.origins.is_empty());
+        let fork = db.launch_preambles("fork");
+        assert_eq!(fork.exact.len(), 2);
+        assert_eq!(fork.origins, ["src"]);
+        // A fork of the fork reaches back to both.
+        db.inherit_launch_preambles("fork2", "fork");
+        let mut origins = db.launch_preambles("fork2").origins;
+        origins.sort();
+        assert_eq!(origins, ["fork", "src"]);
+        // Forgetting a session from History drops its rows.
+        db.record_event(&ev("SessionStart", "src")).unwrap();
+        db.forget_history("src").unwrap();
+        assert!(db.launch_preambles("src").is_empty());
+        assert!(!db.launch_preambles("fork").is_empty());
         std::fs::remove_file(&tmp).ok();
     }
 }

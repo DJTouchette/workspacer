@@ -4,10 +4,9 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
-mkdir -p "$fixture/tree/workspacer-server/web" "$fixture/releases/nightly"
+mkdir -p "$fixture/tree/workspacer-server" "$fixture/releases/nightly"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/tree/workspacer-server/workspacer-rust"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/tree/workspacer-server/claudemon"
-printf '<html>fixture</html>\n' >"$fixture/tree/workspacer-server/web/index.html"
 WKS_STAMP_COMPONENT=rust-server WKS_STAMP_INSTALL=release WKS_STAMP_TAG=nightly \
   WKS_STAMP_COMMIT=1234567890abcdef1234567890abcdef12345678 \
   bash "$root/write-build-stamp.sh" "$fixture/tree/workspacer-server/build-stamp" >/dev/null
@@ -15,7 +14,7 @@ pack() { tar -C "$fixture/tree" -czf "$fixture/releases/nightly/workspacer-serve
 fetch() {
   WKS_RELEASE_BASE_URL="file://$fixture/releases" WKS_RELEASE_TAG=nightly \
     WKS_RELEASE_SHA=1234567890abcdef1234567890abcdef12345678 \
-    WKS_RELEASE_REQUIRE='workspacer-rust claudemon web/index.html build-stamp' \
+    WKS_RELEASE_REQUIRE='workspacer-rust claudemon build-stamp' \
     WKS_RELEASE_CHMOD='workspacer-rust claudemon' \
     bash "$root/fetch-release.sh" "$1"
 }

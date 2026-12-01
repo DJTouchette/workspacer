@@ -27,7 +27,18 @@ pub struct Index {
     globs: BTreeMap<String, Vec<String>>,
     pub(crate) locals: BTreeMap<String, BTreeMap<String, Data>>,
     pub(crate) ambiguous_locals: BTreeMap<String, BTreeSet<String>>,
+    /// Every `impl <Trait> for <Type>`: (module, trait path, type) as
+    /// written there. A call on a trait object (`Arc<dyn Port>`) follows the
+    /// port to its implementation through these ([`Index::implementors`]).
+    pub(crate) trait_impls: Vec<(String, String, String)>,
 }
+/// The kernel crate's name as hub code writes it in paths.
+pub(crate) const KERNEL: &str = "workspacer_kernel";
+const KERNEL_DIR: &str = "crates/workspacer-kernel/src/";
+const KERNEL_SOURCES: &[&str] = &[
+    "crates/workspacer-kernel/src/lib.rs",
+    "crates/workspacer-kernel/src/vocabulary.rs",
+];
 pub fn read_sources(root: &Path) -> Result<BTreeMap<String, String>, String> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) -> Result<(), String> {
         for item in std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
@@ -57,6 +68,19 @@ pub fn read_sources(root: &Path) -> Result<BTreeMap<String, String>, String> {
     walk(root, &root.join("services/hub-rs/src"), &mut out)?;
     if out.is_empty() {
         return Err("no Rust source files".into());
+    }
+    // Registrations name methods through the kernel's generated consts
+    // (`methods::SESSIONS_SNAPSHOTS`), so the kernel's crate root and its
+    // vocabulary are indexed too: only those two files, so kernel types never
+    // compete with hub types in suffix resolution.
+    for file in KERNEL_SOURCES {
+        let path = root.join(file);
+        if path.exists() {
+            out.insert(
+                (*file).into(),
+                std::fs::read_to_string(&path).map_err(|e| format!("read {file}: {e}"))?,
+            );
+        }
     }
     Ok(out)
 }
@@ -259,12 +283,23 @@ impl Index {
             globs: BTreeMap::new(),
             locals: BTreeMap::new(),
             ambiguous_locals: BTreeMap::new(),
+            trait_impls: Vec::new(),
         };
         for (file, ast) in parsed {
             if tests.contains(&file) && !live.contains(&file) {
                 continue;
             }
             index.files += 1;
+            if let Some(rel) = file.strip_prefix(KERNEL_DIR) {
+                let rel = rel.trim_end_matches(".rs");
+                let module = if rel == "lib" {
+                    KERNEL.to_string()
+                } else {
+                    join(KERNEL, &rel.trim_end_matches("/mod").replace('/', "::"))
+                };
+                index.collect(&module, &ast.items)?;
+                continue;
+            }
             let rel = file
                 .split("/src/")
                 .nth(1)
@@ -325,6 +360,16 @@ impl Index {
                 }
                 Item::Impl(i) if !excluded(&i.attrs) => {
                     let owner = type_name(&i.self_ty).unwrap_or_default();
+                    if let Some((_, path, _)) = &i.trait_ {
+                        let path = path
+                            .segments
+                            .iter()
+                            .map(|s| s.ident.to_string())
+                            .collect::<Vec<_>>()
+                            .join("::");
+                        self.trait_impls
+                            .push((module.to_string(), path, owner.clone()));
+                    }
                     for item in &i.items {
                         if let syn::ImplItem::Fn(f) = item {
                             if !excluded(&f.attrs) {
@@ -411,6 +456,15 @@ impl Index {
         );
         Ok(())
     }
+    /// The (module, type) of each `impl` of the trait `resolved` (a path as
+    /// [`Index::resolve`] gives it), with the type as that impl writes it.
+    pub(crate) fn implementors(&self, resolved: &str) -> Vec<(&str, &str)> {
+        self.trait_impls
+            .iter()
+            .filter(|(module, path, _)| self.resolve(module, path) == resolved)
+            .map(|(module, _, owner)| (module.as_str(), owner.as_str()))
+            .collect()
+    }
     pub(crate) fn resolve(&self, module: &str, name: &str) -> String {
         self.resolve_depth(module, name, 0)
     }
@@ -419,6 +473,11 @@ impl Index {
             return format!("unresolved::{module}::{name}");
         }
         let name = name.trim_start_matches("::");
+        if let Some(rest) = name.strip_prefix(KERNEL).and_then(|r| r.strip_prefix("::")) {
+            if module != KERNEL && !module.starts_with(&format!("{KERNEL}::")) {
+                return self.resolve_depth(KERNEL, rest, depth + 1);
+            }
+        }
         if let Some(rest) = name.strip_prefix("crate::") {
             if self.data.contains_key(rest)
                 || self.functions.contains_key(rest)
@@ -501,6 +560,19 @@ pub(crate) fn type_name(ty: &Type) -> Option<String> {
     match ty {
         Type::Reference(r) => type_name(&r.elem),
         Type::Paren(p) => type_name(&p.elem),
+        // `dyn Port + Send`: the port trait, whose implementations a call
+        // on it may reach.
+        Type::TraitObject(t) => t.bounds.iter().find_map(|bound| match bound {
+            syn::TypeParamBound::Trait(t) => Some(
+                t.path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect::<Vec<_>>()
+                    .join("::"),
+            ),
+            _ => None,
+        }),
         Type::Path(p) => {
             let last = p.path.segments.last()?;
             if matches!(

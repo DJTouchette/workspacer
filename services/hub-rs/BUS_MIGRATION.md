@@ -45,7 +45,7 @@ audit does not certify either large production file from aggregate test counts.
   path prioritizes that close over queued bytes/desync frames. Preserve both
   admission-time rejection and actual receiver closure; an event test that merely
   observes silence is insufficient.
-- The external `agents.spawn` forwarding path is intentionally available only
+- The external `launch.spawn` forwarding path is intentionally available only
   with `control_plane_only` and an actually registered provider. Full standalone
   mode requires its owned execution service. The new test configures the real
   control-plane path to inspect forwarded grants; it does not bypass admission

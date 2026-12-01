@@ -40,7 +40,8 @@ opt-in and available to existing sessions after the updated host/facade load.
 
 ## Repeat the audit
 
-From `apps/desktop`:
+The audit script (`fleet-context-audit.py`) was deleted with the Electron app.
+It was run from that app as:
 
 ```sh
 npm run audit:fleet-context -- --session <session-id>

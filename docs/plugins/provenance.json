@@ -19,8 +19,8 @@
       "source": "services/hub/docs/workflow-events.md",
       "destination": "docs/plugins/workflow-events.md",
       "sourceSha256": "302fbd66cb7f631dda410a7634ee52b678c196b1bba1f305ba9f21c6486b4c72",
-      "destinationSha256": "78b0f37e2e396f60eda7582eacff0a202a2023cc333b1356b46b1a30293de020",
-      "adjustment": "Documentation-only bridge language/source path update; event schemas/examples unchanged."
+      "destinationSha256": "9679d85d33f2e7fc77fb86155a1689058b7e6dc30334ab59841d8acd2fdaf07d",
+      "adjustment": "Documentation-only bridge language/source path update (now the Rust hub emitter); event schemas/examples unchanged."
     }
   ]
 }

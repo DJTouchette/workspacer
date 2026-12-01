@@ -6,13 +6,13 @@
       "sha256": "8609d40e9895a0fe3d1657dabc00394fe35a2a2309ed4c52b5e32647bec6a59b",
       "replacement": [
         "services/hub-rs/src/services/usage_prefs.rs",
-        "services/hub-rs/src/services/routing.rs",
-        "services/hub-rs/src/services/routing/sampler.rs"
+        "services/hub-rs/src/services/usage/routing.rs",
+        "services/hub-rs/src/services/usage/routing/sampler.rs"
       ],
       "tests": [
         "services/hub-rs/src/services/usage_prefs.rs",
         "services/hub-rs/tests/services.rs",
-        "services/hub-rs/src/services/limits.rs",
+        "services/hub-rs/src/services/usage/limits.rs",
         "apps/desktop/src/main/services/compositionWitnesses.test.ts",
         "apps/desktop/src/main/services/capabilityRegistration.test.ts"
       ],
@@ -23,13 +23,13 @@
       "sha256": "b30353c9dc7cc85d911c04f683c52332f63f9f030404330419ef586e5adc8c35",
       "replacement": [
         "services/hub-rs/src/services/usage_prefs.rs",
-        "services/hub-rs/src/services/routing.rs",
-        "services/hub-rs/src/services/routing/sampler.rs"
+        "services/hub-rs/src/services/usage/routing.rs",
+        "services/hub-rs/src/services/usage/routing/sampler.rs"
       ],
       "tests": [
         "services/hub-rs/src/services/usage_prefs.rs",
         "services/hub-rs/tests/services.rs",
-        "services/hub-rs/src/services/limits.rs",
+        "services/hub-rs/src/services/usage/limits.rs",
         "apps/desktop/src/main/services/compositionWitnesses.test.ts",
         "apps/desktop/src/main/services/capabilityRegistration.test.ts"
       ],

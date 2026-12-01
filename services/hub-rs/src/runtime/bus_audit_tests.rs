@@ -9,19 +9,7 @@ struct Mailbox {
     closed: watch::Receiver<bool>,
 }
 fn core() -> Core {
-    Core {
-        federation: Default::default(),
-        peers: HashMap::new(),
-        providers: BTreeMap::new(),
-        missing_reported: BTreeSet::new(),
-        pending: HashMap::new(),
-        demand_counts: BTreeMap::new(),
-        seq: 0,
-        event_seq: 0,
-        options: Options::default(),
-        jobs: tokio::task::JoinSet::new(),
-        last_revalidation: Instant::now(),
-    }
+    Core::fixture(Options::default())
 }
 fn peer(core: &mut Core, id: u64, identity: Identity, capacity: usize) -> Mailbox {
     let (reliable, rx) = mpsc::channel(capacity);
@@ -31,7 +19,7 @@ fn peer(core: &mut Core, id: u64, identity: Identity, capacity: usize) -> Mailbo
         id,
         Peer {
             facade_access: None,
-            delegated: false,
+            delegated: None,
             wants_caller_context: false,
             close_code: Arc::new(AtomicU16::new(0)),
             network: Arc::new(AtomicBool::new(false)),
@@ -127,37 +115,37 @@ async fn demand_replay_clear_entitlement_and_distinct_subscription_counts() {
         "subscribe",
         &[
             "*",
-            "agent.*",
-            "agent.conversation.*",
-            "agent.conversation.a",
+            "sessions.*",
+            "sessions.conversation.*",
+            "sessions.conversation.a",
         ],
     );
     assert_eq!(take(&mut a).op, "subscribed");
     assert_eq!(core.demand_counts.len(), 1);
-    assert_eq!(core.count_demand("agent.conversation.a"), 1);
-    topics(&mut core, 1, "demand", &["agent.conversation."]);
+    assert_eq!(core.count_demand("sessions.conversation.a"), 1);
+    topics(&mut core, 1, "demand", &["sessions.conversation."]);
     let replay = take(&mut producer);
     assert!(replay.demand);
-    assert_eq!(replay.topic, "agent.conversation.a");
-    topics(&mut core, 4, "demand", &["agent.conversation."]);
+    assert_eq!(replay.topic, "sessions.conversation.a");
+    topics(&mut core, 4, "demand", &["sessions.conversation."]);
     empty(&mut snoop);
-    topics(&mut core, 2, "subscribe", &["agent.conversation.a"]);
+    topics(&mut core, 2, "subscribe", &["sessions.conversation.a"]);
     take(&mut a);
     empty(&mut producer);
-    topics(&mut core, 3, "subscribe", &["agent.conversation.a"]);
+    topics(&mut core, 3, "subscribe", &["sessions.conversation.a"]);
     take(&mut b);
     empty(&mut producer);
-    assert_eq!(core.count_demand("agent.conversation.a"), 2);
-    topics(&mut core, 2, "unsubscribe", &["agent.conversation.a"]);
+    assert_eq!(core.count_demand("sessions.conversation.a"), 2);
+    topics(&mut core, 2, "unsubscribe", &["sessions.conversation.a"]);
     take(&mut a);
     empty(&mut producer);
     core.disconnect(3);
     let released = take(&mut producer);
     assert!(!released.demand);
-    assert_eq!(released.topic, "agent.conversation.a");
+    assert_eq!(released.topic, "sessions.conversation.a");
     assert!(*b.closed.borrow());
     topics(&mut core, 1, "demand", &[]);
-    topics(&mut core, 2, "subscribe", &["agent.conversation.b"]);
+    topics(&mut core, 2, "subscribe", &["sessions.conversation.b"]);
     take(&mut a);
     empty(&mut producer);
     topics(&mut core, 2, "subscribe", &["pty.bytes.secret"]);
@@ -165,8 +153,8 @@ async fn demand_replay_clear_entitlement_and_distinct_subscription_counts() {
     assert_eq!(core.count_demand("pty.bytes.secret"), 0);
     topics(&mut core, 1, "demand", &[""]);
     empty(&mut producer);
-    topics(&mut core, 1, "demand", &["agent.conversation."]);
-    assert_eq!(take(&mut producer).topic, "agent.conversation.b");
+    topics(&mut core, 1, "demand", &["sessions.conversation."]);
+    assert_eq!(take(&mut producer).topic, "sessions.conversation.b");
     core.disconnect(2);
     assert!(!take(&mut producer).demand);
     empty(&mut snoop);
@@ -322,60 +310,46 @@ fn missing_provider_diagnostics_are_once_per_outage_and_never_log_parameters() {
 
 #[tokio::test]
 async fn passive_request_shapes_preserve_foreground_activity() {
-    use crate::services::quiescence::passive_request;
+    use crate::services::topology::quiescence::passive_request;
     let cases = [
-        ("desktop.providerReadiness", None, false),
-        ("desktop.providerReadiness", Some(Value::Null), true),
-        ("desktop.providerReadiness", Some(json!({})), true),
+        ("launch.providerReadiness", None, false),
+        ("launch.providerReadiness", Some(Value::Null), true),
+        ("launch.providerReadiness", Some(json!({})), true),
         (
-            "desktop.providerReadiness",
+            "launch.providerReadiness",
             Some(json!({"CHECK": true})),
             false,
         ),
         (
-            "desktop.providerReadiness",
+            "launch.providerReadiness",
             Some(json!({"CHECK": false})),
             true,
         ),
         (
-            "desktop.providerReadiness",
+            "launch.providerReadiness",
             Some(json!({"check": "false"})),
             false,
         ),
         (
-            "desktop.providerReadiness",
+            "launch.providerReadiness",
             Some(json!({"check": false, "CHECK": true})),
             false,
         ),
         (
-            "desktop.managerReplacement",
-            Some(json!({"REQUEST":{"ACTION":"list"}})),
-            true,
-        ),
-        (
-            "fleetWorkflows.request",
+            "workflows.request",
             Some(json!({"op":"list", "request": 3})),
             false,
         ),
         (
-            "desktop.fleetWorkflowRequest",
-            Some(json!({"op":3,"request":{"op":"list"}})),
-            false,
-        ),
-        (
-            "hub:remote/fleetWorkflows.request",
+            "hub:remote/workflows.request",
             Some(json!({"OP":"next"})),
             true,
         ),
         ("sessions.snapshots", None, true),
     ];
     assert!(!passive_request(
-        "desktop.providerReadiness",
+        "launch.providerReadiness",
         Some(&json!({"checK":true}))
-    ));
-    assert!(passive_request(
-        "desktop.managerReplacement",
-        Some(&json!({"requeſt":{"action":"list"}}))
     ));
     let mut core = core();
     let mut mailbox = peer(&mut core, 1, Identity::host("fixture"), 64);
@@ -400,7 +374,7 @@ async fn passive_request_shapes_preserve_foreground_activity() {
         let _ = mailbox.reliable.try_recv();
     }
     core.peers.get_mut(&1).unwrap().last_active_ms = 1;
-    topics(&mut core, 1, "subscribe", &["agent.snapshot"]);
+    topics(&mut core, 1, "subscribe", &["sessions.snapshot"]);
     take(&mut mailbox);
     assert_eq!(
         core.peers[&1].last_active_ms, 1,
@@ -513,6 +487,23 @@ fn every_registered_topic_has_the_reference_identity_policy() {
             allowed,
             "{name}"
         );
+        // A topic an earlier release published is not unclassified: only
+        // a trusted connection may publish it, never a plugin.
+        for retired in [
+            "sessions.stateChanged",
+            "agent.state_changed",
+            "agent.snapshot",
+            "agent.conversation.s1",
+            "host.resources",
+            "notify.post",
+            "projects.linksChanged",
+        ] {
+            assert_eq!(
+                identity.may_publish(retired),
+                matches!(name, "host" | "operator"),
+                "{name}: {retired}"
+            );
+        }
     }
 }
 
@@ -528,7 +519,7 @@ async fn closed_identity_is_inert_before_physical_peer_eviction() {
     let sequence = core.peers[&1].activity_seq;
     core.peers[&1].closed.send_replace(true);
     core.publish(Event::new(
-        "agent.snapshot",
+        "sessions.snapshot",
         "fixture",
         json!({"private":true}),
     ));
@@ -558,7 +549,7 @@ async fn registered_private_desktop_names_remain_unreachable_even_to_owner() {
         .send(Frame {
             methods: vec![
                 "desktop.internal.acceptSpawn".into(),
-                "desktop.worktreeInfo".into(),
+                "launch.providerReadiness".into(),
                 "plugins.fixtureExtension".into(),
             ],
             ..Frame::op("register")
@@ -577,7 +568,7 @@ async fn registered_private_desktop_names_remain_unreachable_even_to_owner() {
     assert_eq!(refusal.op, "error");
     assert_eq!(refusal.id, "private");
     assert!(refusal.error.contains("desktop services"));
-    for method in ["desktop.worktreeInfo", "plugins.fixtureExtension"] {
+    for method in ["launch.providerReadiness", "plugins.fixtureExtension"] {
         owner
             .send(Frame {
                 id: method.into(),
@@ -651,7 +642,7 @@ async fn registered_private_desktop_names_remain_unreachable_even_to_owner() {
 async fn canonical_key_refusal_precedes_both_local_and_qualified_execution() {
     let mut core = core();
     let mut caller = peer(&mut core, 1, scoped(Scope::Operator, vec![]), 16);
-    for method in ["agents.spawn", "hub:worker/agents.spawn"] {
+    for method in ["launch.spawn", "hub:worker/launch.spawn"] {
         for key in ["YoloGranted", "Model", "tasKId"] {
             call(&mut core, 1, "alias", method, json!({key:"value"}));
             let refusal = take(&mut caller);
@@ -765,9 +756,11 @@ async fn hello_permission_passthrough_tracks_call_authority_not_provider_registr
     let operator = crate::auth::mint(&tokens, Scope::Operator, "operator").unwrap();
     let triage = crate::auth::mint(&tokens, Scope::Triage, "triage").unwrap();
     let provider = crate::auth::mint(&tokens, Scope::Provider, "provider").unwrap();
-    let mut options = Options::default();
-    options.token = "fixture-host".into();
-    options.scoped_tokens = Some(tokens);
+    let options = Options {
+        token: "fixture-host".into(),
+        scoped_tokens: Some(tokens),
+        ..Options::default()
+    };
     let hub = Hub::start(options).unwrap();
     hub.ready().await.unwrap();
     let handle = hub.handle();
@@ -823,8 +816,11 @@ async fn disk_revalidation_closes_revoked_downgraded_and_facade_or_provider_narr
         let mut record = crate::auth::mint(&path, scope, "fixture").unwrap();
         record.facade_authority = change == "facade-revoked";
         crate::auth::save(&path, &[record.clone()]).unwrap();
-        let mut core = core();
-        core.options.scoped_tokens = Some(path.clone());
+        let options = Options {
+            scoped_tokens: Some(path.clone()),
+            ..Options::default()
+        };
+        let mut core = Core::fixture(options);
         let mut mailbox = peer(
             &mut core,
             1,
@@ -840,10 +836,10 @@ async fn disk_revalidation_closes_revoked_downgraded_and_facade_or_provider_narr
             register(&mut core, 1, "fixture.provider");
             take(&mut mailbox);
         } else {
-            topics(&mut core, 1, "subscribe", &["agent.snapshot"]);
+            topics(&mut core, 1, "subscribe", &["sessions.snapshot"]);
             take(&mut mailbox);
             core.publish(Event::new(
-                "agent.snapshot",
+                "sessions.snapshot",
                 "fixture",
                 json!({"before":true}),
             ));
@@ -875,12 +871,12 @@ async fn disk_revalidation_closes_revoked_downgraded_and_facade_or_provider_narr
         assert!(!core.peers.contains_key(&1), "{change}");
         assert!(!core.providers.values().any(|id| *id == 1), "{change}");
         core.publish(Event::new(
-            "agent.snapshot",
+            "sessions.snapshot",
             "fixture",
             json!({"after":true}),
         ));
         assert!(mailbox.events.try_recv().is_err(), "{change}");
-        call(&mut core, 1, "revoked", "agents.list", Value::Null);
+        call(&mut core, 1, "revoked", "sessions.snapshots", Value::Null);
         assert!(core.pending.is_empty(), "{change}");
     }
 }
@@ -895,9 +891,12 @@ async fn editing_legacy_profile_metadata_neither_disconnects_nor_narrows_spawn_s
         .insert("profilesAllowed".into(), json!(["work"]));
     record.metadata.insert("yoloAllowed".into(), true.into());
     crate::auth::save(&path, &[record.clone()]).unwrap();
-    let mut core = core();
-    core.options.control_plane_only = true;
-    core.options.scoped_tokens = Some(path.clone());
+    let options = Options {
+        control_plane_only: true,
+        scoped_tokens: Some(path.clone()),
+        ..Options::default()
+    };
+    let mut core = Core::fixture(options);
     let mut caller = peer(
         &mut core,
         1,
@@ -910,7 +909,7 @@ async fn editing_legacy_profile_metadata_neither_disconnects_nor_narrows_spawn_s
     );
     core.peers.get_mut(&1).unwrap().credential = Some(record.token.clone());
     let mut provider = peer(&mut core, 2, Identity::host("fixture"), 8);
-    register(&mut core, 2, "agents.spawn");
+    register(&mut core, 2, "launch.spawn");
     take(&mut provider);
     for changed in [false, true] {
         if changed {
@@ -928,7 +927,7 @@ async fn editing_legacy_profile_metadata_neither_disconnects_nor_narrows_spawn_s
             &mut core,
             1,
             "spawn",
-            "agents.spawn",
+            "launch.spawn",
             json!({"profileId":"work"}),
         );
         let forwarded = take(&mut provider);

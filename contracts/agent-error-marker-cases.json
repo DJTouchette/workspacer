@@ -39,8 +39,7 @@
     "_comment": [
       "THE BLOCK REGISTRY. Every array-of-objects block in this file must be",
       "declared here and everything here must be a block \u2014 closure in both",
-      "directions. Held by cmd/brain/corpusvocab_test.go and",
-      "apps/desktop/src/main/services/contractsVocabulary.test.ts."
+      "directions. Held by services/hub-rs/tests/corpus_vocabulary.rs."
     ],
     "blocks": {
       "cases": {
@@ -58,7 +57,6 @@
         ],
         "loaders": [
           "services/claudemon/src/providers/mod.rs::error_marker_matches_the_cross_language_contract",
-          "apps/desktop/src/main/shared/workerFailure.test.ts::agent-error marker (cross-language contract)",
           "services/hub-rs/tests/wakes.rs::failure_reader_replays_marker_reason_overage_and_remedy_contract"
         ]
       }

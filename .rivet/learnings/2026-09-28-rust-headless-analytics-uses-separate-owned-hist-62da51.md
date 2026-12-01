@@ -4,7 +4,7 @@ date: 2026-09-28
 confidence: high
 suggested_doc: usage-accounting
 related_paths:
-  - services/hub-rs/src/services/analytics.rs
+  - services/hub-rs/src/services/usage/analytics.rs
   - contracts/analytics-history-cases.json
 promoted: false
 ---

@@ -23,7 +23,6 @@ ws.onopen=async()=>{try{
   const counts={};for(const i of c?.items||[])counts[i.kind||i.type]=(counts[i.kind||i.type]||0)+1;
   console.log(JSON.stringify({sessionId:id,provider:s.provider,transport:s.transport,state:s.state,ambientState:s.ambientState,snapshotTurns:s.conversation?.length,seq:c?.seq,counts,conversationError:!c}));
  }
- console.log(JSON.stringify({runtime:await call('desktop.agentRuntimeStatus')}));
 }catch{console.log('Session inspection failed');process.exitCode=1}finally{clearTimeout(timer);ws.close()}};
 '''
 subprocess.run(['flyctl','ssh','console','-a',a.app,'--machine',a.machine,'-C',shlex.join(['node','-e',code])],check=True)

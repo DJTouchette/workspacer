@@ -27,7 +27,7 @@ async fn plugin_namespace_and_revocation_follow_the_live_connection() {
     recv(&mut plugin).await;
     plugin
         .send(Frame {
-            methods: vec!["clock.now".into(), "agents.spawn".into()],
+            methods: vec!["clock.now".into(), "launch.spawn".into()],
             ..Frame::op("register")
         })
         .unwrap();

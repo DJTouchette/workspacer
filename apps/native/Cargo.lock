@@ -1298,6 +1298,7 @@ dependencies = [
  "vt100",
  "windows-sys 0.61.2",
  "winresource",
+ "workspacer-kernel",
 ]
 
 [[package]]
@@ -10064,6 +10065,7 @@ dependencies = [
  "vt100",
  "windows-sys 0.61.2",
  "workspacer-hub",
+ "workspacer-kernel",
  "x11rb",
 ]
 
@@ -10116,7 +10118,15 @@ dependencies = [
  "uuid",
  "web-push-native",
  "windows-sys 0.61.2",
+ "workspacer-kernel",
  "yaml-rust",
+]
+
+[[package]]
+name = "workspacer-kernel"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

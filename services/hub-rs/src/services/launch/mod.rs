@@ -1,0 +1,140 @@
+//! Launch: everything from "start a session" until it is ready.
+//!
+//! Owns the **Spawn plan** (`spawn_plan`), the spawn coordinator
+//! (`agent_spawn`: admission, routing, worktree, journal), the launch
+//! **lifecycle** until ready (`agent_lifecycle`), the session MCP facade,
+//! **launch instructions** and skills, **Provider CLIs** (`harness_binaries`),
+//! dispatch templates, the result and escalation contracts a launch carries
+//! (`result_contracts`) and the **model catalog** (`models`).
+//!
+//! Launch does not depend on Fleet: what a spawn asks of the dispatch
+//! records and the manager replacement journal are ports it owns
+//! (`fleet_hooks`), which Fleet implements.
+//!
+//! Bus namespace: `launch.*` (`spawn`, `fork`, `models`, `providers`, and
+//! the `handoff*Brief` methods, which the session live controls still
+//! register: exceptions in `services::namespaces`).
+pub mod agent_lifecycle;
+pub mod agent_spawn;
+pub mod dispatch_templates;
+pub mod fleet_hooks;
+pub mod harness_binaries;
+pub mod launch_instructions;
+pub mod models;
+pub mod receipt;
+pub mod result_contracts;
+pub mod session_facade;
+pub mod spawn_plan;
+
+use crate::{
+    Handle, Options, Registrar,
+    services::{
+        Services,
+        namespaces::Context,
+        shell::config::Config,
+        topology::remote_dispatch::{Execution, readiness},
+    },
+};
+use std::{net::SocketAddr, sync::Arc};
+use workspacer_kernel::methods;
+
+/// The launch lifecycle journal of a hub that owns an engine and serves its
+/// session MCP facade, with the launch preparation that facade drives
+/// (`Services::build`). Sessions, Fleet, Usage and Topology all read it.
+#[allow(clippy::type_complexity)]
+pub(crate) fn open_lifecycle(
+    host: &Options,
+    handle: &Handle,
+    mcp_address: Option<SocketAddr>,
+) -> anyhow::Result<(
+    Option<Arc<agent_lifecycle::Lifecycle>>,
+    Option<Arc<crate::plugins::launch::Preparation>>,
+)> {
+    let (Some(engine), Some(data), Some(config), Some(home), Some(tokens)) = (
+        host.engine.clone(),
+        host.data_dir.as_ref(),
+        host.config_dir.as_ref(),
+        host.home_dir.as_ref(),
+        host.scoped_tokens.as_ref(),
+    ) else {
+        return Ok((None, None));
+    };
+    let facade = session_facade::SessionFacade {
+        readiness: if mcp_address.is_some() {
+            session_facade::Readiness::OwnedRust(handle.clone())
+        } else {
+            session_facade::Readiness::Disabled
+        },
+        endpoint: mcp_address
+            .map(|address| format!("http://{}/mcp", crate::net_address::dial_addr(address)).parse())
+            .transpose()?,
+        expected_hub: "in-process".into(),
+        tokens: tokens.clone(),
+        directory: config.join("session-mcp"),
+        home: home.clone(),
+        instructions: String::new(),
+    };
+    let preparation = crate::plugins::launch::Preparation::new(Arc::new(facade), handle.clone());
+    let lifecycle = agent_lifecycle::Lifecycle::open(
+        data.join("agent-launches.json"),
+        Arc::new(engine),
+        preparation.clone(),
+    )?;
+    Ok((Some(lifecycle), Some(preparation)))
+}
+
+/// Remote dispatch's execution on a hub with an engine and no host-supplied
+/// one: paired workers' launches spawn through the coordinator. Built with
+/// the shared services because the work queue (Scheduling) and the receiver
+/// (Topology) both read it.
+pub(crate) fn remote_execution(
+    coordinator: &Arc<agent_spawn::SpawnCoordinator>,
+    config: Arc<Config>,
+    engine: claudemon::daemon::embedded::EmbeddedClient,
+) -> Arc<dyn Execution> {
+    let coordinator = coordinator.clone();
+    let spawn: readiness::Spawn = Arc::new(move |caller, admission, params| {
+        let coordinator = coordinator.clone();
+        Box::pin(async move { coordinator.spawn_remote(caller, admission, params).await })
+    });
+    readiness::Native::new(config, engine, spawn)
+}
+
+/// Registers Launch: the handoff briefs on a hub with an engine and, on a
+/// configured hub, the spawn coordinator's `launch.spawn` and `launch.fork`
+/// (when its inputs exist), the model catalog, and the Provider CLI paths
+/// the engine shares.
+pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
+    registrar.enter(Context::Launch);
+    // The handoff briefs read the live session, so the session live controls
+    // compose them; they register here, in Launch.
+    crate::services::sessions::live_controls::install_handoff_briefs(registrar, services);
+    let (Some(_), Some(config)) = (services.configured_dir(), services.config.clone()) else {
+        registrar.leave();
+        return;
+    };
+    if let Some(coordinator) = services.spawn_coordinator.clone() {
+        let forks = coordinator.clone();
+        registrar.handler(methods::LAUNCH_SPAWN, move |caller, params| {
+            let coordinator = coordinator.clone();
+            async move { coordinator.spawn_for(caller, params).await }
+        });
+        // A fork is a launch: same coordinator, admission and journal as
+        // launch.spawn, with the source's launch record as its template.
+        registrar.handler(methods::LAUNCH_FORK, move |caller, params| {
+            let coordinator = forks.clone();
+            async move { coordinator.fork_for(caller, params).await }
+        });
+    }
+    models::install(registrar, services, config.clone());
+    if let (Some(_), Some(utilities)) = (
+        services.host.home_dir.as_ref(),
+        services.provider_utilities.clone(),
+    ) {
+        crate::services::shell::provider_utilities::install_readiness(registrar, utilities);
+    }
+    if let Some(engine) = &services.host.engine {
+        harness_binaries::share_with_engine(engine, config);
+    }
+    registrar.leave();
+}

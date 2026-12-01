@@ -1,0 +1,89 @@
+//! Workspace: the code sessions work on.
+//!
+//! Owns **Projects** and **Project groups**, files and file watches, git,
+//! **worktrees** (allocation and artifact cleanup), **pull requests** and their
+//! session links, search, the prompt/skill **library** and **Project links**
+//! (`projectLinks.*`, registered here over the store the work queue keeps,
+//! see `scheduling::work_queue::install_project_links`).
+//!
+//! Bus namespaces: `projects.*`, `projectGroups.*`, `projectLinks.*`, `fs.*`,
+//! `git.*`, `worktrees.*`, `pr.*`, `library.*`, `search.*`. A session's link
+//! to a pull request is Sessions' (`sessions.linkPullRequest`).
+pub mod files;
+pub mod filewatch;
+pub mod git;
+pub mod library;
+pub(crate) mod library_watch;
+pub mod project_groups;
+pub mod pull_requests;
+pub mod search;
+pub mod worktrees;
+
+use crate::{
+    Registrar,
+    services::{Services, namespaces::Context, shell::config::Config},
+};
+use std::{path::Path, sync::Arc};
+
+type Task = tokio::task::JoinHandle<anyhow::Result<()>>;
+
+/// Pull request providers over the shared config, with the session links
+/// kept beside it (`Services::build`; Sessions enriches rows with them).
+pub(crate) fn open_pull_requests(
+    directory: &Path,
+    config: Arc<Config>,
+) -> Arc<pull_requests::Service> {
+    Arc::new(pull_requests::Service::new(
+        config,
+        Arc::new(pull_requests::links::Links::open(
+            directory.join("pr-links.json"),
+        )),
+    ))
+}
+
+/// Registers Workspace: the library and pull requests of a configured hub,
+/// project groups (every hub with a config directory, including a
+/// `--hub-only` control plane, which owns them: no worker serves them),
+/// files, git and search, and file watches. Returns the file watches and the
+/// library watcher the runtime runs.
+pub(crate) fn install(
+    registrar: &mut Registrar,
+    services: &Services,
+) -> (
+    Option<Arc<filewatch::Watches>>,
+    Option<Task>,
+    Option<Arc<library_watch::Watcher>>,
+) {
+    registrar.enter(Context::Workspace);
+    let host = &services.host;
+    let handle = &services.handle;
+    let mut library_watcher = None;
+    if let (Some(directory), Some(_)) = (services.configured_dir(), services.config.as_ref()) {
+        library_watcher = Some(library::install(
+            registrar,
+            directory.clone(),
+            handle.clone(),
+            services.session_snapshots.clone(),
+            host.engine.is_some(),
+        ));
+        if let Some(service) = services.pull_requests.clone() {
+            pull_requests::install(registrar, service);
+        }
+    }
+    if let Some(directory) = host.config_dir.clone() {
+        project_groups::install(registrar, directory, handle.clone());
+    }
+    // Project links are kept by the work queue's store (see
+    // `scheduling::work_queue::install_project_links`).
+    if let Some(queue) = services.work_queue.clone() {
+        crate::services::scheduling::work_queue::install_project_links(registrar, queue);
+    }
+    if let Some(home) = host.home_dir.clone().filter(|_| !host.control_plane_only) {
+        files::install(registrar, home);
+        git::install(registrar);
+        search::install(registrar);
+    }
+    let (watches, task) = filewatch::install(registrar, host.home_dir.as_deref(), handle.clone());
+    registrar.leave();
+    (watches, task, library_watcher)
+}

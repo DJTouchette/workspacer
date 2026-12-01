@@ -4,10 +4,10 @@
       "status": "ported",
       "sha256": "34c82fea1ed01932b6b8845d5aebf31fea99fd51f71fbdd370bed8864f3574a1",
       "replacement": [
-        "services/hub-rs/src/services/session_facade.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/launch_instructions.rs",
-        "services/hub-rs/src/services/spawn_plan.rs"
+        "services/hub-rs/src/services/launch/session_facade.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/launch_instructions.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs"
       ],
       "tests": [
         "services/hub-rs/tests/session_facade.rs",
@@ -37,10 +37,10 @@
       "status": "ported",
       "sha256": "90b9113fa7cbc4b1457f8261d6b72c46f0257d1ab9abdec0ea1f7d820dc8db5c",
       "replacement": [
-        "services/hub-rs/src/services/session_facade.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/launch_instructions.rs",
-        "services/hub-rs/src/services/spawn_plan.rs"
+        "services/hub-rs/src/services/launch/session_facade.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/launch_instructions.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs"
       ],
       "tests": [
         "services/hub-rs/tests/session_facade.rs",

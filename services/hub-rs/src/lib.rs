@@ -13,18 +13,16 @@ pub mod model_selection;
 pub mod net_address;
 pub mod plugins;
 pub mod protocol;
+pub mod retired;
 mod runtime;
 pub mod server;
 pub mod services;
 pub(crate) use runtime::LaunchPermit;
-pub use runtime::{Caller, Connection, Handle, Hub, Options, Status};
+pub use runtime::{Caller, Connection, Handle, Hub, Options, Registrar, Status};
 
 pub mod provider_relay;
 
-#[cfg(feature = "test-support")]
-pub mod test_support;
-
-pub(crate) mod state_loss;
+pub mod state_loss;
 
 /// Build-level cutover milestone; live readiness is reported separately.
 pub const MIGRATION_COMPLETE: bool = true;

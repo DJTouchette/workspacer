@@ -1,10 +1,11 @@
 //! Projects: the shared registry, navigation and bookmarks.
 use super::*;
+use wks_native::requests::Policy;
 
 /// `state("a")` with both sessions working in `cwd`.
 fn state_at(cwd: &str) -> View {
     let mut view = state("a");
-    for session in Arc::make_mut(&mut view.sessions) {
+    for session in Arc::make_mut(&mut view.sessions.roster) {
         session.cwd = cwd.into();
     }
     view
@@ -16,7 +17,7 @@ fn project_navigation_filters_and_seeds_new_sessions(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            let rows = Arc::make_mut(&mut view.sessions);
+            let rows = Arc::make_mut(&mut view.sessions.roster);
             rows[0].cwd = "/one/app".into();
             rows[1].cwd = "/two/app".into();
             this.demo = false;
@@ -56,9 +57,9 @@ fn projects_with_running_agents_can_start_another(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            let rows = Arc::make_mut(&mut view.sessions);
+            let rows = Arc::make_mut(&mut view.sessions.roster);
             rows[0].cwd = "/one/app".into();
-            rows[0].state = "responding".into();
+            rows[0].mode = Some("responding".into());
             rows[1].cwd = "/one/app".into();
             this.demo = false;
             this.update_view(Arc::new(view), window, cx);
@@ -132,12 +133,14 @@ fn projects_with_running_agents_can_start_another(cx: &mut TestAppContext) {
 #[gpui::test]
 fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut TestAppContext) {
     use base64::Engine;
-    use wks_native::features::{Request, RequestState};
-    use wks_native::projects::{Identity, Patch};
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
+    use wks_native::requests::WorkspaceRequest;
+    use wks_native::workspace::projects::{Identity, Patch};
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let registry = |projects: serde_json::Value, revision: u64| RequestState {
         number: revision,
-        request: Request::Projects,
+        request: WorkspaceRequest::Projects.into(),
         loading: false,
         value: Arc::new(serde_json::json!({"projects":projects,"favourites":[],
             "recent":[],"configured":[],"revision":revision})),
@@ -145,9 +148,10 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
     };
     let with = |state: RequestState, extra: Option<(&'static str, RequestState)>| {
         let mut view = state_at("/work/app");
-        view.requests.insert("projects", state);
+        view.put_request(state);
         if let Some((key, extra)) = extra {
-            view.requests.insert(key, extra);
+            assert_eq!(key, extra.request.key());
+            view.put_request(extra);
         }
         Arc::new(view)
     };
@@ -188,7 +192,10 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
     let save = visual.debug_bounds("project-identity-save").unwrap();
     visual.simulate_click(save.center(), gpui::Modifiers::none());
     let sent = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::SaveProject { path, change }) => Some((path, change)),
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
+            path,
+            change,
+        })) => Some((path, change)),
         _ => None,
     });
     let identity = Identity {
@@ -206,10 +213,11 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
         "icon":"🦀","favicon":"https://example.com/i.png","iconFile":file}});
     let saved = RequestState {
         number: 1,
-        request: Request::SaveProject {
+        request: WorkspaceRequest::SaveProject {
             path: "/work/app".into(),
             change: Patch::Identity(identity),
-        },
+        }
+        .into(),
         loading: false,
         value: registry(stored.clone(), 2).value,
         error: None,
@@ -227,7 +235,9 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
         })
     });
     let wanted = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::ProjectIcons { files }) => Some(files),
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::ProjectIcons { files })) => {
+            Some(files)
+        }
         _ => None,
     });
     assert_eq!(wanted, Some(vec![file.to_owned()]));
@@ -238,9 +248,10 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
         .unwrap();
     let icons = RequestState {
         number: 1,
-        request: Request::ProjectIcons {
+        request: WorkspaceRequest::ProjectIcons {
             files: vec![file.into()],
-        },
+        }
+        .into(),
         loading: false,
         value: Arc::new(serde_json::json!({file:{"png":
             base64::engine::general_purpose::STANDARD.encode(png.into_inner())}})),
@@ -275,10 +286,10 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
         })
     });
     let kept = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::SaveProject {
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
             change: Patch::Identity(identity),
             ..
-        }) => Some(identity),
+        })) => Some(identity),
         _ => None,
     });
     assert_eq!(
@@ -289,8 +300,10 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
 
 #[gpui::test]
 fn project_bookmark_can_be_saved_without_launching_an_agent(cx: &mut TestAppContext) {
-    use wks_native::features::{Request, RequestState};
-    use wks_native::projects::Patch;
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
+    use wks_native::requests::WorkspaceRequest;
+    use wks_native::workspace::projects::Patch;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -318,7 +331,10 @@ fn project_bookmark_can_be_saved_without_launching_an_agent(cx: &mut TestAppCont
             "the hub is asked first"
         );
     });
-    let Some(Command::Request(Request::SaveProject { path, change })) = next_effect(&mut commands)
+    let Some(Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
+        path,
+        change,
+    }))) = next_effect(&mut commands)
     else {
         panic!("pinning asks the hub's registry")
     };
@@ -333,16 +349,13 @@ fn project_bookmark_can_be_saved_without_launching_an_agent(cx: &mut TestAppCont
         move |window: &mut Window, cx: &mut App| {
             workspace.update(cx, |this, cx| {
                 let mut view = (*this.view).clone();
-                view.requests.insert(
-                    "project-save",
-                    RequestState {
-                        number,
-                        request: Request::SaveProject { path, change },
-                        loading: false,
-                        value: Arc::new(value),
-                        error,
-                    },
-                );
+                view.put_request(RequestState {
+                    number,
+                    request: WorkspaceRequest::SaveProject { path, change }.into(),
+                    loading: false,
+                    value: Arc::new(value),
+                    error,
+                });
                 this.update_view(Arc::new(view), window, cx);
             })
         }
@@ -393,8 +406,8 @@ fn project_bookmark_can_be_saved_without_launching_an_agent(cx: &mut TestAppCont
 #[gpui::test]
 fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAppContext) {
     use wks_native::{
-        features::{Request, RequestState},
-        projects::Patch,
+        requests::ContextRequest, requests::RequestState, requests::WorkspaceRequest,
+        workspace::projects::Patch,
     };
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let (other, mut second, _commands2, _updates2) = fixture(cx);
@@ -406,17 +419,18 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
     };
     let read = |value| RequestState {
         number: 9,
-        request: Request::Projects,
+        request: WorkspaceRequest::Projects.into(),
         loading: false,
         value,
         error: None,
     };
     let save = |number, change, value| RequestState {
         number,
-        request: Request::SaveProject {
+        request: WorkspaceRequest::SaveProject {
             path: "/work/web".into(),
             change,
-        },
+        }
+        .into(),
         loading: false,
         value,
         error: None,
@@ -424,9 +438,8 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
     let mut next = state("a");
     // Newer request 9 returned pre-save state; acknowledged save 6 is
     // authoritative. This is the review's Pinned + empty-star regression.
-    next.requests.insert("projects", read(snapshot(1, false)));
-    next.requests
-        .insert("project-save", save(6, Patch::Pin(true), snapshot(2, true)));
+    next.put_request(read(snapshot(1, false)));
+    next.put_request(save(6, Patch::Pin(true), snapshot(2, true)));
     for (entity, visual) in [(&workspace, &mut visual), (&other, &mut second)] {
         visual.update(|window, cx| {
             entity.update(cx, |this, cx| {
@@ -446,22 +459,19 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
     assert!(
         std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
             command,
-            Command::Request(Request::SaveProject {
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
                 change: Patch::Pin(false),
                 ..
-            })
+            }))
         )),
         "the selected summary offers Unpin after the acknowledged pin"
     );
     // A late old read cannot replace that acknowledged pin either.
-    next.requests.remove("project-save");
-    next.requests.insert(
-        "projects",
-        RequestState {
-            number: 12,
-            ..read(snapshot(1, false))
-        },
-    );
+    next.workspace.project_save = Default::default();
+    next.put_request(RequestState {
+        number: 12,
+        ..read(snapshot(1, false))
+    });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(next.clone()), window, cx);
@@ -470,11 +480,9 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
     });
     // A later touch includes the unpin and must outlive an older save.
     let touched = snapshot(4, false);
-    next.project_registry = Some(touched);
-    next.requests.insert(
-        "project-save",
-        save(10, Patch::Pin(false), snapshot(3, false)),
-    );
+    next.workspace
+        .adopt_registry(wks_native::wire::dto::workspace::registry(&touched));
+    next.put_request(save(10, Patch::Pin(false), snapshot(3, false)));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(next.clone()), window, cx);
@@ -483,14 +491,11 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
             assert_eq!(this.projects.registry_revision, 4);
         })
     });
-    next.requests.insert(
-        "project-save",
-        save(
-            11,
-            Patch::Remove,
-            Arc::new(serde_json::json!({"revision":5,"projects":{}})),
-        ),
-    );
+    next.put_request(save(
+        11,
+        Patch::Remove,
+        Arc::new(serde_json::json!({"revision":5,"projects":{}})),
+    ));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(next.clone()), window, cx);
@@ -498,13 +503,10 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
             assert_eq!(this.projects.notice, "Removed from projects.");
         })
     });
-    next.requests.insert(
-        "project-save",
-        RequestState {
-            error: Some("refused".into()),
-            ..save(13, Patch::Pin(true), Arc::new(serde_json::Value::Null))
-        },
-    );
+    next.put_request(RequestState {
+        error: Some("refused".into()),
+        ..save(13, Patch::Pin(true), Arc::new(serde_json::Value::Null))
+    });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(next.clone()), window, cx);

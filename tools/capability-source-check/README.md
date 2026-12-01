@@ -3,9 +3,10 @@
 This isolated, source-only Rust tool parses production capability registrations
 and traces their caller payloads through local helpers, typed serde targets,
 receiver fields, closures and map reads. It runs no providers and changes no
-runtime permission policy. The shared decisions are in
-`apps/desktop/tests/fixtures/capability-parameter-policy.json`; the dangerous-name
-vocabulary golden remains independent.
+runtime permission policy. The decisions are in
+`capability-parameter-policy.json` beside this README; the dangerous-name
+vocabulary (`capability-parameter-vocabulary.json`) remains independent and
+carries its own reviewed seal (`VOCABULARY_SEAL` in `src/reference.rs`).
 
 From the repository root:
 
@@ -14,7 +15,7 @@ cargo fmt --manifest-path tools/capability-source-check/Cargo.toml --check
 cargo test --locked --manifest-path tools/capability-source-check/Cargo.toml
 cargo run --locked --manifest-path tools/capability-source-check/Cargo.toml -- --root . --check
 # Diagnostics:
-cargo run --locked --manifest-path tools/capability-source-check/Cargo.toml -- --root . --method agents.spawn
+cargo run --locked --manifest-path tools/capability-source-check/Cargo.toml -- --root . --method launch.spawn
 cargo run --locked --manifest-path tools/capability-source-check/Cargo.toml -- --root . --summary
 ```
 
@@ -34,6 +35,18 @@ trace actually observes key inspection and no payload transformation there.
 It cannot authorize serialization, value inspection, storage, or forwarding;
 those still require a full opaque review or fail as unsupported flows.
 
+Registrations are followed the way the hub writes them today: method names
+may be the kernel's generated consts (`methods::GIT_STATUS`), resolved through
+`crates/workspacer-kernel/src/vocabulary.rs` (only the kernel's `lib.rs` and
+that file are indexed, and kernel wire types such as `SessionId` read as
+strings); `Registrar::typed` deserializes the call into the handler's declared
+parameter type; and a registration helper (a function taking the `Registrar`,
+or calling `handler`/`typed` with its own parameter) is traced once per call
+site with that site's method name and handler, so its generic `P` takes the
+named handler's parameter type. `runtime::params::{lenient, present}` fields
+bind as their declared type, and a typed struct's `Value` field is followed
+like the raw read it replaces.
+
 `go-reference.json` captures all original Go dispatch bindings, including its
 84 dangerous method/field pairs and byte hashes for the original scanner,
 production inputs and vocabulary. `go-reference-provenance.json` explicitly selects
@@ -42,8 +55,11 @@ SHA256 of the unchanged capture. Its own digest is pinned in `reference.rs`.
 The Rust check verifies both seals and requires each original dangerous binding
 independently. Only historical source paths listed in that exact sealed capture
 may be absent; any originals still present must match their captured hashes.
-The current vocabulary, production Rust sources, desktop source guards and all
-84 original dangerous bindings remain required. This caught a hidden
+The current vocabulary, production Rust sources and all 84 original dangerous
+bindings remain required. The capture recorded the vocabulary at its old path in
+the retired Electron app's test fixtures; that path is read only by
+`--verify-go-reference`, from the pinned checkout. The live copy had already
+drifted from the captured digest when it moved here, so it is sealed separately. This caught a hidden
 MCP branch that an aggregate field-count check would have missed. Go is needed
 only to recapture this optional reference, never for routine checking:
 
@@ -68,7 +84,7 @@ choose and review the new immutable commit/tree, reproduce capture against that
 checkout, review all source/binding differences (never lower the84 floor), update
 the provenance capture hash and commit/tree, then update the explicit manifest
 seal constant in `reference.rs` after review. Preserve LF bytes. Run both strict
-historical verification and normal `--check`, mutation tests and desktop guards.
+historical verification and normal `--check` and the mutation tests.
 A missing/corrupt seal or an unknown source path never enables a fallback.
 This preparation does not authorize source deletion or satisfy release gates.
 
@@ -81,12 +97,28 @@ Known scalar conversions stop JSON-key provenance. The helper depth limit
 still fails rather than silently declaring an input inert. Runtime boundary
 and behavior tests remain necessary.
 
+The surface contract (`contracts/backend-capabilities.json`) records three kinds
+of intentional change. `droppedMethods` names original methods deleted with
+their feature: each needs a reason, no surface entry and no handler, and only
+then are its original bindings no longer required. A method merged into
+another says so with `mergedInto`, which must name a method on the surface. `renamedMethods` maps an old
+bus name to its new one (domain model, section 5a): the old name has no handler
+and no surface entry, the new one is on the surface, two old names never share
+one new name, and the policy decisions and original Go bindings recorded under
+the old name are required of the new one. The policy file keeps the old names.
+`droppedEvents` names bus events retired with the only thing that published
+them: each needs a reason and must be gone from the topic registry in
+`services/hub-rs/assets/hub-vocabulary.json`, and a `mergedInto` must name a
+live topic there (`sessions.stateChanged` went this way into
+`sessions.snapshot`).
+
 Spawn-key closure is checked separately from dangerous-parameter policy.
 `contracts/spawn-parameter-keys.json` is the runtime's authoritative spelling
 registry: it preserves all46 historical keys plus5 reviewed reservations and
-must cover every source-traced `agents.spawn` root. The historical Go vocabulary
-is unchanged. The desktop AST guard checks the same registry. Membership only
-reserves spelling; it does not authorize a parameter or enable an operation.
+must cover every source-traced `launch.spawn` root. The historical Go vocabulary
+is unchanged. Membership only reserves spelling; it does not authorize a
+parameter or enable an operation. `contracts/spawn-parameter-support.json`
+records each Rust root's reviewed disposition with production source anchors.
 
 Optional full historical Go suite, cross-stack parity, routing harness and
 vocabulary comparison commands now share `scripts/hub-reference.py` and require

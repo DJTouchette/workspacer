@@ -1,11 +1,12 @@
 use serde_json::{Value, json};
-use workspacer_hub::services::stores::{Stores, slug};
+use workspacer_hub::services::shell::stores::{Stores, slug};
 #[path = "support/sweepguard.rs"]
 mod sweepguard;
 
 #[test]
 fn store_writes_and_deletes_use_resolved_alias_targets() {
-    for kind in ["sessions", "layouts"] {
+    {
+        let kind = "sessions";
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join(kind);
         std::fs::create_dir_all(&directory).unwrap();
@@ -18,7 +19,8 @@ fn store_writes_and_deletes_use_resolved_alias_targets() {
         std::os::windows::fs::symlink_file(&target, &alias)
             .expect("Windows contract CI must provide symlink privilege");
         let resolved =
-            workspacer_hub::services::paths::selected_path(&directory, "alias.yaml").unwrap();
+            workspacer_hub::services::platform::paths::selected_path(&directory, "alias.yaml")
+                .unwrap();
         assert_eq!(resolved, target.canonicalize().unwrap());
         assert!(
             !std::fs::symlink_metadata(&resolved)
@@ -29,7 +31,7 @@ fn store_writes_and_deletes_use_resolved_alias_targets() {
         let service = Stores::new(root.path().into());
         service
             .call(
-                &format!("{kind}.save"),
+                "layoutPresets.save",
                 json!({"id":"alias","name":"alias","agents":[]}),
             )
             .unwrap();
@@ -40,17 +42,10 @@ fn store_writes_and_deletes_use_resolved_alias_targets() {
                 .is_symlink()
         );
         let bytes = std::fs::read_to_string(&target).unwrap();
-        assert!(
-            bytes.contains(if kind == "sessions" {
-                "schemaVersion"
-            } else {
-                "createdAt"
-            }),
-            "{bytes}"
-        );
+        assert!(bytes.contains("schemaVersion"), "{bytes}");
         service
             .call(
-                &format!("{kind}.delete"),
+                "layoutPresets.delete",
                 json!({"id":"alias","filename":"alias.yaml"}),
             )
             .unwrap();
@@ -69,12 +64,12 @@ fn filename_slug_contract_matches_all_three_existing_variants() {
     let fixture: Value =
         serde_json::from_str(include_str!("../../../contracts/filename-slug-cases.json")).unwrap();
     assert_eq!(
-        fixture["owners"]["services/hub-rs/src/services/stores.rs"],
+        fixture["owners"]["services/hub-rs/src/services/shell/stores.rs"],
         json!(["layout", "session"]),
         "Rust's slug owner must retain every written filename variant"
     );
     assert_eq!(
-        fixture["owners"]["services/hub-rs/src/services/library.rs"],
+        fixture["owners"]["services/hub-rs/src/services/workspace/library.rs"],
         json!(["library"])
     );
     assert!(
@@ -86,7 +81,7 @@ fn filename_slug_contract_matches_all_three_existing_variants() {
         for variant in ["library", "layout", "session"] {
             let implementation = |input: &str| {
                 if variant == "library" {
-                    workspacer_hub::services::library::slug(input)
+                    workspacer_hub::services::workspace::library::slug(input)
                 } else {
                     slug(input, variant)
                 }
@@ -109,17 +104,23 @@ fn filename_slug_contract_matches_all_three_existing_variants() {
 fn colliding_session_names_keep_identity_and_saved_agents_are_scrubbed() {
     let dir = tempfile::tempdir().unwrap();
     let stores = Stores::new(dir.path().into());
-    let first=stores.call("sessions.save",json!({"name":"Feature: Auth","agents":[{"id":"one","skipPermissions":true,"tabs":[{"panes":[{"shell":"arbitrary"}]}]},false]})).unwrap();
+    let first=stores.call("layoutPresets.save",json!({"name":"Feature: Auth","agents":[{"id":"one","skipPermissions":true,"tabs":[{"panes":[{"shell":"arbitrary"}]}]},false]})).unwrap();
     let second = stores
-        .call("sessions.save", json!({"name":"Feature Auth","agents":[]}))
+        .call(
+            "layoutPresets.save",
+            json!({"name":"Feature Auth","agents":[]}),
+        )
         .unwrap();
     assert_ne!(first, second);
     let again = stores
-        .call("sessions.save", json!({"name":"Feature Auth","agents":[]}))
+        .call(
+            "layoutPresets.save",
+            json!({"name":"Feature Auth","agents":[]}),
+        )
         .unwrap();
     assert_eq!(again, second);
     let loaded = stores
-        .call("sessions.load", json!({"filename":first}))
+        .call("layoutPresets.load", json!({"filename":first}))
         .unwrap();
     let schema: Value =
         serde_json::from_str(include_str!("../../../contracts/session-schema.json")).unwrap();
@@ -132,7 +133,7 @@ fn colliding_session_names_keep_identity_and_saved_agents_are_scrubbed() {
     );
     assert_eq!(
         stores
-            .call("sessions.list", json!({}))
+            .call("layoutPresets.list", json!({}))
             .unwrap()
             .as_array()
             .unwrap()
@@ -143,7 +144,8 @@ fn colliding_session_names_keep_identity_and_saved_agents_are_scrubbed() {
 
 #[test]
 fn bad_yaml_is_quarantined_once_with_literal_filename_prefix() {
-    for kind in ["sessions", "layouts"] {
+    {
+        let kind = "sessions";
         for name in ["default.yaml", "broken[.yaml", "a*.yaml", "q?.yaml"] {
             if cfg!(windows) && name.contains(['*', '?']) {
                 continue;
@@ -156,7 +158,7 @@ fn bad_yaml_is_quarantined_once_with_literal_filename_prefix() {
             let stores = Stores::new(dir.path().into());
             for _ in 0..3 {
                 assert_eq!(
-                    stores.call(&format!("{kind}.list"), json!({})).unwrap(),
+                    stores.call("layoutPresets.list", json!({})).unwrap(),
                     json!([])
                 );
                 // Millisecond backup names must not hide repeated copies.
@@ -177,23 +179,20 @@ fn bad_yaml_is_quarantined_once_with_literal_filename_prefix() {
 
 #[cfg(unix)]
 #[test]
-fn saved_sessions_and_layouts_replace_inodes_without_leaving_temporary_files() {
+fn saved_presets_replace_inodes_without_leaving_temporary_files() {
     use std::os::unix::fs::MetadataExt;
     let dir = tempfile::tempdir().unwrap();
     let stores = Stores::new(dir.path().into());
-    for (kind, name) in [("sessions", "Work"), ("layouts", "My Layout")] {
-        let method = format!("{kind}.save");
+    {
+        let (kind, name) = ("sessions", "Work");
+        let method = "layoutPresets.save";
         let input = json!({"name":name,"agents":[]});
-        let first = stores.call(&method, input.clone()).unwrap();
-        let filename = if kind == "sessions" {
-            first.as_str().unwrap().to_owned()
-        } else {
-            format!("{}.yaml", first["id"].as_str().unwrap())
-        };
+        let first = stores.call(method, input.clone()).unwrap();
+        let filename = first.as_str().unwrap().to_owned();
         let folder = dir.path().join(kind);
         let path = folder.join(filename);
         let inode = std::fs::metadata(&path).unwrap().ino();
-        stores.call(&method, input).unwrap();
+        stores.call(method, input).unwrap();
         assert_ne!(std::fs::metadata(&path).unwrap().ino(), inode);
         assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
     }
@@ -203,57 +202,30 @@ fn saved_sessions_and_layouts_replace_inodes_without_leaving_temporary_files() {
 fn saved_state_crud_counts_sorting_and_unidentified_files_match_legacy() {
     let dir = tempfile::tempdir().unwrap();
     let stores = Stores::new(dir.path().into());
-    let saved = stores
-        .call("layouts.save", json!({"name":"My Layout","agents":[]}))
-        .unwrap();
-    assert_eq!(saved["id"], "my-layout");
-    assert!(!saved["createdAt"].as_str().unwrap().is_empty());
-    std::fs::write(dir.path().join("layouts/junk.yaml"), "name: junk\n").unwrap();
-    assert_eq!(
-        stores
-            .call("layouts.list", json!({}))
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    stores
-        .call("layouts.delete", json!({"id":"My Layout"}))
-        .unwrap();
-    assert_eq!(stores.call("layouts.list", json!({})).unwrap(), json!([]));
-    for (id, year) in [("old", 2020), ("new", 2024)] {
-        std::fs::write(
-            dir.path().join(format!("layouts/{id}.yaml")),
-            format!("id: {id}\ncreatedAt: '{year}-01-01T00:00:00.000Z'\nagents: []\n"),
-        )
-        .unwrap();
-    }
-    assert_eq!(
-        stores.call("layouts.list", json!({})).unwrap()[0]["id"],
-        "new"
-    );
-    let filename = stores.call("sessions.save", json!({"name":"Work","activeAgentId":"a","agents":[{"id":"a","tabs":[{"panes":[{},{}]}]},{"id":"global","global":true,"tabs":[{"panes":[{}]}]}]})).unwrap();
-    let list = stores.call("sessions.list", json!({})).unwrap();
+    let filename = stores.call("layoutPresets.save", json!({"name":"Work","activeAgentId":"a","agents":[{"id":"a","tabs":[{"panes":[{},{}]}]},{"id":"global","global":true,"tabs":[{"panes":[{}]}]}]})).unwrap();
+    let list = stores.call("layoutPresets.list", json!({})).unwrap();
     assert_eq!(list[0]["paneCount"], 3);
     assert_eq!(list[0]["agentCount"], 1);
     assert!(!list[0]["timestamp"].as_str().unwrap().is_empty());
     assert_eq!(
         stores
-            .call("sessions.load", json!({"filename":filename}))
+            .call("layoutPresets.load", json!({"filename":filename}))
             .unwrap()["activeAgentId"],
         "a"
     );
     stores
-        .call("sessions.delete", json!({"filename":filename}))
+        .call("layoutPresets.delete", json!({"filename":filename}))
         .unwrap();
     assert!(
         stores
-            .call("sessions.load", json!({"filename":filename}))
+            .call("layoutPresets.load", json!({"filename":filename}))
             .unwrap()
             .is_null()
     );
-    assert_eq!(stores.call("sessions.list", json!({})).unwrap(), json!([]));
+    assert_eq!(
+        stores.call("layoutPresets.list", json!({})).unwrap(),
+        json!([])
+    );
     for (name, document, count) in [
         (
             "legacy",
@@ -267,7 +239,7 @@ fn saved_state_crud_counts_sorting_and_unidentified_files_match_legacy() {
             serde_yaml::to_string(&document).unwrap(),
         )
         .unwrap();
-        let list = stores.call("sessions.list", json!({})).unwrap();
+        let list = stores.call("layoutPresets.list", json!({})).unwrap();
         let row = list
             .as_array()
             .unwrap()
@@ -280,21 +252,37 @@ fn saved_state_crud_counts_sorting_and_unidentified_files_match_legacy() {
     std::fs::write(&unknown, "{{{ not yaml").unwrap();
     assert_ne!(
         stores
-            .call("sessions.save", json!({"name":"Default"}))
+            .call("layoutPresets.save", json!({"name":"Default"}))
             .unwrap(),
         "default.yaml"
     );
     assert_eq!(std::fs::read_to_string(unknown).unwrap(), "{{{ not yaml");
     let config = dir.path().join("config.yaml");
     std::fs::write(&config, "retained").unwrap();
+    // `id` (the MCP delete_layout tool's spelling) is a preset name, slugged
+    // like a saved one's, so it cannot reach outside the folder either.
+    stores
+        .call("layoutPresets.delete", json!({"id":"../config"}))
+        .unwrap();
+    stores
+        .call("layoutPresets.delete", json!({"filename":"../config.yaml"}))
+        .unwrap();
+    let named = stores
+        .call(
+            "layoutPresets.save",
+            json!({"name":"My Layout","agents":[]}),
+        )
+        .unwrap();
+    assert_eq!(named, "my-layout.yaml");
+    stores
+        .call("layoutPresets.delete", json!({"id":"My Layout"}))
+        .unwrap();
     assert!(
         stores
-            .call("layouts.save", json!({"id":"../config","agents":[]}))
-            .is_err()
+            .call("layoutPresets.load", json!({"filename":named}))
+            .unwrap()
+            .is_null()
     );
-    stores
-        .call("layouts.delete", json!({"id":"../config"}))
-        .unwrap();
     assert_eq!(std::fs::read_to_string(config).unwrap(), "retained");
 }
 
@@ -306,7 +294,8 @@ fn store_read_write_delete_and_quarantine_respect_resolved_entry_boundaries() {
         #[cfg(windows)]
         std::os::windows::fs::symlink_file(target, path).unwrap();
     }
-    for kind in ["sessions", "layouts"] {
+    {
+        let kind = "sessions";
         for unresolved in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let folder = dir.path().join(kind);
@@ -319,28 +308,26 @@ fn store_read_write_delete_and_quarantine_respect_resolved_entry_boundaries() {
             link(if unresolved { &planted } else { &victim }, &planted);
             let stores = Stores::new(dir.path().into());
             assert_eq!(
-                stores.call(&format!("{kind}.list"), json!({})).unwrap(),
+                stores.call("layoutPresets.list", json!({})).unwrap(),
                 json!([])
             );
-            if kind == "sessions" {
-                assert!(
-                    stores
-                        .call("sessions.load", json!({"filename":"precious.yaml"}))
-                        .unwrap()
-                        .is_null()
-                );
-            }
+            assert!(
+                stores
+                    .call("layoutPresets.load", json!({"filename":"precious.yaml"}))
+                    .unwrap()
+                    .is_null()
+            );
             assert!(
                 stores
                     .call(
-                        &format!("{kind}.save"),
+                        "layoutPresets.save",
                         json!({"name":"precious","id":"precious","agents":[]})
                     )
                     .is_err()
             );
             stores
                 .call(
-                    &format!("{kind}.delete"),
+                    "layoutPresets.delete",
                     json!({"filename":"precious.yaml","id":"precious"}),
                 )
                 .unwrap();
@@ -357,7 +344,7 @@ fn store_read_write_delete_and_quarantine_respect_resolved_entry_boundaries() {
             // Invalid victim bytes must never be copied into the visible store.
             std::fs::write(&victim, "[unparseable secret").unwrap();
             assert_eq!(
-                stores.call(&format!("{kind}.list"), json!({})).unwrap(),
+                stores.call("layoutPresets.list", json!({})).unwrap(),
                 json!([])
             );
             assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
@@ -368,15 +355,15 @@ fn store_read_write_delete_and_quarantine_respect_resolved_entry_boundaries() {
     let dir = tempfile::tempdir().unwrap();
     let stores = Stores::new(dir.path().into());
     stores
-        .call("layouts.save", json!({"name":"Real","agents":[]}))
+        .call("layoutPresets.save", json!({"name":"Real","agents":[]}))
         .unwrap();
     link(
-        &dir.path().join("layouts/real.yaml"),
-        &dir.path().join("layouts/alias.yaml"),
+        &dir.path().join("sessions/real.yaml"),
+        &dir.path().join("sessions/alias.yaml"),
     );
     assert_eq!(
         stores
-            .call("layouts.list", json!({}))
+            .call("layoutPresets.list", json!({}))
             .unwrap()
             .as_array()
             .unwrap()
@@ -390,7 +377,10 @@ fn collision_at_a_symlink_slot_never_falls_back_to_overwriting_the_first_session
     let dir = tempfile::tempdir().unwrap();
     let stores = Stores::new(dir.path().into());
     let first = stores
-        .call("sessions.save", json!({"name":"Feature: Auth","agents":[]}))
+        .call(
+            "layoutPresets.save",
+            json!({"name":"Feature: Auth","agents":[]}),
+        )
         .unwrap();
     let path = dir.path().join("sessions").join(first.as_str().unwrap());
     let before = std::fs::read(&path).unwrap();
@@ -403,7 +393,10 @@ fn collision_at_a_symlink_slot_never_falls_back_to_overwriting_the_first_session
         .unwrap();
     assert!(
         stores
-            .call("sessions.save", json!({"name":"Feature Auth","agents":[]}))
+            .call(
+                "layoutPresets.save",
+                json!({"name":"Feature Auth","agents":[]})
+            )
             .is_err()
     );
     assert_eq!(std::fs::read(path).unwrap(), before);
@@ -412,7 +405,7 @@ fn collision_at_a_symlink_slot_never_falls_back_to_overwriting_the_first_session
 
 #[test]
 fn selected_session_filename_shared_contract() {
-    use workspacer_hub::services::paths;
+    use workspacer_hub::services::platform::paths;
     let corpus: Value = serde_json::from_str(include_str!(
         "../../../contracts/path-containment-cases.json"
     ))
@@ -469,7 +462,7 @@ fn selected_session_filename_shared_contract() {
             if row["filename"] == "" {
                 // The public envelope rejects absence before the underlying
                 // store resolver (the legacy direct helper returned null).
-                for method in ["sessions.load", "sessions.delete"] {
+                for method in ["layoutPresets.load", "layoutPresets.delete"] {
                     assert_eq!(
                         stores.call(method, params.clone()).unwrap_err().to_string(),
                         format!("{method} requires {{ filename }}")
@@ -478,11 +471,11 @@ fn selected_session_filename_shared_contract() {
             } else {
                 assert!(
                     stores
-                        .call("sessions.load", params.clone())
+                        .call("layoutPresets.load", params.clone())
                         .unwrap()
                         .is_null()
                 );
-                stores.call("sessions.delete", params).unwrap();
+                stores.call("layoutPresets.delete", params).unwrap();
             }
             for (name, text) in row["tree"]["files"].as_object().into_iter().flatten() {
                 assert_eq!(
@@ -505,20 +498,16 @@ fn saved_boot_documents_report_exact_removed_fields_and_keep_usable_records() {
         {"id":"kept","cwd":"/project","provider":"claude","model":"opus","note":"permissionMode is ordinary prose","escalationScrubbed":["forged"],"skipPermissions":false,"permissionMode":null,"profileId":"profile","mcpItemIds":[],"launchIntegrationId":"plugin","tabs":[false,{"id":"tab","panes":[false,{"id":"pane","type":"terminal","title":"keep","shell":"fixture-shell","initialCommand":"fixture-command","pluginId":"fixture-plugin","url":"https://example.invalid/view"}]}]},
         {"id":"clean","model":"sonnet","escalationScrubbed":["stale"]}, false, null
     ]);
-    for kind in ["sessions", "layouts"] {
+    {
         let saved = stores
             .call(
-                &format!("{kind}.save"),
+                "layoutPresets.save",
                 json!({"name":"scrub fixture","agents":agents}),
             )
             .unwrap();
-        let loaded = if kind == "sessions" {
-            stores
-                .call("sessions.load", json!({"filename":saved}))
-                .unwrap()
-        } else {
-            stores.call("layouts.list", json!({})).unwrap()[0].clone()
-        };
+        let loaded = stores
+            .call("layoutPresets.load", json!({"filename":saved}))
+            .unwrap();
         let row = &loaded["agents"][0];
         assert_eq!(
             row["escalationScrubbed"],
@@ -556,16 +545,15 @@ fn saved_boot_documents_report_exact_removed_fields_and_keep_usable_records() {
 }
 
 #[test]
-fn restore_field_lists_stay_in_agreement_with_desktop_and_drive_real_scrubbing() {
-    use workspacer_hub::services::layout::scrub_saved_document;
-    let desktop = include_str!("../../../apps/desktop/src/main/lib/bootDocumentScrub.ts");
-    let rust = include_str!("../src/services/layout.rs")
+fn restore_field_lists_drive_real_scrubbing() {
+    use workspacer_hub::services::shell::layout::scrub_saved_document;
+    let rust = include_str!("../src/services/shell/layout.rs")
         .split("#[cfg(test)]")
         .next()
         .unwrap();
     let arrays = regex::Regex::new(r"(?s)for key in \[(.*?)\]").unwrap();
     let quoted = regex::Regex::new(r#"["']([A-Za-z][A-Za-z0-9]*)["']"#).unwrap();
-    let rust_lists: Vec<Vec<String>> = arrays
+    let lists: Vec<Vec<String>> = arrays
         .captures_iter(rust)
         .map(|capture| {
             quoted
@@ -574,31 +562,9 @@ fn restore_field_lists_stay_in_agreement_with_desktop_and_drive_real_scrubbing()
                 .collect()
         })
         .collect();
-    assert_eq!(
-        rust_lists.len(),
-        2,
-        "review structural scrub field declarations"
-    );
-    let mut lists = Vec::new();
-    for (index, name, minimum) in [
-        (0, "SPAWN_ESCALATION_KEYS", 5),
-        (1, "PANE_ESCALATION_KEYS", 3),
-    ] {
-        let fields = desktop
-            .split_once(&format!("export const {name} = ["))
-            .unwrap()
-            .1
-            .split_once(']')
-            .unwrap()
-            .0;
-        let fields: Vec<String> = quoted
-            .captures_iter(fields)
-            .map(|field| field[1].to_owned())
-            .collect();
-        assert!(fields.len() >= minimum);
-        assert_eq!(rust_lists[index], fields, "{name}");
-        lists.push(fields);
-    }
+    assert_eq!(lists.len(), 2, "review structural scrub field declarations");
+    // Spawn escalation keys on the agent, pane escalation keys on its panes.
+    assert!(lists[0].len() >= 5 && lists[1].len() >= 3);
     let mut agent = json!({"id":"kept","tabs":[{"panes":[{"id":"pane"}]}]});
     for key in &lists[0] {
         agent[key] = Value::Null;
@@ -638,7 +604,10 @@ fn quarantine_copy_keeps_original_bytes_private_without_changing_the_source() {
     std::fs::write(&source, bytes).unwrap();
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644)).unwrap();
     let service = Stores::new(root.path().into());
-    assert_eq!(service.call("sessions.list", json!({})).unwrap(), json!([]));
+    assert_eq!(
+        service.call("layoutPresets.list", json!({})).unwrap(),
+        json!([])
+    );
     let copies: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(Result::unwrap)
@@ -662,5 +631,95 @@ fn quarantine_copy_keeps_original_bytes_private_without_changing_the_source() {
     assert_eq!(
         std::fs::metadata(source).unwrap().permissions().mode() & 0o777,
         0o644
+    );
+}
+
+#[test]
+fn saved_layout_templates_become_presets_once_without_overwriting_any() {
+    let root = tempfile::tempdir().unwrap();
+    let layouts = root.path().join("layouts");
+    std::fs::create_dir_all(&layouts).unwrap();
+    std::fs::write(
+        layouts.join("review.yaml"),
+        "id: review\nname: Review\ncreatedAt: '2026-01-02T03:04:05.000Z'\nagents:\n- id: a\n  tabs:\n  - panes:\n    - {}\n    - {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        layouts.join("wide.yaml"),
+        "id: wide\nname: Wide\ncreatedAt: '2026-01-01T00:00:00.000Z'\nagents: []\n",
+    )
+    .unwrap();
+    std::fs::write(layouts.join("broken.yaml"), "- not\n- a template\n").unwrap();
+    let stores = Stores::new(root.path().into());
+    // A preset already holds the name and the file "Review" would take.
+    let existing = stores
+        .call(
+            "layoutPresets.save",
+            json!({"name":"Review","agents":[{"id":"mine","tabs":[]}]}),
+        )
+        .unwrap();
+    assert_eq!(existing, "review.yaml");
+
+    let mut written = stores.migrate_layout_templates();
+    written.sort();
+    assert_eq!(written, ["review-layout.yaml", "wide.yaml"]);
+    let mine = stores
+        .call("layoutPresets.load", json!({"filename":"review.yaml"}))
+        .unwrap();
+    assert_eq!(
+        mine["agents"][0]["id"], "mine",
+        "the existing preset is kept"
+    );
+    let review = stores
+        .call(
+            "layoutPresets.load",
+            json!({"filename":"review-layout.yaml"}),
+        )
+        .unwrap();
+    assert_eq!(review["name"], "Review (layout)");
+    assert_eq!(review["timestamp"], "2026-01-02T03:04:05.000Z");
+    assert_eq!(review["agents"][0]["id"], "a");
+    assert_eq!(review["migratedFrom"], "layouts/review.yaml");
+    let list = stores.call("layoutPresets.list", json!({})).unwrap();
+    let names: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names.len(), 3, "{list}");
+    assert!(names.contains(&"Wide".to_owned()));
+    let migrated_row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["filename"] == "review-layout.yaml")
+        .unwrap();
+    assert_eq!(migrated_row["paneCount"], 2);
+
+    // Originals move aside; an unreadable one stays for a person to look at.
+    assert!(layouts.join("migrated/review.yaml").is_file());
+    assert!(layouts.join("migrated/wide.yaml").is_file());
+    assert!(!layouts.join("review.yaml").exists());
+    assert!(layouts.join("broken.yaml").is_file());
+
+    // Idempotent: a second start writes nothing, and a template whose move
+    // was interrupted is recognised by its marker instead of copied again.
+    assert!(stores.migrate_layout_templates().is_empty());
+    std::fs::copy(
+        layouts.join("migrated/wide.yaml"),
+        layouts.join("wide.yaml"),
+    )
+    .unwrap();
+    assert!(stores.migrate_layout_templates().is_empty());
+    assert!(!layouts.join("wide.yaml").exists());
+    assert_eq!(
+        stores
+            .call("layoutPresets.list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        3
     );
 }

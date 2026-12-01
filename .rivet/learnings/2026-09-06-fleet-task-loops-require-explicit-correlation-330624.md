@@ -19,4 +19,4 @@ Fleet dispatches persist a parentSessionId for wake routing and routing decision
 A whole-loop recent-agent view would fabricate membership if it groups rows by parent, label, time, transcript prose, or routing decision.
 
 ## Recommendation
-Record a bounded host-owned taskId/dispatchId at the accepted manager-owned agents.spawn lifecycle boundary; only explicit task reuse, stage links, and respawn_with retry provenance may create a loop edge.
+Record a bounded host-owned taskId/dispatchId at the accepted manager-owned launch.spawn lifecycle boundary; only explicit task reuse, stage links, and respawn_with retry provenance may create a loop edge.

@@ -12,17 +12,19 @@ fn deliver(
     let topic = topic.to_owned();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            let (intent, payload) = wks_native::ui_requests::parse(&topic, &data)
+            let (intent, payload) = wks_native::shell::ui_requests::parse(&topic, &data)
                 .unwrap()
                 .unwrap();
             let mut next = state("a");
-            Arc::make_mut(&mut next.sessions)[0].cwd = "/work/a".into();
-            Arc::make_mut(&mut next.sessions)[1].cwd = "/work/b".into();
-            next.ui_requests.push(wks_native::ui_requests::Request {
-                number,
-                intent,
-                payload,
-            });
+            Arc::make_mut(&mut next.sessions.roster)[0].cwd = "/work/a".into();
+            Arc::make_mut(&mut next.sessions.roster)[1].cwd = "/work/b".into();
+            next.shell
+                .ui_requests
+                .push(wks_native::shell::ui_requests::Request {
+                    number,
+                    intent,
+                    payload,
+                });
             this.update_view(Arc::new(next), window, cx);
         })
     });
@@ -31,7 +33,7 @@ fn deliver(
 
 #[gpui::test]
 fn a_terminal_request_is_offered_and_runs_only_when_the_person_says_so(cx: &mut TestAppContext) {
-    use wks_native::terminal::Command as T;
+    use wks_native::sessions::terminal::Command as T;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     deliver(
         &workspace,
@@ -72,7 +74,7 @@ fn a_terminal_request_is_offered_and_runs_only_when_the_person_says_so(cx: &mut 
 fn a_command_for_another_session_waits_for_that_session_and_changes_folder_first(
     cx: &mut TestAppContext,
 ) {
-    use wks_native::terminal::Command as T;
+    use wks_native::sessions::terminal::Command as T;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     deliver(
         &workspace,
@@ -89,8 +91,8 @@ fn a_command_for_another_session_waits_for_that_session_and_changes_folder_first
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.selected = Some("b".into());
-            view.ui_requests.clear();
+            view.sessions.selected = Some("b".into());
+            view.shell.ui_requests.clear();
             this.update_view(Arc::new(view), window, cx)
         })
     });
@@ -142,7 +144,7 @@ fn pane_requests_open_their_native_counterpart_and_a_page_is_only_offered(cx: &m
     assert!(
         opened
             .iter()
-            .any(|c| matches!(c, Command::Terminal(wks_native::terminal::Command::Open { agent, .. }) if agent == "a"))
+            .any(|c| matches!(c, Command::Terminal(wks_native::sessions::terminal::Command::Open { agent, .. }) if agent == "a"))
     );
 }
 
@@ -155,25 +157,29 @@ fn spawn_dialog_bus_request_only_prefills_and_decision_actions_are_refused(
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut next = state("a");
-            next.ui_requests.push(wks_native::ui_requests::Request {
-                number: 1,
-                intent: wks_native::ui_requests::Intent::OpenSpawnDialog {
-                    cwd: "/requested/project".into(),
-                },
-                payload: serde_json::json!({"cwd":"/requested/project"}),
-            });
+            next.shell
+                .ui_requests
+                .push(wks_native::shell::ui_requests::Request {
+                    number: 1,
+                    intent: wks_native::shell::ui_requests::Intent::OpenSpawnDialog {
+                        cwd: "/requested/project".into(),
+                    },
+                    payload: serde_json::json!({"cwd":"/requested/project"}),
+                });
             this.update_view(Arc::new(next), window, cx);
             assert!(this.new_session);
             assert_eq!(this.projects.cwd.as_str(), "/requested/project");
             let mut next = state("a");
-            next.ui_requests.push(wks_native::ui_requests::Request {
-                number: 2,
-                intent: wks_native::ui_requests::Intent::RunAction {
-                    action: "fleet-approve-yes".into(),
-                    digit: None,
-                },
-                payload: serde_json::json!({"action":"fleet-approve-yes"}),
-            });
+            next.shell
+                .ui_requests
+                .push(wks_native::shell::ui_requests::Request {
+                    number: 2,
+                    intent: wks_native::shell::ui_requests::Intent::RunAction {
+                        action: "fleet-approve-yes".into(),
+                        digit: None,
+                    },
+                    payload: serde_json::json!({"action":"fleet-approve-yes"}),
+                });
             this.update_view(Arc::new(next), window, cx);
             assert!(this.ui_bus.notice.contains("scoped controls"));
         })
@@ -195,14 +201,14 @@ fn a_notification_is_shown_in_a_pinned_window_and_a_quiet_one_posts_no_alert(
         workspace.update(cx, |this, cx| {
             this.requested_session = Some("a".into());
             let screen = this.screen;
-            let (intent, payload) = wks_native::ui_requests::parse(
-                "notify.post",
+            let (intent, payload) = wks_native::shell::ui_requests::parse(
+                "notifications.posted",
                 &serde_json::json!({"title":"Job failed: nightly","body":"exit 2","sessionId":"b","inAppOnly":true}),
             )
             .unwrap()
             .unwrap();
             let mut next = state("a");
-            next.ui_requests.push(wks_native::ui_requests::Request {
+            next.shell.ui_requests.push(wks_native::shell::ui_requests::Request {
                 number: 1,
                 intent,
                 payload,
@@ -210,7 +216,7 @@ fn a_notification_is_shown_in_a_pinned_window_and_a_quiet_one_posts_no_alert(
             this.update_view(Arc::new(next), window, cx);
             assert_eq!(this.ui_bus.notice, "Job failed: nightly: exit 2");
             assert_eq!(this.screen, screen);
-            assert_eq!(this.view.selected.as_deref(), Some("a"));
+            assert_eq!(this.view.selected_id(), Some("a"));
         })
     });
     visual.run_until_parked();
@@ -226,24 +232,28 @@ fn focus_bus_request_preserves_pinned_window_and_reviews_keep_explicit_cwd(
         workspace.update(cx, |this, cx| {
             this.requested_session = Some("a".into());
             let mut next = state("a");
-            next.ui_requests.push(wks_native::ui_requests::Request {
-                number: 1,
-                intent: wks_native::ui_requests::Intent::FocusAgent("b".into()),
-                payload: serde_json::json!({"sessionId":"b"}),
-            });
+            next.shell
+                .ui_requests
+                .push(wks_native::shell::ui_requests::Request {
+                    number: 1,
+                    intent: wks_native::shell::ui_requests::Intent::FocusAgent("b".into()),
+                    payload: serde_json::json!({"sessionId":"b"}),
+                });
             this.update_view(Arc::new(next), window, cx);
             assert!(this.ui_bus.notice.contains("pinned"));
             this.requested_session = None;
             let mut next = state("a");
-            next.ui_requests.push(wks_native::ui_requests::Request {
-                number: 2,
-                intent: wks_native::ui_requests::Intent::OpenPane {
-                    pane_type: "review".into(),
-                    cwd: "/different/project".into(),
-                    url: String::new(),
-                },
-                payload: serde_json::json!({"paneType":"review","cwd":"/different/project"}),
-            });
+            next.shell
+                .ui_requests
+                .push(wks_native::shell::ui_requests::Request {
+                    number: 2,
+                    intent: wks_native::shell::ui_requests::Intent::OpenPane {
+                        pane_type: "review".into(),
+                        cwd: "/different/project".into(),
+                        url: String::new(),
+                    },
+                    payload: serde_json::json!({"paneType":"review","cwd":"/different/project"}),
+                });
             this.update_view(Arc::new(next), window, cx);
             assert_eq!(this.screen, Screen::Changes);
         })
@@ -257,7 +267,7 @@ fn focus_bus_request_preserves_pinned_window_and_reviews_keep_explicit_cwd(
         Command::ConsumeUiRequest(2)
     ));
     assert!(
-        matches!(commands.try_recv().unwrap(),Command::Request(wks_native::features::Request::Changes{cwd}) if cwd=="/different/project")
+        matches!(commands.try_recv().unwrap(),Command::Request(wks_native::requests::ContextRequest::Workspace(wks_native::requests::WorkspaceRequest::Changes{cwd})) if cwd=="/different/project")
     );
     assert!(commands.try_recv().is_err());
 }

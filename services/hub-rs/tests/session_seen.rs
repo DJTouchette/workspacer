@@ -14,7 +14,7 @@ fn options(dir: &std::path::Path) -> Options {
 
 fn snapshot(id: &str, mode: &str) -> Event {
     Event::new(
-        "agent.snapshot",
+        "sessions.snapshot",
         "brain",
         json!({"sessionId":id,"session_id":id,"mode":mode,"status":"active"}),
     )

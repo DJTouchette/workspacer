@@ -3,7 +3,7 @@
 use crate::Report;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Policy {
     pub path_parameters: BTreeMap<String, String>,
@@ -19,7 +19,7 @@ pub struct Policy {
     #[serde(default)]
     pub source_parameter_decisions: BTreeMap<String, BTreeMap<String, Decision>>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Decision {
     pub kind: String,
     pub reason: String,
@@ -29,7 +29,28 @@ pub struct Decision {
 pub struct Surface {
     pub full: Vec<String>,
     pub catalog: Vec<String>,
+    /// The hub's own methods (hub-to-hub and host plumbing), which a rename
+    /// may also target.
+    #[serde(default)]
+    pub hub: Vec<String>,
     pub architectural_retirements: BTreeMap<String, serde_json::Value>,
+    /// Methods deleted with a dropped feature: no handler, no surface entry.
+    #[serde(default)]
+    pub dropped_methods: BTreeMap<String, serde_json::Value>,
+    /// Methods renamed on the bus, old name to new. The new name carries the
+    /// old one's surface entry, policy decisions and original bindings; the
+    /// old name has no handler and no surface entry.
+    #[serde(default)]
+    pub renamed_methods: BTreeMap<String, String>,
+    /// Bus events retired with the only thing that published them. Checked
+    /// against the live topic registry by [`check_dropped_events`].
+    #[serde(default)]
+    pub dropped_events: BTreeMap<String, serde_json::Value>,
+    /// Bus events renamed, old topic pattern to new. The hub reserves the
+    /// old ones (and the dropped ones) from plugin publishers; checked by
+    /// [`check_dropped_events`].
+    #[serde(default)]
+    pub renamed_events: BTreeMap<String, String>,
 }
 #[derive(Debug, Serialize)]
 pub struct Check {
@@ -78,7 +99,59 @@ fn words(value: &str) -> Vec<String> {
     }
     result
 }
+/// `map` with each renamed method's entry also under its new name, unless the
+/// new name already has its own.
+fn carry<V: Clone>(map: &mut BTreeMap<String, V>, renamed: &BTreeMap<String, String>) {
+    for (old, new) in renamed {
+        if !map.contains_key(new)
+            && let Some(value) = map.get(old).cloned()
+        {
+            map.insert(new.clone(), value);
+        }
+    }
+}
+/// `map` with each merged method's per-field entries also under the method
+/// that answers it now, where that method has none of its own for the field.
+fn carry_fields<V: Clone>(
+    map: &mut BTreeMap<String, BTreeMap<String, V>>,
+    merged: &BTreeMap<String, String>,
+) {
+    for (old, into) in merged {
+        if let Some(fields) = map.get(old).cloned() {
+            let target = map.entry(into.clone()).or_default();
+            for (field, value) in fields {
+                target.entry(field).or_insert(value);
+            }
+        }
+    }
+}
 impl Policy {
+    /// This policy as it reads after `merged` (a dropped method to the
+    /// method it merged into, `droppedMethods[..].mergedInto`): the merged
+    /// method's field decisions apply to the parameters the target now
+    /// takes on its behalf, where the target has none of its own.
+    pub fn merged(&self, merged: &BTreeMap<String, String>) -> Self {
+        let mut policy = self.clone();
+        carry_fields(&mut policy.parameter_decisions, merged);
+        carry_fields(&mut policy.opaque_decisions, merged);
+        carry_fields(&mut policy.inspection_decisions, merged);
+        carry_fields(&mut policy.source_parameter_decisions, merged);
+        policy
+    }
+    /// This policy as it reads after `renamed` (old name to new): decisions
+    /// recorded under an old name apply to its new one. The policy file keeps
+    /// the old names, as the sealed Go reference does.
+    pub fn renamed(&self, renamed: &BTreeMap<String, String>) -> Self {
+        let mut policy = self.clone();
+        carry(&mut policy.path_parameters, renamed);
+        carry(&mut policy.method_decisions, renamed);
+        carry(&mut policy.inert_methods, renamed);
+        carry(&mut policy.parameter_decisions, renamed);
+        carry(&mut policy.opaque_decisions, renamed);
+        carry(&mut policy.inspection_decisions, renamed);
+        carry(&mut policy.source_parameter_decisions, renamed);
+        policy
+    }
     fn classified(&self, method: &str) -> bool {
         self.path_parameters.contains_key(method)
             || self.method_decisions.contains_key(method)
@@ -124,6 +197,28 @@ impl Policy {
         surface: &Surface,
         vocabulary: &serde_json::Value,
     ) -> Check {
+        let merged: BTreeMap<String, String> = surface
+            .dropped_methods
+            .iter()
+            .filter_map(|(old, evidence)| {
+                let into = evidence.get("mergedInto")?.as_str()?;
+                Some((old.clone(), into.to_owned()))
+            })
+            .collect();
+        if surface.renamed_methods.is_empty() && merged.is_empty() {
+            self.check_current(report, surface, vocabulary)
+        } else {
+            self.renamed(&surface.renamed_methods)
+                .merged(&merged)
+                .check_current(report, surface, vocabulary)
+        }
+    }
+    fn check_current(
+        &self,
+        report: &Report,
+        surface: &Surface,
+        vocabulary: &serde_json::Value,
+    ) -> Check {
         let mut out = Check {
             methods: 0,
             dangerous_bindings: 0,
@@ -156,6 +251,57 @@ impl Policy {
         let methods: BTreeSet<_> = surface.full.iter().chain(&surface.catalog).collect();
         if methods.len() < 40 {
             out.errors.push("brain surface population collapsed".into())
+        }
+        for (method, evidence) in &surface.dropped_methods {
+            if !evidence["reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.trim().is_empty())
+            {
+                out.errors
+                    .push(format!("dropped method lacks a reason {method}"))
+            }
+            if methods.contains(method) {
+                out.errors
+                    .push(format!("dropped method is still on the surface {method}"))
+            }
+            if report.methods.contains_key(method) {
+                out.errors
+                    .push(format!("dropped method still has a handler {method}"))
+            }
+            // A method merged into another names the one that answers it now.
+            if let Some(into) = evidence.get("mergedInto")
+                && !into
+                    .as_str()
+                    .is_some_and(|into| methods.contains(&into.to_string()))
+            {
+                out.errors.push(format!(
+                    "merged method's target is not on the surface {method}"
+                ))
+            }
+        }
+        let mut targets = BTreeSet::new();
+        for (old, new) in &surface.renamed_methods {
+            if old == new || !targets.insert(new) {
+                out.errors
+                    .push(format!("renamed method has no single new name {old}"))
+            }
+            if surface.dropped_methods.contains_key(old) {
+                out.errors
+                    .push(format!("renamed method is also dropped {old}"))
+            }
+            if methods.contains(old) {
+                out.errors
+                    .push(format!("renamed method is still on the surface {old}"))
+            }
+            if report.methods.contains_key(old) {
+                out.errors
+                    .push(format!("renamed method still has a handler {old}"))
+            }
+            if !methods.contains(new) && !surface.hub.contains(new) {
+                out.errors.push(format!(
+                    "renamed method's new name is not on the surface {new}"
+                ))
+            }
         }
         for method in methods {
             if surface.architectural_retirements.contains_key(method) {
@@ -245,11 +391,10 @@ impl Policy {
         }
         for (method, key) in [
             ("terminals.create", "shell"),
-            ("sessions.load", "filename"),
-            ("claude.profiles.update", "configDir"),
+            ("layoutPresets.load", "filename"),
+            ("profiles.update", "configDir"),
             ("sessions.terminalInput", "bytesB64"),
-            ("layouts.save", "name"),
-            ("sessions.save", "name"),
+            ("layoutPresets.save", "name"),
         ] {
             if !report
                 .methods
@@ -267,6 +412,50 @@ impl Policy {
     }
 }
 
+/// Each `droppedEvents` entry needs a reason and is no longer a live topic in
+/// the hub vocabulary (`topics[].Pattern`); an event whose facts moved to
+/// another says so with `mergedInto`, which must be a live topic. Each
+/// `renamedEvents` old name is no longer live either, and its new name is a
+/// live topic or itself a dropped event.
+pub fn check_dropped_events(surface: &Surface, hub_vocabulary: &serde_json::Value) -> Vec<String> {
+    let topics: BTreeSet<_> = hub_vocabulary["topics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["Pattern"].as_str())
+        .collect();
+    let mut errors = Vec::new();
+    if topics.is_empty() {
+        errors.push("hub vocabulary topic registry is empty".into());
+    }
+    for (event, evidence) in &surface.dropped_events {
+        if !evidence["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.trim().is_empty())
+        {
+            errors.push(format!("dropped event lacks a reason {event}"))
+        }
+        if topics.contains(event.as_str()) {
+            errors.push(format!("dropped event is still a live topic {event}"))
+        }
+        if let Some(into) = evidence.get("mergedInto")
+            && !into.as_str().is_some_and(|into| topics.contains(into))
+        {
+            errors.push(format!("merged event's target is not a live topic {event}"))
+        }
+    }
+    for (old, new) in &surface.renamed_events {
+        if topics.contains(old.as_str()) {
+            errors.push(format!("renamed event is still a live topic {old}"))
+        }
+        if !topics.contains(new.as_str()) && !surface.dropped_events.contains_key(new) {
+            errors.push(format!(
+                "renamed event's target is neither live nor dropped {old}"
+            ))
+        }
+    }
+    errors
+}
 /// Runtime spelling ownership is independent of the historical Go snapshot.
 /// All traced roots are reserved, including stripped or conservatively read keys;
 /// membership never means that a provider accepts that field or its value.
@@ -327,8 +516,8 @@ pub fn check_spawn_keys(
             errors.push(format!("spawn key reservation lacks review: {key}"));
         }
     }
-    let Some(bound) = report.methods.get("agents.spawn") else {
-        errors.push("agents.spawn source binding missing".into());
+    let Some(bound) = report.methods.get("launch.spawn") else {
+        errors.push("launch.spawn source binding missing".into());
         return errors;
     };
     let roots: BTreeSet<_> = bound
@@ -338,14 +527,14 @@ pub fn check_spawn_keys(
         .collect();
     if roots.len() < 40 {
         errors.push(format!(
-            "agents.spawn source root population collapsed: {}",
+            "launch.spawn source root population collapsed: {}",
             roots.len()
         ));
     }
     for field in roots {
         if !keys.contains(field) {
             errors.push(format!(
-                "agents.spawn caller root missing canonical spelling: {field}"
+                "launch.spawn caller root missing canonical spelling: {field}"
             ));
         }
     }

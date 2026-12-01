@@ -4,13 +4,13 @@
       "sha256": "f4c57d769621b37cd961953409a61a560842b31c3e93c8edc0358ca2b40bc400",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/quiescence/sampler.rs",
-        "services/hub-rs/src/services/quiescence/source.rs",
-        "services/hub-rs/src/services/quiescence.rs",
+        "services/hub-rs/src/services/topology/quiescence/sampler.rs",
+        "services/hub-rs/src/services/topology/quiescence/source.rs",
+        "services/hub-rs/src/services/topology/quiescence.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/quiescence/sampler_tests.rs",
+        "services/hub-rs/src/services/topology/quiescence/sampler_tests.rs",
         "services/hub-rs/tests/quiescence.rs",
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/tests/federation.rs"
@@ -34,11 +34,11 @@
       "sha256": "8821eace1c8d2ec59fcaccd5ff62580f31999e94eabe756f35ed651b8c278da7",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/quiescence/sampler.rs",
-        "services/hub-rs/src/services/quiescence/source.rs"
+        "services/hub-rs/src/services/topology/quiescence/sampler.rs",
+        "services/hub-rs/src/services/topology/quiescence/source.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/quiescence/sampler_tests.rs",
+        "services/hub-rs/src/services/topology/quiescence/sampler_tests.rs",
         "services/hub-rs/tests/quiescence.rs",
         "services/hub-rs/src/runtime.rs"
       ],

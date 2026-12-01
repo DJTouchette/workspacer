@@ -9,15 +9,15 @@ use std::{
     },
 };
 use workspacer_hub::services::{
-    agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation},
-    agent_spawn::SpawnCoordinator,
-    config::Config,
-    routing::RoutingService,
-    spawn_plan::Plan,
-    task_store::TaskStore,
-    workflow_runtime::WorkflowRuntime,
-    workflows::WorkflowStore,
-    worktrees::Worktrees,
+    fleet::task_store::TaskStore,
+    fleet::workflow_runtime::WorkflowRuntime,
+    fleet::workflows::WorkflowStore,
+    launch::agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation},
+    launch::agent_spawn::SpawnCoordinator,
+    launch::spawn_plan::Plan,
+    shell::config::Config,
+    usage::routing::RoutingService,
+    workspace::worktrees::Worktrees,
 };
 #[derive(Default)]
 struct Fake {
@@ -97,6 +97,7 @@ struct Fixture {
     dir: tempfile::TempDir,
     project: String,
     coordinator: Arc<SpawnCoordinator>,
+    workflow: Arc<WorkflowRuntime>,
     fake: Arc<Fake>,
     owner: Arc<RwLock<Value>>,
     parents: Arc<RwLock<std::collections::BTreeMap<String, Value>>>,
@@ -163,14 +164,14 @@ impl Fixture {
             Arc::new(TaskStore::open(config_dir.join("dispatch-history.json")).unwrap()),
             lookup,
         ));
-        let trees = Worktrees::new(dir.path().join("home"), cfg.clone(), None);
+        let trees = Worktrees::new(dir.path().join("home"), cfg.clone());
         let routing = Arc::new(RoutingService::open(config_dir.clone()).unwrap());
         let coordinator = SpawnCoordinator::new(
             config_dir,
             dir.path().join("home"),
             cfg.clone(),
             lifecycle,
-            workflow,
+            workflow.clone(),
             trees,
             routing,
         );
@@ -178,6 +179,7 @@ impl Fixture {
             project: project.to_string_lossy().into_owned(),
             dir,
             coordinator,
+            workflow,
             fake,
             owner,
             parents,
@@ -185,7 +187,7 @@ impl Fixture {
         }
     }
     fn workflow_params(&self) -> Value {
-        let started = self.coordinator.workflow.request(
+        let started = self.workflow.request(
             &json!({"op":"start","cwd":self.project,"title":"Implement fixture"}),
             "manager",
         );
@@ -206,27 +208,27 @@ async fn actual_worktree_template_and_workflow_are_bound_before_engine_admission
     assert_eq!(receipt["messageQueued"], true);
     assert_eq!(receipt["worktree"]["allocated"], true);
     assert!(receipt["dispatchId"].is_string());
-    let plans = fixture.fake.plans.lock().unwrap();
-    assert_eq!(plans.len(), 1);
-    let plan = &plans[0];
-    let cwd = plan.request["cwd"].as_str().unwrap();
-    assert_ne!(cwd, fixture.project);
-    assert!(receipt["renderedMessage"].as_str().unwrap().contains(cwd));
-    assert!(
-        plan.request["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("wks-result")
-    );
-    assert!(
-        plan.request["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("wks-escalation")
-    );
-    drop(plans);
+    {
+        let plans = fixture.fake.plans.lock().unwrap();
+        assert_eq!(plans.len(), 1);
+        let plan = &plans[0];
+        let cwd = plan.request["cwd"].as_str().unwrap();
+        assert_ne!(cwd, fixture.project);
+        assert!(receipt["renderedMessage"].as_str().unwrap().contains(cwd));
+        assert!(
+            plan.request["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("wks-result")
+        );
+        assert!(
+            plan.request["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("wks-escalation")
+        );
+    }
     let task = fixture
-        .coordinator
         .workflow
         .tasks
         .task(params["taskId"].as_str().unwrap())
@@ -261,7 +263,6 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
     let id = params["taskId"].as_str().unwrap().to_owned();
     assert!(
         fixture
-            .coordinator
             .workflow
             .tasks
             .task(&id)
@@ -272,13 +273,7 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
     );
     fixture.fake.fail_prepare.store(false, Ordering::SeqCst);
     fixture.fake.fail_spawn.store(true, Ordering::SeqCst);
-    let task = fixture
-        .coordinator
-        .workflow
-        .tasks
-        .task(&id)
-        .unwrap()
-        .unwrap();
+    let task = fixture.workflow.tasks.task(&id).unwrap().unwrap();
     let mut retry = params;
     retry["expectedTaskRevision"] = task["revision"].clone();
     assert!(
@@ -292,7 +287,6 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
     );
     assert!(
         fixture
-            .coordinator
             .workflow
             .tasks
             .task(&id)
@@ -317,7 +311,6 @@ async fn committed_engine_acceptance_remains_a_receipt_when_tracking_becomes_una
     assert_eq!(receipt["dispatchHistoryUnavailable"], true);
     assert!(
         fixture
-            .coordinator
             .workflow
             .tasks
             .task(params["taskId"].as_str().unwrap())
@@ -372,7 +365,6 @@ async fn acknowledged_tracking_can_recover_without_launching_another_process() {
     fixture.coordinator.recover_tracking().await.unwrap();
     assert_eq!(fixture.fake.plans.lock().unwrap().len(), 1);
     let task = fixture
-        .coordinator
         .workflow
         .tasks
         .task(params["taskId"].as_str().unwrap())
@@ -433,8 +425,8 @@ async fn shutdown_interrupts_worktree_setup_and_releases_unexecuted_workflow_cla
     };
     let marker = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let Ok(entries) = std::fs::read_dir(fixture.dir.path().join("trees/project")) {
-                if let Some(path) = entries
+            if let Ok(entries) = std::fs::read_dir(fixture.dir.path().join("trees/project"))
+                && let Some(path) = entries
                     .filter_map(std::result::Result::ok)
                     .map(|e| e.path().join("started"))
                     .find(|p| {
@@ -442,9 +434,8 @@ async fn shutdown_interrupts_worktree_setup_and_releases_unexecuted_workflow_cla
                             .ok()
                             .is_some_and(|v| v.trim().parse::<u32>().is_ok())
                     })
-                {
-                    break path;
-                }
+            {
+                break path;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -461,7 +452,6 @@ async fn shutdown_interrupts_worktree_setup_and_releases_unexecuted_workflow_cla
     assert!(fixture.fake.plans.lock().unwrap().is_empty());
     assert!(
         fixture
-            .coordinator
             .workflow
             .tasks
             .task(&id)
@@ -505,7 +495,6 @@ async fn explicit_daemon_rejection_releases_claim_without_claiming_unknown_execu
     assert!(!error.contains("do not retry blindly"));
     assert!(
         fixture
-            .coordinator
             .workflow
             .tasks
             .task(params["taskId"].as_str().unwrap())
@@ -520,11 +509,11 @@ struct RemoteExecution {
     coordinator: Arc<SpawnCoordinator>,
     cwd: String,
 }
-impl workspacer_hub::services::remote_dispatch::Execution for RemoteExecution {
+impl workspacer_hub::services::topology::remote_dispatch::Execution for RemoteExecution {
     fn capabilities(
         &self,
-    ) -> Operation<'_, workspacer_hub::services::remote_dispatch::Capabilities> {
-        use workspacer_hub::services::remote_dispatch::*;
+    ) -> Operation<'_, workspacer_hub::services::topology::remote_dispatch::Capabilities> {
+        use workspacer_hub::services::topology::remote_dispatch::*;
         Box::pin(async move {
             Ok(Capabilities {
                 protocol: PROTOCOL,
@@ -564,7 +553,7 @@ impl workspacer_hub::services::remote_dispatch::Execution for RemoteExecution {
     fn spawn<'a>(
         &'a self,
         caller: workspacer_hub::Caller,
-        admission: workspacer_hub::services::remote_dispatch::RemoteAdmission,
+        admission: workspacer_hub::services::topology::remote_dispatch::RemoteAdmission,
         params: Value,
     ) -> Operation<'a, Value> {
         Box::pin(async move {
@@ -576,14 +565,15 @@ impl workspacer_hub::services::remote_dispatch::Execution for RemoteExecution {
 }
 #[tokio::test]
 async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_authority() {
-    use workspacer_hub::{Caller, Hub, Options, services::remote_dispatch::Receiver};
+    use workspacer_hub::{Caller, Hub, Options, services::topology::remote_dispatch::Receiver};
     let mut fixture = Fixture::new(None);
     // Execution readiness advertises canonical choices, and prepare must echo
     // that exact choice. A raw Windows tempdir path violates the fake's contract.
-    fixture.project = workspacer_hub::services::paths::canonicalize(Path::new(&fixture.project))
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
+    fixture.project =
+        workspacer_hub::services::platform::paths::canonicalize(Path::new(&fixture.project))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
     let hub = Hub::start(Options::default()).unwrap();
     hub.ready().await.unwrap();
     let receiver = Receiver::open(
@@ -605,6 +595,7 @@ async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_auth
         scope: "operator".into(),
         plugin_id: String::new(),
         token_id: "paired-fingerprint".into(),
+        relay_scope: None,
     };
     let origin =
         json!({"protocol":2,"dispatchId":"abcdefghijklmnop","ownerKey":"paired-fingerprint"});
@@ -639,15 +630,7 @@ async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_auth
             .unwrap()
             .contains("wks-escalation")
     );
-    assert!(
-        fixture
-            .coordinator
-            .workflow
-            .tasks
-            .list()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(fixture.workflow.tasks.list().unwrap().is_empty());
     assert_eq!(plan.request["cwd"], fixture.project);
     assert!(receiver.spawn(caller, params).await.is_err());
     assert_eq!(fixture.fake.plans.lock().unwrap().len(), 1);
@@ -805,11 +788,12 @@ async fn symlink_project_workflow_spawns_with_canonical_or_legacy_manager_and_ta
     for manager_alias in [false, true] {
         for legacy_task_alias in [false, true] {
             let mut fixture = Fixture::new(None);
-            let canonical =
-                workspacer_hub::services::paths::canonicalize(Path::new(&fixture.project))
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned();
+            let canonical = workspacer_hub::services::platform::paths::canonicalize(Path::new(
+                &fixture.project,
+            ))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
             let alias = fixture.dir.path().join("project-alias");
             symlink(&canonical, &alias).unwrap();
             let alias_text = alias.to_string_lossy().into_owned();
@@ -821,13 +805,7 @@ async fn symlink_project_workflow_spawns_with_canonical_or_legacy_manager_and_ta
             fixture.project = alias_text.clone();
             let mut params = fixture.workflow_params();
             let id = params["taskId"].as_str().unwrap().to_owned();
-            let created = fixture
-                .coordinator
-                .workflow
-                .tasks
-                .task(&id)
-                .unwrap()
-                .unwrap();
+            let created = fixture.workflow.tasks.task(&id).unwrap().unwrap();
             assert_eq!(
                 created["projectCwd"], canonical,
                 "new ingress stores the selected canonical project"
@@ -836,7 +814,6 @@ async fn symlink_project_workflow_spawns_with_canonical_or_legacy_manager_and_ta
                 // Old Go/headless workflow ingress stored an absolute alias
                 // verbatim before spawnCore resolved the actual directory.
                 fixture
-                    .coordinator
                     .workflow
                     .tasks
                     .transaction(|history| {
@@ -845,17 +822,11 @@ async fn symlink_project_workflow_spawns_with_canonical_or_legacy_manager_and_ta
                     })
                     .unwrap();
                 params["expectedTaskRevision"] =
-                    json!(workspacer_hub::services::task_store::revision(
-                        &fixture
-                            .coordinator
-                            .workflow
-                            .tasks
-                            .task(&id)
-                            .unwrap()
-                            .unwrap()
+                    json!(workspacer_hub::services::fleet::task_store::revision(
+                        &fixture.workflow.tasks.task(&id).unwrap().unwrap()
                     ));
             }
-            let denied = fixture.coordinator.workflow.request(
+            let denied = fixture.workflow.request(
                 &json!({"op":"next","taskId":id,"cwd":alias_text}),
                 "other-manager",
             );
@@ -905,7 +876,7 @@ async fn rendered_receipt_truncates_unicode_codepoints_without_truncating_the_la
             format!("---\ntitle: Unicode\nkind: dispatch\n---\n{body}"),
         )
         .unwrap();
-        let items = workspacer_hub::services::library::Library::new(directory.clone())
+        let items = workspacer_hub::services::workspace::library::Library::new(directory.clone())
             .list(&json!({"cwd":fixture.project,"kind":"dispatch"}))
             .unwrap();
         let template = items
@@ -949,13 +920,7 @@ async fn forged_task_owner_is_rejected_before_any_engine_or_worktree_admission()
     );
     params["dispatchOwnerSessionId"] = json!("forged");
     let task_id = params["taskId"].as_str().unwrap();
-    let before = fixture
-        .coordinator
-        .workflow
-        .tasks
-        .task(task_id)
-        .unwrap()
-        .unwrap();
+    let before = fixture.workflow.tasks.task(task_id).unwrap().unwrap();
     assert!(
         fixture
             .coordinator
@@ -967,13 +932,7 @@ async fn forged_task_owner_is_rejected_before_any_engine_or_worktree_admission()
     assert!(fixture.fake.messages.lock().unwrap().is_empty());
     assert!(fixture.coordinator.lifecycle.records().is_empty());
     assert_eq!(
-        fixture
-            .coordinator
-            .workflow
-            .tasks
-            .task(task_id)
-            .unwrap()
-            .unwrap(),
+        fixture.workflow.tasks.task(task_id).unwrap().unwrap(),
         before
     );
     assert!(!fixture.dir.path().join("trees").exists());
@@ -1053,6 +1012,7 @@ async fn owned_routing_audit_is_once_across_both_resolutions_and_records_refusal
             plugin_id: String::new(),
             token_id: "fixture-fingerprint".into(),
             federated: false,
+            relay_scope: None,
         };
         let result = fixture.coordinator.spawn_for(caller, params).await;
         if expected == "refused" {
@@ -1099,7 +1059,10 @@ async fn reserved_spawn_spellings_do_not_grant_caller_workflow_or_project_author
         assert_eq!(
             plan.metadata["projectCwd"],
             json!(
-                workspacer_hub::services::paths::canonicalize(Path::new(&fixture.project)).unwrap()
+                workspacer_hub::services::platform::paths::canonicalize(Path::new(
+                    &fixture.project
+                ))
+                .unwrap()
             )
         );
         let token = plan.metadata["workflowReservationToken"].as_str().unwrap();

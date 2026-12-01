@@ -1,9 +1,10 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
-use workspacer_hub::services::{
-    briefs::{Briefs, cards, document, report},
-    config::Config,
-};
+use workspacer_hub::services::fleet::briefs::{Briefs, document, report};
+/// `report::compose` over a `briefs.append` parameter object.
+fn compose(line: &str, params: &Value, today: &str) -> anyhow::Result<String> {
+    report::compose(line, &params["sessionId"], &params["result"], today)
+}
 #[test]
 fn shared_document_archive_and_check_contract() {
     #[path = "support/sweepguard.rs"]
@@ -67,36 +68,12 @@ fn shared_document_archive_and_check_contract() {
     check.require_every("brief check", 6).unwrap();
 }
 #[test]
-fn cards_match_shipping_typescript_reference() {
-    let rows: Vec<Value> = serde_json::from_str(include_str!("fixtures/brief-cards.json")).unwrap();
-    for row in rows {
-        let content = row["content"].as_str().unwrap();
-        let (cards, extras) = cards::cards(content, &row["index"], false);
-        assert_eq!(
-            json!({"cards":cards,"extras":extras}),
-            row["expected"],
-            "{content}"
-        );
-        assert_eq!(
-            json!(
-                document::parse(content)
-                    .entries
-                    .iter()
-                    .map(|e| &e.id)
-                    .collect::<Vec<_>>()
-            ),
-            row["ids"]
-        );
-    }
-}
-#[test]
-fn real_parallel_appends_archive_and_board_move_preserve_text() {
+fn real_parallel_appends_and_archive_preserve_text() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir(&home).unwrap();
-    let cfg = Arc::new(Config::open(dir.path().join("config.yaml")));
-    let service = Arc::new(Briefs::new(cfg, home.clone()));
-    let threads:Vec<_>=(0..12).map(|i|{let service=service.clone();let home=home.clone();std::thread::spawn(move||service.call("brief.append",json!({"project":home,"section":"Recently","line":format!("entry {i}  unchanged")}),&[]).unwrap())}).collect();
+    let service = Arc::new(Briefs::new());
+    let threads:Vec<_>=(0..12).map(|i|{let service=service.clone();let home=home.clone();std::thread::spawn(move||service.call("briefs.append",json!({"project":home,"section":"Recently","line":format!("entry {i}  unchanged")}),&[]).unwrap())}).collect();
     for thread in threads {
         thread.join().unwrap();
     }
@@ -104,7 +81,7 @@ fn real_parallel_appends_archive_and_board_move_preserve_text() {
     assert_eq!(document::parse(&before).entries.len(), 12);
     let result = service
         .call(
-            "brief.archive",
+            "briefs.archive",
             json!({"project":home,"section":"Recently","keep":10}),
             &[],
         )
@@ -113,37 +90,18 @@ fn real_parallel_appends_archive_and_board_move_preserve_text() {
     assert_eq!(
         service
             .call(
-                "brief.archive",
+                "briefs.archive",
                 json!({"project":home,"section":"Recently","keep":10}),
                 &[]
             )
             .unwrap()["archived"],
         0
     );
-    let board = service
-        .call("desktop.loadBriefBoard", json!({}), &[])
-        .unwrap();
-    assert_eq!(board["lanes"][0]["cards"].as_array().unwrap().len(), 12);
-    let id = board["lanes"][0]["cards"][0]["id"].clone();
-    let moved = service
-        .call(
-            "desktop.moveBriefCard",
-            json!({"request":{"key":home,"entryId":id,"to":"Now"}}),
-            &[],
-        )
-        .unwrap();
-    assert!(
-        moved["cards"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["id"] == id && c["column"] == "Now")
-    );
     let bytes = std::fs::read(home.join(".workspacer/brief.md")).unwrap();
     assert!(
         service
             .call(
-                "brief.append",
+                "briefs.append",
                 json!({"project":home,"section":"Now","line":"x".repeat(4001)}),
                 &[]
             )
@@ -152,15 +110,6 @@ fn real_parallel_appends_archive_and_board_move_preserve_text() {
     assert_eq!(
         bytes,
         std::fs::read(home.join(".workspacer/brief.md")).unwrap()
-    );
-    assert!(
-        service
-            .call(
-                "desktop.moveBriefCard",
-                json!({"key":dir.path(),"entryId":id,"to":"Now"}),
-                &[]
-            )
-            .is_err()
     );
 }
 #[cfg(any(unix, windows))]
@@ -176,11 +125,8 @@ fn composed_path_symlink_escape_is_refused() {
     #[cfg(windows)]
     std::os::windows::fs::symlink_dir(&other, home.join(".workspacer"))
         .expect("Windows contract CI must provide symlink privilege");
-    let service = Briefs::new(
-        Arc::new(Config::open(dir.path().join("config.yaml"))),
-        home.clone(),
-    );
-    for method in ["brief.append", "brief.archive", "brief.check"] {
+    let service = Briefs::new();
+    for method in ["briefs.append", "briefs.archive", "briefs.check"] {
         assert!(
             service
                 .call(
@@ -199,12 +145,12 @@ fn additive_crlf_and_result_facts_keep_significance_and_all_caveats() {
     let next = document::append(text, "Now", "one  line\nwith wrap").unwrap();
     assert_eq!(next.replace("- one  line with wrap\n", ""), text);
     let params = json!({"sessionId":"ABCD1234-1234-5678-1234-123456789012","result":{"commit":"a".repeat(40),"filesChanged":["one","two","three","four"],"caveats":["critical ".repeat(40)]}});
-    let line = report::compose("Makes the migration possible", &params, "2026-09-28").unwrap();
+    let line = compose("Makes the migration possible", &params, "2026-09-28").unwrap();
     assert!(line.contains("Makes the migration possible"));
     assert!(line.contains("+1 more"));
     assert!(line.contains("critical ".repeat(39).as_str()));
     assert!(line.ends_with("(session:abcd1234)"));
-    assert!(report::compose("", &params, "2026-09-28").is_err());
+    assert!(compose("", &params, "2026-09-28").is_err());
 }
 
 #[test]
@@ -214,10 +160,7 @@ fn reference_writer_lock_is_respected_and_stale_lease_recovers() {
     std::fs::create_dir(&hidden).unwrap();
     let lock = hidden.join("brief.md.lock");
     std::fs::write(&lock, "123 2026-09-28T00:00:00Z\n").unwrap();
-    let service = Briefs::new(
-        Arc::new(Config::open(dir.path().join("config.yaml"))),
-        dir.path().into(),
-    );
+    let service = Briefs::new();
     let release = lock.clone();
     let thread = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -226,7 +169,7 @@ fn reference_writer_lock_is_respected_and_stale_lease_recovers() {
     });
     service
         .call(
-            "brief.append",
+            "briefs.append",
             json!({"project":dir.path(),"section":"Now","line":"rust writer"}),
             &[],
         )
@@ -247,7 +190,7 @@ fn reference_writer_lock_is_respected_and_stale_lease_recovers() {
         .unwrap();
     service
         .call(
-            "brief.append",
+            "briefs.append",
             json!({"project":dir.path(),"section":"Now","line":"after restart"}),
             &[],
         )
@@ -306,14 +249,14 @@ fn legacy_result_vectors_preserve_significance_facts_and_session_links() {
     let params = json!({"sessionId":"c03bd8ce-1f4a-4b2c-9d3e-0123456789ab","result":{"commit":"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0","filesChanged":["src/parser.ts","src/lexer.ts"],"checksRun":["vitest","tsc"],"caveats":[],"followUps":["delete the v1 path"]}});
     let sentence = "the parser no longer allocates per token, which unblocks the mobile client";
     assert_eq!(
-        report::compose(sentence, &params, "2026-08-26").unwrap(),
+        compose(sentence, &params, "2026-08-26").unwrap(),
         format!(
             "2026-08-26  {sentence} — commit: a1b2c3d4e5f6; filesChanged: src/parser.ts, src/lexer.ts; checksRun: vitest, tsc; followUps: delete the v1 path (session:c03bd8ce)"
         )
     );
     for blank in ["", "   ", "\n\t"] {
         assert!(
-            report::compose(blank, &params, "2026-08-26")
+            compose(blank, &params, "2026-08-26")
                 .unwrap_err()
                 .to_string()
                 .contains("one-sentence significance")
@@ -322,7 +265,7 @@ fn legacy_result_vectors_preserve_significance_facts_and_session_links() {
     let caveats: Vec<_> = (0..5)
         .map(|i| format!("caveat {i}: {}", "x".repeat(600)))
         .collect();
-    let output=report::compose("judgement",&json!({"sessionId":"","result":{"commit":"tag ".repeat(80),"filesChanged":["a","b","c","d","e","f"],"caveats":caveats,"notes":"z".repeat(600),"benchmarkMs":12.0,"empty":null,"unused":[]}}),"2026-08-26").unwrap();
+    let output=compose("judgement",&json!({"sessionId":"","result":{"commit":"tag ".repeat(80),"filesChanged":["a","b","c","d","e","f"],"caveats":caveats,"notes":"z".repeat(600),"benchmarkMs":12.0,"empty":null,"unused":[]}}),"2026-08-26").unwrap();
     for caveat in &caveats {
         assert!(output.contains(caveat));
     }
@@ -332,7 +275,7 @@ fn legacy_result_vectors_preserve_significance_facts_and_session_links() {
     assert!(
         !output.contains("empty:") && !output.contains("unused:") && !output.contains("(session:")
     );
-    let duplicate = report::compose(
+    let duplicate = compose(
         "2026-08-24  backfilled, see session:c03bd8ce",
         &params,
         "2026-08-26",
@@ -340,24 +283,21 @@ fn legacy_result_vectors_preserve_significance_facts_and_session_links() {
     .unwrap();
     assert!(duplicate.starts_with("2026-08-24  backfilled"));
     assert_eq!(duplicate.matches("session:c03bd8ce").count(), 1);
-    let fact_ref = report::compose(
+    let fact_ref = compose(
         "judgement",
         &json!({"sessionId":"c03bd8ce","result":{"note":"mentions session:c03bd8ce"}}),
         "2026-08-26",
     )
     .unwrap();
     assert!(fact_ref.ends_with("(session:c03bd8ce)"));
-    assert_eq!(report::compose("judgement",&json!({"result":{"zzz":"last","followUps":["f"],"commit":"abc1234","filesChanged":["a"]}}),"2026-08-26").unwrap(),"2026-08-26  judgement — commit: abc1234; filesChanged: a; followUps: f; zzz: last");
-    assert!(report::compose("judgement", &json!({"result":[1,2]}), "2026-08-26").is_err());
+    assert_eq!(compose("judgement",&json!({"result":{"zzz":"last","followUps":["f"],"commit":"abc1234","filesChanged":["a"]}}),"2026-08-26").unwrap(),"2026-08-26  judgement — commit: abc1234; filesChanged: a; followUps: f; zzz: last");
+    assert!(compose("judgement", &json!({"result":[1,2]}), "2026-08-26").is_err());
 }
 
 #[test]
 fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
     let root = tempfile::tempdir().unwrap();
-    let service = Briefs::new(
-        Arc::new(Config::open(root.path().join("config.yaml"))),
-        root.path().into(),
-    );
+    let service = Briefs::new();
     for patch in [
         json!({}),
         json!({"count":1,"keep":1}),
@@ -371,7 +311,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
             .unwrap()
             .extend(patch.as_object().unwrap().clone());
         let error = service
-            .call("brief.archive", params, &[])
+            .call("briefs.archive", params, &[])
             .unwrap_err()
             .to_string();
         let expected = if patch.get("count").is_none() || patch.get("keep").is_some() {
@@ -382,7 +322,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
         assert!(error.contains(expected), "{error}");
         assert!(!root.path().join(".workspacer").exists());
     }
-    service.call("brief.append",json!({"project":root.path(),"section":"Now","line":"plain","sessionId":null,"result":null}),&[]).unwrap();
+    service.call("briefs.append",json!({"project":root.path(),"section":"Now","line":"plain","sessionId":null,"result":null}),&[]).unwrap();
     let path = root.path().join(".workspacer/brief.md");
     assert!(
         std::fs::read_to_string(&path)
@@ -393,7 +333,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
     std::fs::write(&path, content).unwrap();
     let result = service
         .call(
-            "brief.archive",
+            "briefs.archive",
             json!({"project":root.path(),"section":"Now","count":2.0,"keep":null}),
             &[],
         )
@@ -414,7 +354,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
     assert_eq!(
         service
             .call(
-                "brief.archive",
+                "briefs.archive",
                 json!({"project":root.path(),"section":"Now","keep":0,"count":null}),
                 &[]
             )
@@ -426,7 +366,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
     assert!(
         service
             .call(
-                "brief.archive",
+                "briefs.archive",
                 json!({"project":root.path(),"section":"Recently","count":1}),
                 &[]
             )
@@ -437,7 +377,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
     assert!(
         service
             .call(
-                "brief.append",
+                "briefs.append",
                 json!({"project":root.path(),"section":"Landed","line":"no"}),
                 &[]
             )
@@ -446,7 +386,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
             .contains("unknown section")
     );
     let long = json!({"project":root.path(),"section":"Now","line":"judgement","result":{"caveats":["x".repeat(4100)]}});
-    assert!(service.call("brief.append", long, &[]).is_err());
+    assert!(service.call("briefs.append", long, &[]).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), remaining);
 }
 
@@ -480,7 +420,7 @@ async fn live_brief_check_keeps_snake_case_ids_and_reports_unavailable_sources_w
         hub.ready().await.unwrap();
         let client = Client::connect(&hub.handle()).await.unwrap();
         let report = client
-            .call("brief.check", json!({"project":root.path()}))
+            .call("briefs.check", json!({"project":root.path()}))
             .await
             .unwrap();
         assert_eq!(report["entriesChecked"], 4);
@@ -510,7 +450,7 @@ async fn live_brief_check_keeps_snake_case_ids_and_reports_unavailable_sources_w
         assert_eq!(std::fs::read_dir(&hidden).unwrap().count(), 1);
         std::fs::remove_file(&path).unwrap();
         let empty = client
-            .call("brief.check", json!({"project":root.path()}))
+            .call("briefs.check", json!({"project":root.path()}))
             .await
             .unwrap();
         assert_eq!(empty["entriesChecked"], 0);
@@ -530,7 +470,7 @@ fn image_confinement_reference_refuses_secret_extensions_and_keeps_png_control()
     for name in [".env", "id_rsa"] {
         let path = root.path().join(name);
         std::fs::write(&path, secret).unwrap();
-        let error = workspacer_hub::services::files::call(
+        let error = workspacer_hub::services::workspace::files::call(
             "fs.readImage",
             json!({"path":path}),
             root.path(),
@@ -547,9 +487,12 @@ fn image_confinement_reference_refuses_secret_extensions_and_keeps_png_control()
         b'D', 0xae, 0x42, 0x60, 0x82,
     ];
     std::fs::write(&path, png).unwrap();
-    let result =
-        workspacer_hub::services::files::call("fs.readImage", json!({"path":path}), root.path())
-            .unwrap();
+    let result = workspacer_hub::services::workspace::files::call(
+        "fs.readImage",
+        json!({"path":path}),
+        root.path(),
+    )
+    .unwrap();
     assert_eq!(
         result["dataUrl"],
         format!(
@@ -565,13 +508,10 @@ fn image_confinement_reference_refuses_secret_extensions_and_keeps_png_control()
 #[test]
 fn ambient_windows_project_spellings_and_ordinal_containment_match_reference() {
     use std::path::Path;
-    use workspacer_hub::services::paths;
+    use workspacer_hub::services::platform::paths;
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("FleetManager");
-    let service = Briefs::new(
-        Arc::new(Config::open(root.path().join("config.yaml"))),
-        home.clone(),
-    );
+    let service = Briefs::new();
     for project in [
         home.join("Projects/Client"),
         root.path().join("Outside"),
@@ -594,18 +534,18 @@ fn ambient_windows_project_spellings_and_ordinal_containment_match_reference() {
             .collect::<String>();
         service
             .call(
-                "brief.append",
+                "briefs.append",
                 json!({"project":variant,"section":"Recently","line":"ambient update"}),
                 &[],
             )
             .unwrap();
         service
-            .call("brief.check", json!({"project":variant}), &[])
+            .call("briefs.check", json!({"project":variant}), &[])
             .unwrap();
         assert_eq!(
             service
                 .call(
-                    "brief.archive",
+                    "briefs.archive",
                     json!({"project":variant,"section":"Recently","count":1}),
                     &[]
                 )

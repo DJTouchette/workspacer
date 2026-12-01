@@ -31,7 +31,7 @@ export function openMenu(s, { go }) {
     const model = modelName(modelOf(cur)) || 'Provider default';
     const provider = providerOf(cur);
     const other = provider === 'codex' ? 'claude' : 'codex';
-    const handoffOk = ['claude', 'codex'].includes(provider) && !cur.isWakeTarget && can('agents.spawn') && !!cur.cwd;
+    const handoffOk = ['claude', 'codex'].includes(provider) && !cur.isWakeTarget && can('launch.spawn') && !!cur.cwd;
     const cost = costOf(cur);
     return `<div class="scrim" data-x></div>
     <div class="islandx" role="dialog" aria-modal="true" aria-label="Session menu">
@@ -49,7 +49,7 @@ export function openMenu(s, { go }) {
         <button data-tasks${tasks.length ? '' : ' disabled'}>${ic('square-terminal', 's18')}${runningTasks(cur) ? `${runningTasks(cur)} running` : `${tasks.length} task${tasks.length === 1 ? '' : 's'}`}</button>
         <button data-children${kids.length ? '' : ' disabled'}>${ic('bot', 's18')}${kids.length} child${kids.length === 1 ? '' : 'ren'}</button>
         <button data-changes>${ic('file-diff', 's18')}Changes</button>
-        ${working && can('claude.signal') ? `<button data-interrupt>${ic('square', 's18')}Interrupt</button>` : `<button data-copy-path>${ic('copy', 's18')}Copy path</button>`}
+        ${working && can('sessions.signal') ? `<button data-interrupt>${ic('square', 's18')}Interrupt</button>` : `<button data-copy-path>${ic('copy', 's18')}Copy path</button>`}
       </div>
       <div class="group menu">
         ${live && op ? `<button class="mi" data-model-pick>${ic('sparkles')}Model<span class="v">${esc(model)} ${ic('chevron-right', 's14')}</span></button>` : ''}
@@ -58,7 +58,7 @@ export function openMenu(s, { go }) {
         ${handoffOk ? `<button class="mi" data-handoff>${ic('reply')}Continue with ${esc(providerName(other))}…<span class="v">${ic('chevron-right', 's14')}</span></button>
           <button class="mi" data-fresh>${ic('sparkles')}Start fresh from a summary<span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         ${can('sessionArchive.set') ? `<button class="mi" data-archive>${ic('inbox')}${isArchived(id) ? 'Restore from archive' : 'Archive'}</button>` : ''}
-        ${live && can('claude.signal') && !hubDown(cur) ? `<button class="mi danger" data-end>${ic('circle-stop')}End session…</button>` : ''}
+        ${live && can('sessions.signal') && !hubDown(cur) ? `<button class="mi danger" data-end>${ic('circle-stop')}End session…</button>` : ''}
       </div>
     </div>`;
   };

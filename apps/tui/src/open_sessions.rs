@@ -11,11 +11,15 @@
 //! Older hubs have no `sessionOpen`. They expose the open, unended ids as
 //! `sessions.kept` instead, which carries no version and no marks.
 
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashSet;
+use workspacer_kernel::events;
+
+use crate::types::SessionId;
 
 /// The topic the hub publishes the whole document on after every change.
-pub const TOPIC_CHANGED: &str = "sessionOpen.changed";
+pub const TOPIC_CHANGED: &str = events::SESSION_OPEN_CHANGED;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenSessions {
@@ -23,9 +27,9 @@ pub struct OpenSessions {
     /// `None` for the legacy `sessions.kept` answer, which has none.
     pub version: Option<i64>,
     /// Every session the shared sidebar keeps.
-    pub ids: HashSet<String>,
+    pub ids: HashSet<SessionId>,
     /// Open sessions ended on purpose: listed, but not Paused.
-    pub ended: HashSet<String>,
+    pub ended: HashSet<SessionId>,
     /// The hub's cleanup prompt (`cleanup` in the document), when it sent one.
     pub cleanup: Option<Cleanup>,
 }
@@ -71,7 +75,13 @@ impl OpenSessions {
         let ended = doc
             .get("ended")
             .and_then(Value::as_object)
-            .map(|ended| ended.keys().filter(|id| !id.is_empty()).cloned().collect())
+            .map(|ended| {
+                ended
+                    .keys()
+                    .filter(|id| !id.is_empty())
+                    .map(SessionId::from)
+                    .collect()
+            })
             .unwrap_or_default();
         let cleanup = doc
             .get("cleanup")
@@ -82,7 +92,11 @@ impl OpenSessions {
             });
         Some(Self {
             version: Some(version),
-            ids: open.keys().filter(|id| !id.is_empty()).cloned().collect(),
+            ids: open
+                .keys()
+                .filter(|id| !id.is_empty())
+                .map(SessionId::from)
+                .collect(),
             ended,
             cleanup,
         })
@@ -91,14 +105,20 @@ impl OpenSessions {
     /// The legacy `sessions.kept` answer: `{sessions: [{sessionId, since}]}`,
     /// the open and unended ids, so every one of them reads as Paused.
     pub fn from_kept(doc: &Value) -> Self {
+        /// One `sessions.kept` row; `since` is not needed here.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Kept {
+            session_id: SessionId,
+        }
         let ids = doc
             .get("sessions")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|row| row.get("sessionId").and_then(Value::as_str))
+            .filter_map(|row| Kept::deserialize(row).ok())
+            .map(|kept| kept.session_id)
             .filter(|id| !id.is_empty())
-            .map(String::from)
             .collect();
         Self {
             version: None,
@@ -202,7 +222,7 @@ mod tests {
             {"sessionId": "a", "since": 1}, {"sessionId": ""}, {"since": 2}
         ]}));
         assert_eq!(set.version, None);
-        assert_eq!(set.ids, HashSet::from(["a".to_string()]));
+        assert_eq!(set.ids, HashSet::from([SessionId::from("a")]));
         assert!(set.is_paused("a"), "legacy kept ids are open and unended");
         assert!(OpenSessions::from_kept(&json!({"nope": 1})).ids.is_empty());
     }

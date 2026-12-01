@@ -84,7 +84,7 @@ const HANDSHAKE_MS = 20000;
 /** While none has opened, start another this long after the previous one. */
 const RACE_MS = [1500, 3000];
 const MAX_DIALS = 4;
-const TOPICS = ['agent.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed'];
+const TOPICS = ['sessions.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed'];
 const isOpen = (sock) => !!sock && sock.readyState === WebSocket.OPEN;
 
 export function call(method, params, timeoutMs) {

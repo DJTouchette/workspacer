@@ -5,8 +5,8 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/plugins/launch.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/agent_spawn.rs"
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs"
       ],
       "tests": [
         "services/hub-rs/src/plugins/launch/tests.rs",
@@ -29,11 +29,11 @@
       "sha256": "fb71b1e0207aa47ef2390e93d6b0737d437712204f90e09eeea3081132336eab",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/manager_replacements/native.rs",
-        "services/hub-rs/src/services/manager_replacements/service.rs",
-        "services/hub-rs/src/services/manager_replacements/messages.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/fleet/manager_replacements/native.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements/service.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements/messages.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
         "services/hub-rs/tests/manager_replacements.rs",

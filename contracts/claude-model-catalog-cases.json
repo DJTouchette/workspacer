@@ -1,6 +1,6 @@
 {
   "_comment": [
-    "claude.listModels is a CATALOG method: it is in the brain's catalogMethods()",
+    "launch.models is a CATALOG method: it is in the brain's catalogMethods()",
     "and the desktop registers it through cat(), which is a no-op under the default",
     "DELEGATE_CATALOG_TO_BRAIN. So the brain answers it for every web, mobile,",
     "remote and MCP client while the desktop IPC path serves its own copy — and the",
@@ -35,17 +35,16 @@
       "one cannot quietly stop being validated.",
       "",
       "Held by cmd/brain/corpusvocab_test.go and",
-      "apps/desktop/src/main/services/contractsVocabulary.test.ts. Before those, this",
+      "services/hub-rs/tests/corpus_vocabulary.rs. Before those, this",
       "kind of validation existed for exactly ONE block of ONE fixture."
     ],
     "blocks": {
       "cases": {
-        "why": "claude.listModels' catalog answer for a config + live-snapshot pair.",
+        "why": "launch.models' catalog answer for a config + live-snapshot pair.",
         "required": ["name", "config", "live", "expected", "why"],
         "optional": ["aliasRuns"],
         "loaders": [
-          "services/hub-rs/tests/models.rs::claude_model_catalog_matches_shared_contract",
-          "apps/desktop/src/main/services/claudeModelCatalogContract.test.ts::contracts/claude-model-catalog-cases.json"
+          "services/hub-rs/tests/models.rs::claude_model_catalog_matches_shared_contract"
         ]
       }
     }

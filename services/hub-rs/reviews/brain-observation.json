@@ -4,10 +4,10 @@
       "sha256": "d1d4275ede795e75bd83aa20f07502a8dbf6871db69e92de4883c7ca8936d837",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/discovery.rs"
+        "services/hub-rs/src/services/sessions/discovery.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/discovery.rs"
+        "services/hub-rs/src/services/sessions/discovery.rs"
       ],
       "review": {
         "behaviors": [
@@ -25,10 +25,10 @@
       "sha256": "0ca89e0c0f7d7bb6c6540442f2df62eeec7d4ca9458cc3ae907c38c3d6dc34d2",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/discovery.rs"
+        "services/hub-rs/src/services/sessions/discovery.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/discovery.rs"
+        "services/hub-rs/src/services/sessions/discovery.rs"
       ],
       "review": {
         "behaviors": [
@@ -42,11 +42,11 @@
       "sha256": "9701d1e18c1e6d947f500b763990c555504ece7d443f294319cdf74f60fcd8da",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/filewatch/mod.rs",
-        "services/hub-rs/src/services/filewatch/sample.rs"
+        "services/hub-rs/src/services/workspace/filewatch/mod.rs",
+        "services/hub-rs/src/services/workspace/filewatch/sample.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/filewatch/mod.rs",
+        "services/hub-rs/src/services/workspace/filewatch/mod.rs",
         "services/hub-rs/tests/filewatch.rs"
       ],
       "review": {
@@ -66,11 +66,11 @@
       "sha256": "a411db1b690adba4f05163ec2ec64305a205f402e0118d778b9abe5eab710c7c",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/filewatch/mod.rs",
-        "services/hub-rs/src/services/filewatch/sample.rs"
+        "services/hub-rs/src/services/workspace/filewatch/mod.rs",
+        "services/hub-rs/src/services/workspace/filewatch/sample.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/filewatch/mod.rs",
+        "services/hub-rs/src/services/workspace/filewatch/mod.rs",
         "services/hub-rs/tests/filewatch.rs"
       ],
       "review": {
@@ -88,12 +88,12 @@
       "sha256": "c7be955be85a9872d5e491321f8ee00063752d4d3535d08dea5da97f249f72ab",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/live_streams.rs"
       ],
       "review": {
@@ -114,12 +114,12 @@
       "sha256": "bde7babeb10ebdd2c92d903bc1cb6c22ba2b995934a6154a499e00018c87acd8",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/live_streams.rs"
       ],
       "review": {

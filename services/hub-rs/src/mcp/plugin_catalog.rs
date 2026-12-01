@@ -159,7 +159,7 @@ mod tests {
         let mut wrong_schema = row("wrong", "schema");
         wrong_schema["tools"][0]["inputSchema"] = json!({"type":"array"});
         let mut foreign = row("foreign", "method");
-        foreign["tools"][0]["method"] = "agents.spawn".into();
+        foreign["tools"][0]["method"] = "launch.spawn".into();
         let mut valid = row("acme", "echo");
         let schema = json!({"type":"object","properties":{"message":{"type":"string"}},"required":["message"],"additionalProperties":false});
         valid["tools"][0]["inputSchema"] = schema.clone();

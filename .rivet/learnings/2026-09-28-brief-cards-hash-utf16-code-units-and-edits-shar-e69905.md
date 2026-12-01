@@ -3,8 +3,8 @@ title: Brief cards hash UTF16 code units and edits share the legacy brief lock
 date: 2026-09-28
 suggested_doc: fleet-manager
 related_paths:
-  - services/hub-rs/src/services/briefs/document.rs
-  - services/hub-rs/src/services/briefs/mod.rs
+  - services/hub-rs/src/services/fleet/briefs/document.rs
+  - services/hub-rs/src/services/fleet/briefs/mod.rs
 promoted: false
 ---
 

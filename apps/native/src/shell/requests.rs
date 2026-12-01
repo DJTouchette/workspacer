@@ -1,0 +1,154 @@
+//! The App shell's requests: the hub's shared settings, Diagnose and
+//! updates.
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+
+use crate::kernel::methods;
+use crate::requests::Policy;
+use crate::wire::backend::Backend;
+use crate::wire::dto::shell::AgentsConfig;
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    /// The hub's shared `agents.childFullAccess`: read (`None`) or set and
+    /// verified on readback. Children are launched by the hub, so this is
+    /// hub configuration, not a device preference.
+    ChildAccess { set: Option<bool> },
+    /// The hub's shared `agents.jobFullAccess`: read (`None`) or set and
+    /// verified on readback. The hub's job runner launches those agents.
+    JobAccess { set: Option<bool> },
+    /// The hub's shared `agents.ignoreExternalMcp`: read (`None`) or set and
+    /// verified on readback. New Claude sessions skip `.mcp.json`, project
+    /// and user MCP servers while it is on.
+    ExternalMcp { set: Option<bool> },
+    /// The hub's shared background and fleet settings that had no control:
+    /// keep-warm, worktree artifact cleanup, Fleet workers' access, the
+    /// manager's provider and the startup checks. Read (`None`) or change one
+    /// path and verify it on readback (see [`crate::shell::hub_settings`]).
+    HubSettings {
+        set: Option<crate::shell::hub_settings::HubChange>,
+    },
+    /// Ask the hub's diagnose harness to explain an error on screen
+    /// (`app.diagnose`, see `crate::shell::diagnose`).
+    Diagnose(crate::shell::diagnose::Subject),
+    /// Whether a newer release is out (`crate::shell::updates::check`).
+    Updates,
+    /// Download and verify the installer from an `Updates` result's `asset`.
+    DownloadUpdate { asset: Value },
+}
+
+impl Policy for Request {
+    fn key(&self) -> &'static str {
+        match self {
+            Self::ChildAccess { .. } => "child-access",
+            Self::JobAccess { .. } => "job-access",
+            Self::ExternalMcp { .. } => "external-mcp",
+            Self::HubSettings { .. } => "hub-settings",
+            Self::Diagnose(_) => "diagnose",
+            Self::Updates => "updates",
+            Self::DownloadUpdate { .. } => "update-download",
+        }
+    }
+
+    fn method(&self) -> Option<&'static str> {
+        match self {
+            Self::Diagnose(_) => Some(methods::APP_DIAGNOSE),
+            _ => None,
+        }
+    }
+}
+
+impl Request {
+    /// Make the wire calls that answer this request.
+    pub async fn run(&self, backend: &Backend) -> Result<Value> {
+        match self {
+            Self::ChildAccess { set } => {
+                let config = match set {
+                    // `agents` deep-merges on save, so only this key changes.
+                    Some(enabled) => {
+                        let saved = backend
+                            .call(
+                                methods::CONFIG_SAVE,
+                                json!({"agents":{"childFullAccess":enabled}}),
+                            )
+                            .await?;
+                        ensure!(
+                            AgentsConfig::parse(&saved).child_full_access == *enabled,
+                            "The hub did not save the setting (its config may be busy); try again"
+                        );
+                        saved
+                    }
+                    None => backend.call(methods::CONFIG_GET, json!({})).await?,
+                };
+                let agents = AgentsConfig::parse(&config);
+                Ok(json!({
+                    "childFullAccess": agents.child_full_access,
+                    "fleetFullAccess": agents.fleet_full_access,
+                }))
+            }
+            Self::JobAccess { set } => {
+                let config = match set {
+                    // `agents` deep-merges on save, so only this key changes.
+                    Some(enabled) => {
+                        let saved = backend
+                            .call(
+                                methods::CONFIG_SAVE,
+                                json!({"agents":{"jobFullAccess":enabled}}),
+                            )
+                            .await?;
+                        ensure!(
+                            AgentsConfig::parse(&saved).job_full_access == *enabled,
+                            "The hub did not save the setting (its config may be busy); try again"
+                        );
+                        saved
+                    }
+                    None => backend.call(methods::CONFIG_GET, json!({})).await?,
+                };
+                Ok(json!({"jobFullAccess": AgentsConfig::parse(&config).job_full_access}))
+            }
+            Self::ExternalMcp { set } => {
+                let config = match set {
+                    // `agents` deep-merges on save, so only this key changes.
+                    Some(ignore) => {
+                        let saved = backend
+                            .call(
+                                methods::CONFIG_SAVE,
+                                json!({"agents":{"ignoreExternalMcp":ignore}}),
+                            )
+                            .await?;
+                        ensure!(
+                            AgentsConfig::parse(&saved).ignore_external_mcp == *ignore,
+                            "The hub did not save the setting (its config may be busy); try again"
+                        );
+                        saved
+                    }
+                    None => backend.call(methods::CONFIG_GET, json!({})).await?,
+                };
+                Ok(json!({"ignoreExternalMcp": AgentsConfig::parse(&config).ignore_external_mcp}))
+            }
+            Self::HubSettings { set } => {
+                let config = match set {
+                    // Objects deep-merge on save, so only this path changes.
+                    Some(change) => {
+                        let saved = backend.call(methods::CONFIG_SAVE, change.patch()).await?;
+                        ensure!(
+                            change.kept(&saved),
+                            "The hub did not save the setting (its config may be busy); try again"
+                        );
+                        saved
+                    }
+                    None => backend.call(methods::CONFIG_GET, json!({})).await?,
+                };
+                Ok(crate::shell::hub_settings::hub_settings(&config))
+            }
+            Self::Diagnose(subject) => backend.diagnose(subject.params()).await,
+            Self::Updates => {
+                crate::shell::updates::check(&crate::shell::updates::installed_version()).await
+            }
+            Self::DownloadUpdate { asset } => {
+                let path = crate::shell::updates::download(asset).await?;
+                Ok(json!({"installer": path, "version": asset["version"]}))
+            }
+        }
+    }
+}

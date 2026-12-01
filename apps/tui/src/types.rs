@@ -1,12 +1,29 @@
 //! Wire and domain types, mirroring claudemon's REST API (`GET /sessions`,
 //! `/sessions/:id`, `/sessions/:id/transcript`). claudemon is the source of
-//! truth for a standalone TUI — the hub-bus capabilities the `/remote` client
-//! uses are registered by the Electron app and absent when it isn't running.
+//! truth for a `--direct` TUI, which has no hub and so none of the hub-bus
+//! capabilities the `/remote` client uses.
 
 use std::collections::{HashMap, HashSet};
 
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+pub use workspacer_kernel::{
+    HostName, ProfileId, ProjectPath, Provider, SessionId, SessionMode, SessionStatus, Transport,
+};
+
+/// `deserialize_with` for an optional field read leniently: a value of the
+/// wrong type reads as absent instead of failing the whole struct. Pair it
+/// with `#[serde(default)]` so a missing key is absent too. Explicit `null` is
+/// absent as well.
+pub(crate) fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
 
 // TWIN: `DRIFT_TOLERANCE` in desktop modelContextWindows.ts and the
 // numerator/denominator pair in claudemon session/windows.rs.
@@ -181,7 +198,6 @@ pub fn fmt_tokens(n: u64) -> String {
 
 /// A session's prompt-cache split, as a client should render it.
 ///
-/// TWIN: `cacheBreakdown` in apps/desktop/src/renderer/src/lib/sessionStats.ts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheReport {
     /// Prompt tokens processed fresh.
@@ -288,46 +304,6 @@ pub fn derive_stats(agent: &Agent, sl: Option<&StatusLine>) -> DerivedStats {
     }
 }
 
-/// The mode a Claude session can be in, mirroring claudemon's `SessionMode`.
-///
-/// Uses `#[serde(rename_all = "snake_case")]` to match the wire format claudemon
-/// emits (e.g. `"input"`, `"approval"`). The `Unknown` catch-all variant absorbs
-/// any future values so deserialization never fails on unknown modes.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentMode {
-    /// No hook has fired yet, or the mode field was absent.
-    #[default]
-    Unknown,
-    /// Chat prompt is up — waiting for the user to send a message.
-    Input,
-    /// Claude is actively producing a turn (streaming, thinking, or tool use).
-    Responding,
-    /// Paused waiting for a tool-permission yes/no/always decision.
-    Approval,
-    /// Claude asked the user a structured question via `AskUserQuestion`.
-    Question,
-    /// Session has ended.
-    Stopped,
-    /// A mode this client doesn't recognise yet — forward-compat catch-all.
-    #[serde(other)]
-    Other,
-}
-
-/// Serde default for [`Agent::provider`] — claudemon's un-managed PTY path is
-/// Claude, and older daemons omit the field entirely, so an absent value means
-/// Claude. Mirrors claudemon's own `default_provider`.
-fn default_provider() -> String {
-    "claude".to_string()
-}
-
-/// Serde default for [`Agent::transport`] — sessions are PTY-backed unless the
-/// daemon says otherwise (it serializes `"stream"` for headless stream-json
-/// sessions; older daemons omit the field entirely).
-fn default_transport() -> String {
-    "pty".to_string()
-}
-
 /// Read-only host projection. Missing metadata means an old peer, not readiness.
 // Preserve the complete wire projection; the TUI currently checks its presence.
 #[allow(dead_code)]
@@ -345,26 +321,31 @@ pub struct ExecutionEngineMetadata {
 pub struct Agent {
     #[serde(default, alias = "executionEngine")]
     pub execution_engine: Option<ExecutionEngineMetadata>,
-    pub session_id: String,
+    pub session_id: SessionId,
+    /// The directory the session runs in: its Project path.
     #[serde(default)]
-    pub cwd: Option<String>,
+    pub cwd: Option<ProjectPath>,
     /// Which agent backend owns this session, straight from claudemon's session
-    /// list (`"claude"` | `"codex"` | `"copilot"` | `"opencode"` | `"pi"`). Authoritative over
-    /// the TUI's local managed-spawn map — see [`App::provider_for`]. Serde
-    /// defaults to `"claude"` so older daemons deserialize unchanged.
-    #[serde(default = "default_provider")]
-    pub provider: String,
+    /// list (`"claude"` | `"codex"` | `"copilot"` | `"opencode"` | `"pi"` | …).
+    /// Authoritative over the TUI's local managed-spawn map — see
+    /// [`App::provider_for`]. Absent means Claude (the kernel default, matching
+    /// claudemon's own `default_provider`), so older daemons deserialize
+    /// unchanged; an id this build does not know is kept as
+    /// [`Provider::Unknown`].
+    #[serde(default)]
+    pub provider: Provider,
     /// How the daemon talks to the session: `"pty"` (a real terminal we can
     /// stream and type into) or `"stream"` (a headless stream-json adapter —
-    /// no PTY exists, so the TUI renders the transcript only). Serde defaults
-    /// to `"pty"` so older daemons deserialize unchanged.
-    #[serde(default = "default_transport")]
-    pub transport: String,
-    /// The current session mode. Defaults to `AgentMode::Unknown` when the
-    /// field is absent, and falls back to `AgentMode::Other` for unrecognised
-    /// values so deserialization never panics on future daemon versions.
+    /// no PTY exists, so the TUI renders the transcript only). Absent means
+    /// PTY (the kernel default), so older daemons deserialize unchanged.
     #[serde(default)]
-    pub mode: AgentMode,
+    pub transport: Transport,
+    /// The current session mode (claudemon's `SessionMode`). Defaults to
+    /// [`SessionMode::Unknown`] when the field is absent, and lands in
+    /// [`SessionMode::Other`] for unrecognised values so deserialization never
+    /// fails on future daemon versions.
+    #[serde(default)]
+    pub mode: SessionMode,
     /// What Claude is blocked on, if anything. `skip_deserializing` on the
     /// daemon means it can be absent; we tolerate that.
     #[serde(default)]
@@ -412,11 +393,11 @@ pub struct Agent {
     pub resolved_context_window: Option<u64>,
     /// Peer hub this session lives on (federation). `None` — the overwhelmingly
     /// common case, and everything claudemon returns — means local. Remote rows
-    /// are built from hub-stamped `agent.snapshot` events / `sessions.snapshots`
+    /// are built from hub-stamped `sessions.snapshot` events / `sessions.snapshots`
     /// seeds (see `crate::federation`), never from claudemon, so this field
     /// deserializes to `None` on every claudemon payload.
     #[serde(default)]
-    pub hub: Option<String>,
+    pub hub: Option<HostName>,
     /// True while this remote session's hub is unreachable: the row is kept as
     /// a tombstone ("hub offline") with actions disabled, rather than silently
     /// vanishing — which would read as "my agent died". Always false for local.
@@ -507,15 +488,12 @@ pub fn question_fingerprint(qs: &[Question]) -> u64 {
 }
 
 impl Agent {
+    /// The mode's wire name; any mode this build does not recognise reads
+    /// `other`.
     pub fn state(&self) -> &str {
         match &self.mode {
-            AgentMode::Unknown => "unknown",
-            AgentMode::Input => "input",
-            AgentMode::Responding => "responding",
-            AgentMode::Approval => "approval",
-            AgentMode::Question => "question",
-            AgentMode::Stopped => "stopped",
-            AgentMode::Other => "other",
+            SessionMode::Other(_) => "other",
+            known => known.as_str(),
         }
     }
 
@@ -535,10 +513,7 @@ impl Agent {
     /// True when the agent needs the user: an approval, a question, or a chat
     /// prompt awaiting the next message (matches the `/remote` semantics).
     pub fn is_waiting(&self) -> bool {
-        matches!(
-            self.mode,
-            AgentMode::Input | AgentMode::Approval | AgentMode::Question
-        )
+        self.mode.awaits_user()
     }
 
     /// The window to MEASURE this session's context against, in tokens, or
@@ -576,22 +551,22 @@ impl Agent {
 
     /// True when the agent is actively producing a turn.
     pub fn is_busy(&self) -> bool {
-        self.mode == AgentMode::Responding
+        self.mode.is_responding()
     }
 
     /// True when the session has ended.
     pub fn is_stopped(&self) -> bool {
-        self.mode == AgentMode::Stopped
+        self.mode.is_stopped()
     }
 
     /// True for headless stream-transport sessions — no PTY exists to attach,
     /// so the chat view is transcript-only.
     pub fn is_stream(&self) -> bool {
-        self.transport == "stream"
+        self.transport.is_stream()
     }
 
     pub fn cwd_str(&self) -> &str {
-        self.cwd.as_deref().unwrap_or("")
+        self.cwd.as_ref().map_or("", ProjectPath::as_str)
     }
 
     /// Last path segments of the cwd — what the sidebar shows as a name.
@@ -806,8 +781,8 @@ pub fn search_lines(turns: &[Turn]) -> Vec<String> {
 ///
 /// `transport` is the session's wire transport (see [`Agent::transport`]) — see
 /// [`ConvFold`], which this is a one-shot wrapper around.
-pub fn turns_from_conversation(v: &Value, transport: &str) -> Vec<Turn> {
-    let mut fold = ConvFold::new(transport == "stream");
+pub fn turns_from_conversation(v: &Value, transport: &Transport) -> Vec<Turn> {
+    let mut fold = ConvFold::new(transport.is_stream());
     fold.adopt_snapshot(v);
     fold.into_turns()
 }
@@ -2269,7 +2244,7 @@ mod tests {
             { "kind": "tool_use", "id": "t2", "name": "Edit", "input": {"file_path": "/x.rs"} },
             { "kind": "tool_result", "tool_use_id": "t2", "content": "boom", "is_error": true },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         assert_eq!(
             turns.len(),
             2,
@@ -2305,7 +2280,7 @@ mod tests {
               "timestamp": "2026-07-14T10:00:01Z" },
             { "kind": "command_output", "output": "## Context Usage\n24.5k", "is_error": false },
         ]});
-        let turns = turns_from_conversation(&v, "stream");
+        let turns = turns_from_conversation(&v, &Transport::Stream);
         assert_eq!(turns.len(), 2, "one user turn, one output row");
         assert_eq!(turns[0].role, Role::User);
         assert_eq!(turns[0].parts.len(), 1, "echo pair deduped");
@@ -2322,7 +2297,7 @@ mod tests {
             { "kind": "slash_command", "name": "btw", "args": "ready?" },
             { "kind": "command_output", "output": "nope", "is_error": true },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         assert!(matches!(&turns[0].parts[0], Part::Text(t) if t == "/btw ready?"));
         assert!(matches!(
             &turns[1].parts[0],
@@ -2346,7 +2321,7 @@ mod tests {
               "input": { "command": ["bash", "-c", "ls"] } },
             { "kind": "tool_result", "tool_use_id": "c2", "content": "a.rs", "is_error": false },
         ]});
-        let turns = turns_from_conversation(&v, "stream");
+        let turns = turns_from_conversation(&v, &Transport::Stream);
         assert_eq!(turns.len(), 1, "one coalesced assistant turn");
         let parts = &turns[0].parts;
         assert_eq!(parts.len(), 2);
@@ -2396,7 +2371,7 @@ mod tests {
             { "kind": "user_message", "text": "<system-reminder>noise</system-reminder>" },
             { "kind": "user_message", "text": "real" },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         assert_eq!(turns.len(), 1);
         assert!(matches!(&turns[0].parts[0], Part::Text(t) if t == "real"));
     }
@@ -2429,7 +2404,7 @@ mod tests {
             { "kind": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls"} },
             { "kind": "tool_use", "id": "toolu_2", "name": "Read", "input": {"file_path": "/f"} },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].parts.len(), 2, "the duplicate call is dropped");
         assert!(matches!(&turns[0].parts[0], Part::Tool { name, .. } if name == "Bash"));
@@ -2447,7 +2422,7 @@ mod tests {
             { "kind": "assistant_text", "text": "world" },
             { "kind": "assistant_text", "text": "\n" },
         ]});
-        let turns = turns_from_conversation(&v, "stream");
+        let turns = turns_from_conversation(&v, &Transport::Stream);
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].parts.len(), 1, "fragments coalesce into one part");
         assert!(
@@ -2466,7 +2441,7 @@ mod tests {
             { "kind": "tool_use", "id": "t1", "name": "Bash", "input": {} },
             { "kind": "assistant_text", "text": "second" },
         ]});
-        let turns = turns_from_conversation(&v, "stream");
+        let turns = turns_from_conversation(&v, &Transport::Stream);
         let parts = &turns[0].parts;
         assert_eq!(parts.len(), 3);
         assert!(matches!(&parts[0], Part::Text(t) if t == "first message"));
@@ -2479,7 +2454,7 @@ mod tests {
             { "kind": "assistant_text", "text": "block one\n" },
             { "kind": "assistant_text", "text": "  block two  " },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         assert_eq!(turns[0].parts.len(), 1, "blocks coalesce into one part");
         assert!(
             matches!(&turns[0].parts[0], Part::Text(t) if t == "block one\n\nblock two"),
@@ -2498,7 +2473,7 @@ mod tests {
             { "kind": "usage", "usage": {"input_tokens": 2} },
             { "kind": "assistant_text", "text": "para two" },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         assert_eq!(turns[0].parts.len(), 1, "blocks coalesce across usage");
         assert!(
             matches!(&turns[0].parts[0], Part::Text(t) if t == "para one\n\npara two"),
@@ -2519,7 +2494,7 @@ mod tests {
               ]} },
             { "kind": "tool_use", "id": "e3", "name": "Bash", "input": {"command": "ls"} },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         let parts = &turns[0].parts;
         match &parts[0] {
             Part::Tool { edits, .. } => assert_eq!(edits, &[("foo".into(), "bar".into())]),
@@ -2578,7 +2553,7 @@ mod tests {
 
     // ── agent-mode contract characterization ────────────────────────────────
     // These tests pin the is_waiting / is_busy / state() behavior for every
-    // mode that claudemon can emit, now that mode is a typed AgentMode enum.
+    // mode that claudemon can emit, now that mode is the kernel's SessionMode.
 
     fn agent_with_mode(mode: &str) -> Agent {
         serde_json::from_value(serde_json::json!({
@@ -2633,7 +2608,7 @@ mod tests {
         assert_eq!(a.state(), "stopped");
     }
 
-    /// Absent mode field — #[serde(default)] yields AgentMode::Unknown, so
+    /// Absent mode field — #[serde(default)] yields SessionMode::Unknown, so
     /// state() returns "unknown".
     #[test]
     fn mode_empty_state_is_unknown() {
@@ -2648,17 +2623,17 @@ mod tests {
     }
 
     /// An explicit empty string or an unrecognised mode (e.g. a future value
-    /// the daemon emits) maps to AgentMode::Other via #[serde(other)], which
+    /// the daemon emits) maps to SessionMode::Other, which
     /// state() renders as "other". It is neither waiting nor busy.
     #[test]
     fn mode_unknown_string_maps_to_other() {
-        // Explicit empty string falls to #[serde(other)] => AgentMode::Other.
+        // Explicit empty string falls to SessionMode::Other.
         let a_empty = agent_with_mode("");
         assert_eq!(a_empty.state(), "other");
         assert!(!a_empty.is_waiting());
         assert!(!a_empty.is_busy());
 
-        // An arbitrary future mode string also maps to AgentMode::Other.
+        // An arbitrary future mode string also maps to SessionMode::Other.
         let a = agent_with_mode("future_mode");
         assert_eq!(a.state(), "other");
         assert!(!a.is_waiting());

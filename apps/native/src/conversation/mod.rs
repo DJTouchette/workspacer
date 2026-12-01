@@ -1,0 +1,17 @@
+//! Conversation: the selected Session's bounded timeline and how it is
+//! presented (tool previews, diffs, the Plan, links, documents, timing).
+pub mod conversation_controller;
+pub mod diff;
+pub mod document;
+pub mod links;
+pub mod path_detect;
+pub mod plan;
+pub mod presentation;
+pub mod quotes;
+pub mod reading;
+pub mod requests;
+pub mod state;
+pub mod structured_result;
+pub mod timing;
+pub mod tool_preview;
+pub mod transcript;

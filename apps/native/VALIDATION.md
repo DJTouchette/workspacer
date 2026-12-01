@@ -98,7 +98,7 @@ not launched from a desktop launcher.
 and every Rust-hub suite; `hosts_hub` now requires `queue.targets` and project
 links instead of tolerating a hub without them). `cargo clippy --locked
 --all-targets --features ui-tests -- -D warnings`: clean. `cargo fmt --check`
-reports three files this change does not touch (`ui/quotes.rs`, `ui/sidebar.rs`,
+reports three files this change does not touch (`ui/conversation/quotes.rs`, `ui/sessions/sidebar.rs`,
 `ui/tests/quoting.rs`) with this toolchain's rustfmt; they were left as they are.
 
 ## Session history nests children under their parent (2026-11-10)
@@ -236,12 +236,12 @@ footer) shows one card per host, this hub first and then federation peers from
 meters (filled as a share of the gate's limit), available memory, free disk,
 slots, gate state and reasons, connected/dispatch badges, and that host's queue
 with Cancel on queued items. The owner edits the six `queue.*` limits inline;
-a refusal shows in the editor. `host.*`/`queue.*` events are watched only while
+a refusal shows in the editor. `hosts.*`/`queue.*` events are watched only while
 the page is open and folded into a live overlay; a 10s re-read is the fallback.
 Unknown metrics render as "—", never 0, and a hub without the methods reads as
 "Not supported by this hub". New Agent gains a Run on picker (This machine with
 "Queue if busy", each peer, Best fit), shown only when the hub answers
-`queue.targets`; This machine without queueing keeps the direct `agents.spawn`
+`queue.targets`; This machine without queueing keeps the direct `launch.spawn`
 path. Queued launches submit `queue.submit {kind:"spawn"}` and open Hosts with
 where the item landed. Jobs show a job's host (inline when blank) and priority.
 
@@ -259,7 +259,7 @@ where the item landed. Jobs show a job's host (inline when blank) and priority.
 
 Finished provider-native children used to leave the sidebar when the parent's
 turn ended. They came back only while open from the chat. A fleet read served
-before a newer `agent.snapshot` also rolled a finished child back to running
+before a newer `sessions.snapshot` also rolled a finished child back to running
 (or dropped a new one) until the next event, because the pending-read overlay
 did not carry `subagents`. Both are fixed, and Native keeps the newest 32
 children rather than the first 32. Finished children offer device-local
@@ -754,7 +754,7 @@ The complete serialized native suite on the merged source passed **152 tests**
 (62 library, 59 UI/lifetime, 28 protocol, 3 Rust-host). The captures above record
 the earlier parsing batch; they were not regenerated for the merged UI.
 The 13 selected shared-hub checks also passed on the merged source. Reviewed the
-new `providers.listModels.useHomeDirectory` selector in the parameter-policy
+new `launch.models.useHomeDirectory` selector in the parameter-policy
 fixture; the source scanner and all 34 capability-checker tests passed.
 
 ## Inline Workspacer and provider-native child cards (2026-10-01)
@@ -946,7 +946,7 @@ when `Settings.merge_turn_tools` is on (cap 48 rows; 12 when off). Nord
 `ContextUsage` on `Session` merges `statusLine`/`usage`/`resolvedContextWindow`
 (camelCase hub and snake_case claudemon spellings) and `reading()` twins TUI
 `derive_stats` (2% drift tolerance, waiting state). `chrome::context_meter`
-renders it in the composer toolbar. Settings moved to `src/ui/settings.rs`:
+renders it in the composer toolbar. Settings moved to `src/ui/shell/settings.rs`:
 entries are data (section, title, description, keywords, control), so the rail,
 category view and search all filter one list. Sidebar child rows fit the 64px
 `uniform_list` slot and use the shared `chrome::brand_badge`.
@@ -1070,7 +1070,7 @@ reproduced. No Windows/macOS GPU, real-caption or screen-reader checks.
 Source and harness evidence establish a cancellation path in the original
 `cd7a5028` integration, not just missing geometry:
 
-- The original `Workspace::shell` in `src/ui/navigation.rs` used `track_focus`.
+- The original `Workspace::shell` in `src/ui/shell/navigation.rs` used `track_focus`.
   Pinned GPUI 0.2.2 `src/elements/div.rs:2024-2036` installs an automatic
   mouse-down focus listener that calls `window.prevent_default()`.
 - GPUI `src/platform/windows/events.rs:974-982` dispatches the nonclient
@@ -1460,7 +1460,7 @@ retain it before deleting this integration worktree.
 
 ## New Agent footer panel (#22, 2026-10-05)
 
-Cause: `render_new_session` (`src/ui/launch.rs`) drew the sticky footer as a
+Cause: `render_new_session` (`src/ui/launch/mod.rs`) drew the sticky footer as a
 full-bleed strip in `p.base` with only a top hairline. The shell paints the page
 in `p.chat`, so the footer was a differently colored, square band flush with the
 window's bottom and right edges, under rounded `p.surface` cards and beside the
@@ -1509,7 +1509,7 @@ It never learned whether the helper ran:
 - The failure notice went to `extras.notice`, which the About card never
   renders. The quit also bypassed the unsaved-editor guard.
 
-The fix in `src/updates.rs`, `src/update_helper.ps1` and `src/ui/updater.rs`:
+The fix in `src/shell/updates.rs`, `src/shell/update_helper.ps1` and `src/ui/shell/updater.rs`:
 
 - The script is constant text. A JSON plan supplies every value through
   `WKS_UPDATE_PLAN`.
@@ -1606,7 +1606,7 @@ The portable PowerShell parser and raw logs are confined to this worktree under
 
 ## Question picker card (#24, 2026-10-05)
 
-Cause: `render_questions` (`src/ui/features.rs`) drew pending AskUserQuestion
+Cause: `render_questions` (`src/ui/shell/features.rs`) drew pending AskUserQuestion
 sets as loose content in the composer dock: no surface, the question in the
 warning color, options as wrapped chips with no number/checkbox or chosen
 mark, no question count, and the whole set (Send included) inside a 240px
@@ -1647,7 +1647,7 @@ focused off-screen answer scrolls into view). Full native suite (`cargo test
 
 Real windows: private Xvfb `:127`, lavapipe, throwaway HOME/XDG, debug build,
 `native-harness serve --pending-questions` on 18127 (new flag: mixed,
-two-option and free-text sets; each `claude.answer` printed to stderr and the
+two-option and free-text sets; each `sessions.answer` printed to stderr and the
 set resolved). `smoke.py --session` opens a fixture session. Keyboard run
 (click, Tab, Space, 3, Tab, typed text, Ctrl+Enter) logged exactly one
 `{"answers":["Stop-the-world","cargo test, rustfmt --check","Ship it, 2"],"answerKinds":["text","text","text"]}`;
@@ -1687,7 +1687,7 @@ questions and delivers the old receipt in one update.
 
 Combined Linux suite: **351 passed, 1 ignored**; the Windows-only handoff target
 explicitly reported a platform skip. Combined strict native Clippy and formatting
-passed. A fresh private Xvfb/fixture run sent exactly one `claude.answer` with
+passed. A fresh private Xvfb/fixture run sent exactly one `sessions.answer` with
 `["Online backfill", "Clippy, strict", "2"]`, every `answerKinds` entry `text`,
 and preserved `KEEP_INTEGRATION_DRAFT`. The 720×480 Latte card kept Send visible.
 [Ready](docs/ui-integration-question-ready.png),
@@ -1704,7 +1704,7 @@ No production app/state, provider session, release or #25 work was changed.
 
 Native sessions started without a name are now named after their first
 exchange, like desktop agents, by the **owning hub**. Native sends
-`autoTitle: true` on `agents.spawn` only when no label was typed. hub-rs records
+`autoTitle: true` on `launch.spawn` only when no label was typed. hub-rs records
 `autoTitle: {state: pending, prompt}` in the launch journal
 (`spawn_plan::resolve`; the prompt stays private, never in snapshots). The
 sessions service offers each published row to a bounded titler
@@ -1737,7 +1737,7 @@ verified on readback; a refused write keeps the last confirmed state.
 Tests (no paid model; fake CLIs and fake generator):
 - hub-rs `tests/auto_titles.rs`: real bus + embedded engine, fake Claude
   stream agent, fake `codex exec` titler. Covers pinned Codex with an exact
-  `--model`, prompt from the user's request + first reply, `agent.snapshot`
+  `--model`, prompt from the user's request + first reply, `sessions.snapshot`
   carrying the label, no re-title on later turns, a labelled launch never
   called, a rejected model kept as `fallback/unsupported`, off-then-on titled
   from the original request, history names, and the journal across a restart.
@@ -1779,7 +1779,7 @@ HOME/XDG, debug build. [Settings, dark](docs/ui-auto-titles-settings-dark.png),
 [Catppuccin Latte 900×500](docs/ui-auto-titles-short-latte.png).
 
 Limits: no real provider was called (no paid titles). Sessions launched by the
-desktop host's own `agents.spawn` (Electron-hosted hub) ignore the flag;
+desktop host's own `launch.spawn` (Electron-hosted hub) ignore the flag;
 Electron titles its agents in the renderer as before. Native's device-saved
 name is local, so the hub may still spend one title call for a session renamed
 only on this device before its first answer. The restart check reads the hub
@@ -2113,7 +2113,7 @@ Real windows: private Xvfb `:147`, Openbox, lavapipe, debug build, against
 captured against an embedded `--rust-local-dir` backend so Version/Update run
 on this machine. The fixture now carries MCP prompts in the first session's
 `slashCommands`, a third session reporting "Opus 5.5 (1M context)", and
-round-trips `agents.binaries` through `providers.checkAll`.
+round-trips `agents.binaries` through `launch.providers`.
 
 Fine as built: the New Agent composer row at 1400 and 1000 (it wraps onto two
 rows at 800), each menu, the model search ("son" leaves Sonnet), Codex's access
@@ -2143,7 +2143,7 @@ A bare alias (`opus`, `sonnet[1m]`) now reads with its version ("Opus 5.5")
 from the first frame instead of only after a live session reports. Live
 reports are saved to `native-model-versions.json` beside
 `native-settings.json` and loaded at startup (not in `--demo`); at every
-connect the controller reads `claude.listModels` once and takes the hub's
+connect the controller reads `launch.models` once and takes the hub's
 transcript-derived labels as an in-memory guess (never saved). Newest wins
 across both, so neither a stale report nor an older guess downgrades a name.
 With nothing known the family alone is shown. A generation counter renames

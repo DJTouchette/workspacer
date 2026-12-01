@@ -1,8 +1,8 @@
 //! Source and destination routing are independent gates over a real peer socket.
 use super::*;
 use crate::services::{
-    agent_lifecycle::Operation,
-    remote_dispatch::{Delivery, OriginRecord, Update},
+    launch::agent_lifecycle::Operation,
+    topology::remote_dispatch::{Delivery, OriginRecord, Update},
 };
 struct UnownedDelivery;
 impl Delivery for UnownedDelivery {
@@ -27,24 +27,26 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
     let destination_dir = root.path().join("destination");
     std::fs::create_dir(&destination_dir).unwrap();
     std::fs::write(destination_dir.join("routing.yaml"),"ceilings:\n  default: {max_capability: frontier_plus}\nprofiles:\n  mixed:\n    reviewer: {fresh: false}\n    deep_reviewer: {fresh: false}\n    frontier_plus: {fresh: false}\n").unwrap();
-    let mut destination_options = Options::default();
-    destination_options.control_plane_only = true;
-    destination_options.token = "destination-owner-fixture".into();
-    destination_options.listen = Some("127.0.0.1:0".parse().unwrap());
-    destination_options.routing = Some(Arc::new(
-        crate::services::routing::RoutingService::open(destination_dir.clone()).unwrap(),
-    ));
+    let destination_options = Options {
+        control_plane_only: true,
+        token: "destination-owner-fixture".into(),
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        routing: Some(Arc::new(
+            crate::services::usage::routing::RoutingService::open(destination_dir.clone()).unwrap(),
+        )),
+        ..Options::default()
+    };
     let destination = Hub::start(destination_options).unwrap();
     let destination_address = destination.ready().await.unwrap().unwrap();
     let mut provider = destination.handle().connect().await.unwrap();
     provider.recv().await.unwrap();
     provider
         .send(Frame {
-            methods: vec!["agents.spawn".into()],
+            methods: vec!["launch.spawn".into()],
             ..Frame::op("register")
         })
         .unwrap();
-    assert_eq!(provider.recv().await.unwrap().methods, vec!["agents.spawn"]);
+    assert_eq!(provider.recv().await.unwrap().methods, vec!["launch.spawn"]);
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = calls.clone();
     let provider_task = tokio::spawn(async move {
@@ -70,19 +72,21 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
     let tokens = source_dir.join("tokens.json");
     let operator =
         crate::auth::mint(&tokens, crate::auth::Scope::Operator, "source operator").unwrap();
-    let mut source_options = Options::default();
-    source_options.token = "source-owner-fixture".into();
-    source_options.listen = Some("127.0.0.1:0".parse().unwrap());
-    source_options.control_plane_only = true;
-    source_options.config_dir = Some(source_dir.clone());
-    source_options.scoped_tokens = Some(tokens);
-    source_options.remote_dispatch_delivery = Some(Arc::new(UnownedDelivery));
-    source_options.federation_peers = vec![Peer {
-        name: "destination".into(),
-        url: format!("ws://{destination_address}/bus"),
-        token: "destination-owner-fixture".into(),
-        dispatch: true,
-    }];
+    let source_options = Options {
+        token: "source-owner-fixture".into(),
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        control_plane_only: true,
+        config_dir: Some(source_dir.clone()),
+        scoped_tokens: Some(tokens),
+        remote_dispatch_delivery: Some(Arc::new(UnownedDelivery)),
+        federation_peers: vec![Peer {
+            name: "destination".into(),
+            url: format!("ws://{destination_address}/bus"),
+            token: "destination-owner-fixture".into(),
+            dispatch: true,
+        }],
+        ..Options::default()
+    };
     let source = Hub::start(source_options).unwrap();
     let source_address = source.ready().await.unwrap().unwrap();
     let client = Client::connect_remote(&format!("ws://{source_address}/bus"), &operator.token)
@@ -108,12 +112,12 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
     // Floor: this exact destination permits the request, proving source refusal
     // is not a denied destination, absent provider or broken federation link.
     assert_eq!(
-        direct.call("agents.spawn", fresh.clone()).await.unwrap()["resumeSessionId"],
+        direct.call("launch.spawn", fresh.clone()).await.unwrap()["resumeSessionId"],
         "remote-existing-session"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let refused = client
-        .call("hub:destination/agents.spawn", fresh)
+        .call("hub:destination/launch.spawn", fresh)
         .await
         .unwrap_err()
         .to_string();
@@ -126,15 +130,15 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
         1,
         "source-refused request reached destination provider"
     );
-    let clamped=client.call("hub:destination/agents.spawn",json!({"cwd":root.path(),"provider":"claude","model":"fable","modelIdentity":"fable","contextWindow":1_000_000,"capability":"frontier_plus","decisionId":"clamped-origin","message":"SECRET_REMOTE_PROMPT","env":{"KEY":"SECRET_REMOTE_ENV"}})).await.unwrap();
+    let clamped=client.call("hub:destination/launch.spawn",json!({"cwd":root.path(),"provider":"claude","model":"fable","modelIdentity":"fable","contextWindow":1_000_000,"capability":"frontier_plus","decisionId":"clamped-origin","message":"SECRET_REMOTE_PROMPT","env":{"KEY":"SECRET_REMOTE_ENV"}})).await.unwrap();
     assert_eq!(clamped["model"], "sonnet");
     assert_eq!(clamped["capability"], "cheap");
     assert!(clamped.get("modelIdentity").is_none() && clamped.get("contextWindow").is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    let exact=client.call("hub:destination/agents.spawn",json!({"cwd":root.path(),"provider":"claude","model":"fable","capability":"frontier_plus","exactModel":true,"decisionId":"exact-origin"})).await.unwrap_err().to_string();
+    let exact=client.call("hub:destination/launch.spawn",json!({"cwd":root.path(),"provider":"claude","model":"fable","capability":"frontier_plus","exactModel":true,"decisionId":"exact-origin"})).await.unwrap_err().to_string();
     assert!(exact.contains("no substitute was launched"));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    let ordinary=client.call("hub:destination/agents.spawn",json!({"cwd":root.path(),"provider":"codex","model":"gpt-5.6-luna","capability":"cheap","role":"implementer","resumeSessionId":"ordinary-resume","decisionId":"allowed-origin"})).await.unwrap();
+    let ordinary=client.call("hub:destination/launch.spawn",json!({"cwd":root.path(),"provider":"codex","model":"gpt-5.6-luna","capability":"cheap","role":"implementer","resumeSessionId":"ordinary-resume","decisionId":"allowed-origin"})).await.unwrap();
     assert_eq!(ordinary["resumeSessionId"], "ordinary-resume");
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     // Canonical-only high selection has an explicit positive destination floor.
@@ -142,14 +146,14 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
     let mut canonical = json!({"cwd":root.path(),"provider":"claude","modelIdentity":"fable","contextWindow":1_000_000,"capability":"cheap","exactModel":true,"decisionId":"canonical-origin"});
     assert_eq!(
         direct
-            .call("agents.spawn", canonical.clone())
+            .call("launch.spawn", canonical.clone())
             .await
             .unwrap()["modelIdentity"],
         "fable"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 4);
     let refused = client
-        .call("hub:destination/agents.spawn", canonical.clone())
+        .call("hub:destination/launch.spawn", canonical.clone())
         .await
         .unwrap_err()
         .to_string();
@@ -158,13 +162,13 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
     canonical["exactModel"] = json!(false);
     canonical["decisionId"] = json!("canonical-clamped-origin");
     let canonical = client
-        .call("hub:destination/agents.spawn", canonical)
+        .call("hub:destination/launch.spawn", canonical)
         .await
         .unwrap();
     assert_eq!(canonical["model"], "sonnet");
     assert!(canonical.get("modelIdentity").is_none() && canonical.get("contextWindow").is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 5);
-    let conflicting = client.call("hub:destination/agents.spawn",json!({"cwd":root.path(),"provider":"claude","model":"sonnet","modelIdentity":"fable","contextWindow":1_000_000,"capability":"cheap","decisionId":"conflicting-origin"})).await.unwrap_err().to_string();
+    let conflicting = client.call("hub:destination/launch.spawn",json!({"cwd":root.path(),"provider":"claude","model":"sonnet","modelIdentity":"fable","contextWindow":1_000_000,"capability":"cheap","decisionId":"conflicting-origin"})).await.unwrap_err().to_string();
     assert!(
         conflicting.contains("conflicting-model-identity"),
         "{conflicting}"
@@ -229,7 +233,7 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
         provider.recv().await.unwrap();
         provider
             .send(Frame {
-                methods: vec!["agents.spawn".into(), "fixture.barrier".into()],
+                methods: vec!["launch.spawn".into(), "fixture.barrier".into()],
                 ..Frame::op("register")
             })
             .unwrap();
@@ -239,7 +243,7 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
         let task = tokio::spawn(async move {
             while let Some(frame) = provider.recv().await {
                 assert_eq!(frame.op, "call");
-                if frame.method == "agents.spawn" {
+                if frame.method == "launch.spawn" {
                     observed.fetch_add(1, Ordering::SeqCst);
                 }
                 provider
@@ -261,29 +265,33 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
     std::fs::create_dir(&destination_dir).unwrap();
     let tokens = destination_dir.join("tokens.json");
     let link = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "peer link").unwrap();
-    let mut destination_options = Options::default();
-    destination_options.control_plane_only = true;
-    destination_options.token = "destination-only-policy".into();
-    destination_options.listen = Some("127.0.0.1:0".parse().unwrap());
-    destination_options.config_dir = Some(destination_dir.clone());
-    destination_options.scoped_tokens = Some(tokens);
+    let destination_options = Options {
+        control_plane_only: true,
+        token: "destination-only-policy".into(),
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        config_dir: Some(destination_dir.clone()),
+        scoped_tokens: Some(tokens),
+        ..Options::default()
+    };
     let (destination, direct, destination_calls, destination_task) =
         echo(destination_options).await;
     let source_dir = root.path().join("source");
     std::fs::create_dir(&source_dir).unwrap();
     std::fs::write(source_dir.join("routing.yaml"),"ceilings:\n  default: {max_capability: frontier_plus}\nprofiles:\n  mixed:\n    reviewer: {fresh: false}\n    deep_reviewer: {fresh: false}\n").unwrap();
-    let mut source_options = Options::default();
-    source_options.control_plane_only = true;
-    source_options.token = "source-permissive-policy".into();
-    source_options.listen = Some("127.0.0.1:0".parse().unwrap());
-    source_options.config_dir = Some(source_dir.clone());
-    source_options.remote_dispatch_delivery = Some(Arc::new(UnownedDelivery));
-    source_options.federation_peers = vec![Peer {
-        name: "destination".into(),
-        url: format!("ws://{}/bus", destination.ready().await.unwrap().unwrap()),
-        token: link.token,
-        dispatch: true,
-    }];
+    let source_options = Options {
+        control_plane_only: true,
+        token: "source-permissive-policy".into(),
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        config_dir: Some(source_dir.clone()),
+        remote_dispatch_delivery: Some(Arc::new(UnownedDelivery)),
+        federation_peers: vec![Peer {
+            name: "destination".into(),
+            url: format!("ws://{}/bus", destination.ready().await.unwrap().unwrap()),
+            token: link.token,
+            dispatch: true,
+        }],
+        ..Options::default()
+    };
     let (source, client, _, source_task) = echo(source_options).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while client.call("federation.peers", Value::Null).await.unwrap()[0]["connected"] != true {
@@ -295,11 +303,11 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
     let fresh = json!({"cwd":root.path(),"role":"reviewer","resumeSessionId":"implementer-existing","decisionId":"fresh-peer"});
     // Same source admits the request locally; only destination policy refuses.
     assert_eq!(
-        client.call("agents.spawn", fresh.clone()).await.unwrap(),
+        client.call("launch.spawn", fresh.clone()).await.unwrap(),
         fresh
     );
     let error = client
-        .call("hub:destination/agents.spawn", fresh)
+        .call("hub:destination/launch.spawn", fresh)
         .await
         .unwrap_err()
         .to_string();
@@ -311,7 +319,7 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
     assert_eq!(destination_calls.load(Ordering::SeqCst), 0);
     let ordinary = json!({"cwd":root.path(),"role":"implementer","resumeSessionId":"ordinary-existing","yoloGranted":true,"skipPermissions":true,"decisionId":"ordinary-peer"});
     let result = client
-        .call("hub:destination/agents.spawn", ordinary)
+        .call("hub:destination/launch.spawn", ordinary)
         .await
         .unwrap();
     assert_eq!(result["resumeSessionId"], "ordinary-existing");
@@ -320,13 +328,13 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
     let expensive = json!({"cwd":root.path(),"provider":"claude","model":"fable","capability":"frontier_plus","effort":"max","decisionId":"clamped-peer"});
     assert_eq!(
         client
-            .call("agents.spawn", expensive.clone())
+            .call("launch.spawn", expensive.clone())
             .await
             .unwrap(),
         expensive
     );
     let result = client
-        .call("hub:destination/agents.spawn", expensive)
+        .call("hub:destination/launch.spawn", expensive)
         .await
         .unwrap();
     assert_eq!(result["model"], "opus");
@@ -338,7 +346,7 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
             .contains(&json!("model"))
     );
     let error = client
-        .call("hub:destination/agents.spawn", json!({"YoloGranted":true}))
+        .call("hub:destination/launch.spawn", json!({"YoloGranted":true}))
         .await
         .unwrap_err()
         .to_string();

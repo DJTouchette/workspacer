@@ -7,18 +7,18 @@ on:
       - "deploy/fly/**"
       - "services/hub-rs/**"
       - "services/claudemon/**"
+      - "crates/workspacer-kernel/**"
       - "vendor/portable-pty/**"
       - "contracts/**"
-      - "apps/desktop/src/renderer/**"
       - ".github/workflows/rust-container-contract.yml"
   pull_request:
     paths:
       - "deploy/fly/**"
       - "services/hub-rs/**"
       - "services/claudemon/**"
+      - "crates/workspacer-kernel/**"
       - "vendor/portable-pty/**"
       - "contracts/**"
-      - "apps/desktop/src/renderer/**"
       - ".github/workflows/rust-container-contract.yml"
 permissions:
   contents: read

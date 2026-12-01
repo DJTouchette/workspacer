@@ -26,13 +26,13 @@ Pins survive definition edits, disable/deletion and desktop reload; active pins 
 
 Selection lives separately in `config.yaml`: `agents.defaultWorkflowId`, `agents.workflowSelectionRevision`, and `projects[cwd].workflowId`. Absence inherits the shipped default/global selection. Selection changes compare `expectedRevision` against `selectionRevision`. Both TS and Go generic config writers preserve existing selection fields and refuse attempts to change them or remove a selected project. Use the workflow API to inherit before forgetting that project. An unrelated project settings save does not erase its workflow. Stale edits return `code: conflict` with `currentRevision`; the editor preserves the draft and offers reload/discard recovery.
 
-The local IPC `fleetWorkflowRequest` and desktop capability `fleetWorkflows.request` share one service. MCP exposes:
+The hub capability `workflows.request` is the one entry point to the workflow service. MCP exposes:
 
 - `list_workflows`, `get_workflow`, `validate_workflow`
 - `create_workflow`, `update_workflow`, `clone_workflow`, `disable_workflow`, `delete_workflow`
 - `select_default_workflow`, `select_project_workflow` (explicit `workflowId:null` inherits)
 - `start_workflow`, `next_workflow_step`, `decide_workflow_step`
-- `get_task_references`, `update_task_references` — additive PR/ticket/link records on a task the caller owns, under task-revision CAS. See `docs/features/task-inspector.md`.
+- `get_task_references`, `update_task_references` — additive PR/ticket/link records on a task the caller owns, under task-revision CAS.
 
 Mutation/clone/delete calls use the definition's `expectedRevision`; selectors use the catalog's `selectionRevision`. Custom creation accepts a unique slug id and assigns revision 1. Errors are `{ok:false,code,error,currentRevision?}`. MCP caller identity is stamped from the request credential, never accepted in the public tool schema. The bus admits this method only from the actual local host control-plane credential; scoped/plugin/federated connections are rejected. The facade requires an authenticated local session; runtime operations additionally verify live manager and project ownership. Human host management uses desktop Settings.
 
@@ -40,6 +40,6 @@ The headless Go brain returns explicit unavailable and rejects workflow-bound sp
 
 ## Verification and entrypoints
 
-Read `main/shared/fleetWorkflow.ts`, `main/services/fleetWorkflowStore.ts`, `main/services/fleetWorkflowService.ts`, `main/services/fleetWorkflowRuntime.ts` and `components/settings/FleetWorkflowsSection.tsx` first (all under `apps/desktop/src`). The spawn/wake/history integration is in `hubCapabilities.ts`, `supervisorNudge.ts` and `dispatchHistoryStore.ts`.
+The Rust owners are `services/hub-rs/src/services/fleet/workflows.rs` and `workflow_runtime.rs`; the TypeScript files named below were in the deleted Electron app. The spawn/wake/history integration is in `hubCapabilities.ts`, `supervisorNudge.ts` and `dispatchHistoryStore.ts`.
 
-`npm run test:dispatch-chain` runs authenticated HTTP MCP → real Go bus/routing → desktop spawn → provider-output wake validation → persisted history. Only the provider boundary is synthetic; it uses private scratch config, real git worktrees and no credentials/model calls. It tests distinct selected sequences, scout skip, stale CAS, frozen templates/revisions, independent review, no-review labelling, owner rejection, scope/grant ceilings and restart reads. Unit/config/Go guard tests and Chromium workflow-form tests cover the remaining boundaries. The browser harness is synthetic IPC, production forms/bridge/task projection, at 360/1280 px in light and Dracula; it does not start Electron or live services.
+The Electron app's `npm run test:dispatch-chain`, deleted with it, ran authenticated HTTP MCP → real Go bus/routing → desktop spawn → provider-output wake validation → persisted history. Only the provider boundary is synthetic; it uses private scratch config, real git worktrees and no credentials/model calls. It tested distinct selected sequences, scout skip, stale CAS, frozen templates/revisions, independent review, no-review labelling, owner rejection, scope/grant ceilings and restart reads. Unit/config/Go guard tests and Chromium workflow-form tests covered the remaining boundaries. The browser harness was synthetic IPC, production forms/bridge/task projection, at 360/1280 px in light and Dracula; it did not start Electron or live services.

@@ -1,65 +1,16 @@
-mod archive;
-mod async_questions;
-mod attachments;
-mod bus_commands;
-mod cache;
-mod children;
-mod chrome;
-mod cleanup;
+//! The Workspace window. Views are grouped by bounded context (`sessions/`,
+//! `conversation/`, `launch/`, `fleet/`, `usage/`, `workspace/`, `topology/`,
+//! `shell/`); `kit/` holds the shared widgets and design tokens.
 mod conversation;
-mod default_shell;
-mod design_system;
-mod diagnose;
-mod explorer;
-mod features;
-mod file_viewer;
-mod fleet_card;
-mod gauge;
-mod handoff;
-mod harness_binaries;
-mod hosts;
-mod hub_settings;
-mod island;
-mod jobs;
-mod kept;
+mod fleet;
+mod kit;
 mod launch;
-mod link_menu;
-mod markdown;
-mod memo;
-mod motion;
-mod navigation;
-mod plan;
-mod portrait;
-mod project_groups;
-mod project_links;
-mod projects;
-mod pull_request;
-mod questions;
-mod queue;
-mod quotes;
-mod recent;
-mod remote;
-mod review;
-mod scroll;
-mod session_tools;
-mod settings;
-mod sidebar;
-mod slash;
-mod smooth_scroll;
-mod states;
-mod syntax;
-mod tasks;
-mod terminal;
-mod theme_editor;
-mod titles;
-mod tokens;
-mod tools;
-mod transcript;
-mod typography;
-mod updater;
+mod sessions;
+mod shell;
+mod topology;
 mod usage;
-mod window_destroy;
-mod work;
+mod workspace;
+
 use chrome::ControlTextStyle;
 pub(crate) use chrome::custom_caption;
 use gpui::{
@@ -68,7 +19,23 @@ use gpui::{
     SharedString, Stateful, Task, Window, actions, canvas, div, list, prelude::*, rgb,
     uniform_list,
 };
+// The shared widgets are the UI prelude: every view reaches them by name
+// through `use super::*`.
+use kit::{
+    chrome, gauge, link_menu, markdown, memo, motion, scroll, smooth_scroll, syntax, tokens,
+    typography, window_destroy,
+};
 use tokens::{alpha, control, icon_size, radius, scale};
+// The views this window composes.
+use conversation::{island, plan, tools, transcript};
+use sessions::{
+    async_questions, background_tasks, children, cleanup, kept, message_queue, session_tools,
+    terminal,
+};
+use shell::{bus_commands, features, portrait, settings, theme_editor};
+use topology::remote;
+use usage::cache;
+use workspace::{explorer, projects, pull_request, review};
 
 /// Interface size multiplier on top of the OS display scale (which GPUI
 /// already applies): 1.0 = 100%. Every literal size in the UI goes through
@@ -122,15 +89,18 @@ use gpui_component::{
     text::TextView,
 };
 use launch::{PickerItem, model_items};
-use navigation::Screen;
+use shell::navigation::Screen;
 use std::{collections::HashMap, sync::Arc};
-use wks_native::appearance::{Appearance, Palette, preference_path};
 use wks_native::controller::{Action, Command, Controller, NewSession, View};
+use wks_native::conversation::timing::{self, TurnClock};
+use wks_native::kernel::Provider;
+use wks_native::launch::LaunchProvider;
 use wks_native::launch::{CatalogKey, ModelChoice, Permission};
-use wks_native::model::Session;
-use wks_native::navigation::{Provider, Settings};
-use wks_native::projects::KnownProject;
-use wks_native::timing::{self, TurnClock};
+use wks_native::sessions::display_state::{DisplayState, Overlays};
+use wks_native::sessions::session::Session;
+use wks_native::shell::appearance::{Appearance, Palette, preference_path};
+use wks_native::shell::navigation::Settings;
+use wks_native::workspace::projects::KnownProject;
 
 const CHAT_WIDTH: f32 = 900.;
 
@@ -276,8 +246,8 @@ fn brand_mark(size: f32, p: Palette) -> Div {
 
 /// Which rows a view shows, cheaply: what row-derived state is keyed on.
 type RowsSignature = (
-    Option<String>,
-    Option<String>,
+    Option<wks_native::kernel::SessionId>,
+    Option<wks_native::kernel::AgentId>,
     bool,
     u64,
     usize,
@@ -290,18 +260,21 @@ type DurationLabelsKey = (RowsSignature, Option<(usize, Option<i64>)>);
 
 /// A session's sidebar children and the subagents inventory they came from.
 type SidebarChildren = (
-    Arc<serde_json::Value>,
-    std::rc::Rc<Vec<wks_native::child_agents::ChildAgent>>,
+    Arc<Vec<wks_native::sessions::child_agents::Subagent>>,
+    std::rc::Rc<Vec<wks_native::sessions::child_agents::ChildAgent>>,
 );
 
 fn rows_signature(view: &View) -> RowsSignature {
     (
-        view.selected.clone(),
-        view.child.as_ref().map(|child| child.agent.clone()),
-        view.loading,
-        view.transcript.revision,
-        view.transcript.rows.len(),
-        view.transcript.rows.back().map(|row| row.key),
+        view.sessions.selected.clone(),
+        view.sessions
+            .child
+            .as_ref()
+            .map(|child| child.agent.clone()),
+        view.conversation.loading,
+        view.conversation.transcript.revision,
+        view.conversation.transcript.rows.len(),
+        view.conversation.transcript.rows.back().map(|row| row.key),
     )
 }
 
@@ -369,31 +342,28 @@ fn keycap(label: &'static str, p: Palette) -> Div {
         .child(label)
 }
 
+/// The status label and its colour for a session row, without the shared
+/// open set or archive (a History row): see [`state_label`].
 fn session_status(session: &Session, p: Palette) -> (&str, u32) {
-    if session.stopped() {
-        return ("Ended", p.muted);
-    }
-    if session.approval.is_some() {
-        return ("Needs approval", p.warning);
-    }
-    if session.questions.is_some() {
-        return ("Needs your input", p.warning);
-    }
-    if session.starting() {
-        return ("Starting", p.muted);
-    }
-    match session.state.as_str() {
-        "responding" | "working" | "thinking" | "streaming" | "running" => ("Working", p.busy),
-        "approval" | "waiting_approval" => ("Needs approval", p.warning),
-        "question" | "waiting_input" => ("Needs your input", p.warning),
-        "starting" | "initializing" => ("Starting", p.muted),
-        "background" => ("Background", p.muted),
+    state_label(session.display_state(Overlays::NONE), p)
+}
+
+/// The label and colour a Display state reads as. Archived is a list
+/// filter, not a label: an archived session reads Ended.
+fn state_label(state: DisplayState<'_>, p: Palette) -> (&str, u32) {
+    match state {
+        DisplayState::Paused => ("Paused", p.accent),
+        DisplayState::Archived | DisplayState::Ended => ("Ended", p.muted),
+        DisplayState::Approval => ("Needs approval", p.warning),
+        DisplayState::Question => ("Needs your input", p.warning),
+        DisplayState::Starting => ("Starting", p.muted),
+        DisplayState::Responding => ("Working", p.busy),
+        DisplayState::Background => ("Background", p.muted),
         // Seen and waiting for the next message; a turn nobody has opened
         // reads as Finished (`Workspace::status_of`).
-        "input" | "idle" => ("Idle", p.muted),
-        "stopped" | "ended" => ("Ended", p.muted),
-        "" => ("Session", p.muted),
-        state => (state, p.muted),
+        DisplayState::Input => ("Idle", p.muted),
+        DisplayState::Unreported => ("Session", p.muted),
+        DisplayState::Other(mode) => (mode, p.muted),
     }
 }
 
@@ -648,8 +618,8 @@ pub struct Workspace {
     chat: transcript::ChatUi,
     links: link_menu::LinkUi,
     child_ui: children::ChildUi,
-    tasks: tasks::TasksUi,
-    queue: queue::QueueUi,
+    tasks: background_tasks::TasksUi,
+    queue: message_queue::QueueUi,
     async_questions: async_questions::AsyncQuestionUi,
     plan: plan::PlanUi,
     screen: Screen,
@@ -667,7 +637,7 @@ pub struct Workspace {
     settings_agents_tab: settings::AgentsTab,
     usage_open: bool,
     smooth_scroll: smooth_scroll::SmoothScroll,
-    navigation_selected: Option<String>,
+    navigation_selected: Option<wks_native::kernel::SessionId>,
     sidebar_collapsed: bool,
     /// Where the sidebar's Workspace menu was opened from, while it is open.
     nav_menu: Option<gpui::Point<gpui::Pixels>>,
@@ -691,7 +661,7 @@ pub struct Workspace {
     /// (syntax colors and light/dark mode follow it).
     appearance: Appearance,
     /// Custom themes on this device; the active one overrides the palette.
-    custom_themes: wks_native::appearance::CustomThemes,
+    custom_themes: wks_native::shell::appearance::CustomThemes,
     /// Where custom themes are saved; set when they are loaded at startup
     /// (tests leave it empty, so they never write the user's config).
     custom_themes_path: Option<std::path::PathBuf>,
@@ -726,9 +696,9 @@ pub struct Workspace {
     loop_ticker: motion::Ticker,
     /// Work-card summaries, step previews and turn file lists, derived from
     /// rows that rarely change between the frames that draw them.
-    work_summaries: memo::RowMemo<wks_native::tool_preview::WorkSummary>,
-    step_previews: memo::RowMemo<wks_native::tool_preview::ToolPreview>,
-    turn_files: memo::RowMemo<Vec<wks_native::transcript::FileChange>>,
+    work_summaries: memo::RowMemo<wks_native::conversation::tool_preview::WorkSummary>,
+    step_previews: memo::RowMemo<wks_native::conversation::tool_preview::ToolPreview>,
+    turn_files: memo::RowMemo<Vec<wks_native::conversation::presentation::FileChange>>,
     /// The text each Markdown view last drew, shared rather than copied
     /// on every frame.
     markdown_sources: std::cell::RefCell<HashMap<String, SharedString>>,
@@ -754,7 +724,7 @@ pub struct Workspace {
     duration_labels_key: Option<DurationLabelsKey>,
     new_session: bool,
     launch_details_open: bool,
-    provider: &'static str,
+    provider: Provider,
     /// Search field and path entry of the project chooser; the chosen
     /// directory itself is `projects.cwd`.
     project_query: Entity<InputState>,
@@ -946,7 +916,7 @@ impl Workspace {
         let mut feeds = controller.views.clone();
         let terminal_wake = cx.spawn(async move |this, cx| {
             loop {
-                let feed = feeds.borrow_and_update().terminal_feed.clone();
+                let feed = feeds.borrow_and_update().sessions.terminal_feed.clone();
                 let ready = std::pin::pin!(feed.ready());
                 let changed = std::pin::pin!(feeds.changed());
                 if let futures_util::future::Either::Right((Err(_), _)) =
@@ -1010,7 +980,7 @@ impl Workspace {
         }));
         window.focus(&focus);
         let launch_menus = launch::LaunchMenus::new(Appearance::default().palette(), window, cx);
-        let queue = queue::QueueUi::new(window, cx);
+        let queue = message_queue::QueueUi::new(window, cx);
         // Any change to the workspace redraws its main view.
         let this = cx.entity().downgrade();
         let main = cx.new(|_| MainView(this));
@@ -1030,7 +1000,7 @@ impl Workspace {
             chat: transcript::ChatUi::default(),
             links: Default::default(),
             child_ui: children::ChildUi::default(),
-            tasks: tasks::TasksUi::default(),
+            tasks: background_tasks::TasksUi::default(),
             queue,
             async_questions: Default::default(),
             plan: Default::default(),
@@ -1095,7 +1065,7 @@ impl Workspace {
             duration_labels_key: None,
             new_session: false,
             launch_details_open: false,
-            provider: "claude",
+            provider: Provider::Claude,
             project_query,
             projects: Default::default(),
             project_list_scroll: gpui::UniformListScrollHandle::new(),
@@ -1220,7 +1190,7 @@ impl Workspace {
     }
 
     fn update_view(&mut self, view: Arc<View>, window: &mut Window, cx: &mut Context<Self>) {
-        self.has_connected |= view.connected;
+        self.has_connected |= view.shell.connected;
         let children_changed = self.sync_children(&view, cx);
         self.receive_chat_requests(&view, cx);
         self.sync_features(&view, window, cx);
@@ -1229,7 +1199,7 @@ impl Workspace {
         self.sync_explorer(&view, cx);
         self.arm_cache_clock(&view, cx);
         self.sync_cleanup(&view, cx);
-        if let Some(receipt) = &view.spawn_receipt
+        if let Some(receipt) = &view.launch.spawn_receipt
             && receipt.number > self.last_spawn_receipt
         {
             self.last_spawn_receipt = receipt.number;
@@ -1244,7 +1214,7 @@ impl Workspace {
                         }
                         self.drafts.remove(&resumed);
                         self.extras.quotes.remove(&resumed);
-                        if self.view.selected.as_ref() == Some(&resumed) {
+                        if self.view.is_selected(&resumed) {
                             self.composer
                                 .update(cx, |input, cx| input.set_value("", window, cx));
                         }
@@ -1266,17 +1236,19 @@ impl Workspace {
                 // records it as recently used. Best effort; never blocks.
                 if own_launch && !self.demo && wks_native::launch::absolute_directory(&launched) {
                     let _ = self.controller.command(Command::Request(
-                        wks_native::features::Request::TouchProject {
-                            path: launched,
-                            at: timing::now_ms(),
-                        },
+                        wks_native::requests::ContextRequest::Workspace(
+                            wks_native::requests::WorkspaceRequest::TouchProject {
+                                path: launched,
+                                at: timing::now_ms(),
+                            },
+                        ),
                     ));
                 }
                 self.new_session = false;
                 self.screen = Screen::Conversation;
                 if let Some(message) = &receipt.unsent_message {
-                    self.drafts.insert(id.clone(), message.clone());
-                    if self.view.selected.as_ref() == Some(id) {
+                    self.drafts.insert(id.to_string(), message.clone());
+                    if self.view.is_selected(id.as_str()) {
                         self.composer
                             .update(cx, |input, cx| input.set_value(message.clone(), window, cx));
                     }
@@ -1288,33 +1260,36 @@ impl Workspace {
             }
         }
         if let Some(id) = &self.requested_session {
-            if view.selected.as_ref() == Some(id) {
+            if view.is_selected(id) {
                 self.selection_requested = false;
             } else {
-                let available = view.sessions.iter().any(|session| &session.id == id);
+                let available = view.sessions.roster.iter().any(|session| &session.id == id);
                 if !available {
                     self.selection_requested = false;
                 }
                 if !self.selection_requested && available {
-                    self.selection_requested =
-                        self.controller.command(Command::Select(id.clone())).is_ok();
+                    self.selection_requested = self
+                        .controller
+                        .command(Command::Select(id.as_str().into()))
+                        .is_ok();
                 }
                 // A requested target must never silently turn into a different
                 // session, especially when an external harness drives input.
-                self.local_notice = if view.connected {
+                self.local_notice = if view.shell.connected {
                     if available {
                         format!("Opening requested session {id}…")
                     } else {
                         format!("Requested session {id} is unavailable; controls are disabled.")
                     }
                 } else {
-                    view.notice.clone()
+                    view.shell.notice.clone()
                 };
-                self.view = Arc::new(View {
-                    connected: false,
-                    ui_requests: view.ui_requests.clone(),
-                    ui_request_warning: view.ui_request_warning.clone(),
-                    ..(*self.view).clone()
+                self.view = Arc::new({
+                    let mut next = (*self.view).clone();
+                    next.shell.connected = false;
+                    next.shell.ui_requests = view.shell.ui_requests.clone();
+                    next.shell.ui_request_warning = view.shell.ui_request_warning.clone();
+                    next
                 });
                 self.apply_ui_requests(window, cx);
                 self.hold_viewer_focus(window, cx);
@@ -1323,29 +1298,32 @@ impl Workspace {
             }
         }
         self.local_notice.clear();
-        if self.view.selected != view.selected || self.view.child != view.child {
+        if self.view.sessions.selected != view.sessions.selected
+            || self.view.sessions.child != view.sessions.child
+        {
             self.tool_expansion.clear();
             self.links = Default::default();
-            if let Some(id) = &self.view.selected {
+            if let Some(id) = &self.view.sessions.selected {
                 self.drafts
-                    .insert(id.clone(), self.composer.read(cx).value().to_string());
+                    .insert(id.to_string(), self.composer.read(cx).value().to_string());
             }
             let draft = view
+                .sessions
                 .selected
                 .as_ref()
-                .and_then(|id| self.drafts.get(id))
+                .and_then(|id| self.drafts.get(id.as_str()))
                 .cloned()
                 .unwrap_or_default();
             self.composer
                 .update(cx, |input, cx| input.set_value(draft, window, cx));
-            self.list.reset(view.transcript.rows.len());
+            self.list.reset(view.conversation.transcript.rows.len());
             self.chat.restored = false;
             self.chat.wanted.clear();
             self.follow = true;
         } else {
             let anchor = (!self.follow).then(|| self.scroll_anchor());
-            let old = &self.view.transcript.rows;
-            let new = &view.transcript.rows;
+            let old = &self.view.conversation.transcript.rows;
+            let new = &view.conversation.transcript.rows;
             let first = old
                 .iter()
                 .zip(new)
@@ -1375,14 +1353,14 @@ impl Workspace {
                 });
             }
         }
-        if let Some(receipt) = &view.receipt
+        if let Some(receipt) = &view.sessions.receipt
             && receipt.number > self.last_receipt
         {
             self.last_receipt = receipt.number;
             self.note_model_receipt(receipt);
             if let Some((signature, answers)) = &self.extras.answer_submission {
                 let ours = matches!(&receipt.action, Action::Answers(sent, _) if sent == answers)
-                    && view.selected.as_ref() == Some(&receipt.session);
+                    && view.is_selected(receipt.session.as_str());
                 if ours {
                     let same_question = *signature == self.extras.question_signature;
                     self.extras.answers_sent = receipt.error.is_none() && same_question;
@@ -1395,7 +1373,7 @@ impl Workspace {
                         && self.extras.answers_sent
                         && card == self.extras.question_signature
                         && self.tools.opened.as_ref() != Some(&card)
-                        && wks_native::elicitation::web_url(&url)
+                        && wks_native::sessions::elicitation::web_url(&url)
                     {
                         self.tools.opened = Some(card);
                         cx.open_url(&url);
@@ -1403,7 +1381,7 @@ impl Workspace {
                     self.extras.answer_error =
                         same_question.then(|| receipt.error.clone()).flatten();
                     self.extras.answer_submission = None;
-                } else if !view.busy {
+                } else if !view.shell.busy {
                     // Another control won admission before our queued command;
                     // the controller is idle, so permit an explicit retry.
                     self.extras.answer_submission = None;
@@ -1411,7 +1389,7 @@ impl Workspace {
             }
             if receipt.error.is_none()
                 && matches!(receipt.action, Action::Stop)
-                && let Some(clock) = self.turn_clocks.get_mut(&receipt.session)
+                && let Some(clock) = self.turn_clocks.get_mut(receipt.session.as_str())
             {
                 clock.interrupt();
             }
@@ -1421,36 +1399,42 @@ impl Workspace {
                     _ => None,
                 })
             {
-                if view.selected.as_ref() == Some(&receipt.session) {
+                if view.is_selected(receipt.session.as_str()) {
                     if self.composer.read(cx).value().as_ref() == sent
                         || self.attachment_text(
-                            &receipt.session,
+                            receipt.session.as_str(),
                             self.composer.read(cx).value().as_ref(),
                         ) == *sent
                     {
                         self.composer
                             .update(cx, |input, cx| input.set_value("", window, cx));
                     }
-                } else if self.drafts.get(&receipt.session).map(String::as_str) == Some(sent) {
-                    self.drafts.remove(&receipt.session);
+                } else if self
+                    .drafts
+                    .get(receipt.session.as_str())
+                    .map(String::as_str)
+                    == Some(sent)
+                {
+                    self.drafts.remove(receipt.session.as_str());
                 }
             }
         }
-        if self.navigation_selected.as_ref() == view.selected.as_ref()
+        if self.navigation_selected.as_ref() == view.sessions.selected.as_ref()
             || self
                 .navigation_selected
                 .as_ref()
-                .is_some_and(|id| !view.sessions.iter().any(|s| &s.id == id))
+                .is_some_and(|id| !view.sessions.roster.iter().any(|s| &s.id == id))
         {
             self.navigation_selected = None;
         }
-        let reconnected = !self.view.connected && view.connected;
+        let reconnected = !self.view.shell.connected && view.shell.connected;
         // Derived from the rows: rebuilt only when they changed. Revisions
         // restart on reselection and reconnects, so the count and last row
         // key take part too.
         let rows_changed = rows_signature(&self.view) != rows_signature(&view);
-        if !view.loading && rows_changed && !self.tool_expansion.is_empty() {
+        if !view.conversation.loading && rows_changed && !self.tool_expansion.is_empty() {
             let identities = view
+                .conversation
                 .transcript
                 .rows
                 .iter()
@@ -1461,13 +1445,13 @@ impl Workspace {
                 .retain(|key, _| identities.contains(key));
         }
         let now = timing::now_ms();
-        if !view.connected {
+        if !view.shell.connected {
             for clock in self.turn_clocks.values_mut() {
                 clock.update(&Session::default(), None, false, now);
             }
         }
-        if let Some(id) = &view.selected
-            && !self.turn_clocks.contains_key(id)
+        if let Some(id) = &view.sessions.selected
+            && !self.turn_clocks.contains_key(id.as_str())
         {
             if self.turn_clocks.len() >= 128
                 && let Some(old) = self.turn_clocks.keys().next().cloned()
@@ -1477,30 +1461,36 @@ impl Workspace {
             let clock = self
                 .settings_path
                 .as_ref()
-                .map(|path| TurnClock::load(&timing::history_path(path, &self.project_scope, id)))
+                .map(|path| {
+                    TurnClock::load(&timing::history_path(
+                        path,
+                        &self.project_scope,
+                        id.as_str(),
+                    ))
+                })
                 .transpose()
                 .unwrap_or_else(|error| {
                     eprintln!("Could not load native timing history: {error}");
                     None
                 })
                 .unwrap_or_default();
-            self.turn_clocks.insert(id.clone(), clock);
+            self.turn_clocks.insert(id.to_string(), clock);
         }
-        for session in view.sessions.iter() {
-            if let Some(clock) = self.turn_clocks.get_mut(&session.id) {
+        for session in view.sessions.roster.iter() {
+            if let Some(clock) = self.turn_clocks.get_mut(session.id.as_str()) {
                 let previous_end = clock.completed.back().map(|turn| turn.ended_ms);
                 // A viewed child's rows are not the parent's turns.
-                let transcript = (!view.loading
-                    && view.child.is_none()
-                    && view.selected.as_ref() == Some(&session.id))
-                .then_some(&view.transcript);
-                clock.update(session, transcript, view.connected, now);
+                let transcript = (!view.conversation.loading
+                    && view.sessions.child.is_none()
+                    && view.is_selected(session.id.as_str()))
+                .then_some(&view.conversation.transcript);
+                clock.update(session, transcript, view.shell.connected, now);
                 if previous_end != clock.completed.back().map(|turn| turn.ended_ms)
                     && let Some(path) = &self.settings_path
                     && let Err(error) = clock.save(&timing::history_path(
                         path,
                         &self.project_scope,
-                        &session.id,
+                        session.id.as_str(),
                     ))
                 {
                     self.local_notice = format!("Could not save completed timing: {error}");
@@ -1508,9 +1498,10 @@ impl Workspace {
             }
         }
         let turns = view
+            .sessions
             .selected
             .as_ref()
-            .and_then(|id| self.turn_clocks.get(id))
+            .and_then(|id| self.turn_clocks.get(id.as_str()))
             .map(|clock| {
                 (
                     clock.completed.len(),
@@ -1521,11 +1512,12 @@ impl Workspace {
         if self.duration_labels_key.as_ref() != Some(&labels_key) {
             self.duration_labels_key = Some(labels_key);
             self.duration_labels = view
+                .sessions
                 .selected
                 .as_ref()
-                .filter(|_| view.child.is_none())
-                .and_then(|id| self.turn_clocks.get(id))
-                .map(|clock| clock.message_labels(&view.transcript))
+                .filter(|_| view.sessions.child.is_none())
+                .and_then(|id| self.turn_clocks.get(id.as_str()))
+                .map(|clock| clock.message_labels(&view.conversation.transcript))
                 .unwrap_or_default();
         }
         self.sync_projects(&view);
@@ -1550,7 +1542,7 @@ impl Workspace {
             if reconnected {
                 self.load_titles(cx);
                 self.load_terminal_shell(cx);
-                self.load_harness_binaries(cx);
+                self.load_provider_clis(cx);
             }
         }
         // Project names and icons appear beside every session, so the shared
@@ -1572,30 +1564,29 @@ impl Workspace {
         if !window.is_window_active() || self.new_session || self.screen != Screen::Conversation {
             return;
         }
-        let Some(id) = self.view.selected.clone() else {
+        let Some(id) = self.view.sessions.selected.clone() else {
             return;
         };
-        let Some(at) = self
-            .view
-            .session_unseen
-            .as_ref()
-            .and_then(|doc| wks_native::features::unseen_since(doc, &id))
-        else {
+        let Some(at) = self.view.sessions.unseen_since(id.as_str()) else {
             return;
         };
-        if self.seen_sent.as_ref() == Some(&(id.clone(), at)) {
+        if self.seen_sent.as_ref() == Some(&(id.to_string(), at)) {
             return;
         }
-        self.seen_sent = Some((id.clone(), at));
+        self.seen_sent = Some((id.to_string(), at));
         self.command(
-            Command::Request(wks_native::features::Request::MarkSeen { session: id }),
+            Command::Request(wks_native::requests::ContextRequest::Sessions(
+                wks_native::requests::SessionsRequest::MarkSeen {
+                    session: id.to_string(),
+                },
+            )),
             cx,
         );
     }
 
     fn command(&mut self, command: Command, cx: &mut Context<Self>) {
-        let command = if matches!(command, Command::Refresh) && self.view.power_paused {
-            Command::ResumePowerPause(self.view.power_pause_generation)
+        let command = if matches!(command, Command::Refresh) && self.view.shell.power_paused {
+            Command::ResumePowerPause(self.view.shell.power_pause_generation)
         } else {
             command
         };
@@ -1618,7 +1609,7 @@ impl Workspace {
         match self.controller.command(command) {
             Ok(()) => {
                 if let Some(id) = selection {
-                    self.navigation_selected = Some(id);
+                    self.navigation_selected = Some(id.clone());
                 }
                 self.local_notice.clear();
             }
@@ -1657,9 +1648,15 @@ impl Workspace {
     /// The selected agent is mid-turn, waiting on a decision, or about to
     /// start a turn for a message still in flight: a message now steers it.
     pub(super) fn composer_busy(&self) -> bool {
-        self.view.connected
+        self.view.shell.connected
             && self.selected_session().is_some_and(|s| {
-                s.busy() || self.view.pending_messages.iter().any(|p| p.session == s.id)
+                s.busy()
+                    || self
+                        .view
+                        .sessions
+                        .pending_messages
+                        .iter()
+                        .any(|p| p.session == s.id)
             })
     }
 
@@ -1690,16 +1687,20 @@ impl Workspace {
             || self
                 .navigation_selected
                 .as_ref()
-                .is_some_and(|id| Some(id) != self.view.selected.as_ref())
+                .is_some_and(|id| Some(id) != self.view.sessions.selected.as_ref())
         {
             return;
         }
         let draft = self.composer.read(cx).value().to_string();
-        let Some(id) = self.view.selected.clone() else {
+        let Some(id) = self.view.sessions.selected.clone() else {
             return;
         };
-        let text = self.attachment_text(&id, &draft);
-        if text.trim().is_empty() || self.view.busy || !self.view.connected || self.uploading() {
+        let text = self.attachment_text(id.as_str(), &draft);
+        if text.trim().is_empty()
+            || self.view.shell.busy
+            || !self.view.shell.connected
+            || self.uploading()
+        {
             return;
         }
         // A session the app's closing paused picks back up from here: the
@@ -1709,15 +1710,15 @@ impl Workspace {
             .filter(|s| self.resumable(s))
             .cloned()
         {
-            if kind != Submit::Queue && self.resuming.is_none() && !self.view.creating {
+            if kind != Submit::Queue && self.resuming.is_none() && !self.view.launch.creating {
                 // A resume carries text alone: images go as path markers.
-                let text = self.attachment_text_with(&id, &draft, &[]);
-                self.drafts.insert(id, draft);
+                let text = self.attachment_text_with(id.as_str(), &draft, &[]);
+                self.drafts.insert(id.to_string(), draft);
                 self.resume_with(&session, text, cx);
             }
             return;
         }
-        let images = self.attachment_images(&id);
+        let images = self.attachment_images(id.as_str());
         if kind == Submit::Queue && !images.is_empty() {
             // The hub queue replays text only; an image has to go now.
             self.extras.notice = "Images can't be queued. Send them now (steer or send now), or remove them to queue the text.".into();
@@ -1726,7 +1727,7 @@ impl Workspace {
         }
         let now = kind == Submit::Now && self.composer_busy();
         let action = match kind {
-            Submit::Queue => Action::Queue(wks_native::queue::Op::Add(text)),
+            Submit::Queue => Action::Queue(wks_native::sessions::message_queue::Op::Add(text)),
             _ if !images.is_empty() => Action::SendImages { text, images, now },
             _ if now => Action::SendNow(text),
             Submit::Send | Submit::Now => Action::Send(text),
@@ -1734,13 +1735,20 @@ impl Workspace {
         let attachments = self
             .extras
             .attachments
-            .get(&id)
+            .get(id.as_str())
             .cloned()
             .unwrap_or_default();
-        let quotes = self.extras.quotes.get(&id).cloned().unwrap_or_default();
-        self.extras.sent_drafts.insert(id.clone(), draft);
-        self.extras.sent_quotes.insert(id.clone(), quotes);
-        self.extras.sent_attachments.insert(id, attachments);
+        let quotes = self
+            .extras
+            .quotes
+            .get(id.as_str())
+            .cloned()
+            .unwrap_or_default();
+        self.extras.sent_drafts.insert(id.to_string(), draft);
+        self.extras.sent_quotes.insert(id.to_string(), quotes);
+        self.extras
+            .sent_attachments
+            .insert(id.to_string(), attachments);
         self.act(action, cx);
     }
 
@@ -1767,7 +1775,7 @@ impl Workspace {
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
-        if let Some(session) = self.view.selected.clone() {
+        if let Some(session) = self.view.sessions.selected.clone() {
             self.command(Command::Act { session, action }, cx);
         }
     }
@@ -1789,8 +1797,8 @@ impl Workspace {
         let fresh = !self.new_session;
         if fresh {
             self.launch_details_open = false;
-            self.choose_provider(self.settings.default_provider.id(), window, cx);
-            self.permission = self.settings.default_access(self.provider);
+            self.choose_provider(self.settings.default_provider.clone(), window, cx);
+            self.permission = self.settings.default_access(&self.provider);
             self.model_choice.clear();
             self.context_window = None;
             self.effort.clear();
@@ -1816,9 +1824,10 @@ impl Workspace {
             let here = self.filter_folder().or_else(|| {
                 self.view
                     .sessions
+                    .roster
                     .iter()
-                    .find(|s| Some(&s.id) == self.view.selected.as_ref())
-                    .map(|s| s.cwd.clone())
+                    .find(|s| Some(&s.id) == self.view.sessions.selected.as_ref())
+                    .map(|s| s.cwd.to_string())
                     .filter(|cwd| !cwd.is_empty())
             });
             let path = here.unwrap_or_else(|| self.projects.cwd.clone());
@@ -1846,9 +1855,9 @@ impl Workspace {
         if self.demo
             || self.requested_session.is_some()
             || self.spawn_pending
-            || self.view.creating
+            || self.view.launch.creating
             || self.extras.queue_sent
-            || !self.view.connected
+            || !self.view.shell.connected
         {
             return;
         }
@@ -1866,7 +1875,7 @@ impl Workspace {
             return;
         }
         let request = NewSession {
-            provider: self.provider.into(),
+            provider: self.provider.clone(),
             cwd: self.projects.cwd.clone(),
             label: self.label.read(cx).value().to_string(),
             model: if self.model_choice == "__custom" {
@@ -1930,16 +1939,16 @@ impl Workspace {
         let selected = self
             .navigation_selected
             .as_ref()
-            .or(self.view.selected.as_ref());
+            .or(self.view.sessions.selected.as_ref());
         let current = rows
             .iter()
-            .position(|&ix| Some(&self.view.sessions[ix].id) == selected);
+            .position(|&ix| Some(&self.view.sessions.roster[ix].id) == selected);
         let index = current
             .map(|ix| (ix as isize + step).rem_euclid(rows.len() as isize) as usize)
             .unwrap_or(if step < 0 { rows.len() - 1 } else { 0 });
         self.reveal_sidebar_session(index, cx);
         self.command(
-            Command::Select(self.view.sessions[rows[index]].id.clone()),
+            Command::Select(self.view.sessions.roster[rows[index]].id.clone()),
             cx,
         );
     }
@@ -2074,7 +2083,7 @@ impl Render for MainView {
 
 impl Workspace {
     fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let _timer = wks_native::perf::RENDER.time();
+        let _timer = wks_native::shell::perf::RENDER.time();
         motion::reduce_loops(self.settings.reduce_motion);
         self.loop_ticker
             .arm(window, cx, |this| &mut this.loop_ticker);

@@ -4,7 +4,7 @@ date: 2026-09-29
 confidence: high
 suggested_doc: config
 related_paths:
-  - services/hub-rs/src/services/config.rs
+  - services/hub-rs/src/services/shell/config.rs
 promoted: false
 ---
 

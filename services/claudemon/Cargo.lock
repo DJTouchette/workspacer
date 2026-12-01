@@ -386,6 +386,7 @@ dependencies = [
  "vt100",
  "windows-sys 0.61.2",
  "winresource",
+ "workspacer-kernel",
 ]
 
 [[package]]
@@ -3218,6 +3219,13 @@ dependencies = [
  "serde_json",
  "unicode-xid",
  "wasmparser",
+]
+
+[[package]]
+name = "workspacer-kernel"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

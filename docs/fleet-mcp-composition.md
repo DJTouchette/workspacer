@@ -35,7 +35,7 @@ and a local context watch.
 
 The tool derives role, template, stage, predecessor dispatch, parent identity,
 and the reviewer's previous provider. It uses the existing router and
-the shared compatibility spawn helper, then the ordinary `agents.spawn` bus route and desktop
+the shared compatibility spawn helper, then the ordinary `launch.spawn` bus route and desktop
 `managerDispatch(workflowSpawn(...))` guards. It does not introduce a second
 spawn implementation or a model/permission override.
 

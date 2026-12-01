@@ -819,7 +819,7 @@ onBus('state', () => changed());
 onBus('event', (ev) => {
   const t = ev.type || '';
   const peer = ev.hub || '';
-  if (t === 'agent.snapshot' && ev.data && ev.data.sessionId) {
+  if (t === 'sessions.snapshot' && ev.data && ev.data.sessionId) {
     const snap = ev.data;
     if (peer) {
       snap.hub = peer;

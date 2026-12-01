@@ -2,19 +2,12 @@
 title: Usage Accounting: Twin Pricing Tables, Subagent Transcripts & Rate-Limit Windows
 tags: [usage, pricing, cost, rate-limits, cross-language, twin-structure, subagents, codex, tokens, report]
 related_paths:
-  - "apps/desktop/src/main/services/modelUsage.ts"
-  - "apps/desktop/src/main/services/analyticsBackfill.ts"
-  - "apps/desktop/src/main/services/sessionStore/usageAccumulator.ts"
-  - "apps/desktop/src/main/services/sessionStore/analyticsWriter.ts"
   - "services/claudemon/src/session/usage.rs"
   - "services/claudemon/src/session/pricing.rs"
   - "services/claudemon/src/session/state.rs"
   - "services/claudemon/src/session/usage_report.rs"
   - "services/claudemon/src/session/account_usage.rs"
   - "services/hub/cmd/hub/usagereport.go"
-  - "apps/desktop/src/renderer/src/hooks/useUsageReport.ts"
-  - "apps/desktop/src/renderer/src/lib/usagePacing.ts"
-  - "apps/desktop/src/main/headless/analytics.ts"
 owner: Damien Touchette
 last_reviewed: 2026-09-26
 ---

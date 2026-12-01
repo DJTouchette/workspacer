@@ -1,5 +1,7 @@
 //! Chat rendering: Markdown, links, selection, tool cards, timestamps and wakes.
 use super::*;
+use crate::ui::fleet::fleet_card;
+use crate::ui::workspace::file_viewer;
 
 /// Clicks `selector` 20px in, at `y` from its top (centered when `None`),
 /// until `done`; a selector a debounced parse has not drawn yet is waited for.
@@ -42,7 +44,7 @@ fn chat_markdown_follows_the_appearance_syntax_theme(cx: &mut TestAppContext) {
             workspace.update(cx, |this, cx| {
                 this.appearance = appearance;
                 let mut view = state("a");
-                view.transcript.snapshot(ConversationSnapshot {
+                view.conversation.transcript.snapshot(ConversationSnapshot {
                     seq: 1,
                     first_seq: 1,
                     items: vec![Item {
@@ -75,7 +77,7 @@ fn chat_selection_follows_the_drag_in_reading_order(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            view.transcript.snapshot(ConversationSnapshot {
+            view.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 1,
                 first_seq: 1,
                 items: vec![Item {
@@ -169,8 +171,8 @@ fn bare_paths_in_chat_text_and_code_open_as_files(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/fixture/repo".into();
-            view.transcript.snapshot(ConversationSnapshot {
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/fixture/repo".into();
+            view.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 1,
                 first_seq: 1,
                 items: cases
@@ -198,9 +200,9 @@ fn bare_paths_in_chat_text_and_code_open_as_files(cx: &mut TestAppContext) {
         visual.run_until_parked();
         let previews: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
             .filter_map(|command| match command {
-                Command::Request(wks_native::features::Request::FilePreview { target, .. }) => {
-                    Some((target.path, target.line))
-                }
+                Command::Request(wks_native::requests::ContextRequest::Workspace(
+                    wks_native::requests::WorkspaceRequest::FilePreview { target, .. },
+                )) => Some((target.path, target.line)),
                 _ => None,
             })
             .collect();
@@ -220,8 +222,8 @@ fn a_streaming_message_links_its_latest_text(cx: &mut TestAppContext) {
         move |window: &mut Window, cx: &mut App| {
             workspace.update(cx, |this, cx| {
                 let mut view = state("a");
-                Arc::make_mut(&mut view.sessions)[0].cwd = "/fixture/repo".into();
-                view.transcript.snapshot(ConversationSnapshot {
+                Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/fixture/repo".into();
+                view.conversation.transcript.snapshot(ConversationSnapshot {
                     seq: 1,
                     first_seq: 1,
                     items: vec![Item {
@@ -250,9 +252,9 @@ fn a_streaming_message_links_its_latest_text(cx: &mut TestAppContext) {
     visual.run_until_parked();
     let previews: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
         .filter_map(|command| match command {
-            Command::Request(wks_native::features::Request::FilePreview { target, .. }) => {
-                Some(target.path)
-            }
+            Command::Request(wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::FilePreview { target, .. },
+            )) => Some(target.path),
             _ => None,
         })
         .collect();
@@ -279,8 +281,8 @@ fn locations_in_tool_output_open_in_the_tool_working_directory(cx: &mut TestAppC
         },
     ];
     let mut view = state("a");
-    Arc::make_mut(&mut view.sessions)[0].cwd = "/fixture/repo".into();
-    view.transcript.snapshot(ConversationSnapshot {
+    Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/fixture/repo".into();
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 2,
         first_seq: 1,
         items,
@@ -300,9 +302,9 @@ fn locations_in_tool_output_open_in_the_tool_working_directory(cx: &mut TestAppC
     visual.run_until_parked();
     let previews: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
         .filter_map(|command| match command {
-            Command::Request(wks_native::features::Request::FilePreview { target, .. }) => {
-                Some((target.path, target.line, target.column))
-            }
+            Command::Request(wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::FilePreview { target, .. },
+            )) => Some((target.path, target.line, target.column)),
             _ => None,
         })
         .collect();
@@ -318,8 +320,8 @@ fn hovering_a_path_names_it_and_right_click_offers_a_menu(cx: &mut TestAppContex
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/fixture/repo".into();
-            view.transcript.snapshot(ConversationSnapshot {
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/fixture/repo".into();
+            view.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 1,
                 first_seq: 1,
                 items: vec![Item {
@@ -343,7 +345,7 @@ fn hovering_a_path_names_it_and_right_click_offers_a_menu(cx: &mut TestAppContex
             this.links
                 .hovered
                 .as_ref()
-                .and_then(|(_, link)| wks_native::links::describe(link))
+                .and_then(|(_, link)| wks_native::conversation::links::describe(link))
         })
     };
     // Hover: the status names the resolved location.
@@ -379,7 +381,9 @@ fn hovering_a_path_names_it_and_right_click_offers_a_menu(cx: &mut TestAppContex
     assert!(
         !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
             c,
-            Command::Request(wks_native::features::Request::FilePreview { .. })
+            Command::Request(wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::FilePreview { .. }
+            ))
         )),
         "a right-click never opens the file"
     );
@@ -414,7 +418,9 @@ fn hovering_a_path_names_it_and_right_click_offers_a_menu(cx: &mut TestAppContex
     assert!(
         std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
             c,
-            Command::Request(wks_native::features::Request::FilePreview { .. })
+            Command::Request(wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::FilePreview { .. }
+            ))
         ))
     );
     visual.simulate_mouse_down(
@@ -451,7 +457,9 @@ fn hovering_a_path_names_it_and_right_click_offers_a_menu(cx: &mut TestAppContex
     assert!(
         !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
             c,
-            Command::Request(wks_native::features::Request::FilePreview { .. })
+            Command::Request(wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::FilePreview { .. }
+            ))
         )),
         "the click that closes the menu opens nothing"
     );
@@ -465,10 +473,10 @@ fn commit_hashes_open_changes_and_references_open_the_linked_repository(cx: &mut
         move |window: &mut Window, cx: &mut App| {
             workspace.update(cx, |this, cx| {
                 let mut view = state("a");
-                let session = &mut Arc::make_mut(&mut view.sessions)[0];
+                let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
                 session.cwd = "/fixture/repo".into();
                 session.pull_request = linked.then(|| {
-                    wks_native::pull_requests::Link::parse(&serde_json::json!({
+                    wks_native::workspace::pull_requests::Link::parse(&serde_json::json!({
                         "url": "https://github.com/o/r/pull/3",
                         "provider": "github",
                         "repo": "o/r",
@@ -476,7 +484,7 @@ fn commit_hashes_open_changes_and_references_open_the_linked_repository(cx: &mut
                     }))
                     .unwrap()
                 });
-                view.transcript.snapshot(ConversationSnapshot {
+                view.conversation.transcript.snapshot(ConversationSnapshot {
                     seq: 1,
                     first_seq: 1,
                     items: ["9a1b2c3 fixed it", "#42 tracks it"]
@@ -526,7 +534,7 @@ fn commit_hashes_open_changes_and_references_open_the_linked_repository(cx: &mut
     assert!(
         std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
             c,
-            Command::Request(wks_native::features::Request::CommitDiff { ref hash, .. })
+            Command::Request(wks_native::requests::ContextRequest::Workspace(wks_native::requests::WorkspaceRequest::CommitDiff { ref hash, .. }))
                 if hash == "9a1b2c3"
         )),
         "the commit's patch is requested"
@@ -539,8 +547,8 @@ fn markdown_file_link_requests_preview_and_shows_the_result(cx: &mut TestAppCont
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/fixture/repo".into();
-            view.transcript.snapshot(ConversationSnapshot {
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/fixture/repo".into();
+            view.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 1,
                 first_seq: 1,
                 items: vec![Item {
@@ -577,7 +585,9 @@ fn markdown_file_link_requests_preview_and_shows_the_result(cx: &mut TestAppCont
     );
     visual.run_until_parked();
     let request = commands.try_recv().expect("file click issues a request");
-    let Command::Request(wks_native::features::Request::FilePreview { session, target }) = request
+    let Command::Request(wks_native::requests::ContextRequest::Workspace(
+        wks_native::requests::WorkspaceRequest::FilePreview { session, target },
+    )) = request
     else {
         panic!("file click must request a native preview");
     };
@@ -590,8 +600,8 @@ fn markdown_file_link_requests_preview_and_shows_the_result(cx: &mut TestAppCont
         move |window: &mut Window, cx: &mut App| {
             workspace.update(cx, |this, cx| {
                 let mut view = (*this.view).clone();
-                view.requests.insert("file-preview", wks_native::features::RequestState {
-                    request: wks_native::features::Request::FilePreview { session, target },
+                view.put_request(wks_native::requests::RequestState {
+                    request: wks_native::requests::WorkspaceRequest::FilePreview { session, target }.into(),
                     number, loading, error,
                     value: Arc::new(serde_json::json!({"contents":(1..=40).map(|i| format!("line {i}\n")).collect::<String>(),"size":290})),
                 });
@@ -692,8 +702,8 @@ fn chat_links_route_web_refused_and_image_targets(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/fixture/repo".into();
-            view.transcript.snapshot(ConversationSnapshot {
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/fixture/repo".into();
+            view.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 3,
                 first_seq: 1,
                 items: [
@@ -739,13 +749,17 @@ fn chat_links_route_web_refused_and_image_targets(cx: &mut TestAppContext) {
         request = commands.try_recv().ok();
         request.is_some()
     });
-    let Some(Command::Request(wks_native::features::Request::FilePreview { session, target })) =
-        request
+    let Some(Command::Request(wks_native::requests::ContextRequest::Workspace(
+        wks_native::requests::WorkspaceRequest::FilePreview { session, target },
+    ))) = request
     else {
         panic!("image click must request a native preview");
     };
     assert_eq!(target.path, "/fixture/repo/out/shot.png");
-    assert_eq!(target.kind, wks_native::links::FileKind::Image);
+    assert_eq!(
+        target.kind,
+        wks_native::conversation::links::FileKind::Image
+    );
     let png = {
         use base64::Engine;
         let mut bytes = std::io::Cursor::new(Vec::new());
@@ -757,18 +771,14 @@ fn chat_links_route_web_refused_and_image_targets(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "file-preview",
-                wks_native::features::RequestState {
-                    request: wks_native::features::Request::FilePreview { session, target },
-                    number: 1,
-                    loading: false,
-                    error: None,
-                    value: Arc::new(
-                        serde_json::json!({"png":png,"width":64,"height":32,"size":120}),
-                    ),
-                },
-            );
+            view.put_request(wks_native::requests::RequestState {
+                request: wks_native::requests::WorkspaceRequest::FilePreview { session, target }
+                    .into(),
+                number: 1,
+                loading: false,
+                error: None,
+                value: Arc::new(serde_json::json!({"png":png,"width":64,"height":32,"size":120})),
+            });
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -804,7 +814,7 @@ fn html_card_actions_are_a_compact_wrapping_row(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            view.transcript.snapshot(ConversationSnapshot {
+            view.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 1,
                 first_seq: 1,
                 items: vec![Item {
@@ -880,8 +890,8 @@ fn html_card_links_route_from_raw_fence_through_sanitizer(cx: &mut TestAppContex
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/fixture/repo".into();
-            view.transcript.snapshot(ConversationSnapshot {
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/fixture/repo".into();
+            view.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 5,
                 first_seq: 1,
                 items: [
@@ -919,8 +929,9 @@ fn html_card_links_route_from_raw_fence_through_sanitizer(cx: &mut TestAppContex
         request = commands.try_recv().ok();
         request.is_some()
     });
-    let Some(Command::Request(wks_native::features::Request::FilePreview { session, target })) =
-        request
+    let Some(Command::Request(wks_native::requests::ContextRequest::Workspace(
+        wks_native::requests::WorkspaceRequest::FilePreview { session, target },
+    ))) = request
     else {
         panic!("an HTML file link must request a native preview");
     };
@@ -932,12 +943,17 @@ fn html_card_links_route_from_raw_fence_through_sanitizer(cx: &mut TestAppContex
         request = commands.try_recv().ok();
         request.is_some()
     });
-    let Some(Command::Request(wks_native::features::Request::FilePreview { target, .. })) = request
+    let Some(Command::Request(wks_native::requests::ContextRequest::Workspace(
+        wks_native::requests::WorkspaceRequest::FilePreview { target, .. },
+    ))) = request
     else {
         panic!("an HTML image must request a native preview");
     };
     assert_eq!(target.path, "/fixture/repo/out/shot.png");
-    assert_eq!(target.kind, wks_native::links::FileKind::Image);
+    assert_eq!(
+        target.kind,
+        wks_native::conversation::links::FileKind::Image
+    );
     // Refused schemes and remote images were dropped by the sanitizer:
     // nothing opens, nothing is requested, and no router refusal ran.
     for card in ["html-card-live:a:3-0", "html-card-live:a:4-0"] {
@@ -979,7 +995,7 @@ fn long_transcript_only_builds_visible_rows(cx: &mut TestAppContext) {
             })
             .collect(),
     });
-    view.transcript = transcript;
+    view.conversation.transcript = transcript;
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
     });
@@ -999,7 +1015,7 @@ fn long_transcript_only_builds_visible_rows(cx: &mut TestAppContext) {
 fn consecutive_tools_group_expand_and_keep_draft(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 3,
         first_seq: 1,
         items: (0..3)
@@ -1068,7 +1084,7 @@ fn merged_turn_card_carries_interior_notes_only(cx: &mut TestAppContext) {
         text: text.into(),
         ..Default::default()
     };
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 4,
         first_seq: 1,
         items: vec![
@@ -1089,7 +1105,7 @@ fn merged_turn_card_carries_interior_notes_only(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.settings.merge_turn_tools = true;
-            let count = this.view.transcript.rows.len();
+            let count = this.view.conversation.transcript.rows.len();
             this.list.splice(0..count, count);
             this.update_view(view.clone(), window, cx);
             cx.notify();
@@ -1106,7 +1122,7 @@ fn merged_turn_card_carries_interior_notes_only(cx: &mut TestAppContext) {
 fn orchestration_calls_use_the_work_card_shell(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _updates) = fixture(cx);
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 1,
         first_seq: 1,
         items: vec![Item {
@@ -1138,7 +1154,7 @@ fn message_timestamps_are_below_user_assistant_and_tool_content(cx: &mut TestApp
     let (workspace, mut visual, _, _updates) = fixture(cx);
     for role in ["user_message", "assistant_text", "tool_use"] {
         let mut view = state("a");
-        view.transcript.snapshot(ConversationSnapshot {
+        view.conversation.transcript.snapshot(ConversationSnapshot {
             seq: 1,
             first_seq: 1,
             items: vec![Item {
@@ -1166,7 +1182,7 @@ fn message_timestamps_are_below_user_assistant_and_tool_content(cx: &mut TestApp
 fn tool_cards_expand_without_sending_and_code_languages_are_highlighted(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 2,
         first_seq: 1,
         items: vec![
@@ -1242,7 +1258,7 @@ fn open_tool_cards_survive_reseeds_and_late_results(cx: &mut TestAppContext) {
         ..Default::default()
     };
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 1,
         first_seq: 1,
         items: vec![call.clone()],
@@ -1263,7 +1279,7 @@ fn open_tool_cards_survive_reseeds_and_late_results(cx: &mut TestAppContext) {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut view = (*this.view).clone();
-                view.transcript.snapshot(ConversationSnapshot {
+                view.conversation.transcript.snapshot(ConversationSnapshot {
                     seq: 3,
                     first_seq: 1,
                     items: vec![
@@ -1304,7 +1320,7 @@ fn open_tool_cards_survive_reseeds_and_late_results(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.transcript.snapshot(ConversationSnapshot {
+            view.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 1,
                 first_seq: 1,
                 items: vec![call],
@@ -1337,7 +1353,7 @@ fn structured_results_render_in_assistant_and_completion_messages(cx: &mut TestA
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut view = state("a");
-                view.transcript.snapshot(ConversationSnapshot {
+                view.conversation.transcript.snapshot(ConversationSnapshot {
                     seq: 1,
                     first_seq: 1,
                     items: vec![Item {
@@ -1363,10 +1379,12 @@ fn fleet_wake_view(wake: &str, approval: bool) -> View {
     let mut view = state("manager");
     let mut sessions = fleet_sessions();
     if approval {
-        sessions[2].approval = Some(serde_json::json!({"toolName":"Bash"}));
+        sessions[2].approval = Some(wks_native::wire::dto::session::approval(
+            &serde_json::json!({"toolName":"Bash"}),
+        ));
     }
-    view.sessions = Arc::new(sessions);
-    view.transcript.snapshot(ConversationSnapshot {
+    view.sessions.roster = Arc::new(sessions);
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 2,
         first_seq: 1,
         items: vec![
@@ -1396,7 +1414,7 @@ fn fleet_wakes_render_as_named_worker_cards_not_user_bubbles(cx: &mut TestAppCon
             this.update_view(Arc::new(fleet_wake_view(BLOCKED_WAKE, true)), window, cx);
             this.composer
                 .update(cx, |input, cx| input.set_value("My draft", window, cx));
-            let fleet = wks_native::transcript::fleet(BLOCKED_WAKE).unwrap();
+            let fleet = wks_native::conversation::presentation::fleet(BLOCKED_WAKE).unwrap();
             // Named for the worker, not "You", and never its raw UUID.
             assert_eq!(this.fleet_title(&fleet), "Native editor · terminal · Git");
         })
@@ -1417,8 +1435,13 @@ fn fleet_wakes_render_as_named_worker_cards_not_user_bubbles(cx: &mut TestAppCon
     assert!(card.size.height <= px(140.), "card {:?}", card.size);
     // Approval vs resolved follows the live session.
     let status = |this: &Workspace| {
-        let fleet = wks_native::transcript::fleet(BLOCKED_WAKE).unwrap();
-        let live = this.view.sessions.iter().find(|s| s.id == "worker-1");
+        let fleet = wks_native::conversation::presentation::fleet(BLOCKED_WAKE).unwrap();
+        let live = this
+            .view
+            .sessions
+            .roster
+            .iter()
+            .find(|s| s.id == "worker-1");
         fleet_card::entry_status(fleet.kind, &fleet.entries[0], live, this.palette()).0
     };
     workspace.read_with(&visual, |this, _| {
@@ -1471,14 +1494,14 @@ fn multi_worker_wakes_share_a_title_and_guard_foreign_sessions(cx: &mut TestAppC
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = fleet_wake_view(wake, false);
-            let sessions = Arc::make_mut(&mut view.sessions);
+            let sessions = Arc::make_mut(&mut view.sessions.roster);
             sessions.push(Session {
                 id: "foreign".into(),
                 parent_session_id: "another-manager".into(),
                 ..Default::default()
             });
             this.update_view(Arc::new(view), window, cx);
-            let fleet = wks_native::transcript::fleet(wake).unwrap();
+            let fleet = wks_native::conversation::presentation::fleet(wake).unwrap();
             assert_eq!(this.fleet_title(&fleet), "2 sessions");
         })
     });
@@ -1517,7 +1540,7 @@ fn timestamps_keep_clear_space_from_neighbouring_cards(cx: &mut TestAppContext) 
     let (workspace, mut visual, _, _) = fixture(cx);
     let stamp = Some(chrono::Utc::now().to_rfc3339());
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 3,
         first_seq: 1,
         items: vec![

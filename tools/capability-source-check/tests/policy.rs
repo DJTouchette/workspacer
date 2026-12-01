@@ -2,7 +2,7 @@ use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf};
 use workspacer_capability_source_check::{
     Bound, Report,
-    policy::{Policy, Surface},
+    policy::{Policy, Surface, check_dropped_events},
     reference::Reference,
 };
 fn setup() -> (Policy, Surface, serde_json::Value, Report) {
@@ -34,11 +34,10 @@ fn setup() -> (Policy, Surface, serde_json::Value, Report) {
     opaque.opaque_paths.insert("overrides".into());
     for (m, f) in [
         ("terminals.create", "shell"),
-        ("sessions.load", "filename"),
-        ("claude.profiles.update", "configDir"),
+        ("layoutPresets.load", "filename"),
+        ("profiles.update", "configDir"),
         ("sessions.terminalInput", "bytesB64"),
-        ("layouts.save", "name"),
-        ("sessions.save", "name"),
+        ("layoutPresets.save", "name"),
     ] {
         r.methods
             .entry(m.into())
@@ -161,6 +160,142 @@ fn legacy_reference_checks_each_binding_and_source_digest() {
 }
 
 #[test]
+fn dropped_original_method_is_exempt_only_once_its_handler_is_gone() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let reference: Reference =
+        serde_json::from_slice(include_bytes!("../go-reference.json")).unwrap();
+    let mut r = Report::default();
+    for (method, b) in &reference.methods {
+        r.methods.insert(
+            method.clone(),
+            Bound {
+                fields: b.dangerous.iter().cloned().collect(),
+                ..Default::default()
+            },
+        );
+    }
+    let dropped = ["git.commitNumstat".to_string()].into();
+    // Still registered: the drop excuses nothing.
+    r.methods
+        .get_mut("git.commitNumstat")
+        .unwrap()
+        .fields
+        .clear();
+    assert!(
+        reference
+            .check_except(&root, &r, &dropped)
+            .iter()
+            .any(|s| s == "missing original Go caller binding git.commitNumstat.cwd")
+    );
+    r.methods.remove("git.commitNumstat");
+    let missing = |errors: Vec<String>| {
+        errors
+            .into_iter()
+            .filter(|s| s.starts_with("missing original Go caller binding"))
+            .collect::<Vec<_>>()
+    };
+    assert!(missing(reference.check_except(&root, &r, &dropped)).is_empty());
+    assert!(
+        reference
+            .check(&root, &r)
+            .iter()
+            .any(|s| s == "missing original Go caller binding git.commitNumstat.hash")
+    );
+    // A drop never covers a different original method.
+    r.methods.remove("sessions.terminalInput");
+    assert!(
+        reference
+            .check_except(&root, &r, &dropped)
+            .iter()
+            .any(|s| s.starts_with("missing original Go caller binding sessions.terminalInput."))
+    );
+}
+#[test]
+fn dropped_methods_need_a_reason_no_surface_entry_and_no_handler() {
+    let (p, mut s, v, mut r) = setup();
+    s.dropped_methods
+        .insert("gone.method".into(), json!({"reason":"feature dropped"}));
+    assert!(p.check(&r, &s, &v).errors.is_empty());
+    r.methods.insert("gone.method".into(), Bound::default());
+    s.dropped_methods.insert("actor.m0".into(), json!({}));
+    s.dropped_methods.insert(
+        "merged.method".into(),
+        json!({"reason":"merged","mergedInto":"actor.m1"}),
+    );
+    s.dropped_methods.insert(
+        "misdirected.method".into(),
+        json!({"reason":"merged","mergedInto":"nowhere.m1"}),
+    );
+    let errors = p.check(&r, &s, &v).errors;
+    assert!(
+        !errors.iter().any(|e| e.contains("merged.method")),
+        "{errors:?}"
+    );
+    for expected in [
+        "dropped method still has a handler gone.method",
+        "dropped method lacks a reason actor.m0",
+        "dropped method is still on the surface actor.m0",
+        "merged method's target is not on the surface misdirected.method",
+    ] {
+        assert!(
+            errors.iter().any(|e| e == expected),
+            "{expected}: {errors:?}"
+        );
+    }
+}
+#[test]
+fn dropped_events_need_a_reason_and_leave_the_live_topic_registry() {
+    let (_, mut s, _, _) = setup();
+    let topics = json!({"topics":[{"Pattern":"sessions.snapshot"},{"Pattern":"live.event"}]});
+    s.dropped_events.insert(
+        "gone.event".into(),
+        json!({"reason":"publisher removed","mergedInto":"sessions.snapshot"}),
+    );
+    assert!(check_dropped_events(&s, &topics).is_empty());
+    s.dropped_events.insert("live.event".into(), json!({}));
+    s.dropped_events.insert(
+        "misdirected.event".into(),
+        json!({"reason":"merged","mergedInto":"gone.event"}),
+    );
+    let errors = check_dropped_events(&s, &topics);
+    assert!(
+        !errors.iter().any(|e| e.contains("gone.event")),
+        "{errors:?}"
+    );
+    s.renamed_events
+        .insert("old.snapshot".into(), "sessions.snapshot".into());
+    s.renamed_events
+        .insert("old.gone".into(), "gone.event".into());
+    s.renamed_events
+        .insert("live.event".into(), "sessions.snapshot".into());
+    s.renamed_events
+        .insert("old.nowhere".into(), "never.was".into());
+    let errors = check_dropped_events(&s, &topics);
+    assert!(
+        !errors
+            .iter()
+            .any(|e| e.contains("old.snapshot") || e.contains("old.gone")),
+        "{errors:?}"
+    );
+    for expected in [
+        "dropped event lacks a reason live.event",
+        "dropped event is still a live topic live.event",
+        "merged event's target is not a live topic misdirected.event",
+        "renamed event is still a live topic live.event",
+        "renamed event's target is neither live nor dropped old.nowhere",
+    ] {
+        assert!(
+            errors.iter().any(|e| e == expected),
+            "{expected}: {errors:?}"
+        );
+    }
+    assert!(
+        check_dropped_events(&s, &json!({}))
+            .iter()
+            .any(|e| e == "hub vocabulary topic registry is empty")
+    );
+}
+#[test]
 fn source_specific_spellings_need_real_fields_and_valid_kinds() {
     let (mut p, s, v, mut r) = setup();
     p.source_parameter_decisions.insert(
@@ -227,5 +362,141 @@ fn validation_only_key_review_cannot_excuse_payload_storage_or_forwarding() {
             .errors
             .iter()
             .any(|s| s.contains("opaque caller path lacks decision"))
+    );
+}
+#[test]
+fn renamed_methods_carry_their_policy_and_leave_no_old_name_behind() {
+    let (p, mut s, v, mut r) = setup();
+    // actor.m0 becomes renamed.m0: its path decision follows the new name.
+    let bound = r.methods.remove("actor.m0").unwrap();
+    r.methods.insert("renamed.m0".into(), bound);
+    s.full[0] = "renamed.m0".into();
+    assert!(
+        p.check(&r, &s, &v)
+            .errors
+            .iter()
+            .any(|e| e == "unclassified capability renamed.m0")
+    );
+    s.renamed_methods
+        .insert("actor.m0".into(), "renamed.m0".into());
+    assert!(p.check(&r, &s, &v).errors.is_empty());
+    // The new name's binding still needs the old name's decision.
+    r.methods
+        .get_mut("renamed.m0")
+        .unwrap()
+        .fields
+        .insert("launchCommand".into());
+    assert!(
+        p.check(&r, &s, &v)
+            .errors
+            .iter()
+            .any(|e| e == "unreviewed dangerous spelling renamed.m0.launchCommand")
+    );
+    r.methods
+        .get_mut("renamed.m0")
+        .unwrap()
+        .fields
+        .remove("launchCommand");
+    // The old name keeps no handler and no surface entry, the new name is on
+    // the surface, and two methods never take one name.
+    r.methods.insert("actor.m0".into(), Bound::default());
+    s.full.push("actor.m0".into());
+    s.renamed_methods
+        .insert("actor.m3".into(), "renamed.m0".into());
+    s.renamed_methods
+        .insert("actor.m4".into(), "renamed.gone".into());
+    let errors = p.check(&r, &s, &v).errors;
+    for expected in [
+        "renamed method still has a handler actor.m0",
+        "renamed method is still on the surface actor.m0",
+        "renamed method has no single new name actor.m3",
+        "renamed method's new name is not on the surface renamed.gone",
+    ] {
+        assert!(
+            errors.iter().any(|e| e == expected),
+            "{expected}: {errors:?}"
+        );
+    }
+    // A hub method (hub-to-hub or host plumbing) may be renamed too.
+    s.hub.push("renamed.gone".into());
+    assert!(
+        !p.check(&r, &s, &v)
+            .errors
+            .iter()
+            .any(|e| e.ends_with("not on the surface renamed.gone"))
+    );
+}
+#[test]
+fn a_merged_methods_field_decisions_follow_it_into_its_target() {
+    let (mut p, mut s, v, mut r) = setup();
+    // actor.m50 merges into actor.m0 and brings its `path` parameter along.
+    p.parameter_decisions.insert(
+        "actor.m50".into(),
+        serde_json::from_value(
+            json!({"path":{"kind":"path","reason":"reviewed on the merged method"}}),
+        )
+        .unwrap(),
+    );
+    p.parameter_decisions.remove("actor.m0");
+    r.methods.remove("actor.m50");
+    s.dropped_methods.insert(
+        "actor.m50".into(),
+        json!({"reason":"merged fixture","mergedInto":"actor.m0"}),
+    );
+    assert!(
+        p.check(&r, &s, &v).errors.is_empty(),
+        "{:?}",
+        p.check(&r, &s, &v).errors
+    );
+    s.dropped_methods
+        .insert("actor.m50".into(), json!({"reason":"dropped fixture"}));
+    let errors = p.check(&r, &s, &v).errors;
+    assert!(errors.iter().any(|e| e.contains("actor.m0")), "{errors:?}");
+}
+#[test]
+fn renamed_original_method_is_checked_under_its_new_name() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let reference: Reference =
+        serde_json::from_slice(include_bytes!("../go-reference.json")).unwrap();
+    let mut r = Report::default();
+    for (method, b) in &reference.methods {
+        r.methods.insert(
+            method.clone(),
+            Bound {
+                fields: b.dangerous.iter().cloned().collect(),
+                ..Default::default()
+            },
+        );
+    }
+    let missing = |errors: Vec<String>| {
+        errors
+            .into_iter()
+            .filter(|s| s.starts_with("missing original Go caller binding"))
+            .collect::<Vec<_>>()
+    };
+    let none = Default::default();
+    let renamed = BTreeMap::from([(
+        "sessions.terminalInput".to_string(),
+        "renamed.terminalInput".to_string(),
+    )]);
+    // Under the old name only: the rename finds no handler.
+    assert!(
+        missing(reference.check_changed(&root, &r, &none, &renamed))
+            .iter()
+            .any(|s| s == "missing original Go caller binding renamed.terminalInput.bytesB64")
+    );
+    let bound = r.methods.remove("sessions.terminalInput").unwrap();
+    r.methods.insert("renamed.terminalInput".into(), bound);
+    assert!(missing(reference.check_changed(&root, &r, &none, &renamed)).is_empty());
+    // The new name must still carry each original binding.
+    r.methods
+        .get_mut("renamed.terminalInput")
+        .unwrap()
+        .fields
+        .remove("bytesB64");
+    assert!(
+        missing(reference.check_changed(&root, &r, &none, &renamed))
+            .iter()
+            .any(|s| s == "missing original Go caller binding renamed.terminalInput.bytesB64")
     );
 }

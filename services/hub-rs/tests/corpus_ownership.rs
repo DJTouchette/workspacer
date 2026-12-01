@@ -1,6 +1,8 @@
 //! Discovery guards retained from the Go contracts_test.go suite. A mention is
 //! counted only inside a test source; per-block file/needle guards live in the
 //! independent vocabulary suite. Neither is a claim of behavioral completeness.
+//! The contracts were cross-language when Go and the Electron app owned twins;
+//! with both retired, each fixture needs at least one live test loader.
 #[path = "support/repo.rs"]
 mod repo;
 use serde_json::Value;
@@ -24,7 +26,6 @@ const SKIP: &[&str] = &[
     ".claude",
 ];
 struct Source {
-    path: PathBuf,
     language: &'static str,
     body: String,
     test: bool,
@@ -68,7 +69,6 @@ fn scan(root: &Path) -> Vec<Source> {
                 }
             };
             files.push(Source {
-                path,
                 language,
                 body,
                 test,
@@ -100,15 +100,13 @@ fn source_discovery_excludes_runtime_caches_and_comments_are_not_loaders() {
     assert_eq!(sources.iter().filter(|s| s.test).count(), 3);
 }
 #[test]
-fn every_active_fixture_has_test_loaders_in_distinct_languages() {
+fn every_active_fixture_has_a_test_loader() {
     let root = root();
     let sources = scan(&root);
-    for language in ["typescript", "rust"] {
-        assert!(
-            sources.iter().any(|s| s.language == language),
-            "source discovery lost {language}"
-        );
-    }
+    assert!(
+        sources.iter().any(|s| s.language == "rust"),
+        "source discovery lost rust"
+    );
     let mut failures = vec![];
     let mut fixtures = BTreeSet::new();
     let readme = fs::read_to_string(root.join("contracts/README.md")).unwrap();
@@ -124,7 +122,6 @@ fn every_active_fixture_has_test_loaders_in_distinct_languages() {
             .iter()
             .filter(|s| s.test && s.body.contains(&name))
             .collect();
-        let languages: BTreeSet<_> = loaders.iter().map(|s| s.language).collect();
         let doc: Value = serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap();
         let architectural = if name == HTTP_SOURCE_REGISTRY {
             // This is source/authority evidence, not a second behavior replay.
@@ -138,17 +135,8 @@ fn every_active_fixture_has_test_loaders_in_distinct_languages() {
             );
             false
         };
-        if !architectural
-            && baselines.get(&name).is_none()
-            && (loaders.len() < 2 || languages.len() < 2)
-        {
-            failures.push(format!(
-                "{name}: only {:?} in {languages:?}",
-                loaders
-                    .iter()
-                    .map(|s| s.path.strip_prefix(&root).unwrap())
-                    .collect::<Vec<_>>()
-            ));
+        if !architectural && baselines.get(&name).is_none() && loaders.is_empty() {
+            failures.push(format!("{name}: no test loads it"));
         }
         if !readme.contains(&name) {
             failures.push(format!("{name}: missing owner documentation"));
@@ -163,19 +151,14 @@ fn every_active_fixture_has_test_loaders_in_distinct_languages() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
-// Exactly one named architectural registry: its TS test compares real Rust
-// production declarations rather than replaying golden behavior in two stacks.
-// This classification does not waive vocabulary, discovery or mutation guards.
+// Exactly one named architectural registry: it records reviewed decisions about
+// real Rust route declarations rather than replaying golden behavior. This
+// classification does not waive vocabulary, discovery or mutation guards.
 const HTTP_SOURCE_REGISTRY: &str = "http-route-registry.json";
-const HTTP_GUARD: &str = "apps/desktop/src/main/services/httpRouteRegistry.test.ts";
-const HTTP_CHECKS: &[&str] = &[
-    "http_registry_matches_actual_bindings",
-    "discovers new route-bearing production modules instead of trusting the router list",
-    "holds credential primitives to operator versus actual host authority",
-    "rejects mutations of routes, classifiers, guards, operation closure and live confinement layers",
-    "keeps the served fixture and all four caller ownership guards linked",
-    "source parser ignores comments and quoted decoys but retains post-test production",
-];
+const HTTP_GUARD: &str =
+    "services/hub-rs/tests/corpus_ownership.rs::fn verify_architectural_registry(";
+const HTTP_RUNNER: &str =
+    "cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test corpus_ownership";
 const HTTP_SOURCES: &[&str] = &[
     "services/hub-rs/src/server.rs",
     "services/hub-rs/src/server/web.rs",
@@ -193,6 +176,15 @@ fn strings(value: &Value) -> BTreeSet<&str> {
         .map(|v| v.as_str().unwrap())
         .collect()
 }
+/// The literal path every `.route(`, `.nest_service(` and `public!(` call in a
+/// router source registers.
+fn declared_patterns(source: &str) -> BTreeSet<String> {
+    regex::Regex::new(r#"(?:\.route|public!|\.nest_service)\(\s*"(/[^"]*)""#)
+        .unwrap()
+        .captures_iter(source)
+        .map(|c| c[1].to_owned())
+        .collect()
+}
 fn verify_architectural_registry(root: &Path, name: &str, doc: &Value) {
     assert_eq!(
         name, HTTP_SOURCE_REGISTRY,
@@ -201,7 +193,7 @@ fn verify_architectural_registry(root: &Path, name: &str, doc: &Value) {
     let ownership = &doc["ownership"];
     assert_eq!(ownership["kind"], "architectural-source-registry");
     assert_eq!(ownership["sourceLanguage"], "rust");
-    assert_eq!(ownership["guardLanguage"], "typescript");
+    assert_eq!(ownership["guardLanguage"], "rust");
     let expected: BTreeSet<_> = HTTP_SOURCES.iter().copied().collect();
     assert_eq!(
         strings(&ownership["sourceFiles"]),
@@ -222,7 +214,8 @@ fn verify_architectural_registry(root: &Path, name: &str, doc: &Value) {
         strings(&ownership["sourceRoots"]),
         BTreeSet::from(["services/hub-rs/src", "services/claudemon/src/daemon"])
     );
-    for file in expected {
+    let routes = doc["routes"].as_array().unwrap();
+    for file in &expected {
         let path = local_path(root, file);
         assert_eq!(path.extension().and_then(|v| v.to_str()), Some("rs"));
         let source = fs::read_to_string(path).unwrap();
@@ -231,63 +224,40 @@ fn verify_architectural_registry(root: &Path, name: &str, doc: &Value) {
                 && (source.contains(".route(") || source.contains(".nest_service(")),
             "missing real Rust route declaration source {file}"
         );
-    }
-    assert_eq!(
-        ownership["guard"],
-        format!("{HTTP_GUARD}::http_registry_matches_actual_bindings")
-    );
-    assert_eq!(
-        strings(&ownership["requiredChecks"]),
-        HTTP_CHECKS.iter().copied().collect(),
-        "architectural registry lost a required forcing function"
-    );
-    let guard = fs::read_to_string(local_path(root, HTTP_GUARD)).unwrap();
-    assert!(
-        guard.contains(name) && guard.contains("from 'vitest'") && !guard.contains("it.skip("),
-        "guard must be an active Vitest source reader, not a documentation reference"
-    );
-    for check in HTTP_CHECKS {
-        assert!(
-            guard.contains(&format!("'{check}'")),
-            "missing runnable guard {check}"
+        // Both directions: a served path nobody reviewed, or a reviewed path
+        // nothing serves any more.
+        let recorded: BTreeSet<String> = routes
+            .iter()
+            .filter(|route| route["file"] == *file)
+            .map(|route| route["pattern"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            declared_patterns(&source),
+            recorded,
+            "{file}: registry patterns and route declarations drifted"
         );
     }
-    for mechanism in [
-        "check(registry, source)",
-        "discover(files, registry.routerOwners)",
-        "primitiveErrors(source)",
-        "rustHttpSource",
-    ] {
-        assert!(
-            guard.contains(mechanism),
-            "guard lost actual-source mechanism {mechanism}"
-        );
-    }
-    assert_eq!(
-        ownership["runner"],
-        "npm --prefix apps/desktop run test:main -- src/main/services/httpRouteRegistry.test.ts"
-    );
-    let package: Value =
-        serde_json::from_slice(&fs::read(root.join("apps/desktop/package.json")).unwrap()).unwrap();
-    assert_eq!(
-        package["scripts"]["test:main"], "vitest run",
-        "recorded runner is no longer valid"
-    );
-    let config = fs::read_to_string(root.join("apps/desktop/vitest.config.ts")).unwrap();
     assert!(
-        config.contains("src/main/**/*.test.ts") && !config.contains("exclude:"),
-        "normal test runner no longer includes the architectural guard"
+        routes
+            .iter()
+            .all(|route| expected.contains(route["file"].as_str().unwrap())),
+        "registry names a route outside the reviewed router sources"
+    );
+    assert_eq!(ownership["guard"], HTTP_GUARD);
+    assert_eq!(ownership["runner"], HTTP_RUNNER);
+    let (file, needle) = HTTP_GUARD.split_once("::").unwrap();
+    assert!(
+        fs::read_to_string(local_path(root, file))
+            .unwrap()
+            .contains(needle),
+        "guard must name this source reader"
     );
     let block = &doc["vocabulary"]["blocks"]["routes"];
     assert!(
-        strings(&block["loaders"])
-            .contains(format!("{HTTP_GUARD}::http_registry_matches_actual_bindings").as_str()),
+        strings(&block["loaders"]).contains(HTTP_GUARD),
         "architectural classification must retain the concrete vocabulary loader"
     );
-    assert!(
-        doc["routes"].as_array().unwrap().len() >= 70,
-        "route population collapsed"
-    );
+    assert!(routes.len() >= 70, "route population collapsed");
 }
 #[test]
 fn architectural_source_registry_requires_real_sources_and_runnable_forcing_functions() {
@@ -300,15 +270,12 @@ fn architectural_source_registry_requires_real_sources_and_runnable_forcing_func
     for (field, value) in [
         ("kind", Value::Null),
         ("sourceLanguage", Value::String("typescript".into())),
+        ("guardLanguage", Value::String("typescript".into())),
         ("sourceFiles", serde_json::json!([])),
         ("sourceRoots", serde_json::json!([])),
         (
             "guard",
-            Value::String("apps/desktop/src/main/services/placeholder.test.ts::reads_json".into()),
-        ),
-        (
-            "requiredChecks",
-            serde_json::json!(["http_registry_matches_actual_bindings"]),
+            Value::String("services/hub-rs/tests/placeholder.rs::reads_json".into()),
         ),
         ("runner", Value::String("echo skipped".into())),
     ] {
@@ -347,15 +314,43 @@ fn architectural_source_registry_requires_real_sources_and_runnable_forcing_func
         ))
         .is_err()
     );
+    // A reviewed route nothing serves, and a served route nobody reviewed.
+    let mut mutant = doc.clone();
+    let mut ghost = mutant["routes"][0].clone();
+    ghost["pattern"] = Value::String("/fixture-ghost".into());
+    mutant["routes"].as_array_mut().unwrap().push(ghost);
+    assert!(
+        std::panic::catch_unwind(|| verify_architectural_registry(
+            &root,
+            HTTP_SOURCE_REGISTRY,
+            &mutant
+        ))
+        .is_err()
+    );
+    let mut mutant = doc.clone();
+    mutant["routes"].as_array_mut().unwrap().remove(0);
+    assert!(
+        std::panic::catch_unwind(|| verify_architectural_registry(
+            &root,
+            HTTP_SOURCE_REGISTRY,
+            &mutant
+        ))
+        .is_err()
+    );
     assert!(
         std::panic::catch_unwind(|| verify_architectural_registry(&root, "unreviewed.json", &doc))
             .is_err()
     );
+    assert_eq!(
+        declared_patterns(
+            r#"Router::new().route("/a", get(a)).nest_service("/b", s); public!("/c", "c", "x");"#
+        ),
+        BTreeSet::from(["/a".to_owned(), "/b".to_owned(), "/c".to_owned()])
+    );
 }
 
-fn windows_guards(workflow: &Value) -> (bool, bool) {
+fn windows_runs_rust_path_tests(workflow: &Value) -> bool {
     let mut rust = false;
-    let mut ts = false;
     for job in workflow["jobs"].as_object().unwrap().values() {
         let runner = job["runs-on"].as_str().unwrap_or("");
         let windows = runner.contains("windows")
@@ -375,25 +370,22 @@ fn windows_guards(workflow: &Value) -> (bool, bool) {
                 .unwrap_or("");
             rust |= run.contains("cargo test")
                 && (cwd == "services/hub-rs" || run.contains("services/hub-rs/Cargo.toml"));
-            ts |= run.contains("vitest")
-                && (run.contains("pathConfinement") || !run.contains(".test.ts"));
         }
     }
-    (rust, ts)
+    rust
 }
 #[test]
-fn windows_ci_runs_both_live_path_implementations() {
+fn windows_ci_runs_the_live_path_implementation() {
     let workflow: Value =
         serde_yaml::from_str(&fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap())
             .unwrap();
-    assert_eq!(windows_guards(&workflow), (true, true));
+    assert!(windows_runs_rust_path_tests(&workflow));
     let mut mutant = workflow.clone();
     for job in mutant["jobs"].as_object_mut().unwrap().values_mut() {
         job["runs-on"] = Value::String("ubuntu-latest".into());
     }
-    assert_eq!(
-        windows_guards(&mutant),
-        (false, false),
+    assert!(
+        !windows_runs_rust_path_tests(&mutant),
         "OS mutation did not disable checks"
     );
     let mut mutant = workflow;
@@ -402,9 +394,8 @@ fn windows_ci_runs_both_live_path_implementations() {
             step.as_object_mut().unwrap().remove("run");
         }
     }
-    assert_eq!(
-        windows_guards(&mutant),
-        (false, false),
+    assert!(
+        !windows_runs_rust_path_tests(&mutant),
         "deleted test commands still counted"
     );
 }

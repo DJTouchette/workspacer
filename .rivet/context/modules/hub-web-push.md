@@ -2,10 +2,10 @@
 title: Hub Web Push (VAPID + agent-needs-you PWA alerts)
 tags: [hub, rust, web-push, vapid, mobile-pwa, notifications]
 related_paths:
-  - "services/hub-rs/src/services/push/mod.rs"
-  - "services/hub-rs/src/services/push/crypto.rs"
-  - "services/hub-rs/src/services/push/watch.rs"
-  - "services/hub-rs/src/services/push/tests.rs"
+  - "services/hub-rs/src/services/topology/push/mod.rs"
+  - "services/hub-rs/src/services/topology/push/crypto.rs"
+  - "services/hub-rs/src/services/topology/push/watch.rs"
+  - "services/hub-rs/src/services/topology/push/tests.rs"
   - "services/hub-rs/assets/web/sw.js"
 owner: Damien Touchette
 last_reviewed: 2026-09-30
@@ -16,10 +16,10 @@ last_reviewed: 2026-09-30
 ## Current Rust ownership
 
 Current identity/subscription ownership and RPCs are in
-`services/hub-rs/src/services/push/mod.rs`; `crypto.rs` and `watch.rs` own
+`services/hub-rs/src/services/topology/push/mod.rs`; `crypto.rs` and `watch.rs` own
 validation/encryption and observed transition handling. The shipping service
 worker is `services/hub-rs/assets/web/sw.js`. Run Rust library tests filtered
-by `services::push` for local contract coverage; they do not establish delivery
+by `services::topology::push` for local contract coverage; they do not establish delivery
 through a real phone service. The Go paths and test command below are retained
 historical pointers, not current source ownership or build requirements.
 
@@ -35,8 +35,9 @@ The hub must remain running to send notifications; the installed `/m` client
 can be closed because its service worker receives Web Push independently of
 the application's bus socket.
 
-`services/hub/cmd/hub/main.go` registers `push.key`, `push.subscribe`,
-`push.unsubscribe`, `push.test`, `push.list`, and `push.revoke`. Subscriptions
+The Rust hub (`services/hub-rs/src/services/topology/push`) registers `push.key`,
+`push.subscribe`, `push.test`, `push.list`, and `push.revoke` (`push.unsubscribe`
+had no caller and was removed; `push.revoke` removes a subscription). Subscriptions
 record the bus caller's token fingerprint and scope through `RPCSubscribeAs`.
 The token validator suppresses delivery after that credential is revoked.
 `push.list` and `push.revoke` are not in view/triage allowlists. Keep those
@@ -48,7 +49,7 @@ invoking it against someone's configured hub during a documentation check.
 
 ## Notification triggers
 
-`Watch` consumes `agent.snapshot`, and `onSnapshot` tracks state by session ID.
+`Watch` consumes `sessions.snapshot`, and `onSnapshot` tracks state by session ID.
 Malformed payloads or missing IDs are ignored. Current triggers are:
 
 - Entering `waiting_approval` or `waiting_input` from a non-blocked state.
@@ -73,7 +74,7 @@ does not select which agent activity a still-authorized device may receive.
 
 ## Snapshot sources
 
-Desktop `apps/desktop/src/main/services/hubTelemetry.ts` emits compact background
+The deleted Electron app's `hubTelemetry.ts` emitted compact background
 snapshots, not whole conversations. Its `isRemoteShareEnabled` gate reads the
 cached effective sharing setting: an environment override or the persisted UI
 toggle. The full-scope brain also emits compatible snapshots with `ambientState`

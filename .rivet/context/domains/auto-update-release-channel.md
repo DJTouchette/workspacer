@@ -4,10 +4,10 @@ tags: [auto-update, native, release, nightly, distribution, windows, signing]
 related_paths:
   - "VERSION"
   - "scripts/check-version.mjs"
-  - "apps/native/src/updates.rs"
-  - "apps/native/src/update_helper.ps1"
-  - "apps/native/src/ui/updater.rs"
-  - "apps/native/src/data_dir.rs"
+  - "apps/native/src/shell/updates.rs"
+  - "apps/native/src/shell/update_helper.ps1"
+  - "apps/native/src/ui/shell/updater.rs"
+  - "apps/native/src/shell/data_dir.rs"
   - "apps/native/packaging/windows/installer.nsi"
   - "apps/native/scripts/package-windows.mjs"
   - "apps/native/scripts/resolve-nsis.mjs"
@@ -24,7 +24,6 @@ related_paths:
   - "scripts/smoke-server-bundle.py"
   - "scripts/hub-migration.py"
   - "services/hub-rs/migration.json"
-  - "apps/desktop/src/main/services/updateService.ts"
 owner: Damien Touchette
 last_reviewed: 2026-11-14
 ---
@@ -32,17 +31,16 @@ last_reviewed: 2026-11-14
 # Updates and release channels
 
 The released product is the native app. Its updater is
-`apps/native/src/updates.rs` with the Windows helper
-`apps/native/src/update_helper.ps1`. The Electron updater is covered only by
+`apps/native/src/shell/updates.rs` with the Windows helper
+`apps/native/src/shell/update_helper.ps1`. The Electron updater is covered only by
 the short note at the end.
 
 ## Version source
 
 The release version is the root `VERSION` file (one line). Native packaging
-scripts, `release.yml` and build stamps read it. `apps/desktop/package.json`
-carries a copy because the `/app` web client reports it;
-`scripts/check-version.mjs` fails CI and the release gate when they differ.
-Nightly builds rewrite both to `<version>-nightly.<stamp>` in the runner.
+scripts, `release.yml` and build stamps read it; `scripts/check-version.mjs`
+fails CI and the release gate when it is not a single release version.
+Nightly builds rewrite it to `<version>-nightly.<stamp>` in the runner.
 
 ## Native updater
 
@@ -169,9 +167,8 @@ the receipts, optionally signs, packages and smoke-tests. It does not compile
 Rust.
 
 `apps/native/scripts/resolve-nsis.mjs` finds `makensis`: `MAKENSIS`, then
-`PATH`, then the standard Program Files folders, then the copy under
-`apps/desktop/node_modules`. The release job uses the runner's NSIS and no
-`node_modules`. Icons come from `apps/native/packaging/icons`.
+`PATH`, then the standard Program Files folders. The release job uses the
+runner's NSIS. Icons come from `apps/native/packaging/icons`.
 
 `windows-payload.mjs` stages `wks-native.exe`, standalone
 `workspacer-rust.exe`, Visual C++ runtime DLLs, licence/icon/README, optional
@@ -186,7 +183,7 @@ preview install's folder, else the default; a preview registration replaced in
 place is retired (uninstall key, registry key, shortcuts) so Windows lists one
 app; a preview in a different folder is left alone. The installer never
 touches `%LOCALAPPDATA%\Workspacer Native` or the preview data folder. The app
-itself renames the data folder on first launch (`apps/native/src/data_dir.rs`)
+itself renames the data folder on first launch (`apps/native/src/shell/data_dir.rs`)
 when that is safe; device-local settings keep their preview-path scope key
 (`RustOptions::settings_scope`).
 
@@ -221,12 +218,10 @@ state, provider credentials or active daemon is used by the smoke.
 
 ## Electron (final 0.170.0)
 
-`apps/desktop/src/main/services/updateService.ts` (electron-updater) remains
-in the tree but no release builds an Electron installer. Installed Electron
-copies stay on 0.170.0: stable installs read the carried-forward
-`latest*.yml`; nightly installs are bridged to 0.170.0 as above. Electron
-packaging (`make package-desktop`, `apps/desktop/electron-builder.yml`) still
-works locally and is not part of a release.
+The Electron app has been deleted from the repository; no release builds an
+Electron installer. Installed Electron copies stay on 0.170.0: stable installs
+read the carried-forward `latest*.yml`; nightly installs are bridged to 0.170.0
+as above.
 
 ## Validation scope
 

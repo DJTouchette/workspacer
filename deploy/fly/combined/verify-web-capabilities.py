@@ -8,7 +8,6 @@ import subprocess
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("app")
 parser.add_argument("machine")
-parser.add_argument("--expect-plugin-admin", action="store_true")
 parser.add_argument("--expect-parity", action="store_true")
 args = parser.parse_args()
 code = r'''
@@ -17,19 +16,9 @@ const token = fs.readFileSync('/data/hub/home/.config/workspacer/remote-token', 
 const base = 'http://127.0.0.1:7895';
 const output = { http: {}, probes: {} };
 const checks = [
-  ['health', '/health'], ['app', '/app/'], ['plugins', '/plugins'],
-  ['examples', '/plugins/examples'],
+  ['health', '/health'], ['plugins', '/plugins'], ['examples', '/plugins/examples'],
 ];
 (async () => {
-  if (expectPluginAdmin) {
-    const assets = '/usr/local/share/workspacer/web/assets';
-    const marker = 'The server returned an invalid build command';
-    const name = fs.readdirSync(assets).find(name => name.endsWith('.js') && fs.readFileSync(assets+'/'+name, 'utf8').includes(marker));
-    if (!name) throw new Error('Expected plugin administration bundle missing');
-    const response = await fetch(base+'/app/assets/'+encodeURIComponent(name), {headers:{Authorization:'Bearer '+token}, signal:AbortSignal.timeout(10000)});
-    output.pluginAdminBundle = {status:response.status, containsImplementation:(await response.text()).includes(marker)};
-    if (!response.ok || !output.pluginAdminBundle.containsImplementation) throw new Error('Expected plugin administration bundle not served');
-  }
   for (const [name, route] of checks) {
     const response = await fetch(base + route, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000) });
     output.http[name] = response.status;
@@ -45,10 +34,10 @@ const checks = [
     }
   }
   const ws = new WebSocket(base.replace('http', 'ws') + '/bus?token=' + encodeURIComponent(token));
-  const probes = ['machine.power', 'remote.pairingInfo', 'providers.checkAll', 'claude.listModels',
-    'sessions.snapshots', 'sessions.recent', 'usage.report', 'usage.pacingSchedule',
-    'routing.preferences.get', 'federation.peers', 'nodes.list', 'jobs.list', 'config.get', 'app.supervisorHome'];
-  if (expectParity) probes.push('desktop.agentRuntimeStatus','desktop.pricingGetRates','desktop.dispatchHistoryRead','desktop.loadBriefBoard','remote.tailscaleInfo','remote.sharingInfo','analytics.summary','federation.peersConfig','ui.fonts');
+  const probes = ['machine.power', 'remote.pairingInfo', 'launch.providers', 'launch.models',
+    'sessions.snapshots', 'sessions.recent', 'usage.report',
+    'routing.preferences.get', 'federation.peers', 'nodes.list', 'jobs.list', 'config.get'];
+  if (expectParity) probes.push('remote.tailscaleInfo','analytics.summary');
   const pending = new Set(probes);
   function finish() {
     clearTimeout(timer); ws.close();
@@ -70,7 +59,6 @@ const checks = [
       ? {status:'ok', ...(Array.isArray(f.result) ? {count:f.result.length} : {})}
       : {status:/no provider/i.test(f.error) ? 'not registered' : /denied|authority|unauthorized|forbidden/i.test(f.error) ? 'forbidden' : 'error'};
     if (f.id === 'remote.tailscaleInfo' && f.op === 'result') output.network={available:f.result.available,serveActive:f.result.serveActive,canServe:f.result.canServe};
-    if (f.id === 'desktop.agentRuntimeStatus' && f.op === 'result') output.runtime=f.result;
     if (f.id === 'machine.power' && f.op === 'result') output.idle = {mode:f.result.idleMode, timeoutSeconds:f.result.idleTimeoutSeconds, quiescent:f.result.idle?.quiescent, calmSeconds:f.result.idle?.calmSeconds, blockerKinds:(f.result.idle?.blockers ?? []).map(b=>b.kind)};
     if (!pending.size) finish();
   };
@@ -79,6 +67,5 @@ const checks = [
 '''
 code = Path(__file__).with_name("web-capability-contract.cjs").read_text() + "\n" + code
 code = "const expectParity = " + ("true" if args.expect_parity else "false") + ";\n" + code
-code = "const expectPluginAdmin = " + ("true" if args.expect_plugin_admin else "false") + ";\n" + code
 subprocess.run(["flyctl", "ssh", "console", "-a", args.app, "--machine", args.machine,
                 "-C", shlex.join(["node", "-e", code])], check=True)

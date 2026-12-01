@@ -4,7 +4,7 @@
     "",
     "Two writers share every config store. The desktop's fileUtils.ts (slugLibrary,",
     "slugLayout, slugSession) and the Go brain's cmd/brain/slug.go decide the",
-    "on-disk NAME for library.save, layouts.save and sessions.save, and either one",
+    "on-disk NAME for library.save and layoutPresets.save, and either one",
     "can answer depending on DELEGATE_CATALOG_TO_BRAIN. slug.go's own header says",
     "it is 'a Go port of fileUtils.ts slug() ... so the brain writes and deletes the",
     "exact same filenames the app does', and layoutService.ts says its path rule",
@@ -55,7 +55,7 @@
       "one cannot quietly stop being validated.",
       "",
       "Held by cmd/brain/corpusvocab_test.go and",
-      "apps/desktop/src/main/services/contractsVocabulary.test.ts. Before those, this",
+      "services/hub-rs/tests/corpus_vocabulary.rs. Before those, this",
       "kind of validation existed for exactly ONE block of ONE fixture."
     ],
     "blocks": {
@@ -68,18 +68,17 @@
           "why"
         ],
         "loaders": [
-          "services/hub-rs/tests/stores.rs::filename_slug_contract_matches_all_three_existing_variants",
-          "apps/desktop/src/main/lib/fileUtils.test.ts::filename slugs — cross-language contract"
+          "services/hub-rs/tests/stores.rs::filename_slug_contract_matches_all_three_existing_variants"
         ]
       }
     }
   },
   "owners": {
-    "services/hub-rs/src/services/stores.rs": [
+    "services/hub-rs/src/services/shell/stores.rs": [
       "layout",
       "session"
     ],
-    "services/hub-rs/src/services/library.rs": [
+    "services/hub-rs/src/services/workspace/library.rs": [
       "library"
     ],
     "apps/desktop/src/main/lib/fileUtils.ts": [

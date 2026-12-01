@@ -1,687 +1,436 @@
-//! Host-owned services, shared by embedded and standalone runtimes.
-pub mod account_setup;
-pub mod agent_lifecycle;
-pub mod agent_ops;
-pub mod agent_spawn;
-pub mod analytics;
-mod atomic_persist;
-pub mod briefs;
-pub mod capability_inventory;
-pub mod config;
-pub mod desktop_workflows;
-pub mod discovery;
-pub mod dispatch_templates;
-pub mod external_claudemon;
-pub mod files;
-pub mod filewatch;
-pub mod fleet_messages;
-pub mod fleet_review;
-pub mod git;
-pub mod harness_binaries;
-pub(crate) mod host_chores;
-pub mod host_resources;
-pub mod host_status;
-pub mod html_card;
-pub mod image_preview;
-pub mod jobs;
-pub(crate) mod keep_warm;
-pub mod kept_sessions;
-pub mod launch_instructions;
-pub mod layout;
-pub mod library;
-pub(crate) mod library_watch;
-pub mod limits;
-pub mod live_controls;
-pub mod machine_power;
-pub mod manager_replacements;
-pub mod manager_requests;
-pub mod message_queue;
-pub mod models;
-pub mod nodes;
-pub mod paths;
-pub mod pricing;
-pub mod profile_accounts;
-pub mod profiles;
-pub mod progress;
-pub mod project_groups;
-pub mod provider_utilities;
-pub mod pull_requests;
-pub(crate) mod push;
-pub mod quiescence;
-pub mod remote_admin;
-pub mod remote_dispatch;
-pub mod roster;
-pub mod routing;
-pub mod search;
-pub mod session_archive;
-pub mod session_facade;
-pub mod session_open;
-pub mod session_seen;
-pub mod sessions;
-pub mod snapshots;
-pub mod spawn_plan;
-pub(crate) mod state_paths;
-pub mod stores;
-pub mod task_store;
-pub mod terminals;
-pub mod thresholds;
-pub mod ui_assets;
-pub mod uploads;
-pub mod usage_prefs;
-pub mod wakes;
-pub mod work_queue;
-pub mod worker_results;
-pub mod workflow_artifacts;
-pub mod workflow_runtime;
-pub mod workflows;
-pub mod worktrees;
-use crate::{Handle, Options};
-use std::{path::PathBuf, sync::Arc};
-
-pub(crate) fn local_lookup(options: &Options) -> task_store::OwnerLookup {
-    let rows = options.session_snapshots.clone();
-    let lifecycle = options.launch_lifecycle.clone();
-    let replacements = options.replacements.clone();
-    Arc::new(move |id| {
-        let row = rows.read().unwrap().get(id).cloned()?;
-        Some(snapshots::with_host_metadata(
-            row,
-            lifecycle.as_deref(),
-            replacements.as_deref(),
-        ))
-    })
-}
-
-/// Minutes a quiet Claude or Codex session keeps its process when hub config
-/// does not set `sessions.idleShutdownMinutes`.
-pub(crate) const DEFAULT_IDLE_SHUTDOWN_MINUTES: u64 = 30;
-
-/// `sessions.idleShutdownMinutes` as the engine's idle threshold: absent or
-/// unreadable means the default, `0` turns idle shutdown off. An idle-stopped
-/// session reads Paused and resumes, same conversation, on its next message.
-pub(crate) fn idle_shutdown_after(config: &serde_json::Value) -> Option<std::time::Duration> {
-    let minutes = match &config["sessions"]["idleShutdownMinutes"] {
-        serde_json::Value::Number(n) => n
-            .as_u64()
-            .or_else(|| n.as_f64().filter(|m| *m >= 0.0).map(|m| m.round() as u64))
-            .unwrap_or(DEFAULT_IDLE_SHUTDOWN_MINUTES),
-        _ => DEFAULT_IDLE_SHUTDOWN_MINUTES,
-    };
-    (minutes > 0).then(|| std::time::Duration::from_secs(minutes.saturating_mul(60)))
-}
-
-/// An agent's `notify` call as the `notify.post` event clients show. Only
-/// the documented fields are carried, each with its documented type.
-fn notification_event(params: &serde_json::Value) -> anyhow::Result<crate::protocol::Event> {
-    let mut data = serde_json::Map::new();
-    for key in [
-        "title",
-        "body",
-        "level",
-        "key",
-        "sessionId",
-        "paneType",
-        "paneSection",
-        "url",
-    ] {
-        match params.get(key) {
-            None | Some(serde_json::Value::Null) => {}
-            Some(serde_json::Value::String(text)) => {
-                if !text.is_empty() {
-                    data.insert(key.into(), text.as_str().into());
-                }
-            }
-            Some(_) => anyhow::bail!("notification {key} must be text"),
-        }
-    }
-    for key in ["silent", "inAppOnly"] {
-        match params.get(key) {
-            None | Some(serde_json::Value::Null) => {}
-            Some(serde_json::Value::Bool(flag)) => {
-                data.insert(key.into(), (*flag).into());
-            }
-            Some(_) => anyhow::bail!("notification {key} must be true or false"),
-        }
-    }
-    data.entry("title").or_insert_with(|| "workspacer".into());
-    data.entry("body").or_insert_with(|| "".into());
-    Ok(crate::protocol::Event::new(
-        "notify.post",
-        "notifications",
-        serde_json::Value::Object(data),
-    ))
-}
-
-pub(crate) fn install_config(
-    mut options: Options,
-    directory: PathBuf,
-    handle: Handle,
-) -> anyhow::Result<Options> {
-    options = host_status::install(options, handle.clone());
-    options = uploads::install(options);
-    let scope = if options.engine.is_some() {
-        "full"
-    } else {
-        "catalog"
-    };
-    let node = options
-        .provider_relay
-        .as_ref()
-        .map(|relay| relay.node_id.clone())
-        .unwrap_or_else(|| {
-            std::env::var("WKS_NODE_ID")
-                .unwrap_or_default()
-                .trim()
-                .to_owned()
-        });
-    options = options.handler("brain.info", move |_, _| {
-        let node = node.clone();
-        async move {
-            let mut info = serde_json::json!({"scope":scope,"provider":"brain"});
-            if !node.is_empty() {
-                info["node"] = node.into();
-            }
-            Ok(info)
-        }
-    });
-    if !options.has_handler("notifications.post") {
-        // No host claimed the notification, so it goes to every attached
-        // client as `notify.post` (the topic jobs already use). A client
-        // decides how to show it; with none attached it is only logged.
-        let notifier = handle.clone();
-        options = options.handler("notifications.post", move |_, params| {
-            let notifier = notifier.clone();
-            async move {
-                let event = notification_event(&params)?;
-                let data = event.data.clone().unwrap_or_default();
-                eprintln!(
-                    "hub: notification: {} — {}",
-                    data["title"].as_str().unwrap_or_default(),
-                    data["body"].as_str().unwrap_or_default()
-                );
-                notifier.publish(event)?;
-                Ok(serde_json::json!({"ok":true}))
-            }
-        });
-    }
-    options = library::install(options, directory.clone(), handle.clone());
-    options = stores::install(options, directory.clone());
-    options = profiles::install(options, directory.clone());
-    if let Some(home) = options.home_dir.clone() {
-        options = profile_accounts::install(options, directory.clone(), home);
-    }
-    let config = Arc::new(config::Config::open(directory.join("config.yaml")));
-    // The work queue's `queue.*` limits live in this same shared file.
-    options.shared_config = Some(config.clone());
-    // The sidebar cleanup prompt's threshold (`sessions.cleanupThreshold`).
-    if let Some(open) = &options.session_open {
-        open.set_config(config.clone());
-    }
-    // Idle shutdown (`sessions.idleShutdownMinutes`): the embedded engine
-    // reads it live on each idle sweep. See `idle_shutdown_after`.
-    if let Some(engine) = &options.engine {
-        let config = config.clone();
-        let source: claudemon::session::store::IdleShutdownSource =
-            Arc::new(move || idle_shutdown_after(&config.get()));
-        if let Err(error) = engine.set_idle_shutdown_source(source) {
-            eprintln!("idle shutdown unavailable: {error:#}");
-        }
-    }
-    if let Some(home) = options.home_dir.clone() {
-        options = provider_utilities::install(options, config.clone(), home);
-    }
-    if let Some(home) = options.home_dir.clone() {
-        options = discovery::install(options, home.clone());
-        options = ui_assets::install(options, home.clone(), directory.clone());
-        options = briefs::install(options, config.clone(), home, handle.clone());
-    }
-    if let Some(home) = options.home_dir.clone() {
-        options = fleet_review::install(options, directory.clone(), home);
-    }
-    options = worktrees::install(options, config.clone());
-    let pull_requests = Arc::new(pull_requests::Service::new(
-        config.clone(),
-        Arc::new(pull_requests::links::Links::open(
-            directory.join("pr-links.json"),
-        )),
-    ));
-    options.pull_requests = Some(pull_requests.clone());
-    options = pull_requests::install(options, pull_requests);
-    let replacements =
-        manager_replacements::ReplacementState::open(directory.join("manager-replacements.json"))?;
-    replacements.recover_status()?;
-    options.message_tracker = Some(manager_replacements::MessageTracker::new(
-        replacements.clone(),
-    ));
-    options.replacements = Some(replacements);
-    if let Some(home) = options.home_dir.clone() {
-        let pricing = Arc::new(pricing::Pricing::new(home.clone()));
-        options = pricing::install(options, pricing.clone());
-        // Catalog-only composition leaves analytics to the desktop provider.
-        // An unavailable local source must not claim and shadow that capability.
-        if options.engine.is_some() {
-            let analytics = Arc::new(analytics::Analytics::open(
-                directory.join("headless-analytics.sqlite"),
-                pricing,
-            )?);
-            let (configured, watcher) = analytics::install(
-                options,
-                analytics,
-                Arc::new(profiles::Profiles::new(directory.clone())),
-                home,
-            );
-            options = configured;
-            options.analytics_watcher = Some(watcher);
-        }
-    }
-    let owner = local_lookup(&options);
-    let definitions = Arc::new(workflows::WorkflowStore::new(
-        directory.clone(),
-        config.clone(),
-    ));
-    let tasks = Arc::new(task_store::TaskStore::open(
-        directory.join("dispatch-history.json"),
-    )?);
-    let workflow = Arc::new(workflow_runtime::WorkflowRuntime::new(
-        definitions,
-        tasks,
-        owner,
-    ));
-    workflow.set_replacements(options.replacements.as_ref().unwrap().clone());
-    if let (Some(home), Some(lifecycle), Some(worktrees), Some(routing)) = (
-        options.home_dir.clone(),
-        options.launch_lifecycle.clone(),
-        options.worktrees.clone(),
-        options.routing.clone(),
-    ) {
-        let coordinator = agent_spawn::SpawnCoordinator::new(
-            directory.clone(),
-            home,
-            config.clone(),
-            lifecycle,
-            workflow.clone(),
-            worktrees,
-            routing,
-        );
-        coordinator.set_replacements(options.replacements.as_ref().unwrap().clone());
-        if let Some(preparation) = options.launch_preparation.clone() {
-            coordinator.set_launch_integrations(handle.clone(), preparation);
-        }
-        options.spawn_coordinator = Some(coordinator.clone());
-        if options.remote_dispatch_execution.is_none()
-            && let Some(engine) = options.engine.clone()
-        {
-            let remote_coordinator = coordinator.clone();
-            let spawn: remote_dispatch::readiness::Spawn =
-                Arc::new(move |caller, admission, params| {
-                    let coordinator = remote_coordinator.clone();
-                    Box::pin(
-                        async move { coordinator.spawn_remote(caller, admission, params).await },
-                    )
-                });
-            options.remote_dispatch_execution = Some(remote_dispatch::readiness::Native::new(
-                config.clone(),
-                engine,
-                spawn,
-            ));
-        }
-        let forks = coordinator.clone();
-        options = options.handler("agents.spawn", move |caller, params| {
-            let coordinator = coordinator.clone();
-            async move { coordinator.spawn_for(caller, params).await }
-        });
-        // A fork is a launch: same coordinator, admission and journal as
-        // agents.spawn, with the source's launch record as its template.
-        options = options.handler("agents.fork", move |caller, params| {
-            let coordinator = forks.clone();
-            async move { coordinator.fork_for(caller, params).await }
-        });
-    }
-    options = manager_requests::install(options, workflow.requests.clone());
-    options.workflow_runtime = Some(workflow.clone());
-    options = options.handler("fleetWorkflows.request", move |_, params| {
-        let workflow = workflow.clone();
-        async move {
-            tokio::task::spawn_blocking(move || {
-                let caller = params["callerSessionId"].as_str().unwrap_or("");
-                anyhow::Ok(workflow.request(&params, caller))
-            })
-            .await?
-        }
-    });
-    options = models::install(options, config.clone());
-    if let Some(engine) = &options.engine {
-        harness_binaries::share_with_engine(engine, config.clone());
-    }
-    for method in [
-        "config.get",
-        "config.reload",
-        "config.getPath",
-        "config.save",
-        "desktop.saveConfig",
-    ] {
-        let service = config.clone();
-        options = options.handler(method, move |caller, params| {
-            let service = service.clone();
-            async move {
-                // File locking and fsync run off the executor. These operations
-                // are bounded and do not interrupt the bus's read loop.
-                tokio::task::spawn_blocking(move || match method {
-                    "config.get" => Ok(service.get()),
-                    "config.reload" => Ok(service.reload()),
-                    "config.getPath" => Ok(serde_json::json!(service.path())),
-                    "desktop.saveConfig" if caller.authenticated_host => {
-                        let partial = params
-                            .get("partial")
-                            .filter(|p| p.is_object())
-                            .cloned()
-                            .ok_or_else(|| {
-                                anyhow::anyhow!("Configuration patch must be an object")
-                            })?;
-                        service.save(partial, true)
-                    }
-                    "desktop.saveConfig" => anyhow::bail!(
-                        "desktop services require the authenticated server owner's connection"
-                    ),
-                    _ => service.save(
-                        if params.is_null() {
-                            serde_json::json!({})
-                        } else {
-                            params
-                        },
-                        false,
-                    ),
-                })
-                .await?
-            }
-        });
-    }
-    Ok(options)
-}
-
-pub(crate) fn install(
-    mut options: Options,
-    handle: Handle,
-    directory: PathBuf,
-) -> anyhow::Result<Options> {
-    let layout = Arc::new(layout::Layout::open(
-        Some(directory.join("layout.json")),
-        handle.clone(),
-    ));
-    let archive = Arc::new(session_archive::SessionArchive::open(
-        Some(directory.join("session-archive.json")),
-        Some(handle.clone()),
-    ));
-    // The shared open set (see `session_open`): every client's Paused
-    // sessions, and the roster always lists its members. Seeded once from
-    // native's legacy per-device `kept_open` settings.
-    let open = Arc::new(session_open::SessionOpen::open(
-        Some(directory.join("session-open.json")),
-        Some(handle.clone()),
-        Some(archive.clone()),
-        kept_sessions::settings_path(),
-    ));
-    // Finished turns nobody has opened yet: shared view state, fed by the
-    // open set's observation.
-    let unseen = Arc::new(session_seen::SessionSeen::open(
-        Some(directory.join("session-seen.json")),
-        Some(handle.clone()),
-    ));
-    open.set_unseen(unseen.clone());
-    options.layout = Some(layout.clone());
-    options.session_open = Some(open.clone());
-    let get_unseen = unseen.clone();
-    let options = options
-        .handler("sessionSeen.get", move |_, _| {
-            let service = get_unseen.clone();
-            async move { Ok(service.get()) }
-        })
-        .handler("sessionSeen.mark", move |_, params| {
-            let service = unseen.clone();
-            async move { tokio::task::spawn_blocking(move || service.mark(params)).await? }
-        });
-    let get = layout.clone();
-    let options = options
-        .handler("layout.get", move |_, _| {
-            let service = get.clone();
-            async move { Ok(service.get()) }
-        })
-        .handler("layout.set", move |caller, params| {
-            let service = layout.clone();
-            async move { service.set(&caller, params) }
-        });
-    // Archive is shared view state, like the layout: every client of this hub
-    // hides the same sessions. It never touches a session's lifecycle.
-    // Archiving also lets the session go from the open set.
-    let get = archive.clone();
-    // Restore puts a session back on the sidebar, marked ended unless it is
-    // known to be live: in the embedded projection, or observed live on the
-    // bus (another provider's rows). A live one clears the mark on its next
-    // snapshot anyway.
-    let projection = options.session_snapshots.clone();
-    let live_check = {
-        let open = open.clone();
-        move |id: &str| {
-            open.observed_live(id)
-                || projection.read().unwrap().get(id).is_some_and(|row| {
-                    roster::live(row) || roster::starting(row, &roster::Ctx::default())
-                })
-        }
-    };
-    let set_archive = archive.clone();
-    let set_open = open.clone();
-    let set_live = live_check.clone();
-    let many_archive = archive.clone();
-    let many_open = open.clone();
-    let many_live = live_check.clone();
-    let options = options
-        .handler("sessionArchive.get", move |_, _| {
-            let service = get.clone();
-            async move { Ok(service.get()) }
-        })
-        .handler("sessionArchive.set", move |_, params| {
-            let service = set_archive.clone();
-            let open = set_open.clone();
-            let live = set_live.clone();
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    let before = service.get()["version"].clone();
-                    let document = service.set(params.clone())?;
-                    // Only an accepted change moves the sidebar.
-                    if document["version"] != before
-                        && let Some(id) = params["sessionId"].as_str()
-                    {
-                        if params["archived"] == true {
-                            open.forget(id);
-                        } else {
-                            open.restore(id, live(id));
-                        }
-                    }
-                    Ok(document)
-                })
-                .await?
-            }
-        })
-        // Bulk Hide/Unhide as ONE archive change (a cleanup's Undo).
-        .handler("sessionArchive.setMany", move |_, params| {
-            let service = many_archive.clone();
-            let open = many_open.clone();
-            let live = many_live.clone();
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    let (document, changed) = service.set_many(params.clone())?;
-                    if params["archived"] == true {
-                        open.forget_many(&changed);
-                    } else {
-                        open.restore_many(&changed, |id| live(id));
-                    }
-                    Ok(document)
-                })
-                .await?
-            }
-        });
-    let get = open.clone();
-    let kept = open.clone();
-    let snooze = open.clone();
-    let cleanup_open = open.clone();
-    let cleanup_archive = archive.clone();
-    let options = options
-        .handler("sessionOpen.get", move |_, _| {
-            let service = get.clone();
-            async move { Ok(service.get()) }
-        })
-        .handler("sessionOpen.set", move |_, params| {
-            let service = open.clone();
-            async move { tokio::task::spawn_blocking(move || service.set(params)).await? }
-        })
-        .handler("sessionOpen.snoozeCleanup", move |_, _| {
-            let service = snooze.clone();
-            async move { tokio::task::spawn_blocking(move || service.snooze_cleanup()).await? }
-        })
-        // Hide every counted ended session (optionally only those whose end
-        // is at least `olderThanMs` old) as ONE archive change; never Paused
-        // or live sessions. `dryRun` only reports.
-        .handler("sessionOpen.cleanup", move |_, params| {
-            let open = cleanup_open.clone();
-            let archive = cleanup_archive.clone();
-            async move {
-                let older = match &params["olderThanMs"] {
-                    serde_json::Value::Null => None,
-                    value => Some(value.as_i64().filter(|ms| *ms >= 0).ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "sessionOpen.cleanup: olderThanMs must be a non-negative number"
-                        )
-                    })?),
-                };
-                let dry_run = match &params["dryRun"] {
-                    serde_json::Value::Null => false,
-                    value => value.as_bool().ok_or_else(|| {
-                        anyhow::anyhow!("sessionOpen.cleanup: dryRun must be a boolean")
-                    })?,
-                };
-                tokio::task::spawn_blocking(move || {
-                    let ids = open.cleanup_candidates(older);
-                    if dry_run {
-                        return Ok(serde_json::json!({"wouldHide": ids}));
-                    }
-                    let (_, hidden) = archive.set_ids(&ids, true)?;
-                    open.forget_many(&hidden);
-                    Ok(serde_json::json!({"hidden": hidden}))
-                })
-                .await?
-            }
-        })
-        // Historical shape (`{sessions:[{sessionId,since}]}`, newest first),
-        // now served from the hub's open set: open, unended ids.
-        .handler("sessions.kept", move |_, _| {
-            let service = kept.clone();
-            async move { Ok(service.kept()) }
-        });
-    let mut prefs = usage_prefs::UsagePrefs::open(Some(directory.join("usage-pacing.json")));
-    if let Some(routing) = options.routing.clone() {
-        prefs = prefs.with_routing(routing);
-    }
-    let prefs = Arc::new(prefs);
-    let get = prefs.clone();
-    Ok(options
-        .handler("usage.pacingSchedule", move |_, params| {
-            let service = get.clone();
-            async move { service.get(params) }
-        })
-        .handler("usage.setPacingSchedule", move |caller, params| {
-            let service = prefs.clone();
-            async move { service.set(&caller, params) }
-        }))
-}
-
-pub(crate) fn atomic_json(
-    path: &std::path::Path,
-    value: &serde_json::Value,
-    private: bool,
-) -> anyhow::Result<()> {
-    use std::io::Write;
-    let parent = path.parent().unwrap_or(std::path::Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(if private {
-                0o600
-            } else {
-                0o644
-            }))?;
-    }
-    #[cfg(not(unix))]
-    let _ = private;
-    // Serialized in memory and written once: serde writes token by token, and
-    // straight to an unbuffered file that is a syscall each, which took about
-    // a second per save of a 2 MB launch journal on Windows.
-    let mut bytes = serde_json::to_vec(value)?;
-    bytes.push(b'\n');
-    file.write_all(&bytes)?;
-    file.as_file().sync_all()?;
-    atomic_persist::persist(file, path)?;
-    Ok(())
-}
-
-pub mod live_streams;
-pub(crate) mod owned_process;
-
+//! Host-owned services, grouped by bounded context (see
+//! `docs/architecture/domain-model.md`, sections 3, 4 and 6).
+//!
+//! Each context folder names what it owns in its module doc and has one
+//! `install(&mut Registrar, &Services)` that registers its bus handlers;
+//! [`namespaces`] says which method namespaces each context owns, and a test
+//! holds every registration to it. `platform` is the shared technical kernel
+//! and registers nothing.
+//!
+//! Startup is two explicit phases. [`Services::build`] constructs every
+//! service more than one context (or the runtime) shares, once, in
+//! data-flow order. Then [`install`] lets each context register its handlers
+//! against those services. No install publishes a service for a later one.
+pub mod accounts;
+pub mod fleet;
+pub mod launch;
 #[cfg(test)]
-mod idle_shutdown_tests {
-    use super::*;
-    use serde_json::json;
-    use std::time::Duration;
+mod layering;
+pub mod namespaces;
+pub mod platform;
+pub mod scheduling;
+pub mod sessions;
+pub mod shell;
+pub mod topology;
+pub mod usage;
+pub mod workspace;
 
-    #[test]
-    fn idle_shutdown_config_defaults_on_and_zero_turns_it_off() {
-        let minutes = |m: u64| Some(Duration::from_secs(m * 60));
-        assert_eq!(
-            idle_shutdown_after(&json!({})),
-            minutes(DEFAULT_IDLE_SHUTDOWN_MINUTES)
-        );
-        assert_eq!(
-            idle_shutdown_after(&json!({"sessions":{"idleShutdownMinutes":5}})),
-            minutes(5)
-        );
-        assert_eq!(
-            idle_shutdown_after(&json!({"sessions":{"idleShutdownMinutes":0}})),
-            None
-        );
-        assert_eq!(
-            idle_shutdown_after(&json!({"sessions":{"idleShutdownMinutes":"soon"}})),
-            minutes(DEFAULT_IDLE_SHUTDOWN_MINUTES),
-            "an unreadable value keeps the default rather than leaking processes"
-        );
-        assert_eq!(
-            idle_shutdown_after(&json!({"sessions":{"idleShutdownMinutes":-3}})),
-            minutes(DEFAULT_IDLE_SHUTDOWN_MINUTES)
-        );
+/// Kept at the old path for the native app (`check_all`,
+/// `resolve_spawn_binary`).
+pub use launch::models;
+/// Kept at the old path for the native app (`PowerProvider`).
+pub use topology::machine_power;
+
+use crate::{Handle, Options, Registrar};
+use serde_json::Value;
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, RwLock},
+};
+
+type Task = tokio::task::JoinHandle<anyhow::Result<()>>;
+/// Session rows by id: the hub projection, or the paired-worker proxies.
+pub(crate) use sessions::row::Rows;
+
+/// The config directory of a hub that serves its own configuration: set, and
+/// not a `--hub-only` control plane (the Fly hub), whose upstream worker
+/// serves configuration through the provider relay.
+pub(crate) fn configured_dir(options: &Options) -> Option<PathBuf> {
+    options
+        .config_dir
+        .clone()
+        .filter(|_| !options.control_plane_only)
+}
+
+/// What the bus server listens on, for the contexts that expose it.
+pub(crate) struct Endpoints {
+    pub address: Option<SocketAddr>,
+    pub mcp_address: Option<SocketAddr>,
+    pub trusted_hosts: crate::server::policy::TrustedHosts,
+}
+
+/// The shared service handles, built once by [`Services::build`] and given
+/// by reference to every context's `install`.
+///
+/// A handle is here because another context or the runtime reads it; a
+/// service only one context uses is built inside that context's install. Each
+/// is `None` when this hub's configuration does not provide it (no config
+/// directory, no engine, a control plane), exactly as before the split.
+pub struct Services {
+    /// The host configuration the hub started with.
+    pub(crate) host: Arc<Options>,
+    pub(crate) handle: Handle,
+    pub(crate) endpoints: Endpoints,
+    /// The hub's session projection, and paired workers' proxied rows.
+    pub(crate) session_snapshots: Rows,
+    pub(crate) remote_proxy_snapshots: Rows,
+    /// Each context's facts about a session row, in a fixed order.
+    pub(crate) enrichers: sessions::snapshots::SnapshotEnrichers,
+    /// Topology's provider relay curates with the central hub's layout.
+    pub(crate) upstream_layout: Option<Arc<RwLock<Value>>>,
+
+    // Shell
+    pub(crate) config: Option<Arc<shell::config::Config>>,
+    pub(crate) layout: Option<Arc<shell::layout::Layout>>,
+    pub(crate) provider_utilities: Option<Arc<shell::provider_utilities::Service>>,
+
+    // Fleet
+    pub(crate) replacements: Option<Arc<fleet::manager_replacements::ReplacementState>>,
+    pub(crate) message_tracker: Option<Arc<fleet::manager_replacements::MessageTracker>>,
+    pub(crate) workflow_runtime: Option<Arc<fleet::workflow_runtime::WorkflowRuntime>>,
+    pub(crate) wakes: Option<Arc<fleet::wakes::Wakes>>,
+    pub(crate) workflow_artifacts: Option<Arc<fleet::workflow_artifacts::Service>>,
+    /// Fleet behind the port Sessions owns.
+    pub(crate) fleet_hooks: Arc<dyn sessions::fleet_hooks::FleetHooks>,
+
+    // Launch
+    pub(crate) lifecycle: Option<Arc<launch::agent_lifecycle::Lifecycle>>,
+    pub(crate) spawn_coordinator: Option<Arc<launch::agent_spawn::SpawnCoordinator>>,
+    /// How this hub runs a paired worker's launch (host-supplied, or the
+    /// spawn coordinator's); Scheduling and Topology both read it.
+    pub(crate) remote_execution: Option<Arc<dyn topology::remote_dispatch::Execution>>,
+
+    // Usage & Routing
+    pub(crate) routing: Option<Arc<usage::routing::RoutingService>>,
+
+    // Workspace
+    pub(crate) pull_requests: Option<Arc<workspace::pull_requests::Service>>,
+
+    // Sessions
+    pub(crate) confirmed_controls: Arc<sessions::live_controls::ConfirmedControls>,
+    pub(crate) view_sets: Option<sessions::ViewSets>,
+    pub(crate) terminals: Option<Arc<sessions::terminals::Terminals>>,
+    pub(crate) roster: sessions::roster::Sources,
+    pub(crate) live_streams: Option<Arc<sessions::live_streams::LiveStreams>>,
+
+    // Scheduling
+    pub(crate) work_queue: Option<Arc<scheduling::work_queue::WorkQueue>>,
+    pub(crate) jobs: Option<scheduling::Jobs>,
+}
+
+impl Services {
+    /// Build every shared service from the host configuration, in data-flow
+    /// order: each step reads only what an earlier step built.
+    pub(crate) fn build(
+        mut host: Options,
+        handle: Handle,
+        endpoints: Endpoints,
+    ) -> anyhow::Result<Self> {
+        let configured = configured_dir(&host);
+        let session_snapshots = host.session_snapshots.clone();
+        let remote_proxy_snapshots = host.remote_proxy_snapshots.clone();
+        let confirmed_controls = host.confirmed_controls.clone();
+        let upstream_layout = host.upstream_layout.take().or_else(|| {
+            host.provider_relay
+                .as_ref()
+                .is_some_and(|relay| relay.scope == crate::provider_relay::Scope::Full)
+                .then(|| Arc::new(RwLock::new(Value::Null)))
+        });
+
+        // Shell: the shared config.yaml, the layout and provider utilities.
+        let config = configured.as_ref().map(|directory| {
+            Arc::new(shell::config::Config::open_after(
+                directory.join("config.yaml"),
+                host.config_dir_before_start.take(),
+            ))
+        });
+        let layout = host.data_dir.as_ref().map(|directory| {
+            Arc::new(shell::layout::Layout::open(
+                Some(directory.join("layout.json")),
+                handle.clone(),
+            ))
+        });
+        let provider_utilities = match (&config, &host.home_dir) {
+            (Some(config), Some(home)) => Some(shell::provider_utilities::Service::new(
+                config.clone(),
+                home.clone(),
+                host.engine.clone(),
+            )),
+            _ => None,
+        };
+
+        // Fleet: manager replacement state, which owner lookups, the spawn
+        // coordinator and the session service all read.
+        let lineage = configured
+            .as_ref()
+            .map(|directory| fleet::open_lineage(directory))
+            .transpose()?;
+
+        // Launch: the lifecycle journal and its MCP launch preparation.
+        let (lifecycle, launch_preparation) =
+            launch::open_lifecycle(&host, &handle, endpoints.mcp_address)?;
+
+        // Usage & Routing: the routing policy (or the one a fixture supplied).
+        let routing = match host.routing.take() {
+            Some(routing) => Some(routing),
+            None => match host.config_dir.clone() {
+                Some(directory) => Some(Arc::new(usage::routing::RoutingService::open(directory)?)),
+                None => None,
+            },
+        };
+
+        // Snapshot enrichment, applied in this order: Launch's lifecycle,
+        // then Fleet's replacement facts.
+        let mut enrichers = sessions::snapshots::SnapshotEnrichers::default();
+        if let Some(lifecycle) = &lifecycle {
+            enrichers.register(lifecycle.clone());
+        }
+        if let Some(lineage) = &lineage {
+            enrichers.register(lineage.state.clone());
+        }
+        let owner_lookup =
+            sessions::snapshots::local_lookup(session_snapshots.clone(), enrichers.clone());
+
+        // Workspace: worktrees (the spawn coordinator allocates them) and
+        // pull request links (the session service enriches rows with them).
+        let (worktrees, pull_requests) = match (&configured, &config) {
+            (Some(directory), Some(config)) => (
+                host.home_dir
+                    .clone()
+                    .map(|home| workspace::worktrees::Worktrees::new(home, config.clone())),
+                Some(workspace::open_pull_requests(directory, config.clone())),
+            ),
+            _ => (None, None),
+        };
+
+        // Fleet: dispatch records and the workflow runtime over them, wakes,
+        // and workflow artifacts (with an engine).
+        let workflow_runtime = match (&configured, &config) {
+            (Some(directory), Some(config)) => Some(fleet::open_workflow_runtime(
+                directory,
+                config.clone(),
+                lineage
+                    .as_ref()
+                    .map(|lineage| lineage.state.clone())
+                    .expect("replacement state opens with the config directory"),
+                owner_lookup.clone(),
+            )?),
+            _ => None,
+        };
+        let tasks = workflow_runtime
+            .as_ref()
+            .map(|workflow| workflow.tasks.clone());
+        let wakes = host.engine.clone().map(|engine| {
+            fleet::wakes::open(
+                engine,
+                owner_lookup.clone(),
+                session_snapshots.clone(),
+                enrichers.clone(),
+                tasks.clone(),
+                lineage.as_deref(),
+            )
+        });
+        let workflow_artifacts = match (&host.engine, &host.home_dir, &host.config_dir) {
+            (Some(_), Some(home), Some(config_dir)) => Some(fleet::workflow_artifacts::open(
+                home.clone(),
+                config_dir.clone(),
+                session_snapshots.clone(),
+                lifecycle.clone(),
+            )),
+            _ => None,
+        };
+        let fleet_hooks = Arc::new(fleet::hooks::SessionHooks {
+            tasks,
+            wakes: wakes.clone(),
+            lineage: lineage.clone(),
+            artifacts: workflow_artifacts.clone(),
+        });
+
+        // Launch: the spawn coordinator, and the execution remote dispatch
+        // runs paired workers' launches with.
+        let mut remote_execution = host.remote_dispatch_execution.take();
+        let spawn_coordinator = match (
+            &configured,
+            &config,
+            &host.home_dir,
+            &lifecycle,
+            &worktrees,
+            &routing,
+            &workflow_runtime,
+        ) {
+            (
+                Some(directory),
+                Some(config),
+                Some(home),
+                Some(lifecycle),
+                Some(worktrees),
+                Some(routing),
+                Some(workflow),
+            ) => {
+                let coordinator = launch::agent_spawn::SpawnCoordinator::new(
+                    directory.clone(),
+                    home.clone(),
+                    config.clone(),
+                    lifecycle.clone(),
+                    workflow.clone(),
+                    worktrees.clone(),
+                    routing.clone(),
+                );
+                coordinator.set_replacements(Arc::new(fleet::hooks::SpawnLineage(
+                    lineage
+                        .as_ref()
+                        .map(|lineage| lineage.state.clone())
+                        .expect("replacement state opens with the config directory"),
+                )));
+                if let Some(preparation) = launch_preparation.clone() {
+                    coordinator.set_launch_integrations(handle.clone(), preparation);
+                }
+                if remote_execution.is_none()
+                    && let Some(engine) = host.engine.clone()
+                {
+                    remote_execution = Some(launch::remote_execution(
+                        &coordinator,
+                        config.clone(),
+                        engine,
+                    ));
+                }
+                Some(coordinator)
+            }
+            _ => None,
+        };
+
+        // Sessions: the shared open/seen/archive sets, terminals, the roster
+        // inputs and live conversation streams.
+        let view_sets = host
+            .data_dir
+            .as_ref()
+            .map(|directory| sessions::ViewSets::open(directory, &handle));
+        let terminals = host.engine.clone().map(|engine| {
+            sessions::terminals::Terminals::new(
+                engine,
+                handle.clone(),
+                sessions::terminals::home(&host),
+            )
+        });
+        let roster = sessions::roster::Sources {
+            layout: layout.clone(),
+            upstream_layout: upstream_layout.clone(),
+            open: view_sets.as_ref().map(|sets| sets.open.clone()),
+            terminals: terminals.clone(),
+        };
+        let live_streams = host.engine.clone().map(|engine| {
+            sessions::live_streams::LiveStreams::new(
+                engine,
+                session_snapshots.clone(),
+                roster.clone(),
+            )
+        });
+
+        // Scheduling: the work queue, then jobs, which submit through it.
+        let work_queue = scheduling::work_queue::open(
+            &host,
+            handle.clone(),
+            config.clone(),
+            remote_execution.clone(),
+        )?;
+        let jobs = scheduling::Jobs::open(&host, handle.clone(), work_queue.clone());
+
+        Ok(Self {
+            host: Arc::new(host),
+            handle,
+            endpoints,
+            session_snapshots,
+            remote_proxy_snapshots,
+            enrichers,
+            upstream_layout,
+            config,
+            layout,
+            provider_utilities,
+            replacements: lineage.as_ref().map(|lineage| lineage.state.clone()),
+            message_tracker: lineage.as_ref().map(|lineage| lineage.tracker.clone()),
+            workflow_runtime,
+            wakes,
+            workflow_artifacts,
+            fleet_hooks,
+            lifecycle,
+            spawn_coordinator,
+            remote_execution,
+            routing,
+            pull_requests,
+            confirmed_controls,
+            view_sets,
+            terminals,
+            roster,
+            live_streams,
+            work_queue,
+            jobs,
+        })
     }
 
-    #[test]
-    fn an_agent_notification_becomes_a_notify_post_event_with_only_documented_fields() {
-        let event = notification_event(&json!({
-            "title":"Build finished","body":"All green","level":"success",
-            "sessionId":"abc","silent":true,"topic":"agent.snapshot","hub":"forged"
-        }))
-        .unwrap();
-        assert_eq!(event.topic, "notify.post");
-        assert!(event.hub.is_empty());
-        assert_eq!(
-            event.data,
-            Some(json!({
-                "title":"Build finished","body":"All green","level":"success",
-                "sessionId":"abc","silent":true
-            }))
-        );
-        assert_eq!(
-            notification_event(&json!({})).unwrap().data,
-            Some(json!({"title":"workspacer","body":""}))
-        );
-        assert!(notification_event(&json!({"title":4})).is_err());
-        assert!(notification_event(&json!({"silent":"yes"})).is_err());
+    /// The config directory of a hub that serves its own configuration.
+    pub(crate) fn configured_dir(&self) -> Option<PathBuf> {
+        configured_dir(&self.host)
     }
+
+    /// A session row from the hub projection with every context's host
+    /// metadata: who owns a dispatch record, whom a wake reaches.
+    pub(crate) fn local_lookup(&self) -> sessions::snapshots::RowLookup {
+        sessions::snapshots::local_lookup(self.session_snapshots.clone(), self.enrichers.clone())
+    }
+
+    /// The shared open set, with a data directory.
+    pub(crate) fn session_open(&self) -> Option<Arc<sessions::session_open::SessionOpen>> {
+        self.view_sets.as_ref().map(|sets| sets.open.clone())
+    }
+}
+
+/// The observers and tasks the installed contexts started. The runtime owns
+/// them from here: it selects on the tasks and shuts each down.
+pub(crate) struct Running {
+    pub file_watches: Option<Arc<workspace::filewatch::Watches>>,
+    pub filewatch_task: Option<Task>,
+    pub library_watcher: Option<Arc<workspace::library_watch::Watcher>>,
+    pub analytics_watcher: Option<Arc<usage::analytics::Watcher>>,
+    pub thresholds: Option<Arc<fleet::thresholds::Thresholds>>,
+    pub threshold_task: Option<Task>,
+    pub session_task: Option<Task>,
+    pub work_queue_task: Option<Task>,
+    pub jobs_task: Option<Task>,
+    pub topology: topology::Running,
+}
+
+/// Installs every context on `registrar`, against the services built before.
+/// Registration is order-free except for the few `fallback_handler` defaults,
+/// which each context registers after anything that could own the method
+/// first; the order below also starts each context's work in data-flow
+/// order (workflow artifacts start after the session service's first seed).
+pub(crate) async fn install(
+    registrar: &mut Registrar,
+    services: &Services,
+) -> anyhow::Result<Running> {
+    shell::install(registrar, services);
+    accounts::install(registrar, services);
+    let analytics_watcher = usage::install(registrar, services)?;
+    let (file_watches, filewatch_task, library_watcher) = workspace::install(registrar, services);
+    let (thresholds, threshold_task) = fleet::install(registrar, services);
+    launch::install(registrar, services);
+    let session_task = sessions::install(registrar, services).await?;
+    if let Some(service) = &services.workflow_artifacts {
+        service.start();
+    }
+    let (work_queue_task, jobs_task) = scheduling::install(registrar, services);
+    let topology = topology::install(registrar, services).await?;
+    Ok(Running {
+        file_watches,
+        filewatch_task,
+        library_watcher,
+        analytics_watcher,
+        thresholds,
+        threshold_task,
+        session_task,
+        work_queue_task,
+        jobs_task,
+        topology,
+    })
 }

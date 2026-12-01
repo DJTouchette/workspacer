@@ -15,7 +15,6 @@ mkdir -p /data/logs
 exec setpriv --reuid=wks --regid=wks --init-groups \
   /usr/local/bin/workspacer-rust serve --quiet --host 0.0.0.0 --hub-port 7895 \
   --trusted-host "${HUB_TRUSTED_HOSTS:-${FLY_APP_NAME:?}.fly.dev}" \
-  --webapp-dir /usr/local/share/workspacer/web \
   --home-dir "$WKS_HOME" --config-dir "$XDG_CONFIG_HOME/workspacer" \
   --data-dir "$XDG_CONFIG_HOME/workspacer-hub" \
   --claudemon-db-path "${WKS_STATE_DB:-$XDG_DATA_HOME/claudemon/state.db}"

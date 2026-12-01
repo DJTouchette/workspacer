@@ -1054,6 +1054,85 @@ fn build_prompt_blocks(prompt: &ManagedPrompt) -> Vec<Value> {
     blocks
 }
 
+// ── Provider port ────────────────────────────────────────────────────────────
+
+/// Antigravity's [`ProviderAdapter`](super::adapter::ProviderAdapter): a
+/// headless ACP driver that takes inline images and exposes its brain
+/// directory's child agents as subagent conversations.
+pub struct AntigravityAdapter;
+
+/// The one Antigravity adapter, returned by [`super::adapter::managed_adapter`].
+pub static ADAPTER: AntigravityAdapter = AntigravityAdapter;
+
+impl super::adapter::ProviderAdapter for AntigravityAdapter {
+    fn provider(&self) -> crate::session::state::Provider {
+        crate::session::state::Provider::Antigravity
+    }
+
+    fn spawn(&self, launch: super::adapter::ManagedLaunch<'_>) {
+        let payload = launch.payload;
+        // Headless from its first instant: stamped before the driver starts.
+        launch
+            .store
+            .set_transport(launch.session_id, crate::session::state::Transport::Stream);
+        spawn_session(
+            launch.store.clone(),
+            launch.conv.clone(),
+            SpawnConfig {
+                session_id: launch.session_id.to_string(),
+                cwd: payload.cwd.clone(),
+                bin: launch.bin,
+                model: payload.model.clone(),
+                effort: payload.effort.clone(),
+                permission_mode: payload.permission_mode.clone(),
+                resume: payload.resume.clone(),
+                extra_args: payload.extra_args.clone(),
+                skill_roots: payload.skill_roots.clone(),
+                env: payload.env.clone(),
+                yolo: payload.yolo,
+                facade: launch.facade,
+            },
+        );
+    }
+
+    fn honours_spawn_env(&self) -> bool {
+        true
+    }
+
+    fn lists_models(&self) -> bool {
+        true
+    }
+
+    fn list_models<'a>(
+        &self,
+        bin: &'a str,
+        cwd: &'a str,
+    ) -> super::adapter::BoxFuture<'a, anyhow::Result<Vec<ModelInfo>>> {
+        Box::pin(list_models(bin, cwd))
+    }
+
+    fn image_use(&self) -> crate::session::images::ImageUse {
+        crate::session::images::ImageUse::Inline
+    }
+
+    fn subagent_conversation<'a>(
+        &self,
+        _state: &'a crate::session::state::SessionState,
+        agent_id: &'a str,
+    ) -> Option<super::adapter::BoxFuture<'a, Result<super::adapter::SubagentReplay, String>>> {
+        Some(Box::pin(async move {
+            super::antigravity_artifacts::replay_subagent(agent_id)
+                .await
+                .map(|replay| super::adapter::SubagentReplay {
+                    seq: replay.seq,
+                    first_seq: Some(replay.first_seq),
+                    items: replay.items,
+                })
+                .map_err(|error| error.to_string())
+        }))
+    }
+}
+
 // ── Live driver ──────────────────────────────────────────────────────────────
 
 struct QueuedPrompt {
@@ -1195,12 +1274,10 @@ async fn run_driver(
         .permission_mode
         .as_deref()
         .and_then(map_permission_mode)
-        .unwrap_or_else(|| {
-            if cfg.yolo {
-                ("auto", true, "bypassPermissions")
-            } else {
-                ("default", false, "default")
-            }
+        .unwrap_or(if cfg.yolo {
+            ("auto", true, "bypassPermissions")
+        } else {
+            ("default", false, "default")
         });
     yolo_live.store(initial_mode.1 || cfg.yolo, Ordering::Relaxed);
     store.set_observed_permission_mode(&session_id, initial_mode.2);
@@ -1401,13 +1478,7 @@ async fn run_driver(
                                 store.set_slash_commands(&session_id, commands);
                             }
                             if let Some(title) = meta.title {
-                                store.update_state(&session_id, |s| {
-                                    if s.thread_name.as_deref() == Some(title.as_str()) {
-                                        return false;
-                                    }
-                                    s.thread_name = Some(title.clone());
-                                    true
-                                });
+                                store.set_thread_name(&session_id, Some(title));
                             }
                             if !updates.is_empty() && !(replaying && suppress_replay) {
                                 apply_updates(
@@ -2241,9 +2312,7 @@ async fn sync_brain_artifacts(
         return;
     };
     *last_stamps = snap.stamps.clone();
-    store.update_state(session_id, |s| {
-        super::antigravity_artifacts::apply_snapshot(s, snap)
-    });
+    store.record_subagent_artifacts(session_id, snap.subagents, snap.tasks);
 }
 
 fn format_rpc_error(err: &Value) -> String {

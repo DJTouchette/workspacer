@@ -6,11 +6,10 @@ related_paths:
   - "services/hub-rs/src/mcp/ui.rs"
   - "services/hub-rs/assets/mcp-tools.json"
   - "services/hub-rs/assets/mcp-help.json"
-  - "services/hub-rs/src/services/session_facade.rs"
+  - "services/hub-rs/src/services/launch/session_facade.rs"
   - "services/hub-rs/tests/mcp.rs"
-  - "apps/native/src/ui_requests.rs"
+  - "apps/native/src/shell/ui_requests.rs"
   - "scripts/mcp-catalog.py"
-  - "apps/desktop/src/main/services/mcpFacadeDaemon.ts"
 owner: Damien Touchette
 last_reviewed: 2026-11-14
 ---
@@ -38,9 +37,9 @@ descriptions of `open_pane`, `open_browser`, `run_ui_action` and `notify`
 describe native behaviour: `open_browser` offers an `http(s)` page that the
 person opens in their own browser; `open_pane` names the views the app has;
 unknown pane types and action ids show a notice and do nothing. What the
-native window does with each request is in `apps/native/src/ui_requests.rs`.
+native window does with each request is in `apps/native/src/shell/ui_requests.rs`.
 
-`notify` reaches clients as a `notify.post` event when no host claims
+`notify` reaches clients as a `notifications.posted` event when no host claims
 `notifications.post` (see
 [shared desktop services](headless-desktop-services.md)).
 
@@ -85,7 +84,7 @@ A configured but unverified Rust facade refuses launch before minting. This is
 an explicit change from the retired Go brain's omit-and-continue fallback.
 Deliberately disabled facade mode remains supported and does not invent a URL
 or credential. Failed checks are not cached, so later healthy preparation can
-recover. See `services/hub-rs/src/services/session_facade.rs` for these distinct
+recover. See `services/hub-rs/src/services/launch/session_facade.rs` for these distinct
 ownership modes.
 
 ## Supervision
@@ -113,7 +112,7 @@ polls later changes; clients caching `tools/list` may need to reconnect.
   revisions, scope filtering.
 - `services/hub-rs/src/mcp/ui.rs` unit tests: UI tool to topic mapping, and
   that `open_guide`/`open_plugin` map to nothing.
-- `apps/native/src/ui_requests.rs` unit tests: what the native window accepts.
+- `apps/native/src/shell/ui_requests.rs` unit tests: what the native window accepts.
 - `mcpFacadeDaemon.test.ts` (Electron only): exact adoption/readiness and
   stale-restart race.
 - The Go facade tests (`facade_test.go`, `auth_test.go`, `tiers_test.go`,

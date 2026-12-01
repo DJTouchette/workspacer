@@ -5,7 +5,7 @@ author: codex
 confidence: high
 suggested_doc: agent-spawn
 related_paths:
-  - services/hub-rs/src/services/task_store/project.rs
+  - services/hub-rs/src/services/fleet/task_store/project.rs
   - services/hub-rs/tests/agent_spawn.rs
   - services/hub-rs/tests/task_store.rs
 promoted: false

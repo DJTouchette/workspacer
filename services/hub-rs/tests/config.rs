@@ -4,7 +4,7 @@ use workspacer_hub::{
         ModelSelection, claude_argv_model, manager_preferences, normalize_model_input,
         normalize_model_selection,
     },
-    services::config::{
+    services::shell::config::{
         Config, deep_merge, defaults, drop_host_trusted, merge_patch, strip_top_level_block,
     },
 };
@@ -321,7 +321,7 @@ fn unreadable_existing_file_is_preserved_even_when_its_directory_is_writable() {
     // Directory replacement is possible, so a false successful read would
     // really overwrite recoverable data. Restrict only the original file.
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child
         .args([
@@ -518,7 +518,7 @@ async fn config_bus_reports_refused_maps_and_roundtrips_unknown_object_settings(
         )
         .await
         .unwrap();
-    let models = client.call("claude.listModels", json!({})).await.unwrap();
+    let models = client.call("launch.models", json!({})).await.unwrap();
     assert_eq!(models["defaultModel"], "opus");
     assert_eq!(models["seen"], json!(["sonnet"]));
     assert_eq!(models["aliases"].as_array().unwrap().len(), 6);
@@ -561,6 +561,53 @@ fn first_load_warns_about_missing_established_config_but_seeds_both_cases() {
         if established {
             assert!(stderr.contains("config.yaml"));
         }
+    }
+}
+
+/// The real start order: local integrations write the pairing identity (and
+/// its lock) into the config directory, then the hub's config store loads for
+/// the first time. Only state from before this start is evidence of loss.
+#[test]
+fn a_fresh_start_writes_identity_before_config_without_crying_state_loss() {
+    const CHILD: &str = "WORKSPACER_CONFIG_LOSS_START_ROOT";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let root = std::path::PathBuf::from(root);
+        let mut options = workspacer_hub::Options::default();
+        options.config_dir = Some(root.join("config"));
+        options.data_dir = Some(root.join("hub"));
+        workspacer_hub::backend::configure_local_integrations(&mut options).unwrap();
+        assert!(root.join("config/remote-token").is_file());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let hub = workspacer_hub::Hub::start(options).unwrap();
+            hub.ready().await.unwrap();
+            hub.shutdown().unwrap();
+        });
+        assert!(root.join("config/config.yaml").is_file());
+        return;
+    }
+    for established in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        if established {
+            let config = root.path().join("config");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(config.join("remote-token"), "fixture\n").unwrap();
+            std::fs::write(config.join("tokens.json"), "[]").unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_fresh_start_writes_identity_before_config_without_crying_state_loss",
+                "--nocapture",
+            ])
+            .env(CHILD, root.path())
+            .env("HOME", root.path())
+            .env("XDG_CONFIG_HOME", root.path().join("xdg"))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(stderr.contains("STATE LOSS"), established, "{stderr}");
     }
 }
 

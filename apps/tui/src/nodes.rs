@@ -4,9 +4,9 @@
 //! Fly machine). The hub owns the registry and the state machine; this module
 //! owns everything the TUI needs to read one honestly, and the two async tasks
 //! that talk to the bus. The wire contract is
-//! `.workspacer/reports/2026-08-24-fly-wake-contract.md`, and this is the Rust
-//! twin of the renderer's `apps/desktop/src/renderer/src/lib/remoteNodes.ts` —
-//! same states, same words, same refusals.
+//! `.workspacer/reports/2026-08-24-fly-wake-contract.md`, and this was the Rust
+//! twin of the retired Electron renderer's `remoteNodes.ts` — same states, same
+//! words, same refusals.
 //!
 //! Three things here are load-bearing and none is obvious:
 //!
@@ -40,9 +40,11 @@
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
+use workspacer_kernel::methods;
 
 use crate::app::AppMsg;
 use crate::bus::BusClient;
+use crate::types::HostName;
 
 // ── the state machine ───────────────────────────────────────────────────────
 
@@ -133,7 +135,8 @@ pub struct NodeLastExit {
 /// `node.state_changed` all carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeView {
-    pub id: String,
+    /// The Node's name in the hub's registry: a Host name.
+    pub id: HostName,
     pub label: String,
     pub state: NodeState,
     /// One human sentence, written to be read. Empty is normal for `available`.
@@ -186,7 +189,7 @@ pub fn node_from_row(raw: &Value) -> Option<NodeView> {
         (exit != NodeLastExit::default()).then_some(exit)
     });
     Some(NodeView {
-        id: id.to_string(),
+        id: HostName::from(id),
         label: label.to_string(),
         state: raw
             .get("state")
@@ -484,7 +487,7 @@ pub fn describe_wake_error(err: &str) -> String {
 /// hub outage is not this surface's to own, and blanking the list on a
 /// reconnect blip would render a broken hub as a hub with no nodes.
 pub async fn seed_nodes(bus: BusClient, tx: UnboundedSender<AppMsg>) {
-    match bus.call("nodes.list", json!({})).await {
+    match bus.call(methods::NODES_LIST, json!({})).await {
         Ok(v) => {
             let _ = tx.send(AppMsg::Nodes(Some(nodes_from_rows(&v))));
         }
@@ -503,8 +506,8 @@ pub async fn seed_nodes(bus: BusClient, tx: UnboundedSender<AppMsg>) {
 /// That is the design, not a missing await: a real `waking` state beats a
 /// spinner on a held request, and it is why there is no queue for input typed
 /// during a wake.
-pub async fn wake_node(bus: BusClient, id: String, tx: UnboundedSender<AppMsg>) {
-    let msg = match bus.call("nodes.wake", json!({ "id": id })).await {
+pub async fn wake_node(bus: BusClient, id: HostName, tx: UnboundedSender<AppMsg>) {
+    let msg = match bus.call(methods::NODES_WAKE, json!({ "id": id })).await {
         Ok(v) => AppMsg::NodeWake {
             id,
             node: node_from_row(&v).map(Box::new),
@@ -805,7 +808,7 @@ mod tests {
             "bus disconnected",
             "bus write failed",
             "requires host authority",
-            "no provider for agents.spawn",
+            "no provider for launch.spawn",
             "",
         ] {
             assert!(!is_registry_absent(real), "{real} is a real failure");
@@ -890,9 +893,9 @@ mod tests {
 // state vocabulary is under active edit, and a self-contained block is the
 // cheapest thing to merge.
 //
-// `contracts/node-view-cases.json` is the corpus. The other loaders are
-// `services/hub/internal/nodes/view_test.go` (the side that WRITES the payload)
-// and `apps/desktop/src/renderer/tests/remoteNodes.test.ts`.
+// `contracts/node-view-cases.json` is the corpus. Its other loaders were the
+// retired Go hub's `internal/nodes/view_test.go` (the side that WROTE the
+// payload) and the retired Electron renderer's `remoteNodes.test.ts`.
 //
 // THE POINT OF THE `null` COLUMN. This client is BEHIND the contract: the sleep
 // path added `stopping` to the hub, the desktop and /m and not here, so

@@ -6,11 +6,9 @@
   },
   "hub": [
     "federation.peers",
-    "federation.peersConfig",
-    "federation.savePeersConfig",
     "files.upload",
     "fleet.quiescence",
-    "host.resources",
+    "hosts.resources",
     "jobs.history",
     "jobs.list",
     "jobs.propose",
@@ -24,21 +22,19 @@
     "nodes.list",
     "nodes.sleep",
     "nodes.wake",
-    "plugins.prepareLaunch",
     "plugins.tools",
     "projectGroups.list",
     "projectGroups.remove",
     "projectGroups.save",
-    "projects.linkMatrix",
-    "projects.links",
-    "projects.removeLink",
-    "projects.setLink",
+    "projectLinks.matrix",
+    "projectLinks.list",
+    "projectLinks.remove",
+    "projectLinks.set",
     "push.key",
     "push.list",
     "push.revoke",
     "push.subscribe",
     "push.test",
-    "push.unsubscribe",
     "queue.cancel",
     "queue.config",
     "queue.list",
@@ -47,7 +43,6 @@
     "queue.targets",
     "remote.pairingInfo",
     "remote.setSharing",
-    "remote.sharingInfo",
     "remote.tailscaleInfo",
     "remote.tailscaleServe",
     "remote.tokenGetOrCreate",
@@ -64,104 +59,65 @@
     "sessionArchive.setMany",
     "sessionOpen.cleanup",
     "sessionOpen.get",
-    "sessionOpen.set",
     "sessionOpen.snoozeCleanup",
     "sessionSeen.get",
     "sessionSeen.mark",
-    "usage.pacingSchedule",
-    "usage.report",
-    "usage.setPacingSchedule"
+    "usage.report"
   ],
   "full": [
-    "agents.close",
+    "sessions.close",
     "agents.dispatchPrepare",
     "agents.dispatchReplay",
-    "agents.fork",
-    "agents.list",
-    "agents.notifyWhen",
-    "agents.orphans",
-    "agents.reparent",
-    "agents.reportProgress",
-    "agents.sendMessage",
-    "agents.review",
-    "agents.setGoal",
-    "agents.clearGoal",
-    "agents.windowsSandboxSetup",
-    "agents.rename",
-    "agents.spawn",
+    "launch.fork",
+    "fleet.notifyWhen",
+    "sessions.orphans",
+    "sessions.reparent",
+    "fleet.reportProgress",
+    "sessions.sendMessage",
+    "sessions.review",
+    "sessions.setGoal",
+    "sessions.clearGoal",
+    "sessions.windowsSandboxSetup",
+    "sessions.rename",
+    "launch.spawn",
     "analytics.recent",
     "analytics.summary",
-    "app.getCwd",
-    "app.supervisorHome",
+    "fs.cwd",
     "brain.info",
-    "brief.append",
-    "brief.archive",
-    "brief.check",
-    "claude.answer",
-    "claude.approve",
-    "claude.compact",
-    "claude.gate",
-    "claude.handoffAgentBrief",
-    "claude.handoffBrief",
-    "claude.handoffSummaryBrief",
-    "claude.listModels",
-    "claude.mcpReconnect",
-    "claude.profiles.add",
-    "claude.profiles.list",
-    "claude.profiles.remove",
-    "claude.profiles.update",
-    "claude.revert",
-    "claude.rewindFiles",
-    "claude.sessionsForDir",
-    "claude.setEffort",
-    "claude.setFastMode",
-    "claude.setModel",
-    "claude.setPermissionMode",
-    "claude.signal",
+    "briefs.append",
+    "briefs.archive",
+    "briefs.check",
+    "sessions.answer",
+    "sessions.approve",
+    "sessions.compact",
+    "sessions.gate",
+    "launch.handoffAgentBrief",
+    "launch.handoffBrief",
+    "launch.handoffSummaryBrief",
+    "sessions.mcpReconnect",
+    "profiles.add",
+    "profiles.list",
+    "profiles.remove",
+    "profiles.update",
+    "sessions.revert",
+    "sessions.rewindFiles",
+    "sessions.forDirectory",
+    "sessions.setEffort",
+    "sessions.setFastMode",
+    "sessions.setModel",
+    "sessions.setPermissionMode",
+    "sessions.signal",
     "config.get",
     "config.getPath",
     "config.reload",
     "config.save",
-    "desktop.agentRuntimeStatus",
-    "desktop.agentSuggestTitle",
-    "desktop.claudeProfilesAccounts",
-    "desktop.claudeProfilesAdd",
-    "desktop.claudeProfilesAddAccount",
-    "desktop.claudeProfilesLoginStatus",
-    "desktop.claudeProfilesRemove",
-    "desktop.claudeProfilesUpdate",
-    "desktop.diagnose",
-    "desktop.dispatchHistoryRead",
-    "desktop.downloadProjectIcon",
-    "desktop.filePickerList",
-    "desktop.fleetReviewForget",
-    "desktop.fleetReviewRead",
-    "desktop.fleetWorkflowRequest",
-    "desktop.htmlCardReadDiff",
-    "desktop.installUiFont",
-    "desktop.keepWarmHeartbeats",
-    "desktop.loadBriefBoard",
-    "desktop.managerReplacement",
-    "desktop.managerRequestPrepare",
-    "desktop.managerRequestSend",
-    "desktop.moveBriefCard",
-    "desktop.pricingGetRates",
-    "desktop.pricingSaveOverrides",
-    "desktop.providerReadiness",
-    "desktop.readFileBytes",
-    "desktop.saveConfig",
-    "desktop.sessionGrantReconcile",
-    "desktop.taskInspectorEdit",
-    "desktop.taskInspectorOpen",
-    "desktop.toolsStatus",
-    "desktop.workflowAgentConversation",
-    "desktop.workflowAgentTranscript",
-    "desktop.worktreeCreate",
-    "desktop.worktreeInfo",
-    "desktop.worktreeRemove",
+    "app.diagnose",
+    "ui.downloadProjectIcon",
+    "workflows.request",
+    "ui.htmlCardDiff",
+    "launch.providerReadiness",
     "files.receiveUpload",
     "fleet.dispatchCapabilities",
-    "fleetWorkflows.request",
     "fs.compareWrite",
     "fs.listDir",
     "fs.listEntries",
@@ -172,7 +128,6 @@
     "fs.write",
     "git.commit",
     "git.commitDiff",
-    "git.commitNumstat",
     "git.diff",
     "git.discard",
     "git.log",
@@ -182,9 +137,9 @@
     "git.stage",
     "git.status",
     "git.unstage",
-    "layouts.delete",
-    "layouts.list",
-    "layouts.save",
+    "layoutPresets.delete",
+    "layoutPresets.list",
+    "layoutPresets.save",
     "library.list",
     "library.remove",
     "library.save",
@@ -193,23 +148,21 @@
     "pr.detect",
     "pr.forBranch",
     "pr.get",
-    "pr.link",
+    "sessions.linkPullRequest",
     "pr.providers",
     "pr.reply",
     "pr.resolve",
-    "pr.session",
+    "sessions.pullRequest",
     "usage.refresh",
     "pr.threads",
-    "pr.unlink",
-    "providers.checkAll",
-    "providers.listModels",
+    "sessions.unlinkPullRequest",
+    "launch.providers",
+    "launch.models",
     "search.project",
     "sessions.attachTerminal",
     "sessions.conversation",
-    "sessions.delete",
     "sessions.detachTerminal",
-    "sessions.list",
-    "sessions.load",
+    "layoutPresets.load",
     "sessions.mcpStatus",
     "sessions.queueAdd",
     "sessions.queueClear",
@@ -221,7 +174,6 @@
     "sessions.forget",
     "sessions.history",
     "sessions.recent",
-    "sessions.save",
     "sessions.snapshot",
     "sessions.snapshots",
     "sessions.subagentConversation",
@@ -233,17 +185,16 @@
     "sessions.transcript",
     "terminals.create",
     "terminals.open",
-    "ui.asset",
-    "ui.fonts"
+    "ui.asset"
   ],
   "catalog": [
     "brain.info",
-    "claude.listModels",
-    "claude.profiles.add",
-    "claude.profiles.list",
-    "claude.profiles.remove",
-    "claude.profiles.update",
-    "claude.sessionsForDir",
+    "launch.models",
+    "profiles.add",
+    "profiles.list",
+    "profiles.remove",
+    "profiles.update",
+    "sessions.forDirectory",
     "config.get",
     "config.getPath",
     "config.reload",
@@ -253,35 +204,220 @@
     "fs.listEntries",
     "fs.read",
     "fs.write",
-    "layouts.delete",
-    "layouts.list",
-    "layouts.save",
+    "layoutPresets.delete",
+    "layoutPresets.list",
+    "layoutPresets.save",
     "library.list",
     "library.remove",
     "library.save",
-    "sessions.delete",
-    "sessions.list",
-    "sessions.load",
-    "sessions.save"
+    "layoutPresets.load"
   ],
-  "architecturalRetirements": {
+  "architecturalRetirements": {},
+  "droppedMethods": {
+    "agents.list": {
+      "reason": "Merged into sessions.snapshots, which the same handler answered with the same rows (domain model, section 5a: one name per method).",
+      "mergedInto": "sessions.snapshots"
+    },
+    "agents.summarizeStatus": {
+      "reason": "Only the Electron main process answered it; no Rust handler serves it, and its MCP tool summarize_agent_status always reported it unavailable, so both are removed (domain model, section 5)."
+    },
+    "app.supervisorHome": {
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "claude.listModels": {
+      "reason": "Merged into launch.models: one model catalog handler, which answers Claude's alias catalog when no other provider is named (domain model, section 5a: one name per method).",
+      "mergedInto": "launch.models"
+    },
+    "desktop.agentRuntimeStatus": {
+      "reason": "Electron-only host status panels, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.agentSuggestTitle": {
+      "reason": "Electron-only host status panels, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.claudeProfilesAccounts": {
+      "reason": "Electron-only Claude profile accounts UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.claudeProfilesAdd": {
+      "reason": "Merged into profiles.add, which the same handler answered (domain model, section 5a: one name per method).",
+      "mergedInto": "profiles.add"
+    },
+    "desktop.claudeProfilesAddAccount": {
+      "reason": "Electron-only Claude profile accounts UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.claudeProfilesLoginStatus": {
+      "reason": "Electron-only Claude profile accounts UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.claudeProfilesRemove": {
+      "reason": "Electron-only Claude profile accounts UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.claudeProfilesUpdate": {
+      "reason": "Merged into profiles.update, which the same handler answered (domain model, section 5a: one name per method).",
+      "mergedInto": "profiles.update"
+    },
+    "desktop.dispatchHistoryRead": {
+      "reason": "Electron-only manager replacement, request prepare, dispatch history and task inspector UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.filePickerList": {
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.fleetReviewForget": {
+      "reason": "Electron-only fleet review board, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.fleetReviewRead": {
+      "reason": "Electron-only fleet review board, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.fleetWorkflowRequest": {
+      "reason": "Merged into workflows.request: the owner's wrapper answered the same workflow runtime without a caller session, which workflows.request does when no callerSessionId is given (domain model, section 5a: one name per method).",
+      "mergedInto": "workflows.request"
+    },
+    "desktop.installUiFont": {
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.keepWarmHeartbeats": {
+      "reason": "Electron-only host status panels, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.loadBriefBoard": {
+      "reason": "Electron-only brief board UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.managerReplacement": {
+      "reason": "Electron-only manager replacement, request prepare, dispatch history and task inspector UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.managerRequestPrepare": {
+      "reason": "Electron-only manager replacement, request prepare, dispatch history and task inspector UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.managerRequestSend": {
+      "reason": "Sent a captured manager request; with desktop.managerRequestPrepare gone nothing captures one, so the method was inert and went with its delivery plumbing."
+    },
+    "desktop.moveBriefCard": {
+      "reason": "Electron-only brief board UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.pricingGetRates": {
+      "reason": "Electron-only pricing overrides editor, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.pricingSaveOverrides": {
+      "reason": "Electron-only pricing overrides editor, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.readFileBytes": {
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.saveConfig": {
+      "reason": "Merged into config.save: the owner's connection now saves host-trusted keys through config.save itself (any other caller's save still drops them), so the owner-only duplicate is gone (domain model, section 5a: one name per method).",
+      "mergedInto": "config.save"
+    },
+    "desktop.sessionGrantReconcile": {
+      "reason": "Electron-only host status panels, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.taskInspectorEdit": {
+      "reason": "Electron-only manager replacement, request prepare, dispatch history and task inspector UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.taskInspectorOpen": {
+      "reason": "Electron-only manager replacement, request prepare, dispatch history and task inspector UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.toolsStatus": {
+      "reason": "Electron-only host status panels, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.workflowAgentConversation": {
+      "reason": "Electron-only workflow agent viewer, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.workflowAgentTranscript": {
+      "reason": "Electron-only workflow agent viewer, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.worktreeCreate": {
+      "reason": "Electron-only worktree management UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.worktreeInfo": {
+      "reason": "Electron-only worktree management UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.worktreeRemove": {
+      "reason": "Electron-only worktree management UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "federation.peersConfig": {
+      "reason": "Electron-only federation peer config editor, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "federation.savePeersConfig": {
+      "reason": "Electron-only federation peer config editor, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "fleet.dispatches": {
+      "reason": "Only the Electron main process answered it; no Rust handler serves it, and its MCP tool list_dispatches always failed, so both are removed (domain model, section 5)."
+    },
+    "git.commitNumstat": {
+      "reason": "Electron-only sharing info, usage pacing schedule and commit numstat views, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "layouts.delete": {
+      "reason": "Merged into layoutPresets.delete: saved layout templates and saved sessions were two stores of the same thing, a saved layout preset; the saved-session store (load, summaries, the legacy tab form) answers both (domain model, section 5a: one name per method).",
+      "mergedInto": "layoutPresets.delete"
+    },
+    "layouts.list": {
+      "reason": "Merged into layoutPresets.list: saved layout templates and saved sessions were two stores of the same thing, a saved layout preset; the saved-session store (load, summaries, the legacy tab form) answers both (domain model, section 5a: one name per method).",
+      "mergedInto": "layoutPresets.list"
+    },
+    "layouts.save": {
+      "reason": "Merged into layoutPresets.save: saved layout templates and saved sessions were two stores of the same thing, a saved layout preset; the saved-session store (load, summaries, the legacy tab form) answers both (domain model, section 5a: one name per method).",
+      "mergedInto": "layoutPresets.save"
+    },
     "plugins.prepareLaunch": {
-      "reason": "Private callback from the Go brain process is replaced by owned in-process launch integration with actor-verified launch authority. External plugin prepare methods remain callable only through the validated integration path.",
-      "replacement": "services/hub-rs/src/plugins/launch.rs",
-      "tests": "services/hub-rs/src/plugins/launch/tests.rs"
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "push.unsubscribe": {
+      "reason": "Electron-only web push unsubscribe without a caller, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "remote.sharingInfo": {
+      "reason": "Electron-only sharing info, usage pacing schedule and commit numstat views, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "replay.close": {
+      "reason": "Electron-only transcript worktree replay (never had a Rust handler), dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "replay.diff": {
+      "reason": "Electron-only transcript worktree replay (never had a Rust handler), dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "replay.open": {
+      "reason": "Electron-only transcript worktree replay (never had a Rust handler), dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "replay.read": {
+      "reason": "Electron-only transcript worktree replay (never had a Rust handler), dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "replay.seek": {
+      "reason": "Electron-only transcript worktree replay (never had a Rust handler), dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "sessionOpen.set": {
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "ui.fonts": {
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "usage.pacingSchedule": {
+      "reason": "Electron-only sharing info, usage pacing schedule and commit numstat views, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "usage.setPacingSchedule": {
+      "reason": "Electron-only sharing info, usage pacing schedule and commit numstat views, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
     }
+  },
+  "droppedEvents": {
+    "sessions.stateChanged": {
+      "reason": "Only the hub's external-claudemon link published it, bridged from the daemon's event feed for the Electron app; that link was removed with the app, and native, workspacer serve and Fly Nodes never published it. Its {sessionId, hookEvent, mode, cwd} payload was a strict subset of the sessions.snapshot row (sessionId, last_event, mode, cwd), which every hub publishes on each change, so consumers moved there (domain model, section 5b).",
+      "mergedInto": "sessions.snapshot"
+    }
+  },
+  "renamedEvents": {
+    "agent.conversation.*": "sessions.conversation.*",
+    "agent.snapshot": "sessions.snapshot",
+    "agent.state_changed": "sessions.stateChanged",
+    "agent.statusline": "sessions.statusline",
+    "host.resources": "hosts.resources",
+    "notify.post": "notifications.posted",
+    "projects.linksChanged": "projectLinks.changed"
   },
   "currentAdditions": {
     "fs.compareWrite": {
       "authority": "fs.write",
       "reason": "Rust host conditional file write: the same authenticated ambient host-path authority as fs.write. Canonical absolute path selects the file; contents and expected are inert text, force only bypasses the content comparison. None grants provider, process, permission or caller-identity authority."
     },
-    "claude.handoffSummaryBrief": {
-      "authority": "claude.handoffBrief",
+    "launch.handoffSummaryBrief": {
+      "authority": "launch.handoffBrief",
       "reason": "Rust live-controls handoff tier between the mechanical and agent briefs: the caller supplies only a validated session id. The hub builds the same deterministic digest plus a bounded, credential-masked conversation tail, asks its configured title harness (Haiku for Claude) for one tool-less completion, and writes a hub-named file under ~/.workspacer/handoffs, falling back to the mechanical brief. No caller path, argv, model, provider or permission reaches the process, and nothing is sent to the source session."
     },
     "pr.providers": {
-      "authority": "providers.checkAll",
+      "authority": "launch.providers",
       "reason": "Rust pull-request provider status: no params. Reports whether the gh and az CLIs are on the hub's PATH (with that binary path) and signed in, by running their fixed token commands with hub-chosen argv; the token is held only in the hub's memory cache, never persisted or returned. No caller path, argv or provider value reaches a process."
     },
     "pr.detect": {
@@ -312,21 +448,79 @@
       "authority": "git.push",
       "reason": "Rust pull-request thread resolve/unresolve: an external state change as the signed-in user, comparable to git.push. url is parsed, threadId selects a thread on that pull request and resolved is a strict boolean. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote."
     },
-    "pr.link": {
-      "authority": "agents.rename",
-      "reason": "Rust session pull-request link: like agents.rename, a hub-owned session-state mutation. sessionId is validated as one segment and must name a local session; url must parse as a GitHub or Azure DevOps pull request URL; source is the closed enum user|agent and an agent cannot replace a user's choice. The link is persisted in the hub's own pr-links.json and the session's agent.snapshot is republished with pullRequest; one read-only provider fetch fills in details."
+    "sessions.linkPullRequest": {
+      "authority": "sessions.rename",
+      "reason": "Rust session pull-request link: like sessions.rename, a hub-owned session-state mutation. sessionId is validated as one segment and must name a local session; url must parse as a GitHub or Azure DevOps pull request URL; source is the closed enum user|agent and an agent cannot replace a user's choice. The link is persisted in the hub's own pr-links.json and the session's sessions.snapshot is republished with pullRequest; one read-only provider fetch fills in details."
     },
-    "pr.unlink": {
-      "authority": "agents.rename",
-      "reason": "Rust session pull-request unlink: like agents.rename, a hub-owned session-state mutation. sessionId is validated as one segment; the hub records an explicit unlink in its own pr-links.json and republishes that session's agent.snapshot. No path, argv, URL or provider access."
+    "sessions.unlinkPullRequest": {
+      "authority": "sessions.rename",
+      "reason": "Rust session pull-request unlink: like sessions.rename, a hub-owned session-state mutation. sessionId is validated as one segment; the hub records an explicit unlink in its own pr-links.json and republishes that session's sessions.snapshot. No path, argv, URL or provider access."
     },
-    "pr.session": {
+    "sessions.pullRequest": {
       "authority": "sessions.snapshot",
-      "reason": "Rust session pull-request read: sessionId is validated as one segment and the hub returns that session's stored link from its own pr-links.json, the same pullRequest value the agent.snapshot feed already carries. No path, network or process access."
+      "reason": "Rust session pull-request read: sessionId is validated as one segment and the hub returns that session's stored link from its own pr-links.json, the same pullRequest value the sessions.snapshot feed already carries. No path, network or process access."
     },
     "usage.refresh": {
-      "authority": "providers.checkAll",
+      "authority": "launch.providers",
       "reason": "Rust usage refresh: no params. Has the hub's own daemon re-read every configured Claude login's plan usage now, by running the installed claude CLI with daemon-chosen argv and one get_usage control request (no prompt, no model call), then returns the same projection as usage.report. Presses within ten seconds share one refresh. No caller path, argv, account or provider value reaches a process; not offered to the view or triage tiers."
     }
+  },
+  "renamedMethods": {
+    "agents.clearGoal": "sessions.clearGoal",
+    "agents.close": "sessions.close",
+    "agents.fork": "launch.fork",
+    "agents.notifyWhen": "fleet.notifyWhen",
+    "agents.orphans": "sessions.orphans",
+    "agents.rename": "sessions.rename",
+    "agents.reparent": "sessions.reparent",
+    "agents.reportProgress": "fleet.reportProgress",
+    "agents.review": "sessions.review",
+    "agents.sendMessage": "sessions.sendMessage",
+    "agents.setGoal": "sessions.setGoal",
+    "agents.spawn": "launch.spawn",
+    "agents.windowsSandboxSetup": "sessions.windowsSandboxSetup",
+    "app.getCwd": "fs.cwd",
+    "brief.append": "briefs.append",
+    "brief.archive": "briefs.archive",
+    "brief.check": "briefs.check",
+    "claude.answer": "sessions.answer",
+    "claude.approve": "sessions.approve",
+    "claude.compact": "sessions.compact",
+    "claude.gate": "sessions.gate",
+    "claude.handoffAgentBrief": "launch.handoffAgentBrief",
+    "claude.handoffBrief": "launch.handoffBrief",
+    "claude.handoffSummaryBrief": "launch.handoffSummaryBrief",
+    "claude.mcpReconnect": "sessions.mcpReconnect",
+    "claude.profiles.add": "profiles.add",
+    "claude.profiles.list": "profiles.list",
+    "claude.profiles.remove": "profiles.remove",
+    "claude.profiles.update": "profiles.update",
+    "claude.revert": "sessions.revert",
+    "claude.rewindFiles": "sessions.rewindFiles",
+    "claude.sessionsForDir": "sessions.forDirectory",
+    "claude.setEffort": "sessions.setEffort",
+    "claude.setFastMode": "sessions.setFastMode",
+    "claude.setModel": "sessions.setModel",
+    "claude.setPermissionMode": "sessions.setPermissionMode",
+    "claude.signal": "sessions.signal",
+    "desktop.diagnose": "app.diagnose",
+    "desktop.downloadProjectIcon": "ui.downloadProjectIcon",
+    "desktop.htmlCardReadDiff": "ui.htmlCardDiff",
+    "desktop.providerReadiness": "launch.providerReadiness",
+    "fleetWorkflows.request": "workflows.request",
+    "host.resources": "hosts.resources",
+    "pr.link": "sessions.linkPullRequest",
+    "pr.session": "sessions.pullRequest",
+    "pr.unlink": "sessions.unlinkPullRequest",
+    "projects.linkMatrix": "projectLinks.matrix",
+    "projects.links": "projectLinks.list",
+    "projects.removeLink": "projectLinks.remove",
+    "projects.setLink": "projectLinks.set",
+    "providers.checkAll": "launch.providers",
+    "providers.listModels": "launch.models",
+    "sessions.delete": "layoutPresets.delete",
+    "sessions.list": "layoutPresets.list",
+    "sessions.load": "layoutPresets.load",
+    "sessions.save": "layoutPresets.save"
   }
 }

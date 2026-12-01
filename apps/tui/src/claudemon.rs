@@ -1,8 +1,7 @@
 //! claudemon REST + SSE client — the TUI's source of truth.
 //!
-//! A standalone TUI can't use the hub-bus capabilities (`agents.list`, etc.):
-//! those are registered by the Electron main process and absent when it isn't
-//! running. claudemon, however, exposes the whole surface over plain HTTP on
+//! A `--direct` TUI has no hub, so the hub-bus capabilities (`sessions.snapshots`,
+//! etc.) are not there. claudemon, however, exposes the whole surface over plain HTTP on
 //! loopback — list, transcript, approve/answer/message/signal, spawn, and a
 //! `/events` SSE stream. Since it's all localhost we hand-roll the requests
 //! over a TCP socket rather than pull in a full HTTP stack.
@@ -15,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
-use crate::types::Agent;
+use crate::types::{Agent, SessionId, SessionMode};
 
 /// A chunk of raw PTY output for a session, streamed from `/sessions/:id/stream`.
 pub struct PtyChunk {
@@ -117,14 +116,16 @@ impl Claudemon {
 
     /// The session's current mode (unknown/input/responding/approval/...), or
     /// None if it can't be read. Used to wait until a fresh agent is ready.
-    pub async fn session_mode(&self, session_id: &str) -> Option<String> {
+    pub async fn session_mode(&self, session_id: &str) -> Option<SessionMode> {
+        #[derive(Deserialize)]
+        struct Row {
+            mode: SessionMode,
+        }
         let v = self
             .get_json(&format!("/sessions/{session_id}"))
             .await
             .ok()?;
-        v.get("mode")
-            .and_then(|m| m.as_str())
-            .map(|s| s.to_string())
+        Row::deserialize(&v).ok().map(|row| row.mode)
     }
 
     // ── control ───────────────────────────────────────────────────────────
@@ -272,7 +273,7 @@ impl Claudemon {
         effort: Option<&str>,
         yolo: bool,
         session_id: &str,
-    ) -> Result<String> {
+    ) -> Result<SessionId> {
         let mut body = json!({ "provider": provider, "cwd": cwd, "yolo": yolo });
         if let Some(m) = model {
             add_model_wire_fields(&mut body, provider, m);
@@ -284,10 +285,7 @@ impl Claudemon {
             body["session_id"] = json!(session_id);
         }
         let resp = self.post_json("/sessions/spawn-managed", &body).await?;
-        resp.get("session_id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| anyhow!("spawn-managed response missing session_id"))
+        spawned_id(resp, "spawn-managed")
     }
 
     /// Spawn a Claude session on the **stream** transport — claudemon's headless
@@ -313,7 +311,7 @@ impl Claudemon {
         resume: Option<&str>,
         extra_args: &[String],
         env: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<String> {
+    ) -> Result<SessionId> {
         let mut body = json!({ "provider": "claude", "cwd": cwd, "yolo": yolo });
         if let Some(m) = model {
             let m = m.trim();
@@ -336,10 +334,7 @@ impl Claudemon {
             body["env"] = json!(env);
         }
         let resp = self.post_json("/sessions/spawn-managed", &body).await?;
-        resp.get("session_id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| anyhow!("spawn-managed response missing session_id"))
+        spawned_id(resp, "spawn-managed")
     }
 
     /// List the models a managed provider can launch with, live-queried from its
@@ -462,7 +457,7 @@ impl Claudemon {
         env: Map<String, Value>,
         session_id: &str,
         model: Option<&str>,
-    ) -> Result<String> {
+    ) -> Result<SessionId> {
         let mut body = json!({
             "argv": argv,
             "cwd": cwd,
@@ -478,10 +473,7 @@ impl Claudemon {
             add_model_wire_fields(&mut body, "claude", model);
         }
         let resp = self.post_json("/sessions/spawn", &body).await?;
-        resp.get("session_id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| anyhow!("spawn response missing session_id"))
+        spawned_id(resp, "spawn")
     }
 
     // ── HTTP plumbing ───────────────────────────────────────────────────────
@@ -584,6 +576,17 @@ pub(crate) fn add_model_wire_fields(body: &mut Value, provider: &str, model: &st
     }
 }
 
+/// The new session's id from a claudemon spawn reply (`{"session_id": …}`).
+fn spawned_id(resp: Value, route: &str) -> Result<SessionId> {
+    #[derive(Deserialize)]
+    struct Spawned {
+        session_id: SessionId,
+    }
+    serde_json::from_value::<Spawned>(resp)
+        .map(|spawned| spawned.session_id)
+        .map_err(|_| anyhow!("{route} response missing session_id"))
+}
+
 /// Fold a `(status, body)` from [`Claudemon::post_status`] into a `Result`: on a
 /// 2xx return the body; otherwise pull `body.error` (the daemon's message) or
 /// fall back to `fallback`.
@@ -631,14 +634,14 @@ pub fn spawn_events(base: String) -> mpsc::UnboundedReceiver<DaemonEvent> {
 /// rate limits), streamed from `/statusline/stream`.
 #[derive(Debug)]
 pub struct StatusLineMsg {
-    pub session_id: String,
+    pub session_id: SessionId,
     pub status_line: crate::types::StatusLine,
 }
 
 /// The `/statusline/stream` frame shape (claudemon's `StatusLineUpdate`).
 #[derive(Deserialize)]
 struct StatusLineFrame {
-    session_id: String,
+    session_id: SessionId,
     status_line: crate::types::StatusLine,
 }
 
@@ -745,7 +748,7 @@ async fn status_line_connect(base: &str, tx: &mpsc::UnboundedSender<StatusLineMs
 /// how a client sequences them and when it must resync.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ConvDelta {
-    pub session_id: String,
+    pub session_id: SessionId,
     #[serde(default)]
     pub seq: u64,
     #[serde(default)]
@@ -1066,12 +1069,14 @@ mod tests {
         let cm2 = cm.clone();
         let s = sid.clone();
         let reader = tokio::spawn(async move {
-            let _ = cm2.read_pty_stream(&s, &tx).await;
+            let _ = cm2.read_pty_stream(s.as_str(), &tx).await;
         });
 
         // Let the stream attach, then type a line `cat` will echo back.
         tokio::time::sleep(Duration::from_millis(300)).await;
-        cm.input_bytes(&sid, b"PINGPONG\n").await.expect("input");
+        cm.input_bytes(sid.as_str(), b"PINGPONG\n")
+            .await
+            .expect("input");
 
         let mut buf = Vec::new();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -1081,7 +1086,7 @@ mod tests {
             }
         }
         reader.abort();
-        let _ = cm.signal(&sid, "SIGTERM").await;
+        let _ = cm.signal(sid.as_str(), "SIGTERM").await;
 
         let text = String::from_utf8_lossy(&buf);
         eprintln!(
@@ -1119,7 +1124,7 @@ mod tests {
             };
             eprintln!(
                 "  {} [{}] {} — {extra}",
-                &a.session_id[..8.min(a.session_id.len())],
+                &a.session_id.as_str()[..8.min(a.session_id.as_str().len())],
                 a.state(),
                 a.cwd_str()
             );

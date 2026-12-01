@@ -343,7 +343,7 @@ async fn conditional_write_has_exactly_plain_write_authority_and_canonical_path_
     }
     for method in ["fs.write", "fs.compareWrite"] {
         assert!(
-            workspacer_hub::services::files::call(
+            workspacer_hub::services::workspace::files::call(
                 method,
                 json!({"path":"relative.txt","contents":"after","expected":"before","force":true}),
                 root.path()

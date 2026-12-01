@@ -1,12 +1,18 @@
 //! Workspace UI tests on the GPUI test platform, one file per area. Fixtures
 //! and helpers shared by more than one area live here.
 use super::*;
+use crate::ui::workspace::file_viewer;
 use gpui::{TestAppContext, VisualTestContext, size};
 use gpui_component::Root;
+#[allow(unused_imports)]
+use wks_native::requests::{
+    ContextRequest, ConversationRequest, FleetRequest, LaunchRequest, RequestState,
+    SessionsRequest, ShellRequest, TopologyRequest, WorkspaceRequest,
+};
 use wks_native::{
-    controller::Receipt,
-    features::Request,
-    model::{ConversationSnapshot, Item, Session, Transcript},
+    controller::ActionReceipt, conversation::transcript::ConversationSnapshot,
+    conversation::transcript::Item, conversation::transcript::Transcript,
+    sessions::session::Session,
 };
 
 mod archiving;
@@ -79,15 +85,16 @@ pub(super) fn fixture(
 /// Reads the launch form and project list issue on their own; none of
 /// them launches, selects or writes anything.
 fn project_read(command: &Command) -> bool {
-    use wks_native::features::Request;
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
     matches!(
         command,
         Command::LoadModels { .. }
             | Command::Request(
-                Request::Projects
-                    | Request::ProjectGroups
-                    | Request::InspectProject { .. }
-                    | Request::BrowseFolders { .. }
+                ContextRequest::Workspace(WorkspaceRequest::Projects)
+                    | ContextRequest::Workspace(WorkspaceRequest::ProjectGroups)
+                    | ContextRequest::Workspace(WorkspaceRequest::InspectProject { .. })
+                    | ContextRequest::Workspace(WorkspaceRequest::BrowseFolders { .. })
             )
     )
 }
@@ -98,25 +105,24 @@ fn next_effect(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Option<Co
 }
 
 fn state(id: &str) -> View {
-    View {
-        connected: true,
-        selected: Some(id.into()),
-        sessions: Arc::new(vec![
-            Session {
-                id: "a".into(),
-                label: "Alpha".into(),
-                state: "input".into(),
-                ..Default::default()
-            },
-            Session {
-                id: "b".into(),
-                label: "Beta".into(),
-                state: "input".into(),
-                ..Default::default()
-            },
-        ]),
-        ..Default::default()
-    }
+    let mut view = View::default();
+    view.shell.connected = true;
+    view.sessions.selected = Some(id.into());
+    view.sessions.roster = Arc::new(vec![
+        Session {
+            id: "a".into(),
+            label: "Alpha".into(),
+            mode: Some("input".into()),
+            ..Default::default()
+        },
+        Session {
+            id: "b".into(),
+            label: "Beta".into(),
+            mode: Some("input".into()),
+            ..Default::default()
+        },
+    ]);
+    view
 }
 
 /// The viewer slides in over ~240ms of real time; wait it out before
@@ -134,7 +140,7 @@ fn preview_state(
     workspace: &Entity<Workspace>,
     visual: &mut VisualTestContext,
     session: &str,
-    target: wks_native::links::FileTarget,
+    target: wks_native::conversation::links::FileTarget,
     number: u64,
     loading: bool,
     error: Option<&str>,
@@ -144,25 +150,23 @@ fn preview_state(
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "file-preview",
-                wks_native::features::RequestState {
-                    request: wks_native::features::Request::FilePreview { session, target },
-                    number,
-                    loading,
-                    error,
-                    value: Arc::new(value),
-                },
-            );
+            view.put_request(wks_native::requests::RequestState {
+                request: wks_native::requests::WorkspaceRequest::FilePreview { session, target }
+                    .into(),
+                number,
+                loading,
+                error,
+                value: Arc::new(value),
+            });
             this.update_view(Arc::new(view), window, cx);
         })
     });
     visual.run_until_parked();
 }
 
-fn file_target(raw: &str) -> wks_native::links::FileTarget {
-    match wks_native::links::classify("/", raw) {
-        wks_native::links::Link::File(target) => target,
+fn file_target(raw: &str) -> wks_native::conversation::links::FileTarget {
+    match wks_native::conversation::links::classify("/", raw) {
+        wks_native::conversation::links::Link::File(target) => target,
         other => panic!("{raw} is not a file: {other:?}"),
     }
 }
@@ -228,7 +232,7 @@ fn archive_effects(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<C
             !project_read(c)
                 && !matches!(
                     c,
-                    Command::Terminal(wks_native::terminal::Command::Resize { .. })
+                    Command::Terminal(wks_native::sessions::terminal::Command::Resize { .. })
                 )
         })
         .collect()
@@ -238,17 +242,19 @@ fn archive_effects(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<C
 /// multiple choice, and free text.
 fn question_state() -> View {
     let mut next = state("a");
-    let session = &mut Arc::make_mut(&mut next.sessions)[0];
-    session.state = "question".into();
-    session.questions = Some(serde_json::json!([
-        {"header":"Approach","question":"Which migration strategy?","multiSelect":false,"options":[
-            {"label":"Online backfill","description":"Copy rows in batches while the hub keeps serving."},
-            {"label":"Stop-the-world","description":"Pause writers and migrate in one transaction."},
-            {"label":"Skip for now"}]},
-        {"header":"Checks","question":"Which checks should run?","multiSelect":true,"options":[
-            {"label":"cargo test"},{"label":"Clippy, strict"},{"label":"rustfmt --check"}]},
-        {"header":"Reviewer","question":"Anything the reviewer should know?","options":[]}
-    ]));
+    let session = &mut Arc::make_mut(&mut next.sessions.roster)[0];
+    session.mode = Some("question".into());
+    session.questions = Some(wks_native::wire::dto::session::question_set(
+        &serde_json::json!([
+            {"header":"Approach","question":"Which migration strategy?","multiSelect":false,"options":[
+                {"label":"Online backfill","description":"Copy rows in batches while the hub keeps serving."},
+                {"label":"Stop-the-world","description":"Pause writers and migrate in one transaction."},
+                {"label":"Skip for now"}]},
+            {"header":"Checks","question":"Which checks should run?","multiSelect":true,"options":[
+                {"label":"cargo test"},{"label":"Clippy, strict"},{"label":"rustfmt --check"}]},
+            {"header":"Reviewer","question":"Anything the reviewer should know?","options":[]}
+        ]),
+    ));
     next
 }
 
@@ -266,23 +272,20 @@ fn press(visual: &mut VisualTestContext, key: &str) {
 fn request_state(
     workspace: &Entity<Workspace>,
     visual: &mut VisualTestContext,
-    request: wks_native::features::Request,
+    request: wks_native::requests::ContextRequest,
     number: u64,
     value: serde_json::Value,
 ) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                request.key(),
-                wks_native::features::RequestState {
-                    request,
-                    number,
-                    loading: false,
-                    error: None,
-                    value: Arc::new(value),
-                },
-            );
+            view.put_request(wks_native::requests::RequestState {
+                request,
+                number,
+                loading: false,
+                error: None,
+                value: Arc::new(value),
+            });
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -323,7 +326,7 @@ fn effects(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Command> 
         .filter(|c| {
             !matches!(
                 c,
-                Command::Terminal(wks_native::terminal::Command::Resize { .. })
+                Command::Terminal(wks_native::sessions::terminal::Command::Resize { .. })
             )
         })
         .collect()
@@ -338,8 +341,8 @@ fn fleet_sessions() -> Vec<Session> {
         provider: "claude".into(),
         model: "claude-opus-4-5".into(),
         parent_session_id: "manager".into(),
-        cwd: format!("/home/u/.workspacer/worktrees/workspacer/{tree}"),
-        state: "responding".into(),
+        cwd: format!("/home/u/.workspacer/worktrees/workspacer/{tree}").into(),
+        mode: Some("responding".into()),
         ..Default::default()
     };
     vec![
@@ -362,7 +365,7 @@ fn fleet_sessions() -> Vec<Session> {
             id: "unrelated".into(),
             label: "Other project".into(),
             cwd: "/home/u/Work/other".into(),
-            state: "input".into(),
+            mode: Some("input".into()),
             ..Default::default()
         },
         Session {
@@ -370,7 +373,7 @@ fn fleet_sessions() -> Vec<Session> {
             label: "Fleet manager".into(),
             provider: "codex".into(),
             cwd: "/home/u/Work/worky/workspacer".into(),
-            state: "input".into(),
+            mode: Some("input".into()),
             ..Default::default()
         },
     ]

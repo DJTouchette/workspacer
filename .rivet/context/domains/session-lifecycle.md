@@ -2,17 +2,13 @@
 title: Session Lifecycle
 tags: [sessions, state, snapshot, lifecycle, clear, manager, providers, subagent, liveness]
 related_paths:
-  - "apps/desktop/src/main/services/claudeSessionStore.ts"
-  - "apps/desktop/src/renderer/src/types/claudeSession.ts"
-  - "apps/desktop/src/main/services/sessionStore/hookEventRouter.ts"
   - "services/claudemon/src/session/state.rs"
+  - "services/claudemon/src/session/snapshot.rs"
+  - "contracts/schemas/session-snapshot.schema.json"
   - "services/claudemon/src/session/store.rs"
-  - "apps/desktop/src/main/services/sessionStore/pendingSlot.ts"
-  - "apps/desktop/src/main/services/managerReplacementState.ts"
-  - "apps/desktop/src/renderer/src/lib/sessionHistoryGroups.ts"
-  - "services/hub-rs/src/services/roster.rs"
-  - "services/hub-rs/src/services/session_open.rs"
-  - "apps/desktop/src/main/services/sessionRoster.ts"
+  - "services/claudemon/src/session/store/*.rs"
+  - "services/hub-rs/src/services/sessions/roster.rs"
+  - "services/hub-rs/src/services/sessions/session_open.rs"
   - "services/claudemon/src/daemon/history.rs"
 owner: Damien Touchette
 last_reviewed: 2026-11-01
@@ -23,10 +19,35 @@ last_reviewed: 2026-11-01
 ## State owners and projections
 
 Claudemon’s `SessionStore` owns runtime session state and transport plumbing.
+`session/store.rs` is the facade; its parts live in `session/store/`:
+`registry` (rows, generations, hydrate, aliasing, teardown, ghost sweep),
+`hooks` (hook gate, ingest, status line), `pty` (`PtyHub`), `messages`
+(submission, queue, verify ladder), `pending` (the pending funnel and
+model-selection epochs), `channels` (`ManagedChannels`), `account_usage`
+(`AccountUsageCache`) and `lifecycle` (managed lifecycle, driver row writes,
+subagents, background tasks, idle shutdown). Drivers write row fields only
+through intention-named methods (`set_goal`, `set_thread_name`,
+`set_windows_sandbox`, `record_subagent_artifacts`, …); there is no public
+closure hatch over `SessionState`.
 `SessionState` carries mode, pending decisions, provider/transport, usage evidence,
 plan and subagent state. Claude PTY hooks drive its hook state machine; managed
 adapters drive their session modes through the provider apply layer. Hooks may
 enrich managed sessions without taking over their mode or pending decisions.
+
+`SessionState` is not a wire type. Clients see `session::snapshot::SessionSnapshot`,
+built by `SessionSnapshot::from_state(&state, Some(&usage))` (plus `with_usage`,
+`with_archived` for REST rows). It is the only published form: `GET /sessions`
+(default and `state_only` rows), `GET /sessions/:id` and the `/events`
+`session.update` frame (`SessionUpdateFrame`); the embedded client goes through
+the same router. `SessionState` and the in-process `SessionUpdate` have no
+`Serialize`. Nothing persists `SessionState` through serde (SQLite stores
+`HistoryFacts` columns); its `Deserialize` and `#[serde]` attributes serve only
+the watch TUI decoding published rows. A new `SessionState` field must be added
+to the DTO or to the internal list in `snapshot.rs`'s
+`every_state_field_is_published_or_declared_internal`. Routes publish through
+`SessionSnapshot::to_value`, whose sorted map is the wire key order. The shape is
+pinned byte for byte by `contracts/schemas/session-snapshot-cases.json` and
+described by `contracts/schemas/session-snapshot.schema.json`.
 
 The desktop `claudeSessionStore` combines hooks, daemon state, conversation and
 status-line observations into a richer snapshot. The full-scope brain maintains
@@ -37,9 +58,7 @@ are different vocabularies; use their existing mapping functions.
 The desktop store’s `ClaudeSessionSnapshot = Omit<ClaudeSessionState, never>`
 omits no fields. Object spreading is not field redaction. Snapshot getters
 explicitly detach pending payloads; publication uses a compact background
-snapshot plus full detail for watched sessions. See
-[the IPC boundary](../modules/ipc-boundary.md) and
-[the backend seam](renderer-backend-seam.md).
+snapshot plus full detail for watched sessions.
 
 ## Spawn, resume, and teardown ownership
 
@@ -162,7 +181,8 @@ or a progress fingerprint for process liveness.
 ## Idle shutdown and provider teardown
 
 Hosts that embed the engine (native, `workspacer-rust serve`) stop quiet Claude
-stream and Codex sessions after `sessions.idleShutdownMinutes` (default 30, 0
+stream and Codex sessions (the adapters whose `ProviderAdapter::stops_when_idle`
+is true, see `providers/adapter.rs`) after `sessions.idleShutdownMinutes` (default 30, 0
 off; read live from hub config on each one-minute sweep through
 `EmbeddedClient::set_idle_shutdown_source`). `SessionStore::stop_idle_sessions`
 only takes a session at its prompt with no card, compaction, running subagent
@@ -177,7 +197,7 @@ separate statements (holding both would deadlock).
 
 The stopped row carries `stop_reason: "idle"` (cleared by `register_managed` /
 `register_spawn`). `session_open` gives it no `ended` mark, so it reads Paused.
-Hub `agents.sendMessage` turns a definite refusal for such a session into a
+Hub `sessions.sendMessage` turns a definite refusal for such a session into a
 resume carrying the message (`sessions/send.rs::resume_idle`, single-flight,
 claudemon state checked rather than the lagging projection), so senders that
 are not native's composer (hub queue, child wakes, jobs) resume it too. Image
@@ -216,13 +236,13 @@ its twin `sessionRoster.ts` in desktop main both run the shared vectors in
 *starting* (mode `unknown` on the stream transport or a non-Claude provider,
 and not a known shell), or stopped and in the shared `sessionOpen` set or the
 desktop layout. There is no time window. Every former `visible()` gate (list,
-`agent.snapshot` publish, queue/PR republish, live streams) uses `listed`. A
+`sessions.snapshot` publish, queue/PR republish, live streams) uses `listed`. A
 stop is therefore always published for a sidebar session, and the hub also
 publishes the stop for any session it held live this run. Do not reintroduce a
 per-client retention rule: clients render the hub's list.
 
 **`sessionOpen` is the shared sidebar**: `{version, open, ended, cleanup}` in
-`<data>/session-open.json`. The hub maintains it from the `agent.snapshot` stream:
+`<data>/session-open.json`. The hub maintains it from the `sessions.snapshot` stream:
 
 - live/starting adds a session and clears its `ended` mark;
 - a stop it saw happen records `ended` before publishing the stop;
@@ -236,7 +256,7 @@ prompt. `sessionOpen.cleanup` is one archive bump, and `sessionArchive.setMany`
 undoes it. The one-time migration imports native's legacy `kept_open`.
 `sessions.kept` is a compatibility view of open, unended ids.
 
-Desktop main's `agents.list` deliberately stays live-only: managers read a missing
+Desktop main's `sessions.snapshots` deliberately stays live-only: managers read a missing
 parent row as a dead parent.
 
 **History is permanent and separate from the sidebar.** claudemon never deletes
@@ -260,8 +280,9 @@ there, to avoid offering a second launch of an already-running session.
 Manager metadata is not a claudemon session-row field. It is nevertheless durable
 for eligible launches through `managerReplacementState.ts` and its private
 `manager-replacements.json` journal. Recovery restores label, parentSessionId,
-isWakeTarget, provider/transport, settings and routing attribution, then
-reconciles replacement operations. Desktop overlays reject remote rows; the
+isWakeTarget, provider/transport, settings and routing attribution. The Rust hub
+no longer runs replacements; at startup it settles any operation an older build
+left open (`ReplacementState::settle_abandoned`) so no manager stays fenced. Desktop overlays reject remote rows; the
 headless companion uses the shared recovery service.
 
 The journal restores attribution, **not process liveness**. Live tombstone/orphan

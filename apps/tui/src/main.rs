@@ -1,11 +1,11 @@
 //! `wks-tui` — a terminal client for workspacer.
 //!
-//! Talks directly to the **claudemon** daemon's REST + SSE API to monitor every
-//! live Claude agent, read its transcript, approve permission prompts, answer
-//! questions, send messages, interrupt, and spawn new agents — all with
-//! vim-style keys. It needs only claudemon running; the Electron app does not
-//! have to be open. (The hub bus's `agents.*` capabilities are registered by
-//! the Electron main process, so a standalone client can't rely on them.)
+//! Monitors every live Claude agent, reads its transcript, approves permission
+//! prompts, answers questions, sends messages, interrupts, and spawns new
+//! agents — all with vim-style keys. By default it is a client of the hub bus
+//! (and starts a loopback hub if none is listening); `--direct` talks to the
+//! **claudemon** daemon's REST + SSE API instead and needs nothing else
+//! running.
 
 mod app;
 mod bus;
@@ -47,6 +47,7 @@ use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use tokio::sync::mpsc;
+use workspacer_kernel::events;
 
 use app::{App, AppMsg};
 use claudemon::DaemonEvent;
@@ -64,7 +65,7 @@ struct Cli {
 
     /// Don't auto-launch claudemon if it isn't already listening. By default a
     /// loopback URL starts it and stops it on exit; pass this to connect only
-    /// to a daemon started elsewhere (e.g. the Electron app).
+    /// to a daemon started elsewhere (e.g. by a `workspacer serve`).
     #[arg(long)]
     no_spawn: bool,
 
@@ -133,7 +134,7 @@ async fn main() -> Result<()> {
         if daemons::loopback_bus_unreachable(&url, bus_token.as_deref()) {
             eprintln!(
                 "[wks-tui] hub bus not usable at {url}; using claudemon directly \
-                 (build the Rust backend with `make build-rust-cli`, or run with --direct to silence this)"
+                 (build the Rust backend with `make build-rust-backend`, or run with --direct to silence this)"
             );
             bus_url = None;
         }
@@ -146,21 +147,21 @@ async fn main() -> Result<()> {
     // In bus mode the TUI is a thin bus client: driving routes through the brain
     // and terminals stream over pty.bytes. The agent *list* stays claudemon-owned
     // (the bus serves the desktop's enriched, camelCase shape the TUI can't read),
-    // so agent.snapshot is just a nudge to re-pull. `--direct` (or an unreachable
+    // so sessions.snapshot is just a nudge to re-pull. `--direct` (or an unreachable
     // bus) keeps the pure claudemon path.
     let (bus, bus_events) = match bus_url.as_ref() {
         Some(url) => {
             let (client, events) = bus::BusClient::connect(url.clone(), bus_token.clone());
             let _ = client.subscribe(vec![
-                "agent.snapshot".into(),
-                "agent.statusline".into(),
-                "pty.bytes.*".into(),
-                // Federation: peer hubs' lifecycle. Their agent.* events arrive
+                events::SESSIONS_SNAPSHOT.into(),
+                events::SESSIONS_STATUSLINE.into(),
+                format!("{}*", events::PTY_BYTES_PREFIX),
+                // Federation: peer hubs' lifecycle. Their sessions.* events arrive
                 // on the subscriptions above, hub-stamped on the envelope.
                 "hub.peer.*".into(),
                 // Remote worker nodes: follow a wake without polling. The hub
                 // publishes only on a real change (see `crate::nodes`).
-                "node.state_changed".into(),
+                events::NODE_STATE_CHANGED.into(),
                 // The hub's shared open set: which stopped sessions are Paused.
                 open_sessions::TOPIC_CHANGED.into(),
             ]);

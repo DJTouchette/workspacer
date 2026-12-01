@@ -13,9 +13,11 @@
 //! that drives the stores. The live process/transport clients live in each
 //! provider module.
 
+pub mod adapter;
 pub mod antigravity;
 pub mod antigravity_artifacts;
 pub mod antigravity_usage;
+pub mod claude_pty;
 pub(crate) mod claude_status;
 pub mod claude_stream;
 pub mod codex;
@@ -31,8 +33,10 @@ pub mod opencode;
 pub mod pi;
 
 /// Workspacer MCP facade wiring for a managed supervisor: the facade MCP server
-/// URL to register with the provider, and the role instructions to prepend to
-/// the agent's first turn. Both `None` for a normal (non-supervisor) agent.
+/// URL to register with the provider, and the launch's role instructions (a
+/// system prompt where the provider has one, else prepended to the agent's
+/// first turn: see `adapter::ProviderAdapter::prepends_instructions`). Both
+/// `None` for a normal (non-supervisor) agent.
 #[derive(Clone, Default)]
 pub struct Facade {
     pub mcp_url: Option<String>,
@@ -852,7 +856,8 @@ impl UsageAcc {
                     window_source: "runtime".to_string(),
                     observed_at: OffsetDateTime::now_utc(),
                     epoch: 0,
-                    provider: String::new(),
+                    // Unstamped: the store stamps the session's provider.
+                    provider: crate::session::state::Provider::Unknown(String::new()),
                 }),
                 // A newer partial/invalid occupancy update makes the prior
                 // correlated pair no longer current. Wait for the next full
@@ -1409,9 +1414,8 @@ fn apply_updates_current(
 /// One type for every harness because it IS one primitive wearing three names.
 /// `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` all say "read your
 /// config from here", and `codex -p <preset>` rides the same argv channel as
-/// Claude's `--settings`. The desktop resolves which name applies (see
-/// `PROFILE_CAPS` in apps/desktop/src/main/shared/agentProfiles.ts) and sends
-/// the resolved pair; the daemon does not need to know which harness it is
+/// Claude's `--settings`. The caller (the hub's profile store) resolves which
+/// name applies and sends the resolved pair; the daemon does not need to know which harness it is
 /// looking at in order to pass it on.
 ///
 /// It exists because passing it on is exactly what the daemon was NOT doing.
@@ -2159,11 +2163,12 @@ mod tests {
     ///
     /// There is no structured error field on the wire: an AgentUpdate::Error
     /// becomes an ordinary assistant turn prefixed with a marker (see the arm
-    /// in apply_updates for why). The desktop's workerFailure.ts reads that
+    /// in apply_updates for why). The hub's worker-failure reader reads that
     /// prefix to tell a worker that DIED from one that FINISHED — a manager
     /// that cannot tell those apart records a crash as a landed outcome — so
     /// the prefix is a cross-process contract, and this pins our side of it
-    /// against the same fixture the TypeScript reader's test loads.
+    /// against the same fixture the reader's test (services/hub-rs/tests/wakes.rs)
+    /// loads.
     #[test]
     fn error_marker_matches_the_cross_language_contract() {
         const FIXTURE: &str = include_str!("../../../../contracts/agent-error-marker-cases.json");
@@ -2190,7 +2195,7 @@ mod tests {
                     text.as_str(),
                     format!("{marker}Credit balance is too low.\n"),
                     "the error turn must be spelled exactly as the contract's marker + message; \
-                     changing it here silently blinds the desktop's finished-vs-failed check"
+                     changing it here silently blinds the hub's finished-vs-failed check"
                 );
                 // The trailing newline is the ONLY thing allowed past the
                 // message, and it must not disturb the reader: the fixture's
@@ -2225,7 +2230,7 @@ mod tests {
     /// `system`/`status:requesting` and `stream_event`/`message_start` frames
     /// both translate to one) arriving while an approval is parked used to
     /// call `set_managed_mode(Responding, None)`: the session then reported
-    /// `responding` — which `agents.list` surfaces as `streaming` — while the
+    /// `responding` — which `sessions.snapshots` surfaces as `streaming` — while the
     /// CLI was still blocked on an unanswered `can_use_tool`, AND the pending
     /// card it needed to answer was dropped on the way through.
     #[test]
@@ -2346,7 +2351,11 @@ mod tests {
             &mut SessionMode::Input,
             &mut UsageAcc::new(),
         );
-        let state = serde_json::to_value(store.get("s-cmd").unwrap()).unwrap();
+        let state = crate::session::snapshot::SessionSnapshot::from_state(
+            &store.get("s-cmd").unwrap(),
+            None,
+        )
+        .to_value();
         assert_eq!(
             state["slash_commands"],
             serde_json::json!([{ "name": "compact", "insert": "/compact", "kind": "command" }])
@@ -2361,7 +2370,12 @@ mod tests {
         let mut acc = UsageAcc::new();
         let mut mode = SessionMode::Input;
         let menu = |store: &SessionStore| {
-            serde_json::to_value(store.get("s-mcp").unwrap()).unwrap()["slash_commands"].clone()
+            crate::session::snapshot::SessionSnapshot::from_state(
+                &store.get("s-mcp").unwrap(),
+                None,
+            )
+            .to_value()["slash_commands"]
+                .clone()
         };
         // `commands_changed` as CLI 2.1.332 sends it once a server connects,
         // before any turn (and so before any init frame).
@@ -2419,7 +2433,12 @@ mod tests {
         let mut acc = UsageAcc::new();
         let mut mode = SessionMode::Input;
         let menu = |store: &SessionStore| {
-            serde_json::to_value(store.get("s-colon").unwrap()).unwrap()["slash_commands"].clone()
+            crate::session::snapshot::SessionSnapshot::from_state(
+                &store.get("s-colon").unwrap(),
+                None,
+            )
+            .to_value()["slash_commands"]
+                .clone()
         };
         apply_updates(
             &store,

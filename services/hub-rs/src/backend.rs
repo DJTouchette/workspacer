@@ -16,9 +16,16 @@ pub fn configure_local_integrations(options: &mut Options) -> Result<()> {
         .config_dir
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("local integrations require a config directory"))?;
+    // Before the first write: the identity below and the config store's first
+    // load both judge "established install" by what was here before this start.
+    let before = match &options.config_dir_before_start {
+        Some(before) if before.directory() == directory => before.clone(),
+        _ => crate::state_loss::Snapshot::take(directory),
+    };
+    options.config_dir_before_start = Some(before.clone());
     std::fs::create_dir_all(directory)?;
     let historical = crate::cli::config_directory().ok().and_then(|standard| {
-        crate::services::state_paths::historical_directory(directory, &standard)
+        crate::services::platform::state_paths::historical_directory(directory, &standard)
     });
     if options.push_dir.is_none() {
         options.push_dir = historical.clone();
@@ -42,7 +49,7 @@ pub fn configure_local_integrations(options: &mut Options) -> Result<()> {
                 let token = match std::fs::read_to_string(directory.join("hub.token")) {
                     Ok(token) => token.trim().to_owned(),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        crate::cli::load_or_create_host_token(directory, false)?
+                        crate::cli::load_or_create_host_token_after(directory, false, &before)?
                     }
                     Err(error) => return Err(error.into()),
                 };
@@ -107,7 +114,7 @@ pub struct Backend {
     hub: Option<Hub>,
     engine: Option<EmbeddedDaemon>,
     /// Keep-warm and worktree artifact cleanup; only an engine owner runs them.
-    chores: Option<crate::services::host_chores::HostChores>,
+    chores: Option<crate::services::topology::host_chores::HostChores>,
     database_lease: Option<ownership::DatabaseLease>,
 }
 impl Backend {
@@ -192,7 +199,7 @@ impl Backend {
         }
         // Readiness is the starting line: keep-warm checks now, and the first
         // artifact cleanup pass runs a minute from here.
-        self.chores = Some(crate::services::host_chores::HostChores::start(
+        self.chores = Some(crate::services::topology::host_chores::HostChores::start(
             chores_engine,
             chores_config.as_deref(),
             chores_home,
@@ -219,7 +226,7 @@ impl Backend {
     pub(crate) fn chores_started(&self) -> bool {
         self.chores
             .as_ref()
-            .is_some_and(crate::services::host_chores::HostChores::started)
+            .is_some_and(crate::services::topology::host_chores::HostChores::started)
     }
     pub async fn shutdown(mut self) -> Result<()> {
         // Chores stop first: they call into the engine and hold worktree

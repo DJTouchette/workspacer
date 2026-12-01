@@ -1,14 +1,14 @@
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use workspacer_hub::services::progress::{Deliver, Progress, flatten_note};
+use workspacer_hub::services::fleet::progress::{Deliver, Progress, flatten_note};
 
-fn fixture(
-    fail: bool,
-) -> (
+/// The service, the (target, text) deliveries, and the session rows it reads.
+type Fixture = (
     Progress,
     Arc<Mutex<Vec<(String, String)>>>,
     Arc<Mutex<Vec<Value>>>,
-) {
+);
+fn fixture(fail: bool) -> Fixture {
     let rows = Arc::new(Mutex::new(vec![
         json!({"sessionId":"worker","parentSessionId":"parent","cwd":"/project/leaf"}),
         json!({"sessionId":"parent","status":"idle"}),
@@ -135,7 +135,7 @@ async fn malformed_decision_flags_refuse_before_delivery_or_budget_use_on_the_bu
         let (reports, sent, _) = fixture(false);
         let reports = Arc::new(reports);
         let hub = Hub::start(Options::default().handler(
-            "agents.reportProgress",
+            "fleet.reportProgress",
             move |_, params| {
                 let reports = reports.clone();
                 async move { reports.report(params, 0).await }
@@ -146,13 +146,13 @@ async fn malformed_decision_flags_refuse_before_delivery_or_budget_use_on_the_bu
         let client = Client::connect(&hub.handle()).await.unwrap();
         let refused = client
             .call(
-                "agents.reportProgress",
+                "fleet.reportProgress",
                 json!({"callerSessionId":"worker","note":"same note","needsDecision":bad}),
             )
             .await;
         let accepted = client
             .call(
-                "agents.reportProgress",
+                "fleet.reportProgress",
                 json!({"callerSessionId":"worker","note":"same note","needsDecision":null}),
             )
             .await;

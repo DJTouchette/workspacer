@@ -1,6 +1,6 @@
 {
  "_comment": [
-  "claude.profiles.* is answered by the BRAIN for every web / mobile / remote /",
+  "profiles.* is answered by the BRAIN for every web / mobile / remote /",
   "MCP client (it is a catalog method) and by claudeProfiles.ts over IPC. The two",
   "disagreed about what a profile store even contains:",
   "",
@@ -30,7 +30,7 @@
    "one cannot quietly stop being validated.",
    "",
    "Held by cmd/brain/corpusvocab_test.go and",
-   "apps/desktop/src/main/services/contractsVocabulary.test.ts. Before those, this",
+   "services/hub-rs/tests/corpus_vocabulary.rs. Before those, this",
    "kind of validation existed for exactly ONE block of ONE fixture."
   ],
   "blocks": {
@@ -44,8 +44,7 @@
      "why"
     ],
     "loaders": [
-     "services/hub-rs/tests/profiles.rs::shared_profile_store_contract_covers_list_add_and_mutation",
-     "apps/desktop/src/main/services/claudeProfilesContract.test.ts::contracts/claude-profiles-cases.json \u2014 list"
+     "services/hub-rs/tests/profiles.rs::shared_profile_store_contract_covers_list_add_and_mutation"
     ]
    },
    "add": {
@@ -59,8 +58,7 @@
      "why"
     ],
     "loaders": [
-     "services/hub-rs/tests/profiles.rs::shared_profile_store_contract_covers_list_add_and_mutation",
-     "apps/desktop/src/main/services/claudeProfilesContract.test.ts::contracts/claude-profiles-cases.json \u2014 add"
+     "services/hub-rs/tests/profiles.rs::shared_profile_store_contract_covers_list_add_and_mutation"
     ]
    },
    "mutate": {
@@ -78,8 +76,7 @@
      "expectedFileIds"
     ],
     "loaders": [
-     "services/hub-rs/tests/profiles.rs::shared_profile_store_contract_covers_list_add_and_mutation",
-     "apps/desktop/src/main/services/claudeProfilesContract.test.ts::contracts/claude-profiles-cases.json \u2014 update/remove"
+     "services/hub-rs/tests/profiles.rs::shared_profile_store_contract_covers_list_add_and_mutation"
     ]
    }
   }
@@ -110,7 +107,7 @@
      "weight": 0
     }
    ],
-   "why": "Both copies must WRITE the row, not merely pretend it is there. The brain prepended a synthetic {id:'default'} it never persisted, so claude.profiles.list returned an id that claude.profiles.update then answered `profile \"default\" not found` for."
+   "why": "Both copies must WRITE the row, not merely pretend it is there. The brain prepended a synthetic {id:'default'} it never persisted, so profiles.list returned an id that profiles.update then answered `profile \"default\" not found` for."
   },
   {
    "name": "an empty profiles array materializes the same Default row",
@@ -243,7 +240,7 @@
     "default",
     "<added>"
    ],
-   "why": "The brain minted isDefault:TRUE (its readProfilesFile saw an empty file, because its Default was synthetic) and the desktop minted FALSE (its constructor had already persisted the Default). claude.profiles.add is bus-reachable and carries configDir, which becomes CLAUDE_CONFIG_DIR."
+   "why": "The brain minted isDefault:TRUE (its readProfilesFile saw an empty file, because its Default was synthetic) and the desktop minted FALSE (its constructor had already persisted the Default). profiles.add is bus-reachable and carries configDir, which becomes CLAUDE_CONFIG_DIR."
   },
   {
    "name": "add trims configDir and defaults the lists",

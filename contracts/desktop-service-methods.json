@@ -1,45 +1,11 @@
 {
   "ownerMethods": [
-    "desktop.worktreeInfo",
-    "desktop.worktreeCreate",
-    "desktop.worktreeRemove",
-    "desktop.pricingGetRates",
-    "desktop.pricingSaveOverrides",
-    "desktop.claudeProfilesAccounts",
-    "desktop.claudeProfilesLoginStatus",
-    "desktop.claudeProfilesAddAccount",
-    "desktop.toolsStatus",
-    "desktop.fleetReviewRead",
-    "desktop.fleetReviewForget",
-    "desktop.taskInspectorEdit",
-    "desktop.taskInspectorOpen",
-    "desktop.dispatchHistoryRead",
-    "desktop.htmlCardReadDiff",
-    "desktop.fleetWorkflowRequest",
-    "desktop.managerRequestPrepare",
-    "desktop.managerRequestSend",
-    "desktop.loadBriefBoard",
-    "desktop.moveBriefCard",
-    "desktop.claudeProfilesAdd",
-    "desktop.claudeProfilesUpdate",
-    "desktop.claudeProfilesRemove",
-    "desktop.saveConfig",
-    "desktop.agentSuggestTitle",
-    "desktop.diagnose",
-    "desktop.providerReadiness",
-    "desktop.agentRuntimeStatus",
-    "desktop.keepWarmHeartbeats",
-    "desktop.workflowAgentTranscript",
-    "desktop.workflowAgentConversation",
-    "desktop.installUiFont",
-    "desktop.downloadProjectIcon",
-    "desktop.managerReplacement",
-    "desktop.sessionGrantReconcile",
-    "desktop.readFileBytes",
-    "desktop.filePickerList"
+    "ui.htmlCardDiff",
+    "app.diagnose",
+    "launch.providerReadiness",
+    "ui.downloadProjectIcon"
   ],
   "assetMethods": [
-    "ui.fonts",
     "ui.asset"
   ],
   "authorityCases": [
@@ -73,8 +39,7 @@
           "why"
         ],
         "loaders": [
-          "services/hub-rs/src/auth.rs::desktop_service_manifest_authority_cases",
-          "apps/desktop/src/main/shared/desktopServices.test.ts::authorityCases"
+          "services/hub-rs/src/auth.rs::desktop_service_manifest_authority_cases"
         ],
         "why": "Desktop method authority is independent of scoped operator promotion and provider registration."
       }

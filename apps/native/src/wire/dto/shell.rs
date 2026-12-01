@@ -1,0 +1,157 @@
+//! App shell replies read into the shell slice's slots: the hub's access
+//! settings.
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::decode::{exactly_true, lenient, object};
+
+use crate::kernel::Provider;
+use crate::requests::Reply;
+use crate::shell::diagnose::Diagnosis;
+use crate::shell::hub_settings::{ArtifactCleanup, HubSettings, KeepWarm, MANAGER_PROVIDERS};
+use crate::shell::state::{ChildAccess, ExternalMcp, JobAccess};
+use crate::shell::updates::{Downloaded, UpdateCheck};
+
+/// `agents.childAccess`; a missing flag is off.
+impl Reply for ChildAccess {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(ChildAccess {
+            child_full_access: reply["childFullAccess"] == true,
+            fleet_full_access: reply["fleetFullAccess"] == true,
+        })
+    }
+}
+
+/// `agents.jobAccess`; a missing flag is off.
+impl Reply for JobAccess {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(JobAccess {
+            full_access: reply["jobFullAccess"] == true,
+        })
+    }
+}
+
+/// `agents.externalMcp`; a missing flag is off.
+impl Reply for ExternalMcp {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(ExternalMcp {
+            ignore: reply["ignoreExternalMcp"] == true,
+        })
+    }
+}
+
+/// The hub settings snapshot (`crate::shell::hub_settings::hub_settings`);
+/// no answer unless it is an object.
+impl Reply for HubSettings {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply.as_object()?;
+        let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
+        let warm = &reply["keepWarm"];
+        let cleanup = &reply["artifactCleanup"];
+        Some(HubSettings {
+            keep_warm: KeepWarm {
+                enabled: warm["enabled"] == true,
+                providers: warm["providers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+                mode: warm["mode"].as_str().unwrap_or("auto").to_owned(),
+                interval_hours: warm["intervalHours"].as_f64().unwrap_or(5.0),
+                daily_at: warm["dailyAt"].as_str().unwrap_or("08:00").to_owned(),
+            },
+            artifact_cleanup: ArtifactCleanup {
+                enabled: cleanup["enabled"] == true,
+                min_age_hours: cleanup["minAgeHours"].as_f64().unwrap_or(1.0),
+                worktree_root: text(&cleanup["worktreeRoot"]),
+            },
+            fleet_full_access: reply["fleetFullAccess"] == true,
+            manager_provider: reply["managerProvider"]
+                .as_str()
+                .map(Provider::from)
+                .filter(|p| MANAGER_PROVIDERS.contains(p))
+                .unwrap_or(Provider::Claude),
+            poll_usage_on_boot: reply["pollUsageOnBoot"] == true,
+            check_provider_on_startup: reply["checkProviderOnStartup"] == true,
+            diagnose_provider: text(&reply["diagnose"]["provider"]),
+            diagnose_claude_model: text(&reply["diagnose"]["claudeModel"]),
+        })
+    }
+}
+
+/// A diagnose reply, or the sentence saying why it is not a diagnosis.
+impl Reply for Result<Diagnosis, String> {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(crate::shell::diagnose::read_reply(reply))
+    }
+}
+
+/// A release check; no answer unless an object.
+impl Reply for UpdateCheck {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply.as_object()?;
+        let text = |key: &str| reply[key].as_str().map(str::to_owned);
+        Some(UpdateCheck {
+            update_available: reply["update_available"].as_bool(),
+            installable: reply["installable"] == true,
+            latest: text("latest"),
+            release_url: text("release_url"),
+            download_url: text("download_url"),
+            asset: reply["asset"].clone(),
+        })
+    }
+}
+
+/// A finished installer download.
+impl Reply for Downloaded {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Downloaded {
+            installer: reply["installer"].as_str().map(str::to_owned),
+            version: reply["version"].as_str().map(str::to_owned),
+        })
+    }
+}
+
+/// The `agents` section of the hub's config (`config.get`, or a
+/// `config.save` readback): the access switches and the provider CLI paths.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct AgentsConfig {
+    #[serde(default, deserialize_with = "lenient")]
+    agents: Option<Agents>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Agents {
+    #[serde(default, deserialize_with = "exactly_true")]
+    pub child_full_access: bool,
+    #[serde(default, deserialize_with = "exactly_true")]
+    pub fleet_full_access: bool,
+    #[serde(default, deserialize_with = "exactly_true")]
+    pub job_full_access: bool,
+    #[serde(default, deserialize_with = "exactly_true")]
+    pub ignore_external_mcp: bool,
+    #[serde(default, deserialize_with = "lenient")]
+    binaries: Option<BTreeMap<String, Value>>,
+}
+
+impl AgentsConfig {
+    pub fn parse(config: &Value) -> Agents {
+        object::<Self>(config).agents.unwrap_or_default()
+    }
+}
+
+impl Agents {
+    /// The CLI path the config names for `provider` (`""` when none).
+    pub fn binary(&self, provider: &str) -> &str {
+        self.binaries
+            .as_ref()
+            .and_then(|bins| bins.get(provider))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    }
+}

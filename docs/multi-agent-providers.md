@@ -8,7 +8,7 @@ workspacer drive coding agents other than Claude Code.
 Workspacer does two things with an agent, and they couple very differently:
 
 1. **Launch** — already provider-agnostic. The spawn path is
-   `renderer → IPC (or the hub-bus agents.spawn capability) → claudemon`. The PTY
+   `renderer → IPC (or the hub-bus launch.spawn capability) → claudemon`. The PTY
    path (`pty.rs` just runs `argv[0]`) is now only one transport: Claude's shipped
    default is the managed `stream` transport (headless `claude --print
    --input-format stream-json` via `POST /sessions/spawn-managed`), and

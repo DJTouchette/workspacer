@@ -1,0 +1,418 @@
+//! Workspace payloads: the project registry snapshot, parsed into
+//! [`crate::workspace::projects::Registry`].
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::decode::{lenient, object};
+
+use crate::requests::Reply;
+use crate::workspace::files::{FilePreview, Picture, Pictures, SaveOutcome};
+use crate::workspace::git::{
+    CardDiff, Commit, DiffText, GitLog, GitStatus, Numstat, StatusFile, TurnChanges,
+};
+use crate::workspace::project_groups::{self, Groups};
+use crate::workspace::project_links;
+use crate::workspace::projects::{DirEntry, DirListing, Icons, Inspection, Listing};
+use crate::workspace::projects::{
+    GitSettings, IDENTITY_ONLY, Registry, RegistryEntry, parse_color,
+};
+use crate::workspace::pull_requests::{
+    BranchLookup, Detected, Link as PrLink, ProviderCli, ProviderClis, Threads,
+};
+
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A registry snapshot (`Request::Projects` and the project writes answer
+/// one; see [`crate::workspace::projects::registry`]): `{revision, projects:
+/// {key: entry}, favourites, recent, configured, worktreeRoot}`. Anything
+/// missing reads as empty.
+pub fn registry(snapshot: &Value) -> Registry {
+    let text = |entry: &Value, field: &str| {
+        entry[field]
+            .as_str()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    Registry {
+        revision: snapshot["revision"].as_u64().unwrap_or(0),
+        projects: snapshot["projects"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, entry)| {
+                (
+                    key.clone(),
+                    RegistryEntry {
+                        label: text(entry, "label"),
+                        color: parse_color(&entry["color"]),
+                        icon: entry["icon"].as_str().map(Into::into),
+                        favicon: text(entry, "favicon"),
+                        icon_file: text(entry, "iconFile"),
+                        favourite: entry["favourite"].as_bool(),
+                        last_opened: entry["lastOpened"].as_f64().map(|ms| ms as i64),
+                        git: GitSettings::parse(&entry["git"]),
+                        configured: entry
+                            .as_object()
+                            .is_none_or(|m| m.keys().any(|k| !IDENTITY_ONLY.contains(&k.as_str()))),
+                    },
+                )
+            })
+            .collect(),
+        favourites: strings(&snapshot["favourites"]),
+        recent: strings(&snapshot["recent"]),
+        configured: strings(&snapshot["configured"]),
+        worktree_root: snapshot["worktreeRoot"].as_str().unwrap_or("").to_owned(),
+    }
+}
+
+/// `projectGroups.list` (or a save/remove's refreshed list); no answer
+/// without a `groups` array.
+/// A registry read or write: the snapshot it answered.
+impl Reply for Registry {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(registry(reply))
+    }
+}
+
+/// A link change: the hub's links after it; no answer without a `links`
+/// array.
+impl Reply for project_links::SavedLinks {
+    fn parse(reply: &Value) -> Option<Self> {
+        project_links::parse_links(reply).map(Self)
+    }
+}
+
+impl Reply for Groups {
+    fn parse(reply: &Value) -> Option<Self> {
+        project_groups::parse(reply)
+    }
+}
+
+/// Project links and their matrix; no answer unless an object.
+impl Reply for project_links::Snapshot {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply
+            .is_object()
+            .then(|| project_links::Snapshot::parse(reply))
+    }
+}
+
+/// `pr.threads` (or an action's refreshed threads); no answer for `null`.
+impl Reply for Threads {
+    fn parse(reply: &Value) -> Option<Self> {
+        (!reply.is_null()).then(|| Threads::parse(reply))
+    }
+}
+
+fn text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
+}
+
+/// `git.status`; no answer unless an object.
+impl Reply for GitStatus {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply.as_object()?;
+        Some(GitStatus {
+            root: text(&reply["root"]).filter(|r| !r.is_empty()),
+            branch: text(&reply["branch"]),
+            upstream: text(&reply["upstream"]),
+            ahead: reply["ahead"].as_u64().unwrap_or(0),
+            behind: reply["behind"].as_u64().unwrap_or(0),
+            files: reply["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(5000)
+                .filter_map(|file| {
+                    Some(StatusFile {
+                        path: text(&file["path"])?,
+                        staged: text(&file["staged"]).unwrap_or_else(|| " ".into()),
+                        unstaged: text(&file["unstaged"]).unwrap_or_else(|| " ".into()),
+                    })
+                })
+                .collect(),
+        })
+    }
+}
+
+/// `git.diff` / `git.commitDiff`: `{diff}` (missing reads as empty).
+impl Reply for DiffText {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(DiffText(text(&reply["diff"]).unwrap_or_default()))
+    }
+}
+
+/// `git.log`: `{commits}`; a commit without a hash is skipped.
+impl Reply for GitLog {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(GitLog(
+            reply["commits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| {
+                    Some(Commit {
+                        hash: text(&c["hash"])?,
+                        subject: text(&c["subject"]).unwrap_or_default(),
+                        authored_at: c["authoredAt"].as_i64().unwrap_or(0),
+                    })
+                })
+                .collect(),
+        ))
+    }
+}
+
+/// `{status, staged, unstaged}` (see `WorkspaceRequest::TurnChanges`).
+impl Reply for TurnChanges {
+    fn parse(reply: &Value) -> Option<Self> {
+        let column = |mode: &str| {
+            reply[mode]["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    Some(Numstat {
+                        path: text(&entry["path"])?,
+                        added: entry["added"].as_u64(),
+                        deleted: entry["deleted"].as_u64(),
+                    })
+                })
+                .collect()
+        };
+        Some(TurnChanges {
+            staged: column("staged"),
+            unstaged: column("unstaged"),
+        })
+    }
+}
+
+/// `ui.htmlCardDiff`: `{before, after}`.
+impl Reply for CardDiff {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(CardDiff {
+            before: text(&reply["before"]).unwrap_or_default(),
+            after: text(&reply["after"]).unwrap_or_default(),
+        })
+    }
+}
+
+/// `pr.forBranch`.
+impl Reply for BranchLookup {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(BranchLookup {
+            pull_request: PrLink::parse(&reply["pullRequest"]),
+            branch: text(&reply["detected"]["branch"]),
+            problem: text(&reply["detected"]["problem"]),
+        })
+    }
+}
+
+/// `pr.detect`.
+impl Reply for Detected {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Detected {
+            provider: text(&reply["provider"]),
+            repo: text(&reply["repo"]),
+            candidates: reply["candidates"].as_array().map_or(0, Vec::len),
+            problem: text(&reply["problem"]),
+        })
+    }
+}
+
+/// `pr.providers`; no answer unless an array.
+impl Reply for ProviderClis {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(ProviderClis(
+            reply
+                .as_array()?
+                .iter()
+                .map(|provider| ProviderCli {
+                    label: text(&provider["label"]).unwrap_or_default(),
+                    cli: text(&provider["cli"]).unwrap_or_default(),
+                    available: provider["available"] == true,
+                    signed_in: provider["signedIn"] == true,
+                })
+                .collect(),
+        ))
+    }
+}
+
+/// `WorkspaceRequest::InspectProject`.
+impl Reply for Inspection {
+    fn parse(reply: &Value) -> Option<Self> {
+        crate::workspace::projects::parse_inspection(reply)
+    }
+}
+
+/// `fs.listDir` for the folder picker.
+impl Reply for Listing {
+    fn parse(reply: &Value) -> Option<Self> {
+        crate::workspace::projects::parse_listing(reply)
+    }
+}
+
+/// `WorkspaceRequest::ProjectIcons`: `{file: {png} | {error}}`.
+impl Reply for Icons {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Icons(
+            reply
+                .as_object()?
+                .iter()
+                .map(|(file, icon)| {
+                    let png = icon["png"].as_str().and_then(|data| {
+                        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+                            .ok()
+                    });
+                    (file.clone(), png.map(std::sync::Arc::new))
+                })
+                .collect(),
+        ))
+    }
+}
+
+/// `fs.listEntries` for a file explorer; an entry without a name or path
+/// is skipped.
+impl Reply for DirListing {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(DirListing {
+            include_ignored: reply["includeIgnored"] == true,
+            entries: reply["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| {
+                    Some(DirEntry {
+                        name: text(&e["name"])?,
+                        path: text(&e["path"])?,
+                        is_dir: e["isDir"].as_bool().unwrap_or(false),
+                        tracked: e["tracked"].as_bool(),
+                    })
+                })
+                .collect(),
+        })
+    }
+}
+
+/// A `{png, width, height}` picture, its PNG decoded.
+fn picture(value: &Value) -> Option<Picture> {
+    let png = value["png"].as_str()?;
+    let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).ok()?;
+    Some(Picture {
+        png: std::sync::Arc::new(png),
+        width: value["width"].as_u64().unwrap_or(0),
+        height: value["height"].as_u64().unwrap_or(0),
+    })
+}
+
+/// `WorkspaceRequest::FilePreview`: `fs.read`'s `{contents, size}` or the
+/// re-encoded image.
+impl Reply for FilePreview {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(FilePreview {
+            contents: text(&reply["contents"]),
+            size: reply["size"].as_u64(),
+            image: picture(reply),
+        })
+    }
+}
+
+/// `fs.compareWrite`: `{saved, contents}` or `{saved: false, conflict,
+/// current | error}`.
+impl Reply for SaveOutcome {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(if reply["saved"] == true {
+            SaveOutcome::Saved(text(&reply["contents"]).unwrap_or_default())
+        } else if reply["conflict"] == "changed" {
+            SaveOutcome::Changed(text(&reply["current"]).unwrap_or_default())
+        } else {
+            SaveOutcome::Unreadable(
+                text(&reply["error"]).unwrap_or_else(|| "The file could not be read.".into()),
+            )
+        })
+    }
+}
+
+/// `WorkspaceRequest::DocumentImages`: `{path: {png, width, height} |
+/// {error}}`.
+impl Reply for Pictures {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Pictures(
+            reply
+                .as_object()?
+                .iter()
+                .map(|(path, value)| (path.clone(), picture(value)))
+                .collect(),
+        ))
+    }
+}
+
+/// A file read or write that answers its `contents` (`fs.read`,
+/// `fs.compareWrite`), and a guarded write's outcome: `saved` (only an
+/// exact boolean counts) and the `conflict` it reports instead.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct FileWrite {
+    #[serde(default, deserialize_with = "lenient")]
+    pub contents: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub saved: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub conflict: Option<String>,
+}
+
+impl FileWrite {
+    pub fn parse(reply: &Value) -> Self {
+        object(reply)
+    }
+}
+
+/// `ui.downloadProjectIcon`: the stored icon `file`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct StoredIcon {
+    #[serde(default, deserialize_with = "lenient")]
+    pub file: Option<String>,
+}
+
+impl StoredIcon {
+    pub fn parse(reply: &Value) -> Self {
+        object(reply)
+    }
+}
+
+/// Whether a reply carries the list a view needs (`commits`, `entries`).
+pub fn lists(reply: &Value, field: &str) -> bool {
+    reply.get(field).is_some_and(Value::is_array)
+}
+
+/// `git.status` as a project inspection summarises it: the branch as sent
+/// and how many files changed.
+pub fn status_summary(status: &Value) -> (Value, usize) {
+    #[derive(Default, Deserialize)]
+    struct Status {
+        #[serde(default)]
+        branch: Value,
+        #[serde(default, deserialize_with = "lenient")]
+        files: Option<Vec<Value>>,
+    }
+    let status: Status = object(status);
+    (status.branch, status.files.map_or(0, |files| files.len()))
+}
+
+/// `projectGroups.save`: the saved group's `id`, as sent.
+pub fn saved_group_id(reply: &Value) -> Value {
+    #[derive(Default, Deserialize)]
+    struct Saved {
+        #[serde(default)]
+        id: Value,
+    }
+    object::<Saved>(reply).id
+}

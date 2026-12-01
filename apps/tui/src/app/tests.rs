@@ -225,7 +225,12 @@ async fn one_keypress_arms_a_wake_and_spends_nothing() {
     let (mut app, mut calls) = app_at_the_node_overlay("operator").await;
     press(&mut app, 'w');
     assert_eq!(
-        app.nodes_view.as_ref().unwrap().confirm.as_deref(),
+        app.nodes_view
+            .as_ref()
+            .unwrap()
+            .confirm
+            .as_ref()
+            .map(|h| h.as_str()),
         Some("den"),
         "`w` arms the confirmation"
     );
@@ -342,7 +347,12 @@ async fn a_machine_shutting_down_is_never_armed_and_never_confirmed() {
     let (mut app, mut calls) = app_at_the_node_overlay("operator").await;
     press(&mut app, 'w');
     assert_eq!(
-        app.nodes_view.as_ref().unwrap().confirm.as_deref(),
+        app.nodes_view
+            .as_ref()
+            .unwrap()
+            .confirm
+            .as_ref()
+            .map(|h| h.as_str()),
         Some("den"),
         "armed while it was still asleep"
     );
@@ -462,7 +472,7 @@ async fn a_hub_stamped_snapshot_becomes_a_remote_row_beside_the_local_fleet() {
     let mut app = test_app();
     app.set_agents(vec![agent("s1")]);
     app.apply_bus_event(crate::bus::BusEvent {
-        topic: "agent.snapshot".into(),
+        topic: "sessions.snapshot".into(),
         data: serde_json::json!({ "sessionId": "r1", "cwd": "/peer/x", "ambientState": "streaming" }),
         hub: Some("work".into()),
     });
@@ -472,7 +482,7 @@ async fn a_hub_stamped_snapshot_becomes_a_remote_row_beside_the_local_fleet() {
         .iter()
         .find(|a| a.session_id == "r1")
         .expect("remote row merged into the fleet");
-    assert_eq!(r1.hub.as_deref(), Some("work"));
+    assert_eq!(r1.hub.as_ref().map(|h| h.as_str()), Some("work"));
     assert!(r1.is_busy());
     // The local row is untouched — and NOT double-sourced from the bus.
     let s1 = app
@@ -492,7 +502,7 @@ async fn stamped_sparse_rows_join_the_fleet_and_unstamped_events_stay_local() {
     // the fleet (skipping these made a `workspacer serve` peer invisible while
     // /m showed its agents fine)…
     app.apply_bus_event(crate::bus::BusEvent {
-        topic: "agent.snapshot".into(),
+        topic: "sessions.snapshot".into(),
         data: serde_json::json!({
             "sessionId": "b1", "cwd": "/peer/api", "provider": "claude",
             "status": "active", "ambientState": "streaming", "sparse": true
@@ -502,7 +512,7 @@ async fn stamped_sparse_rows_join_the_fleet_and_unstamped_events_stay_local() {
     // …but a peer's stopped layout-ghost, never seen alive here, is history,
     // not fleet — the same seen-live orphan rule local stopped rows go through.
     app.apply_bus_event(crate::bus::BusEvent {
-        topic: "agent.snapshot".into(),
+        topic: "sessions.snapshot".into(),
         data: serde_json::json!({
             "sessionId": "ghost", "status": "ended", "ambientState": "idle", "sparse": true
         }),
@@ -511,7 +521,7 @@ async fn stamped_sparse_rows_join_the_fleet_and_unstamped_events_stay_local() {
     // …and an UNSTAMPED snapshot is a local nudge, never a fleet row (locals
     // are claudemon-sourced only; the dead test port answers nothing).
     app.apply_bus_event(crate::bus::BusEvent {
-        topic: "agent.snapshot".into(),
+        topic: "sessions.snapshot".into(),
         data: serde_json::json!({ "sessionId": "x1", "ambientState": "streaming" }),
         hub: None,
     });
@@ -521,7 +531,7 @@ async fn stamped_sparse_rows_join_the_fleet_and_unstamped_events_stay_local() {
         .iter()
         .find(|a| a.session_id == "b1")
         .expect("sparse remote row merged into the fleet");
-    assert_eq!(b1.hub.as_deref(), Some("work"));
+    assert_eq!(b1.hub.as_ref().map(|h| h.as_str()), Some("work"));
     assert!(b1.is_busy());
     assert!(b1.sparse);
     assert!(
@@ -659,7 +669,10 @@ async fn the_remote_drivers_calls_are_hub_qualified() {
         hub: "work".into(),
         agents: vec![remote_agent("work", "r1", "waiting_input")],
     });
-    assert_eq!(app.driver_for("r1").hub.as_deref(), Some("work"));
+    assert_eq!(
+        app.driver_for("r1").hub.as_ref().map(|h| h.as_str()),
+        Some("work")
+    );
     assert_eq!(app.driver_for("nope").hub, None, "unknown ids stay local");
     assert_eq!(app.driver().hub, None, "the plain driver is always local");
 }
@@ -668,7 +681,7 @@ async fn the_remote_drivers_calls_are_hub_qualified() {
 fn bus_statusline_event_applies_status_line() {
     let mut app = test_app();
     app.apply_bus_event(crate::bus::BusEvent {
-        topic: "agent.statusline".into(),
+        topic: "sessions.statusline".into(),
         data: serde_json::json!({
             "sessionId": "s1",
             "statusLine": { "text": "building…" },
@@ -1259,7 +1272,7 @@ fn managed_spawned_records_provider_and_prunes() {
         provider: "codex".into(),
     });
     assert_eq!(
-        app.managed_providers.get("m1").map(String::as_str),
+        app.managed_providers.get("m1").map(Provider::as_str),
         Some("codex")
     );
     // The record is pruned once the session leaves the live set.
@@ -1385,7 +1398,7 @@ async fn handoff_picker_lists_target_providers() {
     assert_eq!(p.items.len(), crate::providers::ALL_PROVIDERS.len());
     for want in crate::providers::ALL_PROVIDERS {
         assert!(
-            p.items.iter().any(|i| i.id == *want),
+            p.items.iter().any(|i| *want == i.id.as_str()),
             "handoff picker is missing {want}"
         );
     }
@@ -1404,7 +1417,7 @@ async fn managed_provider_spawn_flow_selects_provider() {
 // ── the spawn modal offers only what is installed ───────────────────────────
 //
 // Five harnesses, one or two installed: cycling the other three is cycling
-// spawn failures. `providers.checkAll` is the answer and `provider_idx` indexes
+// spawn failures. `launch.providers` is the answer and `provider_idx` indexes
 // the FILTERED list, so these pin both halves — the narrowing, and the
 // fail-open that keeps a harness visible when nothing has answered.
 
@@ -1412,8 +1425,8 @@ async fn managed_provider_spawn_flow_selects_provider() {
 async fn spawn_modal_offers_only_installed_harnesses() {
     let mut app = test_app();
     app.apply_msg(AppMsg::InstalledProviders(vec![
-        "claude".to_string(),
-        "opencode".to_string(),
+        Provider::Claude,
+        Provider::OpenCode,
     ]));
     assert_eq!(app.spawn_provider_choices(), vec!["claude", "opencode"]);
 
@@ -1439,7 +1452,7 @@ async fn an_answer_landing_late_clamps_the_open_modal() {
     app.spawn_form.as_mut().unwrap().provider_idx = 4; // "pi", in the full list
                                                        // The probe fired on open answers a moment later with a shorter list; the
                                                        // cursor must not be left pointing past its end.
-    app.apply_msg(AppMsg::InstalledProviders(vec!["claude".to_string()]));
+    app.apply_msg(AppMsg::InstalledProviders(vec![Provider::Claude]));
     assert_eq!(app.spawn_form.as_ref().unwrap().provider_idx, 0);
     assert_eq!(app.spawn_provider_choices(), vec!["claude"]);
 }
@@ -1448,13 +1461,13 @@ async fn an_answer_landing_late_clamps_the_open_modal() {
 async fn handoff_picker_keeps_the_source_harness_when_it_is_not_detected() {
     let mut app = test_app();
     let mut a = agent_cwd("s1", "/repo", "responding");
-    a.provider = "opencode".to_string();
+    a.provider = Provider::OpenCode;
     app.set_agents(vec![a]);
     app.selected = 1;
     // Detection knows only claude, but this session is demonstrably running on
     // opencode — dropping it would leave the picker unable to offer the
     // same-harness handoff that is its most common use.
-    app.apply_msg(AppMsg::InstalledProviders(vec!["claude".to_string()]));
+    app.apply_msg(AppMsg::InstalledProviders(vec![Provider::Claude]));
     app.open_handoff_picker();
     let ids: Vec<String> = app
         .picker
@@ -1758,8 +1771,12 @@ fn the_filter_narrows_by_name_cwd_or_state() {
         agent_cwd("s2", "/repo/beta", "input"),
     ]);
 
-    let visible =
-        |app: &App| -> Vec<String> { app.agents.iter().map(|a| a.session_id.clone()).collect() };
+    let visible = |app: &App| -> Vec<String> {
+        app.agents
+            .iter()
+            .map(|a| a.session_id.to_string())
+            .collect()
+    };
     assert_eq!(visible(&app), vec!["s1", "s2"], "no filter shows all");
 
     app.filter = Some("alpha".into());
@@ -1893,7 +1910,7 @@ fn transport_reads_the_session_and_respawn_falls_back_to_config() {
 
 /// The rename toast must report what actually happened.
 ///
-/// `$XDG_CONFIG_HOME/workspacer/` is created by the Electron app; a machine that
+/// `$XDG_CONFIG_HOME/workspacer/` is created by `workspacer serve`; a machine that
 /// only ever installed the standalone `wks-tui` has no such directory, so every
 /// `names::save` failed with ENOENT — permanently — while this path toasted
 /// "Renamed" and the rename was gone on the next launch. The test harness

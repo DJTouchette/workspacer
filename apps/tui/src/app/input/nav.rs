@@ -2,6 +2,7 @@
 //! the alternate agent, and the jumplist.
 
 use super::*;
+use workspacer_kernel::methods;
 
 impl App {
     pub(in crate::app) fn select_next(&mut self) {
@@ -47,9 +48,9 @@ impl App {
         };
         let id = agent.session_id.clone();
         // Opening from the sidebar resets the layout to a single pane.
-        self.tiles = vec![id.clone()];
+        self.tiles = vec![id.to_string()];
         self.tile_focus = 0;
-        self.focus_agent(id);
+        self.focus_agent(id.into_string());
     }
 
     /// Make `id` the interactive (focused) agent: sync the view, ensure its
@@ -83,7 +84,7 @@ impl App {
         }
         self.view = View::Agent { id: id.clone() };
         self.workspaces
-            .entry(id.clone())
+            .entry(SessionId::from(&id))
             .or_insert_with(|| Workspace {
                 tabs: vec![Tab {
                     title: "claude".into(),
@@ -117,7 +118,7 @@ impl App {
             self.pinned.remove(pos);
             self.set_toast("Unpinned");
         } else {
-            self.pinned.push(sid);
+            self.pinned.push(sid.into_string());
             self.set_toast(format!("Pinned #{}", self.pinned.len()));
         }
         self.persist_pins();
@@ -144,7 +145,7 @@ impl App {
                     v.clone()
                 } else if let Some(a) = self.all_agents.iter().find(|a| a.cwd_str() == v) {
                     changed = true;
-                    a.session_id.clone()
+                    a.session_id.to_string()
                 } else if v.contains('/') {
                     changed = true; // unresolvable legacy path — convenience, drop
                     return None;
@@ -178,7 +179,7 @@ impl App {
         if let Some(bus) = self.bus.clone() {
             let partial = crate::pins::config_partial(&self.pinned);
             tokio::spawn(async move {
-                let _ = bus.call("config.save", partial).await;
+                let _ = bus.call(methods::CONFIG_SAVE, partial).await;
             });
         } else if let Err(e) = crate::pins::save(&self.pinned) {
             self.set_toast(crate::store::save_toast("", "pins", Err(e)));

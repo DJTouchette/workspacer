@@ -1,0 +1,1451 @@
+//! Transcript, history and conversation reads, including subagent replay,
+//! and the history forget route.
+
+use axum::{
+    extract::{Path, Query},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::*;
+use crate::providers::adapter::session_adapter;
+use crate::session::{transcript, Provider, SessionMode, Transport};
+
+#[derive(Debug, Deserialize)]
+pub(super) struct TranscriptQuery {
+    /// Fallback working directory for sessions this daemon isn't tracking:
+    /// with `?cwd=`, an unknown id is resolved against the on-disk JSONL at
+    /// `~/.claude/projects/<encoded-cwd>/<id>.jsonl` instead of 404ing, so
+    /// clients can fetch historical transcripts recorded before the daemon
+    /// started (e.g. a timeline replaying an old session).
+    pub(super) cwd: Option<String>,
+}
+
+pub(super) async fn get_transcript(
+    State(store): State<SessionStore>,
+    State(db): State<Db>,
+    Path(id): Path<String>,
+    Query(q): Query<TranscriptQuery>,
+) -> impl IntoResponse {
+    // The id is interpolated into a `<projects>/<cwd>/<id>.jsonl` path below —
+    // refuse traversal-shaped ids before any filesystem work.
+    if !valid_session_id(&id) {
+        return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
+    }
+    let Some(state) = store.get(&id) else {
+        // Not a live session. With a cwd hint, serve the historical transcript
+        // straight from disk (read_for_session confines the read to the
+        // projects root); without one, unknown stays 404.
+        let Some(cwd) = q.cwd.filter(|c| !c.is_empty()) else {
+            // No hint: permanent history may still know the session and hold
+            // its transcript (the original, or the daemon's copy).
+            let (owned, history) = (id.clone(), db.clone());
+            let result = tokio::task::spawn_blocking(move || {
+                crate::store::history::readable_transcript(&history, &owned)
+                    .filter(|(_, row)| {
+                        crate::providers::adapter::adapter_for(
+                            &Provider::from(row.provider()),
+                            &Transport::from(row.transport()),
+                        )
+                        .writes_claude_transcript()
+                    })
+                    .map(|(path, _)| transcript::read_at(&path.to_string_lossy()))
+            })
+            .await;
+            return match result {
+                Ok(Some(Ok(t))) => {
+                    Json(without_launch_preambles(&db, &id, t).await).into_response()
+                }
+                Ok(Some(Err(err))) => {
+                    tracing::warn!(?err, "history transcript read failed");
+                    (StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed").into_response()
+                }
+                Ok(None) => (StatusCode::NOT_FOUND, "session not found").into_response(),
+                Err(err) => {
+                    tracing::warn!(?err, "history transcript read task panicked");
+                    (StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed").into_response()
+                }
+            };
+        };
+        let owned = id.clone();
+        let result =
+            tokio::task::spawn_blocking(move || transcript::read_for_session(&cwd, &owned)).await;
+        return match result {
+            Ok(Ok(t)) => Json(without_launch_preambles(&db, &id, t).await).into_response(),
+            Ok(Err(err)) => {
+                tracing::warn!(?err, "historical transcript read failed");
+                (StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed").into_response()
+            }
+            Err(err) => {
+                tracing::warn!(?err, "historical transcript read task panicked");
+                (StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed").into_response()
+            }
+        };
+    };
+    // `transcript_path` is only ever set by a Claude `SessionStart` hook, and
+    // codex/opencode/pi fire no hooks at all — so for a managed non-claude
+    // session both the authoritative path and the cwd-based
+    // `~/.claude/projects` fallback below are guaranteed empty, every time.
+    // Say so structurally instead of returning silence that reads as "this
+    // session has nothing to show": point the caller at get_conversation,
+    // which is provider-aware (and even replays the codex rollout for a
+    // restarted daemon).
+    if !session_adapter(&state).writes_claude_transcript() {
+        return Json(transcript::Transcript {
+            unsupported: true,
+            note: Some(format!(
+                "get_transcript is Claude-only — {} sessions never write a ~/.claude/projects JSONL transcript. Use get_conversation (sessions.conversation) instead.",
+                state.provider
+            )),
+            ..Default::default()
+        })
+        .into_response();
+    }
+    // Authoritative path captured from the hook — read the exact file. Falls
+    // through to cwd-based resolution only if it isn't known yet or is missing.
+    // Reading/parsing the JSONL is blocking file I/O; run it off the async
+    // runtime so a large transcript doesn't stall a worker + its SSE streams.
+    let cwd = state.cwd.clone();
+    let tp = state.transcript_path.clone();
+    let (owned, history) = (id.clone(), db.clone());
+    let result = tokio::task::spawn_blocking(move || {
+        let (db, id) = (history, owned);
+        // Authoritative path captured from the hook — read the exact file. Falls
+        // through to cwd-based resolution only if it isn't known or is missing.
+        if let Some(tp) = tp.as_deref() {
+            if std::path::Path::new(tp).exists() {
+                return transcript::read_at(tp);
+            }
+        }
+        // The provider deleted it: read the daemon's copy before guessing by cwd.
+        if let Some((path, _)) = crate::store::history::readable_transcript(&db, &id) {
+            return transcript::read_at(&path.to_string_lossy());
+        }
+        match cwd {
+            Some(cwd) => transcript::read_for_session(&cwd, &id),
+            None => Ok(transcript::Transcript::default()),
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(t)) => Json(without_launch_preambles(&db, &id, t).await).into_response(),
+        Ok(Err(err)) => {
+            tracing::warn!(?err, "transcript read failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed").into_response()
+        }
+        Err(err) => {
+            tracing::warn!(?err, "transcript read task panicked");
+            (StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed").into_response()
+        }
+    }
+}
+
+/// A Claude transcript's user messages without the launch preamble an
+/// older stream session prepended to them (`session::launch_preamble`): the
+/// recorded prefixes, else the guarded header for this session id. Both the
+/// parsed `content` and the raw row's copy lose it.
+async fn without_launch_preambles(
+    db: &Db,
+    id: &str,
+    mut transcript: transcript::Transcript,
+) -> transcript::Transcript {
+    let (db, owned) = (db.clone(), id.to_owned());
+    let known = tokio::task::spawn_blocking(move || db.launch_preambles(&owned))
+        .await
+        .unwrap_or_default();
+    for message in transcript
+        .messages
+        .iter_mut()
+        .filter(|message| message.role == "user")
+    {
+        known.strip_content(id, &mut message.content);
+        if let Some(content) = message
+            .raw
+            .get_mut("message")
+            .and_then(|m| m.get_mut("content"))
+        {
+            known.strip_content(id, content);
+        }
+    }
+    transcript
+}
+
+/// A session's permanent history row, read off the async runtime.
+pub(super) async fn history_session(
+    db: &Db,
+    id: &str,
+) -> Option<crate::store::history::HistoryRow> {
+    if !valid_session_id(id) {
+        return None;
+    }
+    let (db, id) = (db.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || db.history_row(&id))
+        .await
+        .ok()?
+        .ok()?
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct HistoryParams {
+    /// Opaque cursor from a previous page's `next`.
+    pub(super) before: Option<String>,
+    /// Page size; default 50, capped at 200.
+    pub(super) limit: Option<usize>,
+    /// Case-insensitive text matched against id, cwd, name, title and first
+    /// prompt.
+    pub(super) q: Option<String>,
+    /// Only sessions whose cwd is exactly this.
+    pub(super) cwd: Option<String>,
+}
+
+/// `GET /history`: every session ever recorded, newest first, from SQLite.
+/// `{sessions: [row…], next?}`. Rows carry no liveness (`mode` is always
+/// `"stopped"`); callers overlay live state.
+pub(super) async fn get_history(
+    State(db): State<Db>,
+    Query(p): Query<HistoryParams>,
+) -> impl IntoResponse {
+    let query = crate::store::history::HistoryQuery {
+        before: p.before,
+        limit: p.limit,
+        q: p.q,
+        cwd: p.cwd,
+    };
+    match tokio::task::spawn_blocking(move || db.history_page(&query)).await {
+        Ok(Ok(page)) => Json(page).into_response(),
+        Ok(Err(err)) => (StatusCode::BAD_REQUEST, err.to_string()).into_response(),
+        Err(err) => {
+            tracing::warn!(?err, "history read task panicked");
+            (StatusCode::INTERNAL_SERVER_ERROR, "history read failed").into_response()
+        }
+    }
+}
+
+/// `POST /sessions/:id/forget`: delete a stopped session from History for good: its
+/// in-memory row, its SQLite row and events, and its transcript copy. The
+/// provider's own transcript is never touched. 409 for a live session, 404
+/// when nothing is known about the id.
+pub(super) async fn forget_session(
+    State(store): State<SessionStore>,
+    State(db): State<Db>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if !valid_session_id(&id) {
+        return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
+    }
+    let resident = match store.forget_stopped(&id) {
+        crate::session::store::Forget::Removed => true,
+        crate::session::store::Forget::NotResident => false,
+        crate::session::store::Forget::Live => {
+            return (
+                StatusCode::CONFLICT,
+                "session is live; stop it before deleting it from history",
+            )
+                .into_response()
+        }
+    };
+    let owned = id.clone();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<(bool, bool)> {
+        let Some(row) = db.forget_history(&owned)? else {
+            return Ok((false, false));
+        };
+        let removed = row
+            .copy
+            .as_ref()
+            .is_some_and(|record| crate::store::history::remove_copy(&db, record));
+        Ok((true, removed))
+    })
+    .await;
+    match result {
+        Ok(Ok((had_row, copy_removed))) if had_row || resident => Json(json!({
+            "ok": true,
+            "session_id": id,
+            "transcript_copy_removed": copy_removed,
+        }))
+        .into_response(),
+        Ok(Ok(_)) => (StatusCode::NOT_FOUND, "session not found").into_response(),
+        Ok(Err(err)) => {
+            tracing::warn!(?err, session = %id, "deleting session history failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "history delete failed").into_response()
+        }
+        Err(err) => {
+            tracing::warn!(?err, "history delete task panicked");
+            (StatusCode::INTERNAL_SERVER_ERROR, "history delete failed").into_response()
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct ConversationQuery {
+    /// Versioned, fixed-budget internal status-summary projection.
+    pub(super) summary_source: Option<u8>,
+    /// Return only items *after* this sequence number (1-based). Lets a client
+    /// poll cheap incremental deltas — e.g. a supervisor digesting just the new
+    /// turns since it last looked, instead of the whole transcript every time.
+    pub(super) since: Option<u64>,
+    /// Return only the newest `limit` items (after `since`). The response's
+    /// `window_first_seq` is the first returned item's sequence; a client sees
+    /// older retained items while it exceeds `first_seq`, and pages back by
+    /// asking again with `before` set to it (or, on a daemon without `before`,
+    /// with a larger limit).
+    pub(super) limit: Option<usize>,
+    /// Page back: return only items older than this sequence (the
+    /// `window_first_seq` the client holds), newest `limit` of them. The reply
+    /// echoes it as `before`, which is how a client tells this daemon from an
+    /// older one that ignored the parameter and answered with the newest page.
+    pub(super) before: Option<u64>,
+    /// Clip each tool result and command output to this many characters. A
+    /// client that shows a few thousand characters of a result (a phone) asks
+    /// for exactly that, instead of downloading whole file reads and command
+    /// logs it then throws away. Absent or 0 sends them whole.
+    pub(super) result_chars: Option<usize>,
+}
+
+/// Cut `text` to at most `chars` characters, on a character boundary.
+pub(super) fn clip_chars(text: &mut String, chars: usize) {
+    if let Some((at, _)) = text.char_indices().nth(chars) {
+        text.truncate(at);
+    }
+}
+
+/// The store holding `id`'s conversation, replaying it when the live log is
+/// gone. A Codex rollout is pushed into `conv` (its tailer never refills it).
+/// A stopped Claude session's live log is released once its transcript has
+/// drained (and a restarted daemon never had one), so its last content is
+/// served from the transcript instead, read-only: storing it would only be
+/// dropped again by the tailer, and a resume seeds its own copy.
+pub(super) async fn retained_conversation(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+) -> ConversationStore {
+    if conv.has_conversation(id) {
+        return conv.clone();
+    }
+    // Every replay below is a provider transcript, whose user messages may
+    // carry the launch preamble a driver prepended: take it back off with
+    // what the engine recorded for this session (`session::launch_preamble`).
+    let preambles = launch_preambles(conv, db, id).await;
+    if !conv.has_conversation(id) {
+        // Sidecar, rollout lookup and whole-rollout read are all blocking fs.
+        let owned = id.to_owned();
+        if let Some(replayed) = tokio::task::spawn_blocking(move || {
+            crate::providers::codex_rollout::thread_for(&owned)
+                .and_then(|tid| crate::providers::codex_rollout::rollout_for_thread(&tid))
+                .map(|path| crate::providers::codex_rollout::replay_conversation(&path))
+        })
+        .await
+        .ok()
+        .flatten()
+        .filter(|replayed| !replayed.is_empty())
+        {
+            if conv.launch_preambles(id).is_none() {
+                conv.set_launch_preambles(id, preambles.clone());
+            }
+            conv.push(id, replayed);
+        }
+    }
+    if !conv.has_conversation(id) {
+        if let Some(path) = store
+            .get(id)
+            .filter(|s| {
+                session_adapter(s).writes_claude_transcript() && s.mode == SessionMode::Stopped
+            })
+            .and_then(|s| s.transcript_path)
+        {
+            if let Ok(items) = crate::session::conversation::replay_transcript(&path).await {
+                if !items.is_empty() {
+                    let replay = ConversationStore::new();
+                    replay.set_launch_preambles(id, preambles.clone());
+                    replay.push(id, items);
+                    return replay;
+                }
+            }
+        }
+    }
+    if !conv.has_conversation(id) && store.get(id).is_none_or(|s| s.mode == SessionMode::Stopped) {
+        // History: an evicted session, or one whose provider transcript is
+        // gone, reads from its original when present and otherwise its copy.
+        let (db, owned) = (db.clone(), id.to_owned());
+        let found = tokio::task::spawn_blocking(move || {
+            crate::store::history::readable_transcript(&db, &owned)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some((path, row)) = found {
+            let adapter = crate::providers::adapter::adapter_for(
+                &Provider::from(row.provider()),
+                &Transport::from(row.transport()),
+            );
+            let items = adapter.replay_transcript(&path).await;
+            if !items.is_empty() {
+                let replay = ConversationStore::new();
+                replay.set_launch_preambles(id, preambles);
+                replay.push(id, items);
+                return replay;
+            }
+        }
+    }
+    conv.clone()
+}
+
+/// The launch preambles known for `id`: the live registry's, else the
+/// store's (a stopped session's, or any after a daemon restart).
+pub(super) async fn launch_preambles(
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+) -> crate::session::launch_preamble::Preambles {
+    if let Some(known) = conv.launch_preambles(id) {
+        return known;
+    }
+    let (db, owned) = (db.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || db.launch_preambles(&owned))
+        .await
+        .unwrap_or_default()
+}
+
+/// Parsed conversation snapshot for one session: item history + the sequence
+/// number of the last item, so a client can join the delta stream without gaps.
+/// With `?since=N`, only items after sequence N are returned (the `seq` field is
+/// still the latest, so the client advances its cursor to it).
+pub(super) async fn get_conversation(
+    State(store): State<SessionStore>,
+    State(conv): State<ConversationStore>,
+    State(db): State<Db>,
+    Path(id): Path<String>,
+    Query(q): Query<ConversationQuery>,
+) -> impl IntoResponse {
+    // The disk-fallback below joins `id` into the codex-threads root
+    // (codex_rollout::thread_for → threads_dir()/{id}.json, then read_to_string),
+    // so a traversal-shaped id (`../../../../etc`) escapes that root and reaches
+    // the filesystem. Gate it up front, exactly as the id-bearing, fs-touching
+    // siblings get_transcript and post_handoff do — an empty snapshot is not a
+    // license to skip the check the twin routes enforce.
+    if !valid_session_id(&id) {
+        return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
+    }
+    // Replay before either projection, without first cloning the full log.
+    let source = retained_conversation(&store, &conv, &db, &id).await;
+    let source = &source;
+    if let Some(version) = q.summary_source {
+        if version != 1 {
+            return (StatusCode::BAD_REQUEST, "unsupported summary projection").into_response();
+        }
+        return Json(source.summary_source(&id)).into_response();
+    }
+    let Some(mut window) =
+        source.snapshot_window(&id, q.since, q.before, q.limit.filter(|limit| *limit > 0))
+    else {
+        return Json(json!({ "session_id": id, "seq": 0, "first_seq": 0, "items": [] }))
+            .into_response();
+    };
+    // Only the returned copy is cut; the log keeps every result whole.
+    if let Some(chars) = q.result_chars.filter(|chars| *chars > 0) {
+        for item in &mut window.items {
+            match item {
+                crate::session::conversation::ConversationItem::ToolResult { content, .. } => {
+                    clip_chars(content, chars)
+                }
+                crate::session::conversation::ConversationItem::CommandOutput {
+                    output, ..
+                } => clip_chars(output, chars),
+                _ => {}
+            }
+        }
+    }
+    // `first_seq` rides along so a client can place the window without
+    // reconstructing it from the item count — which coalescing makes wrong.
+    let mut reply = json!({
+        "session_id": id,
+        "seq": window.seq,
+        "first_seq": window.first_seq,
+        "window_first_seq": window.window_first_seq,
+        "items": window.items,
+    });
+    if let Some(before) = q.before {
+        reply["before"] = json!(before);
+    }
+    Json(reply).into_response()
+}
+
+/// Parsed conversation for one provider-owned child agent. Codex children use
+/// rollout files; Claude children use the owning parent transcript's subagents
+/// directory. This read path is intentionally scoped
+/// through the parent session's current subagent list: a caller may only ask for
+/// a child id the daemon already exposed on that parent snapshot.
+pub(super) async fn get_subagent_conversation(
+    State(store): State<SessionStore>,
+    Path((id, agent_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    if !valid_session_id(&id) || !valid_session_id(&agent_id) {
+        return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
+    }
+    let Some(state) = store.get(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "session not found" })),
+        )
+            .into_response();
+    };
+    let adapter = session_adapter(&state);
+    let Some(replay) = adapter.subagent_conversation(&state, &agent_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "ok": false,
+                "error": "subagent conversation is unavailable for this provider"
+            })),
+        )
+            .into_response();
+    };
+    if !state.subagents.iter().any(|sub| sub.id == agent_id) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "subagent not found for that session" })),
+        )
+            .into_response();
+    }
+    match replay.await {
+        Ok(replay) => {
+            let mut reply = json!({
+                "session_id": id,
+                "agent_id": agent_id,
+                "seq": replay.seq,
+                "items": replay.items,
+            });
+            // Codex rollouts have no window, and their reply never carried one.
+            if let Some(first_seq) = replay.first_seq {
+                reply["first_seq"] = json!(first_seq);
+            }
+            Json(reply).into_response()
+        }
+        Err(error) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": error })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    use axum::http::StatusCode;
+
+    use serde_json::{json, Value};
+
+    use crate::session::conversation::ConversationItem;
+
+    // for `oneshot`
+    use crate::daemon::api::test_support::{get, post_json, request, test_state};
+
+    #[tokio::test]
+    async fn get_transcript_unknown_session_is_404() {
+        let (status, body) = request(test_state(), get("/sessions/nope/transcript")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, b"session not found");
+    }
+
+    #[tokio::test]
+    async fn get_transcript_unknown_session_with_cwd_reads_disk_not_404() {
+        // An untracked id + a cwd hint is the historical-transcript path: the
+        // handler goes to the on-disk projects dir instead of 404ing. Nothing
+        // exists there for this cwd, so it serves an empty transcript.
+        let (status, body) = request(
+            test_state(),
+            get("/sessions/nope/transcript?cwd=/definitely/not/a/project"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["messages"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn get_transcript_traversal_id_with_cwd_is_rejected() {
+        // valid_session_id must gate the disk-fallback path too.
+        let (status, _) = request(
+            test_state(),
+            get("/sessions/..%2F..%2Fetc/transcript?cwd=/tmp"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn get_transcript_with_no_file_returns_empty_transcript() {
+        // A live CLAUDE session with no transcript file recorded yet (e.g. the
+        // SessionStart hook hasn't fired) → the reader falls through to a
+        // default (empty, but SUPPORTED) Transcript rather than erroring.
+        let state = test_state();
+        state
+            .store
+            .register_managed("sess-1", "/tmp/proj", "claude");
+        let (status, body) = request(state, get("/sessions/sess-1/transcript")).await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert!(v.is_object(), "transcript is a JSON object");
+        assert_eq!(v["messages"], json!([]));
+        assert_eq!(v["unsupported"], false);
+    }
+
+    // G6: a codex (or opencode/pi) session never fires the SessionStart hook
+    // that sets transcript_path, and its cwd would never hold a
+    // ~/.claude/projects JSONL either — so the old behaviour silently served
+    // an empty transcript indistinguishable from "this session genuinely has
+    // nothing yet". A manager reading `messages: []` for both cases has no
+    // way to tell "keep polling" from "wrong tool — use get_conversation".
+    #[tokio::test]
+    async fn get_transcript_for_a_managed_non_claude_session_reports_unsupported() {
+        let state = test_state();
+        state.store.register_managed("sess-1", "/tmp/proj", "codex");
+        let (status, body) = request(state, get("/sessions/sess-1/transcript")).await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["messages"], json!([]));
+        assert_eq!(v["unsupported"], true);
+        let note = v["note"].as_str().expect("note explains why");
+        assert!(
+            note.contains("get_conversation"),
+            "note should point the caller at get_conversation, got: {note}"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_conversation_with_dotdot_segment_id_is_400() {
+        // Sibling of get_transcript_traversal_id_with_cwd_is_rejected /
+        // post_handoff_with_dotdot_segment_id_is_400: an unknown-session
+        // conversation read falls through to codex_rollout::thread_for(&id), which
+        // joins the id into ~/.workspacer/codex-threads/{id}.json and reads it — so
+        // a traversal id escapes that root. The guard must reject it before any
+        // filesystem work, not serve a 200 "empty snapshot".
+        let (status, _) = request(
+            test_state(),
+            get("/sessions/..%2F..%2F..%2F..%2Fetc/conversation"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn stopped_claude_session_serves_its_last_content_from_the_transcript() {
+        let (_dir, path) = crate::session::conversation::tests::transcript_fixture(
+            &crate::session::conversation::tests::two_turn_rows(),
+        );
+        let state = test_state();
+        state.store.hydrate(vec![crate::store::RestoredSession {
+            id: "ended-1".into(),
+            cwd: Some("/work".into()),
+            tool_calls: 0,
+            created_at: 1000,
+            last_event_at: 2000,
+            user_prompt_count: 1,
+            model: None,
+            requested_model: None,
+            requested_selection: None,
+            transcript_path: Some(path),
+            config_root: None,
+            provider: None,
+            transport: None,
+        }]);
+        let (status, body) = request(
+            state.clone(),
+            get("/sessions/ended-1/conversation?limit=50"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        let text = v["items"].to_string();
+        assert!(text.contains("pick this up later"), "{v}");
+        assert!(text.contains("Noted where we left off."));
+        // Read-only: the live store was not filled, so the tailer has nothing
+        // to discard and a resume seeds its own copy.
+        assert!(!state.conv.has_conversation("ended-1"));
+        // The handoff brief reads the same retained content: a paused session
+        // can be continued without resuming it.
+        let (status, body) = request(
+            state.clone(),
+            post_json("/sessions/ended-1/handoff", json!({ "no_persist": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert!(v["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Noted where we left off."));
+        assert!(!state.conv.has_conversation("ended-1"));
+    }
+
+    fn hydrate_ended(state: &crate::daemon::api::ApiState, id: &str, path: String) {
+        state.store.hydrate(vec![crate::store::RestoredSession {
+            id: id.into(),
+            cwd: Some("/work".into()),
+            tool_calls: 0,
+            created_at: 1000,
+            last_event_at: 2000,
+            user_prompt_count: 1,
+            model: None,
+            requested_model: None,
+            requested_selection: None,
+            transcript_path: Some(path),
+            config_root: None,
+            provider: None,
+            transport: None,
+        }]);
+    }
+
+    fn user_texts(conversation: &Value) -> Vec<String> {
+        conversation["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["kind"] == "user_message")
+            .map(|item| item["text"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The reported bug, through every read a client makes: a restored
+    /// conversation shows only what the user typed, whether the engine
+    /// recorded the exact preamble (a manager doctrine full of blank lines,
+    /// prepended once per driver life) or the session predates the record
+    /// and only the guarded launch header for its own id can place it.
+    #[tokio::test]
+    async fn replayed_conversations_never_show_the_launch_preamble() {
+        let header = |id: &str| {
+            format!(
+                "You are running inside Workspacer session {id} with access to the local workspacer MCP facade.\nUse the workspacer MCP tools when they are relevant to the task. Your tool scope for this session is operator."
+            )
+        };
+        let skills = "Workspacer loads these skills into this session: standup (for a digest). If one is missing from your available skills, read its SKILL.md under \"/h/.workspacer/agent-skills/abc/workspacer-fleet/skills\".";
+        let row = |text: &str| json!({"type":"user","message":{"role":"user","content":text},"timestamp":"2026-10-07T10:00:00Z"});
+        let reply = json!({"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Hi!"}]},"timestamp":"2026-10-07T10:00:05Z"});
+
+        // Recorded: the exact prefix strips, blank lines and all.
+        let recorded = format!(
+            "{}\nYou are the Fleet Manager.\n\nTURN LOOP\n1. Check.\n\nRULES\n{skills}\n\nOwner note.\n\nwks-result contract",
+            header("ended-mgr")
+        );
+        let (_a, path) = crate::session::conversation::tests::transcript_fixture(&[
+            row(&format!("{recorded}\n\nsay hi")),
+            reply.clone(),
+            row(&format!("{recorded}\n\nresumed\n\nwith a gap")),
+        ]);
+        let state = test_state();
+        hydrate_ended(&state, "ended-mgr", path);
+        state.db.record_launch_preamble("ended-mgr", &recorded);
+        let (_, body) = request(state.clone(), get("/sessions/ended-mgr/conversation")).await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(user_texts(&v), ["say hi", "resumed\n\nwith a gap"]);
+        let (_, body) = request(state.clone(), get("/sessions/ended-mgr/transcript")).await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["messages"][0]["content"], "say hi");
+        assert_eq!(v["messages"][0]["raw"]["message"]["content"], "say hi");
+        let (_, body) = request(
+            state.clone(),
+            post_json("/sessions/ended-mgr/handoff", json!({ "no_persist": true })),
+        )
+        .await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        let brief = v["markdown"].as_str().unwrap();
+        assert!(brief.contains("say hi"), "{brief}");
+        assert!(!brief.contains("Workspacer session"), "{brief}");
+        let (_, body) = request(
+            state.clone(),
+            get("/sessions/ended-mgr/conversation?summary_source=1"),
+        )
+        .await;
+        assert!(!String::from_utf8_lossy(&body).contains("Workspacer session"));
+
+        // Unrecorded (launched before the record): the guarded header for
+        // this session id places it; a user's look-alike text stays.
+        let lookalike = "You are running inside Workspacer session ended-old, right? Explain.";
+        let (_b, path) = crate::session::conversation::tests::transcript_fixture(&[
+            row(&format!("{}\n{skills}\n\nsay hi", header("ended-old"))),
+            reply.clone(),
+            row(lookalike),
+            reply,
+            row(&format!(
+                "{}\n{skills}\n\nsomeone else's",
+                header("other-id")
+            )),
+        ]);
+        hydrate_ended(&state, "ended-old", path);
+        let (_, body) = request(state.clone(), get("/sessions/ended-old/conversation")).await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        let texts = user_texts(&v);
+        assert_eq!(texts[0], "say hi");
+        assert_eq!(texts[1], lookalike);
+        assert!(texts[2].starts_with("You are running inside Workspacer session other-id"));
+    }
+
+    #[tokio::test]
+    async fn get_conversation_unknown_session_is_empty_snapshot() {
+        // Conversation never 404s — an unknown session is just an empty log.
+        let (status, body) = request(test_state(), get("/sessions/nope/conversation")).await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["session_id"], "nope");
+        assert_eq!(v["seq"], 0);
+        assert_eq!(v["items"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn get_conversation_summary_projection_is_additive_and_bounded() {
+        let state = test_state();
+        state.conv.push(
+            "summary-1",
+            vec![
+                ConversationItem::UserMessage {
+                    text: "task".into(),
+                    uuid: None,
+                    timestamp: None,
+                },
+                ConversationItem::ToolResult {
+                    tool_use_id: "x".into(),
+                    content: "PRIVATE".repeat(10000),
+                    is_error: false,
+                    timestamp: None,
+                },
+            ],
+        );
+        let (status, body) = request(
+            state.clone(),
+            get("/sessions/summary-1/conversation?summary_source=1&since=999"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.len() <= 5000);
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["projection"], "agent-status-source/v1");
+        assert_eq!(value["throughSeq"], 2);
+        assert_eq!(value["events"][0]["text"], "task");
+        assert!(!String::from_utf8_lossy(&body).contains("PRIVATE"));
+        let (_, ordinary) = request(state.clone(), get("/sessions/summary-1/conversation")).await;
+        assert!(String::from_utf8_lossy(&ordinary).contains("PRIVATE"));
+        let (status, _) = request(
+            state,
+            get("/sessions/summary-1/conversation?summary_source=2"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (_, empty) = request(
+            test_state(),
+            get("/sessions/no-such-summary/conversation?summary_source=1"),
+        )
+        .await;
+        let empty: Value = serde_json::from_slice(&empty).unwrap();
+        assert_eq!(empty["events"], json!([]));
+        assert_eq!(empty["projection"], "agent-status-source/v1");
+        let (status, _) = request(
+            test_state(),
+            get("/sessions/..%2Fetc/conversation?summary_source=1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn get_conversation_since_keeps_coalesced_replies_and_followups() {
+        let state = test_state();
+        state.conv.push(
+            "poll-stream",
+            vec![ConversationItem::UserMessage {
+                text: "first prompt".into(),
+                uuid: None,
+                timestamp: None,
+            }],
+        );
+        for _ in 0..100 {
+            state.conv.push(
+                "poll-stream",
+                vec![ConversationItem::AssistantText {
+                    text: "x".into(),
+                    timestamp: None,
+                }],
+            );
+        }
+        // A phone that saw the first chunk must still receive the growing reply.
+        let (_, body) = request(
+            state.clone(),
+            get("/sessions/poll-stream/conversation?since=2"),
+        )
+        .await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["seq"], 101);
+        assert_eq!(v["items"].as_array().unwrap().len(), 1);
+        assert_eq!(v["items"][0]["text"], "x".repeat(100));
+        state.conv.push(
+            "poll-stream",
+            vec![ConversationItem::UserMessage {
+                text: "follow-up".into(),
+                uuid: None,
+                timestamp: None,
+            }],
+        );
+        state.conv.push(
+            "poll-stream",
+            vec![ConversationItem::AssistantText {
+                text: "reply to follow-up".into(),
+                timestamp: None,
+            }],
+        );
+        let (_, body) = request(
+            state.clone(),
+            get("/sessions/poll-stream/conversation?since=101"),
+        )
+        .await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["seq"], 103);
+        assert_eq!(v["items"].as_array().unwrap().len(), 2);
+        assert_eq!(v["items"][0]["text"], "follow-up");
+        assert_eq!(v["items"][1]["text"], "reply to follow-up");
+        let (_, body) = request(state, get("/sessions/poll-stream/conversation?since=103")).await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert!(v["items"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn get_conversation_limit_returns_the_newest_page_and_its_first_seq() {
+        let state = test_state();
+        for i in 0..6 {
+            state.conv.push(
+                "paged",
+                vec![ConversationItem::UserMessage {
+                    text: format!("m{i}"),
+                    uuid: None,
+                    timestamp: None,
+                }],
+            );
+        }
+        let (_, body) = request(state.clone(), get("/sessions/paged/conversation?limit=2")).await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["seq"], 6);
+        assert_eq!(v["first_seq"], 1);
+        assert_eq!(v["window_first_seq"], 5, "older retained items remain");
+        assert_eq!(v["items"][0]["text"], "m4");
+        assert_eq!(v["items"][1]["text"], "m5");
+        // limit=0 is "no limit", like omitting it.
+        let (_, body) = request(state, get("/sessions/paged/conversation?limit=0")).await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["items"].as_array().unwrap().len(), 6);
+        assert_eq!(v["window_first_seq"], 1);
+    }
+
+    #[tokio::test]
+    async fn get_conversation_result_chars_clips_results_in_the_reply_only() {
+        let state = test_state();
+        state.conv.push(
+            "clipped",
+            vec![
+                ConversationItem::AssistantText {
+                    text: "a long answer stays whole".into(),
+                    timestamp: None,
+                },
+                ConversationItem::ToolResult {
+                    tool_use_id: "t1".into(),
+                    // Multi-byte, so a byte cut would land inside a character.
+                    content: "héllo wörld".into(),
+                    is_error: false,
+                    timestamp: None,
+                },
+                ConversationItem::CommandOutput {
+                    output: "0123456789".into(),
+                    is_error: false,
+                    timestamp: None,
+                },
+            ],
+        );
+        let (_, body) = request(
+            state.clone(),
+            get("/sessions/clipped/conversation?result_chars=4"),
+        )
+        .await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["items"][0]["text"], "a long answer stays whole");
+        assert_eq!(v["items"][1]["content"], "héll");
+        assert_eq!(v["items"][2]["output"], "0123");
+        // The log itself is untouched, and 0 means whole, like omitting it.
+        let (_, body) = request(state, get("/sessions/clipped/conversation?result_chars=0")).await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["items"][1]["content"], "héllo wörld");
+        assert_eq!(v["items"][2]["output"], "0123456789");
+    }
+
+    #[tokio::test]
+    async fn get_conversation_before_pages_back_without_overlap() {
+        let state = test_state();
+        for i in 0..7 {
+            state.conv.push(
+                "cursor",
+                vec![ConversationItem::UserMessage {
+                    text: format!("m{i}"),
+                    uuid: None,
+                    timestamp: None,
+                }],
+            );
+        }
+        let texts = |v: &Value| -> Vec<String> {
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let read = |query: &'static str| {
+            let state = state.clone();
+            async move {
+                let (_, body) =
+                    request(state, get(&format!("/sessions/cursor/conversation{query}"))).await;
+                serde_json::from_slice::<Value>(&body).unwrap()
+            }
+        };
+        let newest = read("?limit=3").await;
+        assert_eq!(texts(&newest), ["m4", "m5", "m6"]);
+        assert_eq!(newest["window_first_seq"], 5);
+        assert!(newest.get("before").is_none(), "only a cursor read echoes");
+        // The page before the held window: no item twice, none skipped.
+        let older = read("?before=5&limit=3").await;
+        assert_eq!(texts(&older), ["m1", "m2", "m3"]);
+        assert_eq!(older["window_first_seq"], 2);
+        assert_eq!(older["before"], 5);
+        assert_eq!(older["seq"], 7, "seq is still the log's newest");
+        let oldest = read("?before=2&limit=3").await;
+        assert_eq!(texts(&oldest), ["m0"]);
+        assert_eq!(oldest["window_first_seq"], 1);
+        assert_eq!(oldest["first_seq"], 1);
+        // Nothing precedes the first retained item.
+        let none = read("?before=1&limit=3").await;
+        assert!(texts(&none).is_empty());
+        assert!(none["window_first_seq"].is_null());
+        assert_eq!(none["before"], 1);
+    }
+
+    #[tokio::test]
+    async fn get_conversation_since_filters_to_the_delta() {
+        let state = test_state();
+        state.conv.push(
+            "sess-1",
+            vec![
+                ConversationItem::UserMessage {
+                    text: "one".into(),
+                    uuid: None,
+                    timestamp: None,
+                },
+                ConversationItem::AssistantText {
+                    text: "two".into(),
+                    timestamp: None,
+                },
+                ConversationItem::UserMessage {
+                    text: "three".into(),
+                    uuid: None,
+                    timestamp: None,
+                },
+            ],
+        );
+        // Full snapshot: seq 3, all three items.
+        let (status, body) = request(state.clone(), get("/sessions/sess-1/conversation")).await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["seq"], 3);
+        assert_eq!(v["items"].as_array().unwrap().len(), 3);
+        // `?since=2` advances the cursor: only the 3rd item remains, seq unchanged.
+        let (status, body) = request(state, get("/sessions/sess-1/conversation?since=2")).await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["seq"], 3);
+        let items = v["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["text"], "three");
+    }
+
+    // The env lock is deliberately held across the awaits: it serializes the
+    // process-global CODEX_HOME override, and nothing awaited here ever takes
+    // the same lock, so there is no deadlock to guard against.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn get_conversation_replays_codex_rollout_once_not_per_request() {
+        use crate::providers::codex_rollout;
+        // Restart durability: an empty in-memory conversation whose session
+        // maps (via the codex-threads sidecar) to an on-disk rollout is
+        // replayed into the store — exactly once, even though the GUI polls
+        // this endpoint. Re-appending per request would duplicate the visible
+        // history unboundedly.
+        let _env = codex_rollout::codex_home_test_lock();
+        let codex_home =
+            std::env::temp_dir().join(format!("claudemon-api-codex-home-{}", uuid::Uuid::new_v4()));
+        let day = codex_home
+            .join("sessions")
+            .join("2026")
+            .join("07")
+            .join("10");
+        std::fs::create_dir_all(&day).unwrap();
+        let thread = format!("th-{}", uuid::Uuid::new_v4());
+        let rollout = day.join(format!("rollout-2026-07-10-{thread}.jsonl"));
+        let lines = [
+            json!({ "type": "response_item", "payload": { "type": "message", "role": "user",
+                "content": [{ "type": "input_text", "text": "hi" }] } })
+            .to_string(),
+            json!({ "type": "response_item", "payload": { "type": "message", "role": "assistant",
+                "content": [{ "type": "output_text", "text": "OK" }] } })
+            .to_string(),
+        ];
+        std::fs::write(&rollout, lines.join("\n")).unwrap();
+        let prev = std::env::var_os("CODEX_HOME");
+        std::env::set_var("CODEX_HOME", &codex_home);
+
+        // Throwaway uuid session ids — the sidecar lives in the real
+        // ~/.workspacer/codex-threads (cleaned up via forget_thread).
+        let sid = format!("wks-api-replay-{}", uuid::Uuid::new_v4());
+        codex_rollout::record_thread(&sid, &thread);
+        let state = test_state();
+
+        // A summary can be the first read after restart; it must replay once
+        // and leave the ordinary transcript endpoint intact.
+        let (status, projected) = request(
+            state.clone(),
+            get(&format!("/sessions/{sid}/conversation?summary_source=1")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let projected: Value = serde_json::from_slice(&projected).unwrap();
+        assert_eq!(projected["throughSeq"], 2);
+        assert_eq!(projected["events"][0]["text"], "hi");
+        // Ordinary read sees the same sequence, without replaying again.
+        let (status, body) =
+            request(state.clone(), get(&format!("/sessions/{sid}/conversation"))).await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["seq"], 2);
+        let items = v["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["text"], "hi");
+        assert_eq!(items[1]["text"], "OK");
+
+        // Second read serves the SAME snapshot — no re-append.
+        let (status, body) =
+            request(state.clone(), get(&format!("/sessions/{sid}/conversation"))).await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["seq"], 2, "replay pushed exactly once");
+        assert_eq!(v["items"].as_array().unwrap().len(), 2);
+
+        // A session with a live in-memory conversation is never touched by
+        // replay, even though its sidecar points at the same rollout.
+        let sid_live = format!("wks-api-replay-{}", uuid::Uuid::new_v4());
+        codex_rollout::record_thread(&sid_live, &thread);
+        state.conv.push(
+            &sid_live,
+            vec![ConversationItem::AssistantText {
+                text: "in-memory".into(),
+                timestamp: None,
+            }],
+        );
+        let (status, body) = request(
+            state.clone(),
+            get(&format!("/sessions/{sid_live}/conversation")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["seq"], 1);
+        let items = v["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "non-empty conversation is left alone");
+        assert_eq!(items[0]["text"], "in-memory");
+
+        match prev {
+            Some(val) => std::env::set_var("CODEX_HOME", val),
+            None => std::env::remove_var("CODEX_HOME"),
+        }
+        codex_rollout::forget_thread(&sid);
+        codex_rollout::forget_thread(&sid_live);
+        let _ = std::fs::remove_dir_all(&codex_home);
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn get_subagent_conversation_replays_codex_child_rollout() {
+        use crate::providers::codex_rollout;
+        use crate::session::state::{SubagentStatus, SubagentUpdate};
+
+        let _env = codex_rollout::codex_home_test_lock();
+        let codex_home = std::env::temp_dir().join(format!(
+            "claudemon-api-codex-subagent-home-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let day = codex_home
+            .join("sessions")
+            .join("2026")
+            .join("07")
+            .join("10");
+        std::fs::create_dir_all(&day).unwrap();
+        let agent_id = format!("child-{}", uuid::Uuid::new_v4());
+        let rollout = day.join(format!("rollout-2026-07-10-{agent_id}.jsonl"));
+        let lines = [
+            json!({ "type": "response_item", "payload": { "type": "message", "role": "user",
+                "content": [{ "type": "input_text", "text": "inspect this" }] } })
+            .to_string(),
+            json!({ "type": "response_item", "payload": { "type": "message", "role": "assistant",
+                "content": [{ "type": "output_text", "text": "child result" }] } })
+            .to_string(),
+        ];
+        std::fs::write(&rollout, lines.join("\n")).unwrap();
+        let prev = std::env::var_os("CODEX_HOME");
+        std::env::set_var("CODEX_HOME", &codex_home);
+
+        let state = test_state();
+        state
+            .store
+            .register_managed("parent-codex", "/tmp/proj", "codex");
+        let (status, _) = request(
+            state.clone(),
+            get(&format!(
+                "/sessions/parent-codex/subagents/{agent_id}/conversation"
+            )),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "child thread is not readable until the parent exposed it"
+        );
+
+        state.store.apply_subagent_update(
+            "parent-codex",
+            SubagentUpdate {
+                id: agent_id.clone(),
+                agent_type: Some("codex".into()),
+                status: SubagentStatus::Running,
+                description: Some("inspect this".into()),
+                tool_use_id: None,
+                model: None,
+                last_tool_name: None,
+                last_tool_summary: None,
+            },
+        );
+        let (status, body) = request(
+            state,
+            get(&format!(
+                "/sessions/parent-codex/subagents/{agent_id}/conversation"
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["seq"], 2);
+        let items = v["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["text"], "inspect this");
+        assert_eq!(items[1]["text"], "child result");
+
+        match prev {
+            Some(val) => std::env::set_var("CODEX_HOME", val),
+            None => std::env::remove_var("CODEX_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&codex_home);
+    }
+
+    #[tokio::test]
+    async fn get_subagent_conversation_replays_claude_child_only_for_known_parent() {
+        use crate::session::{state::HookEvent, transcript};
+        let root = std::env::temp_dir().join(format!("claude-api-child-{}", uuid::Uuid::new_v4()));
+        let projects = root.join("projects");
+        let project = projects.join("-project");
+        let directory = project.join("parent-claude/subagents");
+        std::fs::create_dir_all(&directory).unwrap();
+        transcript::allow_root(projects);
+        let main = project.join("parent-claude.jsonl");
+        std::fs::write(&main, "").unwrap();
+        std::fs::write(directory.join("agent-child.jsonl"),json!({"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"Claude child result"}]}}).to_string()).unwrap();
+        let state = test_state();
+        state
+            .store
+            .register_managed("parent-claude", "/project", "claude");
+        state
+            .store
+            .set_transport("parent-claude", crate::session::Transport::Stream);
+        let url = "/sessions/parent-claude/subagents/child/conversation";
+        assert_eq!(
+            request(state.clone(), get(url)).await.0,
+            StatusCode::NOT_FOUND
+        );
+        state.store.ingest(serde_json::from_value::<HookEvent>(json!({"session_id":"parent-claude","hook_event_name":"SubagentStart","cwd":"/project","agent_id":"child","agent_type":"Explore","transcript_path":main})).unwrap());
+        let (status, body) = request(state.clone(), get(url)).await;
+        assert_eq!(status, StatusCode::OK);
+        let replay: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(replay["agent_id"], "child");
+        assert_eq!(replay["items"][0]["text"], "Claude child result");
+        state
+            .store
+            .register_managed("other-parent", "/project", "claude");
+        assert_eq!(
+            request(
+                state.clone(),
+                get("/sessions/other-parent/subagents/child/conversation")
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        // Even a known hook child cannot choose an arbitrary artifact path.
+        state.store.ingest(serde_json::from_value::<HookEvent>(json!({"session_id":"parent-claude","hook_event_name":"SubagentStart","cwd":"/project","agent_id":"escape","agent_transcript_path":main})).unwrap());
+        assert_eq!(
+            request(
+                state,
+                get("/sessions/parent-claude/subagents/escape/conversation")
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod history_api_tests {
+    use serde_json::Value;
+
+    use crate::daemon::api::*;
+    use crate::session::conversation::tests::{transcript_fixture, two_turn_rows};
+    use crate::session::PendingWrite;
+    use crate::session::{SessionMode, SessionState};
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    fn state() -> ApiState {
+        ApiState {
+            store: SessionStore::new(),
+            db: Db::open(crate::testtmp::db_path("history-api")).unwrap(),
+            conv: ConversationStore::new(),
+        }
+    }
+
+    async fn call(state: &ApiState, method: &str, uri: &str) -> (StatusCode, Value) {
+        let req = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(if method == "POST" {
+                Body::from("{}")
+            } else {
+                Body::empty()
+            })
+            .unwrap();
+        let resp = router(state.clone()).oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+        (status, value)
+    }
+
+    /// A stopped Claude session with a history row, a transcript and a copy,
+    /// whose in-memory row is gone (evicted).
+    fn evicted_claude(state: &ApiState, id: &str, transcript: &str) {
+        let mut s = SessionState::new(id.into(), Some("/work".into()));
+        s.mode = SessionMode::Stopped;
+        s.transcript_path = Some(transcript.into());
+        let facts = crate::store::history::HistoryFacts::from_state(&s);
+        state.db.record_history(&[(facts, true)]).unwrap();
+        crate::store::history::copy_transcript(
+            &state.db,
+            id,
+            "claude",
+            std::path::Path::new(transcript),
+        )
+        .unwrap()
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn history_pages_and_evicted_sessions_stay_readable() {
+        let state = state();
+        let (_dir, transcript) = transcript_fixture(&two_turn_rows());
+        evicted_claude(&state, "old", &transcript);
+        state.store.register_managed("live", "/w", "codex");
+        let facts =
+            crate::store::history::HistoryFacts::from_state(&state.store.get("live").unwrap());
+        state.db.record_history(&[(facts, true)]).unwrap();
+
+        let (status, page) = call(&state, "GET", "/history?limit=1").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page["sessions"].as_array().unwrap().len(), 1);
+        let next = page["next"].as_str().expect("a second page").to_owned();
+        let (_, second) = call(&state, "GET", &format!("/history?limit=1&before={next}")).await;
+        assert_eq!(second["sessions"].as_array().unwrap().len(), 1);
+        assert!(second.get("next").is_none());
+        let (status, _) = call(&state, "GET", "/history?before=nope").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (_, searched) = call(&state, "GET", "/history?cwd=/work").await;
+        assert_eq!(searched["sessions"][0]["session_id"], "old");
+        assert_eq!(searched["sessions"][0]["transcript_copy"], true);
+
+        // Not resident: GET /sessions/:id answers from history.
+        let (status, row) = call(&state, "GET", "/sessions/old").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(row["mode"], "stopped");
+        assert_eq!(row["provider"], "claude");
+        assert_eq!(row["history"], true);
+        let (status, meta) = call(&state, "GET", "/sessions/old?summary_meta=1").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(meta["mode"], "stopped");
+        let (status, _) = call(&state, "GET", "/sessions/never-seen").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // The provider deleted the transcript: conversation and transcript
+        // reads fall back to the daemon's copy.
+        std::fs::remove_file(&transcript).unwrap();
+        let (status, conversation) = call(&state, "GET", "/sessions/old/conversation").await;
+        assert_eq!(status, StatusCode::OK);
+        let text = conversation["items"].to_string();
+        assert!(text.contains("pick this up later"), "{conversation}");
+        let (status, read) = call(&state, "GET", "/sessions/old/transcript").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            read.to_string().contains("Noted where we left off."),
+            "{read}"
+        );
+    }
+
+    #[tokio::test]
+    async fn forget_refuses_live_sessions_and_removes_everything_for_stopped_ones() {
+        let state = state();
+        let (_dir, transcript) = transcript_fixture(&two_turn_rows());
+
+        state.store.register_managed("live", "/w", "codex");
+        let (status, _) = call(&state, "POST", "/sessions/live/forget").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(state.store.get("live").is_some());
+
+        evicted_claude(&state, "done", &transcript);
+        // Resident too, and stopped.
+        state.store.register_managed("done", "/work", "claude");
+        state
+            .store
+            .set_managed_mode("done", SessionMode::Stopped, PendingWrite::Keep);
+        let copy = state.db.history_row("done").unwrap().unwrap().copy.unwrap();
+        let mut removed = state.store.subscribe();
+        let (status, body) = call(&state, "POST", "/sessions/done/forget").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["transcript_copy_removed"], true);
+        assert!(state.store.get("done").is_none());
+        assert!(state.db.history_row("done").unwrap().is_none());
+        assert!(!std::path::Path::new(&copy.copy).exists());
+        assert!(std::path::Path::new(&transcript).exists());
+        let update = removed.try_recv().expect("removal is published");
+        assert_eq!(update.event, "SessionRemoved");
+
+        let (status, _) = call(&state, "POST", "/sessions/done/forget").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&state, "POST", "/sessions/..%2Fx/forget").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}

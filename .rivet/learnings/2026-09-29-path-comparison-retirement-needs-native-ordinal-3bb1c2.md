@@ -4,7 +4,7 @@ date: 2026-09-29
 confidence: high
 suggested_doc: hub-bus-control-plane
 related_paths:
-  - services/hub-rs/src/services/paths.rs
+  - services/hub-rs/src/services/platform/paths.rs
   - services/hub-rs/tests/briefs.rs
 promoted: false
 ---

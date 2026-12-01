@@ -4,11 +4,12 @@
 //! the shells the hub's host has, refused when it is not a login shell, and
 //! is what the next agent terminal actually runs.
 use std::{sync::Arc, time::Duration};
+use wks_native::requests::ContextRequest;
 use wks_native::{
     controller::{Command, Controller, View},
-    features::Request,
-    host::{Mode, NativeHost, RustOptions},
-    terminal::{self, Status},
+    embedded::{EmbeddedBackend, Mode, RustOptions},
+    requests::SessionsRequest,
+    sessions::terminal::{self, Status},
 };
 
 async fn until(
@@ -31,18 +32,14 @@ async fn until(
 }
 
 /// Issue a request and wait for its own settled state.
-async fn settle(controller: &Controller, request: Request) -> Arc<View> {
-    let before = controller
-        .views
-        .borrow()
-        .requests
-        .get("terminal-shell")
-        .map_or(0, |s| s.number);
-    controller.command(Command::Request(request)).unwrap();
+async fn settle(controller: &Controller, request: impl Into<ContextRequest>) -> Arc<View> {
+    let before = controller.views.borrow().sessions.terminal_shell.number;
+    controller
+        .command(Command::Request(request.into()))
+        .unwrap();
     until(controller, "terminal-shell request", |v| {
-        v.requests
-            .get("terminal-shell")
-            .is_some_and(|s| s.number > before && !s.loading)
+        let slot = &v.sessions.terminal_shell;
+        slot.request.is_some() && slot.number > before && !slot.loading
     })
     .await
 }
@@ -68,21 +65,22 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         .to_string_lossy()
         .into_owned();
 
-    let host = NativeHost::start(Mode::Rust(options.clone())).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options.clone())).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()
         .unwrap();
     let controller = host.controller();
-    until(&controller, "connected", |v| v.connected).await;
+    until(&controller, "connected", |v| v.shell.connected).await;
 
     // Read: nothing configured yet, and the host's own shells are offered.
-    let read = settle(&controller, Request::TerminalShell { set: None }).await;
-    let state = &read.requests["terminal-shell"];
+    let read = settle(&controller, SessionsRequest::TerminalShell { set: None }).await;
+    let state = &read.sessions.terminal_shell;
     assert!(state.error.is_none(), "{:?}", state.error);
-    assert_eq!(state.value["shell"], "");
-    assert!(state.value["listError"].is_null(), "{}", state.value);
-    let choices = terminal::shell_choices(&state.value);
+    let value = state.ready().unwrap();
+    assert_eq!(value.shell, "");
+    assert!(value.list_error.is_none(), "{value:?}");
+    let choices = &value.choices;
     assert_eq!(choices[0].path, "", "the hub default comes first");
     for choice in &choices[1..] {
         assert!(
@@ -94,14 +92,14 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
     // Save /bin/sh (always an allowed login shell), verified on readback.
     let saved = settle(
         &controller,
-        Request::TerminalShell {
+        SessionsRequest::TerminalShell {
             set: Some("/bin/sh".into()),
         },
     )
     .await;
-    let state = &saved.requests["terminal-shell"];
+    let state = &saved.sessions.terminal_shell;
     assert!(state.error.is_none(), "{:?}", state.error);
-    assert_eq!(state.value["shell"], "/bin/sh");
+    assert_eq!(state.ready().unwrap().shell, "/bin/sh");
 
     // The next agent terminal runs it: `$0` is the argv[0] the hub spawned.
     let agent = "default-shell-agent".to_owned();
@@ -114,15 +112,16 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         }))
         .unwrap();
     let view = until(&controller, "live terminal", |v| {
-        v.terminals
-            .get(&agent)
+        v.sessions
+            .terminals
+            .get(agent.as_str())
             .is_some_and(|t| matches!(t.status, Status::Live | Status::Failed))
     })
     .await;
-    let state = view.terminals[&agent].clone();
+    let state = view.sessions.terminals[agent.as_str()].clone();
     assert_eq!(state.status, Status::Live, "{:?}", state.error);
     let shell = state.shell.clone().unwrap();
-    let feed = view.terminal_feed.clone();
+    let feed = view.sessions.terminal_feed.clone();
     controller
         .command(Command::Terminal(terminal::Command::Input {
             agent: agent.clone(),
@@ -153,12 +152,12 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
     std::fs::write(&sneaky, "#!/bin/sh\necho ran\n").unwrap();
     let saved = settle(
         &controller,
-        Request::TerminalShell {
+        SessionsRequest::TerminalShell {
             set: Some(sneaky.to_string_lossy().into_owned()),
         },
     )
     .await;
-    assert!(saved.requests["terminal-shell"].error.is_none());
+    assert!(saved.sessions.terminal_shell.error.is_none());
     controller
         .command(Command::Terminal(terminal::Command::Restart {
             agent: agent.clone(),
@@ -168,31 +167,40 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         }))
         .unwrap();
     let refused = until(&controller, "refused restart", |v| {
-        v.terminals[&agent].status == Status::Failed
+        v.sessions.terminals[agent.as_str()].status == Status::Failed
     })
     .await;
-    let error = refused.terminals[&agent].error.clone().unwrap_or_default();
+    let error = refused.sessions.terminals[agent.as_str()]
+        .error
+        .clone()
+        .unwrap_or_default();
     assert!(error.contains("login shells"), "{error}");
 
     // The choice lives in the hub's shared config, so it outlasts the hub.
     let kept = settle(
         &controller,
-        Request::TerminalShell {
+        SessionsRequest::TerminalShell {
             set: Some("/bin/sh".into()),
         },
     )
     .await;
-    assert_eq!(kept.requests["terminal-shell"].value["shell"], "/bin/sh");
+    assert_eq!(
+        kept.sessions.terminal_shell.ready().unwrap().shell,
+        "/bin/sh"
+    );
     host.shutdown().await.unwrap();
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()
         .unwrap();
     let controller = host.controller();
-    until(&controller, "reconnected", |v| v.connected).await;
-    let reread = settle(&controller, Request::TerminalShell { set: None }).await;
-    assert_eq!(reread.requests["terminal-shell"].value["shell"], "/bin/sh");
+    until(&controller, "reconnected", |v| v.shell.connected).await;
+    let reread = settle(&controller, SessionsRequest::TerminalShell { set: None }).await;
+    assert_eq!(
+        reread.sessions.terminal_shell.ready().unwrap().shell,
+        "/bin/sh"
+    );
     host.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -223,13 +231,13 @@ async fn bench_terminal_echo_latency() {
     options.usage_poll_on_boot = Some(false);
     let project = root.join("project");
     std::fs::create_dir(&project).unwrap();
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()
         .unwrap();
     let controller = host.controller();
-    until(&controller, "connected", |v| v.connected).await;
+    until(&controller, "connected", |v| v.shell.connected).await;
     let agent = "echo-agent".to_owned();
     controller
         .command(Command::Terminal(terminal::Command::Open {
@@ -240,14 +248,18 @@ async fn bench_terminal_echo_latency() {
         }))
         .unwrap();
     let view = until(&controller, "live terminal", |v| {
-        v.terminals
-            .get(&agent)
+        v.sessions
+            .terminals
+            .get(agent.as_str())
             .is_some_and(|t| matches!(t.status, Status::Live | Status::Failed))
     })
     .await;
-    assert_eq!(view.terminals[&agent].status, Status::Live);
-    let shell = view.terminals[&agent].shell.clone().unwrap();
-    let feed = view.terminal_feed.clone();
+    assert_eq!(view.sessions.terminals[agent.as_str()].status, Status::Live);
+    let shell = view.sessions.terminals[agent.as_str()]
+        .shell
+        .clone()
+        .unwrap();
+    let feed = view.sessions.terminal_feed.clone();
     // Let the prompt settle, then discard it.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let _ = feed.take(&shell);

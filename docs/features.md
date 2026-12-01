@@ -1,9 +1,9 @@
 # Workspacer — Feature Assessment
 
 > Catalog of what the product does. Most rows were written on 2026-07-12
-> against the Electron app, which is now deprecated (final release v0.170.0).
-> Its renderer is still the `/app` web client, so rows about panes, the
-> sidebar, the palette and settings describe that client. The standard client
+> against the Electron app (final release v0.170.0), which has since been
+> deleted together with its `/app` web client, so rows about panes, the
+> sidebar, the palette and settings describe that removed client. The standard client
 > is the native app (`apps/native`); what it does is documented in
 > [`apps/native/README.md`](../apps/native/README.md). Known differences: native
 > New Agent starts Claude and Codex sessions only, native lists only the
@@ -28,8 +28,8 @@ process; a Rust session engine (`claudemon`) owns the sessions/PTYs and runs
 the per-provider managed adapters; a Rust control plane (`services/hub-rs`) is
 an event bus + MCP facade that lets plugins, a Rust TUI, and remote/web/phone
 clients all view and drive the same fleet. The Go hub and its `brain` provider
-are retired. The Electron + React app is deprecated; its renderer ships as the
-`/app` web client.
+are retired. The Electron + React app and its `/app` web client have been
+deleted.
 
 ---
 
@@ -135,9 +135,8 @@ are retired. The Electron + React app is deprecated; its renderer ships as the
 | Layout mirroring (tmux-style) | Hub-owned shared layout doc; desktop ⇄ web/phone mirror cards, tabs, active tab | 🔵 Working |
 | Mobile PWA (`/m`) | Phone-first decision client, redesigned 2026-07: Needs You queue, full fleet list (needs-you → working → idle → stopped, same visibility rule as the desktop sidebar), per-agent chat with history (fetched over the bus under headless serve), spawn; installable PWA, the default QR target (push: see §5) | 🔵 Working |
 | Terminal-mirror client (`/remote`) | Lightweight client: agent list, chat, approvals, live xterm terminal mirror | 🔵 Working |
-| Full web app (`/app/`) | Serves the real renderer bundle over the bus. `workspacer serve` auto-serves a sibling `web/` (bundled in the server archive). The native app's packages do not include it: its hub serves `/app` only when `WORKSPACER_WEBAPP_DIR` or a `web` folder beside the binary holds a built client, and otherwise answers with an explanation | 🔵 Working |
-| Headless server (`workspacer serve`) | One command runs the session engine, the Rust hub with its desktop services, and the loopback authenticated MCP facade used by spawned agents, in one process (parentwatch); prints the /m + /remote (plus bus + claudemon) URLs and pairing token (`--json` for machines; `/app` is auto-served when the bundled `web/` build is present but gets no banner line); loopback by default, `--host` is the remote opt-in; `workspacer status` probes the control plane | 🔵 Working |
-| Headless spawn parity | The Rust hub's `agents.spawn` dispatches every backend like the Electron desktop did (managed providers via spawn-managed, codex stream transport, resume), with a drift guard against the desktop's param surface | 🔵 Working |
+| Headless server (`workspacer serve`) | One command runs the session engine, the Rust hub with its desktop services, and the loopback authenticated MCP facade used by spawned agents, in one process (parentwatch); prints the /m + /remote (plus bus + claudemon) URLs and pairing token (`--json` for machines); loopback by default, `--host` is the remote opt-in; `workspacer status` probes the control plane | 🔵 Working |
+| Headless spawn parity | The Rust hub's `launch.spawn` dispatches every backend like the Electron desktop did (managed providers via spawn-managed, codex stream transport, resume), with a drift guard against the desktop's param surface | 🔵 Working |
 | Desktop app as a client | Native: `wks-native` without `--local` attaches to a running hub (`--bus`, `--token-file`). Electron (deprecated): adopt-don't-kill, the app attaches to a healthy already-running `workspacer serve` on the same machine instead of spawning daemons; "Connect to Server…" (palette / Remote Control dialog) points the whole app at a remote server, disconnect relaunches local | 🔵 Working |
 | Capability-scoped tokens | `workspacer token create --scope view` / `triage` / `operator` (+ `list` / `revoke`), enforced at the hub's single dispatch path; scoped tokens fail closed on unknown methods; hot-reloaded from `tokens.json`; the legacy remote-token stays implicit operator | 🟢 Solid |
 | Remote sharing | Runtime toggle (Start sharing) or `WORKSPACER_REMOTE_SHARE`; binds off-loopback with a bearer token; QR share dialog | 🔵 Working |
@@ -180,7 +179,7 @@ are retired. The Electron + React app is deprecated; its renderer ships as the
 | Modes | `normal` / `conserve` / `spend_down` from the thresholds, or pinned per provider in `modes:`. `mode_shifts:` moves a role's capability; a cross-provider shift reads the landing provider's own capacity and is refused if that one is conserving | 🔵 Working |
 | `routing.select` | The one method the layer registers, read-only; `select_model` in the MCP facade, operator tier only. Publishes `routing.decision` (no cwd, no account) | 🔵 Working |
 | Per-directory ceilings | `ceilings:` caps model capability by absolute directory, longest ancestor wins, matched on the canonicalized path. Clamped in `sanitizeSpawnParams` so the federated hop is covered; `routing.select` applies the same function so it never advises what the gate refuses. Legacy `max_tool_scope` parses but is ignored. | 🟢 Solid |
-| `fresh` enforcement | A spawn declaring a `role` or `capability` whose active-profile entry is `fresh: true` may not carry a `resumeSessionId`; refused rather than stripped, so a resume never becomes a silent new session. Same `sanitizeSpawnParams` site as the ceilings, so the federated hop is covered. A role is judged at its strongest reading, mode shifts included; declaring neither a role nor a capability resumes normally. **Solid as code and proven by the runtime harness, not yet reachable from a shipped caller:** the facade's `spawn_agent` has no `resumeSessionId` field to send, and the callers that do send one (the desktop provider's `agents.spawn`, reached by the web `/app` and `/m` resume paths) declare no role, which is correctly read as no freshness claim. The rule goes live for the fleet as managers start declaring roles | 🔵 Working |
+| `fresh` enforcement | A spawn declaring a `role` or `capability` whose active-profile entry is `fresh: true` may not carry a `resumeSessionId`; refused rather than stripped, so a resume never becomes a silent new session. Same `sanitizeSpawnParams` site as the ceilings, so the federated hop is covered. A role is judged at its strongest reading, mode shifts included; declaring neither a role nor a capability resumes normally. **Solid as code and proven by the runtime harness, not yet reachable from a shipped caller:** the facade's `spawn_agent` has no `resumeSessionId` field to send, and the callers that do send one (the desktop provider's `launch.spawn`, reached by the web `/app` and `/m` resume paths) declare no role, which is correctly read as no freshness claim. The rule goes live for the fleet as managers start declaring roles | 🔵 Working |
 | Decision log | `routing-decisions.jsonl` beside the matrix, 0600, append-only, rotates at 8 MiB. `decision` + `spawn` rows joined by `decisionId`; the only record on a headless node | 🔵 Working |
 | Runtime harness | `make test-routing-harness`: a real hub + fake claudemon over stale/boundary/403/absent usage states, plus ceiling, symlink and freshness-refusal cases | 🟢 Solid |
 | Known limits | No UI, by design (no routing write RPC is what makes a ceiling enforceable). `forecast_weights` produce weighted units, not a share of an allowance, so a work-only forecast leaves demand UNKNOWN for the mode rules; `difficulty`/`risk`/`decisionDensity` are accepted and not yet acted on; `roles.supervisor` is not consulted (the manager's own model comes from `agents.managerProvider`/`managerModels`, and Settings → Fleet Manager says so). Nothing calls `routing.select` on a spawn: the matrix answers a dispatch only when the caller asks it to, so a caller that names no role gets no decision and no freshness claim | 🟡 Partial |
@@ -230,7 +229,7 @@ are retired. The Electron + React app is deprecated; its renderer ships as the
 | Feature | What it does | Maturity |
 |---|---|---|
 | Backend ownership | Native runs the hub, MCP facade and claudemon engine in its own process (`--local`); one app per data folder, a second launch raises the first window. Electron (deprecated) spawned claudemon + hub as children with auto-restart | 🔵 Working |
-| Packaging | Native: Windows x64 NSIS installer (signed only on tagged releases when signing is configured), macOS `.dmg` for Apple Silicon and Intel (ad-hoc signed, not notarized), Linux `.tar.gz` for x64 and arm64 with a per-user installer (no AppImage/deb). Version from the root `VERSION` file. Electron installers (`make package-desktop`) are no longer released | 🔵 Working |
+| Packaging | Native: Windows x64 NSIS installer (signed only on tagged releases when signing is configured), macOS `.dmg` for Apple Silicon and Intel (ad-hoc signed, not notarized), Linux `.tar.gz` for x64 and arm64 with a per-user installer (no AppImage/deb). Version from the root `VERSION` file. The Electron app has been deleted; v0.170.0 was its last release | 🔵 Working |
 | Updates | Native checks the build's channel (stable or nightly). In-app install is Windows-only; on macOS and Linux Download fetches the platform's package | 🟡 Partial |
 | Host chores | Keep-warm (`claude.keepWarm`) and worktree artifact cleanup (`agents.artifactCleanup`) run in every Rust backend that owns its engine (native `--local`, `workspacer serve`) | 🔵 Working |
 | Bundled `workspacer` CLI | Headless-server launcher ships in the app; "Install workspacer Command" (palette / Settings → Command Line) puts it on PATH | 🔵 Working |

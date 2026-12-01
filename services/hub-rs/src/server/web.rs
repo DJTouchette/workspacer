@@ -1,5 +1,5 @@
-//! Browser assets contain no credentials. Only the remote/full-app entry pages
-//! require operator authority; mobile startup and static library code are public.
+//! Browser assets contain no credentials. Only the remote entry page requires
+//! operator authority; mobile startup and static library code are public.
 use axum::{
     Router,
     extract::{Path, Query, RawQuery, State},
@@ -7,14 +7,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::collections::BTreeMap;
 #[path = "m_next_assets.rs"]
 mod m_next_assets;
 #[derive(Clone)]
 struct Web {
     auth: super::Credentials,
-    root: Option<PathBuf>,
-    reads: Arc<tokio::sync::Semaphore>,
 }
 fn asset(body: &'static [u8], mime: &str, cache: &str) -> Response {
     let mut response = (
@@ -45,32 +43,6 @@ async fn remote(
         "no-cache",
     )
 }
-async fn app_redirect(RawQuery(query): RawQuery) -> Response {
-    let location = format!(
-        "/app/{}",
-        query.map(|q| format!("?{q}")).unwrap_or_default()
-    );
-    (
-        StatusCode::PERMANENT_REDIRECT,
-        [(header::LOCATION, location)],
-    )
-        .into_response()
-}
-async fn app_index(
-    State(state): State<Web>,
-    headers: HeaderMap,
-    Query(query): Query<BTreeMap<String, String>>,
-) -> Response {
-    serve_app(state, "index.html".into(), headers, query).await
-}
-async fn app_path(
-    State(state): State<Web>,
-    Path(path): Path<String>,
-    headers: HeaderMap,
-    Query(query): Query<BTreeMap<String, String>>,
-) -> Response {
-    serve_app(state, path, headers, query).await
-}
 fn mime(path: &str) -> &'static str {
     match path
         .rsplit('.')
@@ -95,87 +67,6 @@ fn mime(path: &str) -> &'static str {
         "wasm" => "application/wasm",
         "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
-    }
-}
-const APP_NOT_INSTALLED: &str = "The full web client (/app) is not installed with this hub.\n\
-\n\
-The phone client at /m works from here. For /app, run `workspacer serve` from\n\
-the server bundle, which includes it, or point WORKSPACER_WEBAPP_DIR at a\n\
-built web client before starting the app.\n";
-
-async fn serve_app(
-    state: Web,
-    path: String,
-    headers: HeaderMap,
-    query: BTreeMap<String, String>,
-) -> Response {
-    let Some(root) = state.root else {
-        // Say why, on the page a person lands on, instead of a bare 404.
-        if path == "index.html" {
-            return (StatusCode::NOT_FOUND, APP_NOT_INSTALLED).into_response();
-        }
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let relative = std::path::Path::new(&path);
-    if relative.is_absolute()
-        || relative
-            .components()
-            .any(|part| !matches!(part, std::path::Component::Normal(_)))
-        || path
-            .split(['/', '\\'])
-            .any(|part| part.starts_with('.') || part.is_empty())
-    {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let entry = path == "index.html";
-    if entry
-        && !state.auth.operator(
-            &headers,
-            query.get("token").map(String::as_str).unwrap_or(""),
-        )
-    {
-        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
-    }
-    let Ok(permit) = state.reads.try_acquire_owned() else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let name = path.clone();
-    let bytes = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
-        let _permit = permit;
-        let target = crate::services::paths::canonicalize(&root.join(&name))?;
-        anyhow::ensure!(target.starts_with(&root), "asset escaped root");
-        anyhow::ensure!(
-            entry || target != root.join("index.html"),
-            "entry aliases require the guarded entry route"
-        );
-        let file = std::fs::File::open(target)?;
-        anyhow::ensure!(file.metadata()?.is_file(), "asset is not a regular file");
-        use std::io::Read;
-        let mut body = vec![];
-        file.take(32 * 1024 * 1024 + 1).read_to_end(&mut body)?;
-        anyhow::ensure!(body.len() <= 32 * 1024 * 1024, "asset too large");
-        Ok(body)
-    })
-    .await;
-    match bytes {
-        Ok(Ok(body)) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, mime(&path)),
-                (
-                    header::CACHE_CONTROL,
-                    if entry {
-                        "no-cache"
-                    } else {
-                        "public, max-age=86400"
-                    },
-                ),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            ],
-            body,
-        )
-            .into_response(),
-        _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 /// `/m-next` without its slash: the client's relative module and asset URLs
@@ -260,18 +151,8 @@ fn m_next(path: &str, headers: &HeaderMap) -> Response {
     reply
 }
 
-pub(crate) fn router(
-    auth: super::Credentials,
-    directory: Option<PathBuf>,
-) -> anyhow::Result<Router> {
-    let root = directory
-        .and_then(|directory| crate::services::paths::canonicalize(&directory).ok())
-        .filter(|directory| directory.join("index.html").is_file());
-    let state = Web {
-        auth,
-        root,
-        reads: Arc::new(tokio::sync::Semaphore::new(8)),
-    };
+pub(crate) fn router(auth: super::Credentials) -> anyhow::Result<Router> {
+    let state = Web { auth };
     let mut router =
         Router::new()
             .route("/remote", get(remote))
@@ -353,11 +234,5 @@ pub(crate) fn router(
         "addon-fit.js",
         "application/javascript; charset=utf-8"
     );
-    if state.root.is_some() {
-        router = router
-            .route("/app", get(app_redirect))
-            .route("/app/", get(app_index))
-            .route("/app/*path", get(app_path));
-    }
     Ok(router.with_state(state))
 }

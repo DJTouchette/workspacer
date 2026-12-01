@@ -4,7 +4,9 @@ use std::time::Duration;
 use workspacer_hub::{
     Caller, Hub, Options,
     client::Client,
-    services::jobs::{Job, Service, Trigger, empty_output, fill_prompt, next_run, validate},
+    services::scheduling::jobs::{
+        Job, Service, Trigger, empty_output, fill_prompt, next_run, validate,
+    },
 };
 
 fn owner() -> Caller {
@@ -18,6 +20,7 @@ fn owner() -> Caller {
         scope: "operator".into(),
         plugin_id: String::new(),
         token_id: "owner".into(),
+        relay_scope: None,
     }
 }
 fn spec() -> Value {
@@ -136,7 +139,7 @@ fn scheduling_and_context_rules_match_the_existing_job_contract() {
         assert!(empty_output(empty));
     }
     assert!(!empty_output("0"));
-    for method in ["jobs.run", "hub:peer/agents.spawn"] {
+    for method in ["jobs.run", "hub:peer/launch.spawn"] {
         let mut value = spec();
         value["action"]["call"]["method"] = json!(method);
         assert!(validate(&serde_json::from_value::<Job>(value).unwrap()).is_err());

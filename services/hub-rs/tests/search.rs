@@ -1,5 +1,5 @@
 use serde_json::json;
-use workspacer_hub::services::search::{Collector, search};
+use workspacer_hub::services::workspace::search::{Collector, search};
 
 #[test]
 fn collector_preserves_every_submatch_and_reports_truncation_only_on_overflow() {

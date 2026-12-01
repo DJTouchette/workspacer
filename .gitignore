@@ -25,20 +25,11 @@ services/hub/*.exe~
 /bin/
 /workspacer
 
-# A global ignore (~/.gitignore_global) has a `claude/` rule (meant for `.claude/`)
-# that wrongly matches this source directory, so new files in it were silently
-# untracked. Re-include the directory and its contents for this repo.
-!apps/desktop/src/renderer/src/components/claude/
-!apps/desktop/src/renderer/src/components/claude/**
-
 # Per-plugin bus tokens are minted at runtime; never commit them.
 .bus-token
 
 # Workspacer runtime state in a project dir (saved workflows, etc.) — never commit.
 .workspacer/
-
-# Playwright run artefacts (traces, failure screenshots) from the e2e suites.
-apps/desktop/test-results/
 
 # Rivet — hand-authored project knowledge (.rivet/context, .rivet/learnings,
 # .rivet/hooks, .rivet/runbooks, .rivet/config.yaml) IS tracked, since CLAUDE.md
@@ -51,5 +42,6 @@ apps/desktop/test-results/
 # Built shared headless desktop service companion
 /services/hub/desktop-host.cjs
 
-# Written by desktop vitest runs (remote pairing fixture); never commit.
-/apps/desktop/remote-token
+# Python bytecode
+__pycache__/
+*.pyc

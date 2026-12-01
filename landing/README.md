@@ -110,7 +110,7 @@ better-known page.
   one spawn rather than a copy of the app's chrome (the native app has no tab
   strip). The three panels tell one story: you ask Claude for something, it
   spawns a Codex child and ends its turn, and the child's result comes back as
-  a wake. The third tab quotes `apps/desktop/assets/skills/spawn-agent/SKILL.md`
+  a wake. The third tab quotes `services/hub-rs/assets/skills/spawn-agent/SKILL.md`
   **verbatim**. If the skill's wording changes, change the quotes.
 - **The tabs work.** It is a real ARIA tablist with roving tabindex and arrow
   keys, driven by an IIFE in the page script. All three panels stay mounted in
@@ -141,7 +141,7 @@ and the caveat line under the grid says why.
 
 Each tag says what that provider can do **from the native app**: Claude Code
 and Codex can be started from New Agent and spawned as children; OpenCode and
-Copilot only arrive as children (`apps/native/src/navigation.rs` has two
+Copilot only arrive as children (`apps/native/src/shell/navigation.rs` has two
 `Provider` variants; `spawn_agent` accepts four). Keep the tags honest if
 either list changes.
 
@@ -207,7 +207,7 @@ Claims map to things the native app ships today, and the sources are:
   deliberately no memory or CPU numbers: the only ones recorded
   (`apps/native/VALIDATION.md`) were taken on a software renderer. The
   "bounded" tile quotes `apps/native/README.md` → Performance boundaries.
-- **Spawn.** `apps/desktop/assets/skills/spawn-agent/SKILL.md`, the
+- **Spawn.** `services/hub-rs/assets/skills/spawn-agent/SKILL.md`, the
   `spawn_agent` tool in `services/hub-rs/assets/mcp-tools.json`, and
   `.rivet/context/domains/agent-spawn.md` (per-session skill delivery, nothing
   written into the project, wakes route to the direct parent).
@@ -323,7 +323,7 @@ page is what goes stale.
 Two things are load-bearing:
 
 - **The jobs section is pinned by a test.**
-  `services/hub-rs/src/services/jobs/docs_tests.rs` reads this file, runs every
+  `services/hub-rs/src/services/scheduling/jobs/docs_tests.rs` reads this file, runs every
   `<pre data-job-example>` block through the real validator, and checks that
   the spec's field and kind names are still documented. After touching the
   section, run `cargo test --locked --lib docs_tests` in `services/hub-rs`.

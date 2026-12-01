@@ -2,6 +2,11 @@
   "_comment": [
     "The cross-process advisory lock guarding config.yaml.",
     "",
+    "Today the Rust hub (services/hub-rs/src/services/shell/config.rs) writes",
+    "config.yaml, and an installed Electron 0.170.0 can still write the same file,",
+    "so the lock still guards two writers. The rationale below was written when",
+    "the Electron app's configService and the Go brain were the two writers.",
+    "",
     "Why it exists: config.yaml has two writers — the desktop's configService (in",
     "process, for the Settings pane) and the Go brain (for config.save over the",
     "bus, which is what the web and mobile Settings panes use). Both do the same",

@@ -2,9 +2,8 @@
 //!
 //! `contracts/claudemon-routes.json` is the machine-readable answer to "what
 //! does claudemon actually serve". Everything that checks a CALLER against that
-//! seam reads it — `apps/desktop/src/main/services/claudemonRouteContract.test.ts`
-//! sweeps every caller in the repo against it, and `apps/tui`'s `mock_server`
-//! answers 404 for a path it does not contain. So the fixture has to be the
+//! seam reads it — `apps/tui`'s `mock_server` answers 404 for a path it does
+//! not contain. So the fixture has to be the
 //! router, not a description of it: a hand-maintained list drifts, and a drifted
 //! list is exactly the disease. Commit `37320188` deleted the `/git` family and
 //! `apps/tui` kept calling six of those routes for weeks with a green suite,
@@ -134,9 +133,7 @@ pub(crate) fn scan_all() -> Vec<Route> {
 // THE VOCABULARY BLOCK, generated with the table.
 //
 // Every fixture in `contracts/` declares a `vocabulary.blocks` registry, and
-// `cmd/brain/corpusvocab_test.go` plus its TypeScript twin
-// `apps/desktop/src/main/services/contractsVocabulary.test.ts` hold every
-// fixture to it: an array-of-objects block nobody declared is a failure, and so
+// `services/hub-rs/tests/corpus_vocabulary.rs` holds every fixture to it: an array-of-objects block nobody declared is a failure, and so
 // is a case carrying a field the registry does not name. `routes` is a block
 // like any other, so it owes the same declaration — being generated is a reason
 // for the DECLARATION to be generated too, not a reason to be exempt. An
@@ -169,11 +166,10 @@ const ROUTES_WHY: &str = "One route claudemon's axum routers actually register. 
                           405, so a GET caller is as dead as a caller of a route nobody serves.";
 
 /// The tests that read THIS block, "<repo-relative file>::<needle>".
-/// `cmd/brain/contracts_test.go::TestEveryDeclaredBlockLoaderStillExists`
-/// resolves both halves of each entry, so a renamed test fails here.
-const ROUTES_LOADERS: [&str; 3] = [
+/// `services/hub-rs/tests/corpus_vocabulary.rs` resolves both halves of each
+/// entry, so a renamed test fails there.
+const ROUTES_LOADERS: [&str; 2] = [
     "services/claudemon/src/daemon/routes_contract.rs::the_route_fixture_is_the_router",
-    "apps/desktop/src/main/services/claudemonRouteContract.test.ts::fixture_matches_served_routers",
     "apps/tui/src/claudemon.rs::every_path_this_client_builds_is_a_route_claudemon_serves",
 ];
 

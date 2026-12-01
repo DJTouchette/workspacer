@@ -148,6 +148,42 @@ pub enum SessionMode {
     Stopped,
 }
 
+/// The engine's mode at the boundary: the kernel's
+/// [`workspacer_kernel::SessionMode`] carries the same six wire strings plus an
+/// `Other` fallback for clients. Claudemon keeps its own closed, `Copy` enum
+/// internally (it is the only producer, so it never needs the fallback).
+impl From<SessionMode> for workspacer_kernel::SessionMode {
+    fn from(mode: SessionMode) -> Self {
+        match mode {
+            SessionMode::Unknown => Self::Unknown,
+            SessionMode::Input => Self::Input,
+            SessionMode::Responding => Self::Responding,
+            SessionMode::Approval => Self::Approval,
+            SessionMode::Question => Self::Question,
+            SessionMode::Stopped => Self::Stopped,
+        }
+    }
+}
+
+/// The inverse of the `From` above; a kernel `Other(_)` mode (a newer peer's)
+/// has no engine equivalent and comes back as the error.
+impl TryFrom<workspacer_kernel::SessionMode> for SessionMode {
+    type Error = workspacer_kernel::SessionMode;
+
+    fn try_from(mode: workspacer_kernel::SessionMode) -> Result<Self, Self::Error> {
+        use workspacer_kernel::SessionMode as Kernel;
+        Ok(match mode {
+            Kernel::Unknown => Self::Unknown,
+            Kernel::Input => Self::Input,
+            Kernel::Responding => Self::Responding,
+            Kernel::Approval => Self::Approval,
+            Kernel::Question => Self::Question,
+            Kernel::Stopped => Self::Stopped,
+            other @ Kernel::Other(_) => return Err(other),
+        })
+    }
+}
+
 /// One question Claude is asking the user (mirrors the `AskUserQuestion`
 /// tool input).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -653,7 +689,7 @@ pub struct ContextHealth {
     #[serde(with = "u64_decimal_string")]
     pub epoch: u64,
     /// Provider that owned this sample (for example `codex` or `claude`).
-    pub provider: String,
+    pub provider: Provider,
 }
 
 /// Explicit display state for a context window whose current occupancy is not
@@ -749,7 +785,9 @@ impl StatusLine {
                             window_source: "runtime".to_string(),
                             observed_at: OffsetDateTime::now_utc(),
                             epoch: 0,
-                            provider: String::new(),
+                            // Unstamped (wire `""`): the store stamps the
+                            // owning session's provider before publishing.
+                            provider: Provider::Unknown(String::new()),
                         })
                     }
                     _ => None,
@@ -806,31 +844,50 @@ impl StatusLine {
     }
 }
 
-/// How the daemon talks to a session's agent process.
+/// How the daemon talks to a session's agent process: the shared kernel's
+/// [`workspacer_kernel::Transport`], wire-identical to the enum that lived
+/// here (`"pty"` / `"stream"`, default `Pty`).
 ///
 /// `Pty` is the classic path: the agent's own TUI in a pseudo-terminal, state
 /// reconstructed from hooks + screen scraping. `Stream` is the headless
 /// stream-json path (`claude --print --input-format stream-json …`), where the
 /// managed driver in `providers::claude_stream` owns the state machine via the
 /// CLI's control protocol and hooks are enrichment-only (see
-/// `SessionStore::ingest`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum Transport {
-    #[default]
-    Pty,
-    Stream,
-}
+/// `SessionStore::ingest`). The engine never produces the kernel's `Unknown`
+/// fallback; it only exists so a row from a newer peer still parses.
+pub use workspacer_kernel::Transport;
+
+/// Which agent backend drives a session: the shared kernel's
+/// [`workspacer_kernel::Provider`] (`"claude"`, `"codex"`, …, default
+/// Claude). Re-exported so engine code names one type.
+pub use workspacer_kernel::Provider;
 
 /// How long a stopped session may sit idle before it's archived (hidden from
 /// the default list but kept on disk and resumable). Seven days covers any
 /// agent you'd realistically come back to.
 pub const ARCHIVE_AFTER_SECONDS: i64 = 7 * 24 * 60 * 60;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// One session's state machine: the engine's internal model.
+///
+/// Not a wire type. What clients see is [`super::snapshot::SessionSnapshot`],
+/// built from this by `SessionSnapshot::from_state`; that DTO owns every
+/// publication rule (names, `null` vs omitted, flattening), and the field
+/// comments below that say "on the wire" or "omitted when empty" describe it.
+/// There is deliberately no `Serialize` here, so the state machine cannot be
+/// published by accident.
+///
+/// Nothing persists this through serde either: the SQLite store records
+/// column facts (`store::history::HistoryFacts`) and `hydrate` rebuilds rows
+/// from them. The `Deserialize` impl, and with it every `#[serde(...)]`
+/// attribute below, exists for one reader only: decoding a published
+/// snapshot back into a state (the watch TUI, `tui::app`, and the old-row
+/// compatibility tests). `default` lets a row from an older daemon omit a
+/// field; `skip` marks bookkeeping the snapshot never carries, which
+/// therefore always decodes to its default.
+#[derive(Debug, Clone, Deserialize)]
 pub struct SessionState {
     /// Host-owned, read-only execution identity; absent on old peers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub execution_engine: Option<crate::execution::EngineLease>,
     pub session_id: String,
     pub cwd: Option<String>,
@@ -842,7 +899,7 @@ pub struct SessionState {
     /// through [`SessionState::write_pending`] / [`SessionState::clear_pending`],
     /// which keep [`Self::pending_owner`] and [`Self::displaced_pending`] in
     /// step. A feed that cannot name itself cannot touch it.
-    #[serde(skip_deserializing, rename = "pending")]
+    #[serde(skip)]
     pending_card: Option<Pending>,
     /// Which feed raised [`Self::pending_card`]; `None` when the slot is empty.
     /// Bookkeeping for the write funnel, never sent to clients.
@@ -887,16 +944,16 @@ pub struct SessionState {
     /// — ours or someone else's — collapses both logins onto the default
     /// account, silently and with no error, and the two accounts' usage merges.
     /// Recording the root at the source makes attribution independent of that.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub config_root: Option<String>,
     /// Latest statusLine telemetry, fed by the `/statusline` forwarder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub status_line: Option<StatusLine>,
     /// Which agent backend drives this session: `"claude"` for the default
     /// hook + PTY sessions, or a managed adapter's name (`"codex"`, `"opencode"`,
     /// `"pi"`). Clients read this instead of guessing from spawn provenance.
-    #[serde(default = "default_provider")]
-    pub provider: String,
+    #[serde(default)]
+    pub provider: Provider,
     /// Which transport drives this session: `"pty"` (default — every
     /// pre-existing row and the classic wrapper path) or `"stream"` (the
     /// headless stream-json driver). Additive and back-compatible like
@@ -908,25 +965,25 @@ pub struct SessionState {
     /// `system/init` and `system/status` `permissionMode`, and a confirmed
     /// `set_permission_mode`) — so a mode the CLI changed on its own (an
     /// "Allow all edits this session" grant) is visible. Omitted until known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub permission_mode: Option<String>,
     /// Why this life ended, when it ended for a reason clients must not read
     /// as "the user or the agent finished it". Only `"idle"` today: the
     /// daemon's idle shutdown stopped a quiet session to free its process,
     /// and the session is meant to read Paused and resume on its next
     /// message. Cleared when the id starts a new life. Omitted otherwise.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub stop_reason: Option<String>,
     /// The agent's current plan / checklist, last-write-wins. Additive and
     /// back-compatible like `provider` — absent until the agent writes a plan,
     /// and omitted from the wire when empty. Fed by `SessionStore::set_plan`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub plan: Option<Plan>,
     /// Managed-provider subagent rows. Claude PTY/stream sessions still build
     /// their detailed rows in the desktop from hook/transcript artifacts; this
     /// list is for providers whose native machine interface reports subagent
     /// identities directly (Codex app-server).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub subagents: Vec<SubagentInfo>,
     /// Context compaction, driven by the `PreCompact`/`PostCompact` hooks.
     /// `compacting` is true between the two; `last_compact_at` (unix seconds) and
@@ -934,7 +991,7 @@ pub struct SessionState {
     /// surface churn. Additive/back-compatible like the fields above.
     #[serde(default)]
     pub compacting: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub last_compact_at: Option<i64>,
     #[serde(default)]
     pub compaction_count: u64,
@@ -954,28 +1011,28 @@ pub struct SessionState {
     /// `task_*` frames, see `session::background_tasks`); PTY sessions have
     /// the count above and no list. Pure enrichment: the mode never reads it.
     /// Additive/back-compatible: omitted when empty, absent rows read empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub background_task_list: Vec<super::background_tasks::BackgroundTask>,
     /// Codex: the thread's persisted goal (`thread/goal/*`). Absent when the
     /// thread has none or the provider has no goals.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub goal: Option<super::codex_controls::CodexGoal>,
     /// Codex: the thread's own name (`thread/name/updated`), set by the TUI's
-    /// `/rename`, its automatic title, or `agents.rename`. The hub uses it as
+    /// `/rename`, its automatic title, or `sessions.rename`. The hub uses it as
     /// the label of a session nobody named in Workspacer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub thread_name: Option<String>,
     /// Codex on Windows: `windowsSandbox/readiness`. Absent elsewhere.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub windows_sandbox: Option<super::codex_controls::WindowsSandboxStatus>,
     /// Codex with the experimental opt-in: `"plan"` or `"default"`, the
     /// collaboration mode the next GUI turn starts in. Absent when plan mode
     /// is unavailable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub collaboration_mode: Option<String>,
     /// What the composer offers on `/` — Claude's init commands and skills,
     /// Codex's skills ([`super::slash_commands`]). Omitted when empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub slash_commands: Vec<super::slash_commands::SlashCommand>,
     /// Count of background subagents (async Agent/Task tool) currently running,
     /// tracked from the `SubagentStart`/`SubagentStop` hooks. While this is
@@ -1000,12 +1057,12 @@ pub struct SessionState {
     /// full until then (see `usage::Usage::resolve_window`). Updated by a live
     /// `/sessions/:id/model` switch. Additive/back-compatible: old persisted
     /// rows and every client that doesn't send a model deserialize to `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub requested_model: Option<String>,
     /// Canonical durable truth for the request. Published additively alongside
     /// `requested_model`, which remains the compatibility projection older
     /// readers know. Absence means the owner never recorded a selection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub requested_selection: Option<super::windows::ModelSelection>,
     /// Monotonic owner epoch for accepted live selections. Provider status
     /// frames carry no command id, so telemetry remains on the prior epoch
@@ -1055,12 +1112,6 @@ pub struct SessionState {
     pub provider_status: super::provider_status::ProviderStatus,
 }
 
-/// Serde default for [`SessionState::provider`] — the un-managed PTY path is
-/// always Claude, and old persisted rows predate the field.
-fn default_provider() -> String {
-    "claude".to_string()
-}
-
 impl SessionState {
     pub fn new(session_id: String, cwd: Option<String>) -> Self {
         let now = OffsetDateTime::now_utc();
@@ -1080,7 +1131,9 @@ impl SessionState {
             transcript_path: None,
             config_root: None,
             status_line: None,
-            provider: default_provider(),
+            // The un-managed PTY path is always Claude, and old persisted
+            // rows predate the field: both read as the kernel default.
+            provider: Provider::default(),
             transport: Transport::default(),
             permission_mode: None,
             stop_reason: None,
@@ -1292,6 +1345,32 @@ impl SessionState {
         (subagents + tasks) as u32
     }
 
+    /// Replace the subagent rows and background-task rows wholesale with a
+    /// provider's own artifact view of them (Antigravity's brain directory),
+    /// re-deriving the managed `background_tasks` count. Returns whether any
+    /// visible field changed.
+    pub fn replace_subagents_and_tasks(
+        &mut self,
+        subagents: Vec<SubagentInfo>,
+        tasks: Vec<super::background_tasks::BackgroundTask>,
+    ) -> bool {
+        let mut changed = false;
+        if self.subagents != subagents {
+            self.subagents = subagents;
+            changed = true;
+        }
+        if self.background_task_list != tasks {
+            self.background_task_list = tasks;
+            changed = true;
+        }
+        let next_count = self.managed_background_count();
+        if self.background_tasks != next_count {
+            self.background_tasks = next_count;
+            changed = true;
+        }
+        changed
+    }
+
     /// Close out subagent rows still marked `Running` once the parent's own
     /// turn is over, and re-derive `background_tasks` from what survives.
     /// Returns whether anything changed.
@@ -1323,7 +1402,7 @@ impl SessionState {
     /// Their own stop hook/artifact closes them, and their hook/stream counters
     /// also include background shells; neither is derived from parent Input.
     pub fn close_stale_subagents(&mut self) -> bool {
-        if self.subagents.is_empty() || self.provider == "claude" {
+        if self.subagents.is_empty() || self.provider.is_claude() {
             return false;
         }
         let completed_at = OffsetDateTime::now_utc().unix_timestamp() * 1000;
@@ -1335,7 +1414,7 @@ impl SessionState {
                 changed = true;
             }
         }
-        if changed && self.provider != "claude" {
+        if changed && !self.provider.is_claude() {
             // Same derivation `apply_subagent_update` uses, so the wire count
             // and the rows can never disagree.
             self.background_tasks = self.managed_background_count();
@@ -1437,7 +1516,7 @@ impl SessionState {
     /// events were dropped by a lagging persistence broadcast.
     pub fn is_empty_stopped(&self) -> bool {
         self.mode == SessionMode::Stopped
-            && self.provider == "claude"
+            && self.provider.is_claude()
             && self.user_prompts == 0
             && self.tool_calls == 0
     }
@@ -1627,6 +1706,50 @@ pub struct HookEvent {
 mod tests {
     use super::*;
 
+    /// The kernel types adopted here must leave the snapshot wire exactly as
+    /// it was: same strings, same defaults for rows that omit the fields.
+    #[test]
+    fn kernel_provider_transport_and_mode_keep_the_wire() {
+        let mut state = SessionState::new("s".into(), None);
+        let json = crate::session::snapshot::SessionSnapshot::from_state(&state, None).to_value();
+        assert_eq!(json["provider"], "claude");
+        assert_eq!(json["transport"], "pty");
+        assert_eq!(json["mode"], "unknown");
+
+        state.provider = Provider::OpenCode;
+        state.transport = Transport::Stream;
+        let mut json =
+            crate::session::snapshot::SessionSnapshot::from_state(&state, None).to_value();
+        assert_eq!(json["provider"], "opencode");
+        assert_eq!(json["transport"], "stream");
+
+        // Old rows predate both fields: Claude over a PTY.
+        let fields = json.as_object_mut().unwrap();
+        fields.remove("provider");
+        fields.remove("transport");
+        let old: SessionState = serde_json::from_value(json).unwrap();
+        assert_eq!(old.provider, Provider::Claude);
+        assert_eq!(old.transport, Transport::Pty);
+
+        for mode in [
+            SessionMode::Unknown,
+            SessionMode::Input,
+            SessionMode::Responding,
+            SessionMode::Approval,
+            SessionMode::Question,
+            SessionMode::Stopped,
+        ] {
+            let kernel = workspacer_kernel::SessionMode::from(mode);
+            assert_eq!(
+                serde_json::to_value(mode).unwrap(),
+                serde_json::to_value(&kernel).unwrap()
+            );
+            assert_eq!(SessionMode::try_from(kernel), Ok(mode));
+        }
+        let newer = workspacer_kernel::SessionMode::from("compacting");
+        assert_eq!(SessionMode::try_from(newer.clone()), Err(newer));
+    }
+
     /// ABSURD NUMBERS, at the producer.
     ///
     /// `context_used_pct` is rendered straight by the TUI, /m and remote.html,
@@ -1708,7 +1831,7 @@ mod tests {
     fn process_local_context_epoch_is_not_serialized() {
         let mut state = SessionState::new("s".into(), Some("/tmp".into()));
         state.context_telemetry_epoch = 42;
-        let wire = serde_json::to_value(&state).unwrap();
+        let wire = crate::session::snapshot::SessionSnapshot::from_state(&state, None).to_value();
         assert!(wire.get("context_telemetry_epoch").is_none());
         let restored: SessionState = serde_json::from_value(wire).unwrap();
         assert_eq!(restored.context_telemetry_epoch, 0);
@@ -1907,7 +2030,7 @@ mod tests {
             },
         );
 
-        let wire = serde_json::to_value(&state).expect("serialize");
+        let wire = crate::session::snapshot::SessionSnapshot::from_state(&state, None).to_value();
         assert_eq!(wire["pending"]["kind"], "approval");
         assert_eq!(wire["pending"]["tool"], "Bash");
         assert!(

@@ -678,9 +678,9 @@ async fn read_account_usage(
 
 /// Where the desktop records the Claude account profiles the user has set up.
 /// Read-only, and read fresh on every discovery pass so a profile added while
-/// the daemon is running is picked up without a restart. Owned by
-/// `apps/desktop/src/main/services/claudeProfiles.ts`; the daemon only ever
-/// looks at `profiles[].configDir`.
+/// the daemon is running is picked up without a restart. Owned by the hub's
+/// profile store (`services/hub-rs/src/services/accounts/profiles.rs`); the
+/// daemon only ever looks at `profiles[].configDir`.
 fn profiles_file() -> Option<std::path::PathBuf> {
     if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
         let dir = dir.trim();

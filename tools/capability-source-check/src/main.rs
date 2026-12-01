@@ -52,26 +52,35 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if check {
         let policy: workspacer_capability_source_check::policy::Policy =
             serde_json::from_slice(&std::fs::read(
-                root.join("apps/desktop/tests/fixtures/capability-parameter-policy.json"),
+                root.join("tools/capability-source-check/capability-parameter-policy.json"),
             )?)?;
         let surface: workspacer_capability_source_check::policy::Surface = serde_json::from_slice(
             &std::fs::read(root.join("contracts/backend-capabilities.json"))?,
         )?;
         let vocabulary = serde_json::from_slice(&std::fs::read(
-            root.join("apps/desktop/tests/fixtures/capability-parameter-vocabulary.json"),
+            root.join(workspacer_capability_source_check::reference::VOCABULARY),
         )?)?;
         let mut checked = policy.check(&report, &surface, &vocabulary);
         let original: workspacer_capability_source_check::reference::Reference =
             serde_json::from_slice(&std::fs::read(
                 root.join("tools/capability-source-check/go-reference.json"),
             )?)?;
-        checked.errors.extend(original.check(&root, &report));
+        let dropped = surface.dropped_methods.keys().cloned().collect();
+        checked.errors.extend(original.check_changed(
+            &root,
+            &report,
+            &dropped,
+            &surface.renamed_methods,
+        ));
         let spawn_keys = serde_json::from_slice(&std::fs::read(
             root.join("contracts/spawn-parameter-keys.json"),
         )?)?;
         let historical = serde_json::from_slice(&std::fs::read(
             root.join("services/hub-rs/assets/hub-vocabulary.json"),
         )?)?;
+        checked.errors.extend(
+            workspacer_capability_source_check::policy::check_dropped_events(&surface, &historical),
+        );
         checked.errors.extend(
             workspacer_capability_source_check::policy::check_spawn_keys(
                 &report,

@@ -5,7 +5,8 @@ pub mod launch;
 pub mod manifest;
 pub mod settings;
 pub mod supervisor;
-use crate::{Caller, Handle, Options, protocol::Event};
+use crate::runtime::params::{lenient, present};
+use crate::{Caller, Handle, protocol::Event};
 use anyhow::{Result, anyhow, bail};
 use manifest::Manifest;
 use serde_json::{Value, json};
@@ -311,10 +312,10 @@ fn random_token() -> String {
 }
 fn token(dir: &Path) -> Result<String> {
     let path = dir.join(".bus-token");
-    if let Ok(s) = std::fs::read_to_string(&path) {
-        if !s.trim().is_empty() {
-            return Ok(s.trim().into());
-        }
+    if let Ok(s) = std::fs::read_to_string(&path)
+        && !s.trim().is_empty()
+    {
+        return Ok(s.trim().into());
     }
     let token = random_token();
     use std::io::Write;
@@ -325,84 +326,141 @@ fn token(dir: &Path) -> Result<String> {
     Ok(token)
 }
 pub type SharedManager = Arc<tokio::sync::Mutex<Manager>>;
-pub fn handlers(mut options: Options, manager: SharedManager) -> Options {
-    for method in [
-        "plugins.list",
-        "plugins.manifests",
-        "plugins.tools",
-        "plugins.settings",
-        "plugins.setSettings",
-        "plugins.setEnabled",
-        "plugins.reload",
-        "plugins.paneToken",
-        "plugins.revokePaneToken",
-    ] {
+/// No parameters (anything sent is ignored).
+#[derive(serde::Deserialize)]
+struct NoParams {}
+/// `{ pluginId | id, … }`: a method on one plugin. `plugins.setSettings`
+/// adds `values`, `plugins.setEnabled` `enabled`, and
+/// `plugins.revokePaneToken` `token`.
+#[derive(serde::Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct PluginCall {
+    /// Wins over `id` whenever present, even when it is not text.
+    #[serde(deserialize_with = "present")]
+    plugin_id: Option<Value>,
+    #[serde(deserialize_with = "present")]
+    id: Option<Value>,
+    values: Value,
+    #[serde(deserialize_with = "lenient")]
+    enabled: Option<bool>,
+    #[serde(deserialize_with = "lenient")]
+    token: Option<String>,
+}
+impl PluginCall {
+    /// The plugin a call names, `""` when it names none.
+    fn plugin(&self) -> String {
+        self.plugin_id
+            .as_ref()
+            .or(self.id.as_ref())
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    }
+}
+/// Register one plugin-management method: it runs under the manager's lock
+/// for the host, or (`plugin_may_call`) for the plugin it names.
+fn managed<F, Fut>(
+    registrar: &mut crate::Registrar,
+    method: &'static str,
+    manager: &SharedManager,
+    plugin_may_call: bool,
+    handler: F,
+) where
+    F: Fn(tokio::sync::OwnedMutexGuard<Manager>, String, PluginCall) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value>> + Send + 'static,
+{
+    let manager = manager.clone();
+    let handler = Arc::new(handler);
+    registrar.typed(method, move |caller: Caller, params: PluginCall| {
         let manager = manager.clone();
-        options = options.handler(method, move |caller: Caller, params| {
+        let handler = handler.clone();
+        async move {
+            let m = manager.lock_owned().await;
+            let id = params.plugin();
+            if !caller.authenticated_host && !(plugin_may_call && caller.plugin_id == id) {
+                bail!("plugin management requires host identity")
+            }
+            handler(m, id, params).await
+        }
+    });
+}
+pub fn handlers(registrar: &mut crate::Registrar, manager: SharedManager) {
+    for method in ["plugins.list", "plugins.manifests"] {
+        let manager = manager.clone();
+        registrar.typed(method, move |caller: Caller, _: NoParams| {
             let manager = manager.clone();
             async move {
-                let mut m = manager.lock().await;
-                if method == "plugins.list" || method == "plugins.manifests" {
-                    if !caller.authenticated_host {
-                        bail!("full plugin manifests require host identity");
-                    }
-                    return Ok(serde_json::to_value(m.list())?);
+                let m = manager.lock().await;
+                if !caller.authenticated_host {
+                    bail!("full plugin manifests require host identity");
                 }
-                if method == "plugins.tools" {
-                    return Ok(m.tools());
-                }
-                let id = params
-                    .get("pluginId")
-                    .or_else(|| params.get("id"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if !caller.authenticated_host
-                    && !(method == "plugins.settings" && caller.plugin_id == id)
-                {
-                    bail!("plugin management requires host identity")
-                }
-                match method {
-                    "plugins.settings" => m.settings(id),
-                    "plugins.setSettings" => {
-                        m.set_settings(
-                            id,
-                            params
-                                .get("values")
-                                .and_then(Value::as_object)
-                                .ok_or_else(|| anyhow!("values must be object"))?,
-                        )
-                        .await
-                    }
-                    "plugins.setEnabled" => Ok(serde_json::to_value(
-                        m.set_enabled(
-                            id,
-                            params
-                                .get("enabled")
-                                .and_then(Value::as_bool)
-                                .ok_or_else(|| anyhow!("enabled must be boolean"))?,
-                        )
-                        .await?,
-                    )?),
-                    "plugins.paneToken" => Ok(json!(m.pane_token(id).await?)),
-                    "plugins.revokePaneToken" => {
-                        m.revoke_pane(
-                            params
-                                .get("token")
-                                .and_then(Value::as_str)
-                                .ok_or_else(|| anyhow!("token required"))?,
-                        )
-                        .await?;
-                        Ok(Value::Null)
-                    }
-                    _ => {
-                        let manifest = m.manifest(id)?;
-                        m.add(Manifest::load(&manifest.dir.join("plugin.json"))?)
-                            .await?;
-                        Ok(Value::Null)
-                    }
-                }
+                Ok(serde_json::to_value(m.list())?)
             }
         });
     }
-    options
+    managed(
+        registrar,
+        "plugins.settings",
+        &manager,
+        true,
+        |m, id, _| async move { m.settings(&id) },
+    );
+    managed(
+        registrar,
+        "plugins.setSettings",
+        &manager,
+        false,
+        |mut m, id, p| async move {
+            let values = p
+                .values
+                .as_object()
+                .ok_or_else(|| anyhow!("values must be object"))?;
+            m.set_settings(&id, values).await
+        },
+    );
+    managed(
+        registrar,
+        "plugins.setEnabled",
+        &manager,
+        false,
+        |mut m, id, p| async move {
+            let enabled = p
+                .enabled
+                .ok_or_else(|| anyhow!("enabled must be boolean"))?;
+            Ok(serde_json::to_value(m.set_enabled(&id, enabled).await?)?)
+        },
+    );
+    managed(
+        registrar,
+        "plugins.reload",
+        &manager,
+        false,
+        |mut m, id, _| async move {
+            let manifest = m.manifest(&id)?;
+            m.add(Manifest::load(&manifest.dir.join("plugin.json"))?)
+                .await?;
+            Ok(Value::Null)
+        },
+    );
+    managed(
+        registrar,
+        "plugins.paneToken",
+        &manager,
+        false,
+        |mut m, id, _| async move { Ok(json!(m.pane_token(&id).await?)) },
+    );
+    managed(
+        registrar,
+        "plugins.revokePaneToken",
+        &manager,
+        false,
+        |mut m, _, p| async move {
+            let token = p
+                .token
+                .as_deref()
+                .ok_or_else(|| anyhow!("token required"))?;
+            m.revoke_pane(token).await?;
+            Ok(Value::Null)
+        },
+    );
 }

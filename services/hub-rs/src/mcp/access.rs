@@ -91,10 +91,10 @@ impl Policy {
         };
         let hash: [u8; 32] = Sha256::digest(&bytes).into();
         let mut cached = self.cached.lock().unwrap();
-        if let Some((previous, mode)) = cached.as_ref() {
-            if *previous == hash {
-                return *mode;
-            }
+        if let Some((previous, mode)) = cached.as_ref()
+            && *previous == hash
+        {
+            return *mode;
         }
         let mode = serde_yaml::from_slice::<ConfigPolicy>(&bytes)
             .ok()
@@ -203,7 +203,7 @@ mod tests {
         .unwrap();
         let writes = Arc::new(AtomicUsize::new(0));
         let count = writes.clone();
-        let mut central_options=crate::Options::default().handler("app.getCwd",|caller,_|async move{Ok(json!({"scope":caller.scope,"host":caller.authenticated_host,"tokenId":caller.token_id}))})
+        let mut central_options=crate::Options::default().handler("fs.cwd",|caller,_|async move{Ok(json!({"scope":caller.scope,"host":caller.authenticated_host,"tokenId":caller.token_id}))})
             .handler("fs.write",move|caller,_|{let count=count.clone();async move{count.fetch_add(1,Ordering::SeqCst);Ok(json!({"host":caller.authenticated_host}))}});
         central_options.listen = Some("127.0.0.1:0".parse().unwrap());
         central_options.token = "central-owner".into();

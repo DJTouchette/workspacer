@@ -1,4 +1,4 @@
-use clap::Parser;
+use clap::{Parser, builder::TypedValueParser};
 use std::{net::SocketAddr, path::PathBuf};
 use workspacer_hub::{Hub, Options};
 
@@ -44,9 +44,10 @@ struct Args {
     #[arg(long = "trusted-host", value_delimiter = ',')]
     trusted_hosts: Vec<String>,
     #[arg(long)]
-    webapp_dir: Option<PathBuf>,
-    #[arg(long)]
     push_dir: Option<PathBuf>,
+    /// Deprecated and ignored: the `/app` web client it served was removed.
+    #[arg(long, hide = true, value_parser = clap::builder::OsStringValueParser::new().map(PathBuf::from))]
+    webapp_dir: Option<PathBuf>,
 }
 
 enum Owner {
@@ -71,6 +72,12 @@ impl Owner {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    if let Some(notice) = workspacer_hub::cli::webapp_dir_notice(
+        args.webapp_dir.as_deref(),
+        std::env::var_os("WORKSPACER_WEBAPP_DIR"),
+    ) {
+        eprintln!("{notice}");
+    }
     if args.mcp_inventory {
         println!(
             "{}",
@@ -88,6 +95,11 @@ async fn main() -> anyhow::Result<()> {
     options.scoped_tokens = args.tokens_file;
     options.data_dir = args.data_dir;
     options.config_dir = args.config_dir;
+    // Taken before the backend writes here, as the other entry points do.
+    options.config_dir_before_start = options
+        .config_dir
+        .as_deref()
+        .map(workspacer_hub::state_loss::Snapshot::take);
     if options.scoped_tokens.is_none() {
         options.scoped_tokens = options
             .config_dir
@@ -107,9 +119,6 @@ async fn main() -> anyhow::Result<()> {
     } else {
         args.trusted_hosts
     };
-    options.webapp_dir = args
-        .webapp_dir
-        .or_else(|| std::env::var_os("WORKSPACER_WEBAPP_DIR").map(PathBuf::from));
     options.push_dir = args.push_dir;
     options.plugin_examples_dir = args.plugin_examples_dir;
     options.plugins_dir = args

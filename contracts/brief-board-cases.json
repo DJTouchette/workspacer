@@ -2,9 +2,9 @@
   "_comment": [
     "THE BRIEF AS A DOCUMENT: what an ENTRY is, what an archive move does to the two",
     "files, and which `## Now` lines have outlived their dispatch. Pinned across the",
-    "two providers that now answer brief.archive and brief.check.",
+    "two providers that now answer briefs.archive and briefs.check.",
     "",
-    "WHY IT EXISTS. `brief.append` was ported to the headless brain first and the",
+    "WHY IT EXISTS. `briefs.append` was ported to the headless brain first and the",
     "other two verbs were deliberately declined, with the reason written into",
     "cmd/brain/brief.go's header: they read the brief as ENTRIES — a bullet plus its",
     "continuation lines, under a `##` or a `###` — and a subtly wrong port of that",
@@ -51,7 +51,7 @@
     "_comment": [
       "THE BLOCK REGISTRY. Every array-of-objects block in this file must be declared",
       "here and everything here must be a block. Held by cmd/brain/corpusvocab_test.go",
-      "and apps/desktop/src/main/services/contractsVocabulary.test.ts."
+      "and services/hub-rs/tests/corpus_vocabulary.rs."
     ],
     "blocks": {
       "entries": {
@@ -63,8 +63,7 @@
           "why"
         ],
         "loaders": [
-          "services/hub-rs/tests/briefs.rs::shared_document_archive_and_check_contract",
-          "apps/desktop/src/main/services/briefBoardContract.test.ts::brief document model — cross-language contract"
+          "services/hub-rs/tests/briefs.rs::shared_document_archive_and_check_contract"
         ]
       },
       "archive": {
@@ -83,8 +82,7 @@
           "archive"
         ],
         "loaders": [
-          "services/hub-rs/tests/briefs.rs::shared_document_archive_and_check_contract",
-          "apps/desktop/src/main/services/briefBoardContract.test.ts::brief archive — cross-language contract"
+          "services/hub-rs/tests/briefs.rs::shared_document_archive_and_check_contract"
         ]
       },
       "check": {
@@ -97,18 +95,17 @@
           "why"
         ],
         "loaders": [
-          "services/hub-rs/tests/briefs.rs::shared_document_archive_and_check_contract",
-          "apps/desktop/src/main/services/briefBoardContract.test.ts::brief check — cross-language contract"
+          "services/hub-rs/tests/briefs.rs::shared_document_archive_and_check_contract"
         ]
       }
     }
   },
   "owners": {
     "apps/desktop/src/main/shared/briefBoard.ts": "parseBrief / removeEntryLines / appendToArchive / isPrependSection (TS) — the board's document model, and the normative copy: the Go port is written to match it, whitespace class included.",
-    "apps/desktop/src/main/services/briefBoardService.ts": "archiveOldestEntries (TS) — the overflow move as the desktop provider answers brief.archive, under the brief's advisory lock and compare-and-swap.",
-    "apps/desktop/src/main/services/briefCheck.ts": "checkNowSection / isLiveDispatch / liveSessionIds (TS) — the read-only checker as the desktop provider answers brief.check.",
-    "services/hub/cmd/brain/briefboard.go": "parseBriefDoc / removeBriefEntryLines / appendToBriefArchive / archiveOldestEntries (Go) — the headless provider for brief.archive, and the document model brief.append's size report now measures with.",
-    "services/hub/cmd/brain/briefcheck.go": "checkNowSection / isLiveDispatch / liveSessionIDs (Go) — the headless provider for brief.check, which a Fleet Manager on a node reaches through the MCP facade's brief_check tool."
+    "apps/desktop/src/main/services/briefBoardService.ts": "archiveOldestEntries (TS) — the overflow move as the desktop provider answers briefs.archive, under the brief's advisory lock and compare-and-swap.",
+    "apps/desktop/src/main/services/briefCheck.ts": "checkNowSection / isLiveDispatch / liveSessionIds (TS) — the read-only checker as the desktop provider answers briefs.check.",
+    "services/hub/cmd/brain/briefboard.go": "parseBriefDoc / removeBriefEntryLines / appendToBriefArchive / archiveOldestEntries (Go) — the headless provider for briefs.archive, and the document model briefs.append's size report now measures with.",
+    "services/hub/cmd/brain/briefcheck.go": "checkNowSection / isLiveDispatch / liveSessionIDs (Go) — the headless provider for briefs.check, which a Fleet Manager on a node reaches through the MCP facade's brief_check tool."
   },
   "entries": [
     {
@@ -175,7 +172,7 @@
           ]
         }
       ],
-      "why": "A sub-grouped brief is the shape both readers get wrong in different ways: the entry belongs to the parent `##` (so brief.archive trimming 'Now' must see it) while its BODY ends at its own `###` block (so the size report's byte count does not). Both copies must resolve the column by walking out to the enclosing level-2 heading."
+      "why": "A sub-grouped brief is the shape both readers get wrong in different ways: the entry belongs to the parent `##` (so briefs.archive trimming 'Now' must see it) while its BODY ends at its own `###` block (so the size report's byte count does not). Both copies must resolve the column by walking out to the enclosing level-2 heading."
     },
     {
       "name": "every list marker opens an entry and a `#` with no space after it does not close one",
@@ -314,7 +311,7 @@
         "bytesInSection": 0,
         "bytesInBrief": 28
       },
-      "why": "The size report's two fields deliberately disagree about a sub-grouped brief — `entriesInSection` counts the parsed entries whose column is this section (so the grouped one counts) while `bytesInSection` measures the level-2 block's own body, which ENDS at the `###`. They must disagree the SAME way on both providers, since brief.append and brief.archive both return these three numbers."
+      "why": "The size report's two fields deliberately disagree about a sub-grouped brief — `entriesInSection` counts the parsed entries whose column is this section (so the grouped one counts) while `bytesInSection` measures the level-2 block's own body, which ENDS at the `###`. They must disagree the SAME way on both providers, since briefs.append and briefs.archive both return these three numbers."
     }
   ],
   "check": [

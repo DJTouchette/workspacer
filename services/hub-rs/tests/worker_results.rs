@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use workspacer_hub::services::worker_results::*;
+use workspacer_hub::services::fleet::worker_results::*;
 
 #[test]
 fn shared_worker_result_contracts() {

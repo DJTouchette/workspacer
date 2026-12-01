@@ -2,28 +2,16 @@
 title: Cross-provider agent handoff (brief authoring + successor spawn)
 tags: [handoff, cross-provider, claudemon, tui, agent-spawn, session]
 related_paths:
-  - "apps/desktop/src/main/services/agentHandoff.ts"
-  - "apps/desktop/src/main/services/claudemonSessionClient.ts"
-  - "apps/desktop/src/main/ipc.ts"
-  - "apps/desktop/src/main/preload.ts"
-  - "apps/desktop/src/main/shared/ipcChannels.ts"
-  - "apps/desktop/src/main/services/hubCapabilities.ts"
-  - "apps/desktop/src/renderer/src/App.tsx"
-  - "apps/desktop/src/renderer/src/panes/ClaudePane.tsx"
-  - "apps/desktop/src/renderer/src/lib/watchBus.ts"
-  - "apps/desktop/src/renderer/src/components/claude/ConversationEmptyState.tsx"
-  - "apps/desktop/src/renderer/src/backend/webBackend.ts"
-  - "services/hub-rs/src/services/live_controls/handoff.rs"
-  - "services/hub-rs/src/services/live_controls/summary.rs"
-  - "services/hub-rs/src/services/provider_utilities/completion.rs"
-  - "services/hub-rs/src/services/live_controls.rs"
-  - "apps/native/src/handoff.rs"
+  - "services/hub-rs/src/services/sessions/live_controls/handoff.rs"
+  - "services/hub-rs/src/services/sessions/live_controls/summary.rs"
+  - "services/hub-rs/src/services/shell/provider_utilities/completion.rs"
+  - "services/hub-rs/src/services/sessions/live_controls.rs"
+  - "apps/native/src/launch/handoff.rs"
   - "apps/native/src/controller.rs"
-  - "apps/native/src/ui/handoff.rs"
-  - "apps/native/src/harness.rs"
-  - "apps/desktop/src/renderer/src/components/claude/HandoffDialog.tsx"
+  - "apps/native/src/ui/launch/handoff.rs"
+  - "apps/native/src/dev/fixture_hub.rs"
   - "services/claudemon/src/session/handoff.rs"
-  - "services/claudemon/src/daemon/api.rs"
+  - "services/claudemon/src/daemon/api/handoff.rs"
   - "apps/tui/src/claudemon.rs"
   - "apps/tui/src/bus.rs"
   - "apps/tui/src/app/input/pickers.rs"
@@ -78,8 +66,8 @@ another; do not treat these filenames as immutable request identities.
 
 ## Agent-authored brief
 
-Desktop `apps/desktop/src/main/services/agentHandoff.ts` and the Rust hub's
-`services/hub-rs/src/services/live_controls/handoff.rs` (dispatched from
+The deleted Electron app's `agentHandoff.ts` and the Rust hub's
+`services/hub-rs/src/services/sessions/live_controls/handoff.rs` (dispatched from
 `live_controls.rs`; the Go `agenthandoff.go` is historical) both ask the source
 to write a six-part brief and poll for up to 150 seconds at one-second intervals. Sending failure
 or deadline triggers the mechanical fallback, with `fallback=true` on success.
@@ -99,7 +87,7 @@ has finished. A bus caller's timeout may also expire before the service's
 
 ## Summary brief (cheap model, for cold sessions)
 
-`claude.handoffSummaryBrief` (`live_controls/summary.rs`, hub-rs only; no
+`launch.handoffSummaryBrief` (`live_controls/summary.rs`, hub-rs only; no
 desktop or TUI caller yet) exists so a paused session whose prompt cache has
 gone cold is never resumed just to describe itself. Params `{sessionId}`. The
 hub fetches the mechanical digest with `no_persist` (failure → `ok:false`, no
@@ -130,7 +118,7 @@ the same `retained_conversation` helper as `GET /conversation`, so a stopped
 Claude session whose live log was released hands off from its transcript
 (previously a 404), and a Codex rollout is replayed.
 
-`claude.handoffBrief` and `claude.handoffAgentBrief` are bus methods; desktop
+`launch.handoffBrief` and `launch.handoffAgentBrief` are bus methods; desktop
 preload exposes the corresponding `claudeHandoff*` methods. The headless rich
 tier exists now; older comments describing it as desktop-only are obsolete.
 
@@ -146,19 +134,19 @@ successor (`handoff::targets` = [other, same], `extras.handoff_fresh`) and
 opens when the selection lands (`extras.summary_pending`). The page toggles
 between the two successors; Summary is the default brief for stopped sources
 and fresh starts, Agent stays the default for live cross-provider handoffs and
-is refused for ended agents. The source is never resumed or archived. `apps/native/src/handoff.rs`
+is refused for ended agents. The source is never resumed or archived. `apps/native/src/launch/handoff.rs`
 holds the rules: Fleet Manager rows (`isWakeTarget`/`isFleetManager`, projected
 as `Session.wake_target`) are refused with a pointer to manager replacement;
 access carries the source's `livePermissionMode`/`settings.permissionMode`
 (bypass↔yolo kept, anything the target lacks → Ask, never the wider device
 default); model/effort start on the target's catalog defaults. The page reuses
 the New Agent pickers like Change model does, scoping the Codex catalog to the
-source folder, and checks `providers.checkAll` (no test request) to disable a
+source folder, and checks `launch.providers` (no test request) to disable a
 missing target. Continue is the page header's trailing action, so it stays on
 screen in short windows; progress and failures render above the cards.
 
 `Command::Handoff` in the controller calls the brief method (180 s client
-budget for the agent tier), then normal `agents.spawn` in the exact source cwd
+budget for the agent tier), then normal `launch.spawn` in the exact source cwd
 with no message. The takeover prompt (desktop wording) reaches the successor's
 composer via `SpawnReceipt.unsent_message`; nothing is sent for the user. One
 handoff per connection: concurrent requests, launches and validation failures
@@ -168,8 +156,8 @@ leads with `Handoff ready:` (green via `notice_tone`) or `Handoff ready with a
 fallback brief:` (deliberately a warning). The source is never signalled, but
 the agent tier does submit one instruction turn to it, so copy says the source
 "stays available with its history", never "unchanged". Native lists local-hub rows only, so the brief path and the
-successor are on the same host. Tests: `src/handoff.rs` units,
-`src/ui/handoff.rs` UI, and `tests/protocol.rs` `handoff_*` against a fake bus.
+successor are on the same host. Tests: `src/launch/handoff.rs` units,
+`src/ui/launch/handoff.rs` UI, and `tests/protocol.rs` `handoff_*` against a fake bus.
 `native-harness serve --rich-transcript` answers both brief methods with a
 fixture path (its spawn is fake), so the whole flow can be captured in a private
 Xvfb: demo-0000 (Claude) shows the Codex-missing state, demo-0001 (Codex) the

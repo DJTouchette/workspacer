@@ -1,9 +1,12 @@
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use serde_json::{Value, json};
 use workspacer_hub::{
     Hub, Options, Status,
     auth::{self, Scope},
-    cli::{Command, CommandLine, execute, load_or_create_host_token, plan_serve},
+    cli::{
+        Command, CommandLine, execute, load_or_create_host_token, load_or_create_host_token_after,
+        plan_serve,
+    },
 };
 #[test]
 fn cli_preserves_flag_order_and_requires_explicit_database_for_alternate_ports() {
@@ -86,6 +89,22 @@ fn host_identity_first_run_empty_directories_state_loss_and_concurrent_creation(
             .collect::<std::collections::BTreeSet<_>>()
     });
     assert_eq!(results.len(), 1);
+}
+#[test]
+fn host_identity_judges_state_loss_by_the_directory_before_this_start() {
+    use workspacer_hub::state_loss::Snapshot;
+    // Fresh: whatever this start writes after its snapshot is not evidence.
+    let root = tempfile::tempdir().unwrap();
+    let before = Snapshot::take(root.path());
+    std::fs::write(root.path().join("config.yaml"), "{}").unwrap();
+    std::fs::write(root.path().join("hub-port"), "7895\n").unwrap();
+    load_or_create_host_token_after(root.path(), false, &before).unwrap();
+    // Established: state from an earlier start still refuses a new identity.
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("tokens.json"), "[]").unwrap();
+    let before = Snapshot::take(root.path());
+    let error = load_or_create_host_token_after(root.path(), false, &before).unwrap_err();
+    assert!(error.to_string().contains("STATE LOSS"), "{error:#}");
 }
 #[tokio::test]
 async fn token_commands_redact_lists_and_reject_session_facade_authority() {
@@ -266,11 +285,6 @@ fn standalone_smoke(parent_pipe: bool) {
         json!({"version":7,"data":{"migrationFixture":true}}).to_string(),
     )
     .unwrap();
-    std::fs::write(
-        historical.join("usage-pacing.json"),
-        json!({"schedule":"five_day"}).to_string(),
-    )
-    .unwrap();
     std::fs::write(historical.join("jobs.json"),json!({"jobs":[{"id":"retained-job","name":"Retained job","enabled":false,"trigger":{"kind":"manual"},"action":{"kind":"call","call":{"method":"config.get"}}}]}).to_string()).unwrap();
     let db = root.path().join("engine.sqlite");
     let api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -371,16 +385,13 @@ fn standalone_smoke(parent_pipe: bool) {
             .await
             .unwrap();
             let layout = bus.call("layout.get", json!({})).await.unwrap();
-            let pacing = bus.call("usage.pacingSchedule", json!({})).await.unwrap();
             let jobs = bus.call("jobs.list", json!({})).await.unwrap();
             if parent_pipe {
                 assert_eq!(layout["version"], 7);
                 assert_eq!(layout["data"]["migrationFixture"], true);
-                assert_eq!(pacing["schedule"], "five_day");
                 assert_eq!(jobs["jobs"][0]["id"], "retained-job");
             } else {
                 assert_eq!(layout["version"], 0);
-                assert_eq!(pacing["schedule"], "");
                 assert!(jobs["jobs"].as_array().unwrap().is_empty());
             }
             bus.close();
@@ -467,16 +478,16 @@ async fn fleet_exit_codes_distinguish_busy_rest_and_unreachable() {
 }
 
 #[test]
-fn desktop_hub_only_flags_and_worker_roles_are_explicit() {
+fn hub_only_flags_and_worker_roles_are_explicit() {
+    // The Fly hub's control plane (deploy/fly/rust/launch.sh).
     let args = CommandLine::try_parse_from([
         "workspacer-rust",
         "serve",
         "--hub-only",
         "--quiet",
-        "--sidecar-node",
-        "/desktop/electron",
-        "--external-claudemon",
-        "http://127.0.0.1:7891",
+        "--no-mcp",
+        "--no-jobs",
+        "--uploads-to-worker",
         "--plugins-dir",
         "/plugins",
         "--examples-dir",
@@ -490,15 +501,22 @@ fn desktop_hub_only_flags_and_worker_roles_are_explicit() {
     let Command::Serve(serve) = &args.command else {
         panic!()
     };
-    assert!(serve.quiet && serve.hub_only);
-    assert_eq!(
-        serve.external_claudemon.as_deref(),
-        Some("http://127.0.0.1:7891")
+    assert!(serve.quiet && serve.hub_only && serve.no_jobs && serve.uploads_to_worker);
+    let plan = plan_serve(&args, serve).unwrap();
+    assert!(plan.hub_only && plan.mcp.is_none());
+    // Only the Electron app borrowed a separately run claudemon; the option
+    // went with it.
+    assert!(
+        CommandLine::try_parse_from([
+            "workspacer-rust",
+            "serve",
+            "--hub-only",
+            "--external-claudemon",
+            "http://127.0.0.1:7891",
+        ])
+        .is_err()
     );
-    assert_eq!(serve.sidecar_node.as_deref(), Some("/desktop/electron"));
-    assert!(plan_serve(&args, serve).is_ok());
     for flags in [
-        vec!["--external-claudemon", "http://127.0.0.1:7891"],
         vec!["--hub-only", "--upstream", "ws://localhost:7899/bus"],
         vec!["--upstream", "ws://localhost:7899/bus", "--no-mcp"],
     ] {
@@ -531,6 +549,32 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
         CommandLine::try_parse_from(["workspacer", "serve", "--tokens-file", ""]).is_err(),
         "owned launcher must not disable its session credential store implicitly"
     );
+    // The /app web client is gone, but a deployed launcher or Fly supervisor
+    // that still passes its directory (or an empty one, the old "disabled")
+    // must keep starting: the option parses, hidden, and is ignored.
+    for value in ["web", ""] {
+        let args = CommandLine::try_parse_from(["workspacer", "serve", "--webapp-dir", value])
+            .expect("--webapp-dir still parses");
+        let workspacer_hub::cli::Command::Serve(serve) = &args.command else {
+            panic!()
+        };
+        assert_eq!(
+            serve.webapp_dir.as_deref(),
+            Some(std::path::Path::new(value))
+        );
+        assert!(plan_serve(&args, serve).is_ok());
+    }
+    let mut command = CommandLine::command();
+    let serve_help = command
+        .find_subcommand_mut("serve")
+        .unwrap()
+        .render_long_help()
+        .to_string();
+    assert!(!serve_help.contains("webapp"), "the option stays hidden");
+    assert!(workspacer_hub::cli::webapp_dir_notice(None, None).is_none());
+    assert!(workspacer_hub::cli::webapp_dir_notice(None, Some("".into())).is_none());
+    assert!(workspacer_hub::cli::webapp_dir_notice(None, Some("web".into())).is_some());
+    assert!(workspacer_hub::cli::webapp_dir_notice(Some(std::path::Path::new("")), None).is_some());
     for (origin_override, expected_origin) in [
         (None, "https://environment.fixture:8443"),
         (Some(""), ""),
@@ -549,12 +593,12 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
                 std::fs::write(config.join(name), "invalid default must not be read").unwrap();
             }
         }
+        // The full web client (/app) is gone: a leftover environment setting
+        // or flag that used to point at it is ignored with one warning and
+        // serves nothing.
         let env_web = root.path().join("env-web");
-        let explicit_web = root.path().join("explicit-web");
         std::fs::create_dir(&env_web).unwrap();
-        std::fs::create_dir(&explicit_web).unwrap();
         std::fs::write(env_web.join("index.html"), "environment web fixture").unwrap();
-        std::fs::write(explicit_web.join("index.html"), "explicit web fixture").unwrap();
         // An empty examples path must not become a relative CWD seed source.
         std::fs::create_dir(root.path().join("editor")).unwrap();
         std::fs::write(
@@ -602,11 +646,9 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
             .stderr(Stdio::piped());
         if let Some(origin) = origin_override {
             command.arg("--plugin-origin").arg(origin);
-            command.arg("--webapp-dir").arg(if origin.is_empty() {
-                std::path::Path::new("")
-            } else {
-                &explicit_web
-            });
+        }
+        if origin_override.is_none() {
+            command.arg("--webapp-dir").arg(&env_web);
         }
         if origin_override == Some("") {
             for flag in [
@@ -674,25 +716,8 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
             .get(format!("http://127.0.0.1:{port}/app/"))
             .send()
             .unwrap();
-        if origin_override == Some("") {
-            assert_eq!(anonymous_app.status(), reqwest::StatusCode::NOT_FOUND);
-            assert_eq!(
-                app.status(),
-                reqwest::StatusCode::NOT_FOUND,
-                "explicit empty webapp must suppress the environment selection"
-            );
-        } else {
-            assert_eq!(anonymous_app.status(), reqwest::StatusCode::UNAUTHORIZED);
-            assert_eq!(app.status(), reqwest::StatusCode::OK);
-            assert_eq!(
-                app.text().unwrap(),
-                if origin_override.is_none() {
-                    "environment web fixture"
-                } else {
-                    "explicit web fixture"
-                }
-            );
-        }
+        assert_eq!(anonymous_app.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(app.status(), reqwest::StatusCode::NOT_FOUND);
         if origin_override.is_none() {
             assert_eq!(
                 client
@@ -799,17 +824,6 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
             .await
             .unwrap();
             assert_eq!(bus.call("nodes.list", json!({})).await.unwrap(), json!([]));
-            let peers = bus.call("federation.peersConfig", json!({})).await;
-            if origin_override == Some("") {
-                assert!(
-                    peers
-                        .unwrap_err()
-                        .to_string()
-                        .contains("disabled by the server launcher")
-                );
-            } else {
-                assert_eq!(peers.unwrap(), json!([]));
-            }
             bus.close();
         });
         assert!(!db.exists());
@@ -842,6 +856,11 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
             .read_to_string(&mut output)
             .unwrap();
         assert!(!output.contains("SUPERVISED_HOST_SECRET"));
+        assert_eq!(
+            output.matches("the /app web client was removed").count(),
+            1,
+            "one warning for the ignored web client directory: {output}"
+        );
     }
 }
 
@@ -1036,7 +1055,7 @@ async fn invalid_plugin_dev_manifest_has_no_identity_or_hook_side_effects() {
 }
 
 #[test]
-fn launcher_refuses_inferred_relative_database_and_explains_external_ownership() {
+fn launcher_refuses_an_inferred_relative_database() {
     let root = tempfile::tempdir().unwrap();
     for xdg in ["", "relative-data"] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_workspacer-rust"))
@@ -1055,35 +1074,6 @@ fn launcher_refuses_inferred_relative_database_and_explains_external_ownership()
         );
         assert!(!root.path().join("config").exists());
     }
-    let args =
-        CommandLine::try_parse_from(["workspacer", "serve", "--external-claudemon"]).unwrap();
-    let Command::Serve(serve) = &args.command else {
-        panic!()
-    };
-    let error = plan_serve(&args, serve).unwrap_err().to_string();
-    assert!(
-        error.contains("--hub-only") && error.contains("borrowed"),
-        "{error}"
-    );
-    let args = CommandLine::try_parse_from([
-        "workspacer",
-        "serve",
-        "--hub-only",
-        "--external-claudemon",
-        "--claudemon-api-port",
-        "19091",
-    ])
-    .unwrap();
-    let Command::Serve(serve) = &args.command else {
-        panic!()
-    };
-    assert_eq!(
-        plan_serve(&args, serve)
-            .unwrap()
-            .external_claudemon
-            .as_deref(),
-        Some("http://127.0.0.1:19091")
-    );
     assert!(
         CommandLine::try_parse_from(["workspacer", "plugin", "dev", ".", "--debounce", "400ms"])
             .is_ok()
@@ -1206,131 +1196,21 @@ fn standalone_parent_death_stops_hub_even_while_its_stdin_writer_remains_open() 
 }
 
 #[tokio::test]
-async fn bare_external_daemon_flag_attaches_read_only_and_never_owns_its_ports_or_store() {
-    use axum::{Router, body::Body, http::Request, response::IntoResponse, routing::any};
-    use std::{
-        process::Stdio,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
-        time::Duration,
-    };
-    use tokio::io::AsyncBufReadExt;
-    let writes = Arc::new(AtomicUsize::new(0));
-    let observed = writes.clone();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let fake = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            Router::new().fallback(any(move |request: Request<Body>| {
-                let observed = observed.clone();
-                async move {
-                    if request.method() != axum::http::Method::GET {
-                        observed.fetch_add(1, Ordering::SeqCst);
-                    }
-                    if request.uri().path() == "/health" {
-                        ([("X-Workspacer-Maintenance", "1")], "ok").into_response()
-                    } else {
-                        axum::Json(json!([])).into_response()
-                    }
-                }
-            })),
-        )
-        .await
-        .unwrap();
-    });
-    let hook = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let hook_port = hook.local_addr().unwrap().port();
+async fn hub_only_refuses_an_occupied_owned_port_before_writing_config() {
+    use std::time::Duration;
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir(&home).unwrap();
-    let database = root.path().join("must-not-open.sqlite");
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_workspacer-rust"))
-        .args([
-            "serve",
-            "--hub-only",
-            "--external-claudemon",
-            "--claudemon-api-port",
-            &address.port().to_string(),
-            "--claudemon-hook-port",
-            &hook_port.to_string(),
-            "--hub-port",
-            "0",
-            "--no-mcp",
-            "--no-jobs",
-            "--plugins-dir",
-            "",
-            "--json",
-            "--token",
-            "borrowed-fixture",
-            "--config-dir",
-        ])
-        .arg(root.path().join("config"))
-        .arg("--home-dir")
-        .arg(&home)
-        .arg("--claudemon-db-path")
-        .arg(&database)
-        .env("WORKSPACER_PARENT_PID", std::process::id().to_string())
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env("APPDATA", root.path().join("appdata"))
-        .env("XDG_CONFIG_HOME", root.path().join("xdg"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
-    let line = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
-        .await
-        .unwrap()
-        .unwrap();
-    let Some(line) = line else {
-        let output = child.wait_with_output().await.unwrap();
-        panic!(
-            "launcher exited before readiness: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    let banner: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(banner["mode"], "hub-only");
-    assert_eq!(banner["claudemonUrl"], format!("http://{address}"));
-    assert!(banner["database"].is_null());
-    assert!(!database.exists());
-    assert!(!home.join(".claude/settings.json").exists());
-    drop(child.stdin.take());
-    assert!(
-        tokio::time::timeout(Duration::from_secs(10), child.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success()
-    );
-    assert_eq!(writes.load(Ordering::SeqCst), 0);
-    let probe = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .get(format!("http://{address}/health"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(probe.status(), reqwest::StatusCode::OK);
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port().to_string();
     for mcp_collision in [false, true] {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_workspacer-rust"));
-        let port = address.port().to_string();
         command
             .args([
                 "serve",
                 "--hub-only",
-                "--external-claudemon",
-                "--claudemon-api-port",
-                &port,
                 "--token",
-                "borrowed-fixture",
+                "collision-fixture",
                 "--config-dir",
             ])
             .arg(root.path().join("collision-config"))
@@ -1351,9 +1231,7 @@ async fn bare_external_daemon_flag_attaches_read_only_and_never_owns_its_ports_o
         assert!(String::from_utf8_lossy(&output.stderr).contains("refusing to kill"));
         assert!(!root.path().join("collision-config").exists());
     }
-    assert_eq!(writes.load(Ordering::SeqCst), 0);
-    fake.abort();
-    let _ = fake.await;
+    drop(occupied);
 }
 
 #[test]
@@ -1675,3 +1553,26 @@ async fn plugin_dev_isolates_source_reloads_after_build_and_preserves_live_plugi
 
 #[path = "mcp/cli.rs"]
 mod mcp_cli_contract;
+
+/// The low-level `wks-hub` binary had the same option; a launch that still
+/// passes it parses, warns once, and carries on.
+#[test]
+fn wks_hub_still_accepts_the_removed_webapp_directory() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_wks-hub"))
+        .args([
+            "--webapp-dir",
+            "/usr/local/share/workspacer/web",
+            "--mcp-inventory",
+        ])
+        .env_remove("WORKSPACER_WEBAPP_DIR")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("the /app web client was removed").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(serde_json::from_slice::<Value>(&output.stdout).is_ok());
+}

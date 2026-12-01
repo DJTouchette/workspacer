@@ -8,10 +8,9 @@
 //! 272_000 through the provider status line and 200_000 through `usage`, at the
 //! same instant, for the same session, depending on which client asked.
 //!
-//! TWINS: `apps/desktop/src/main/services/modelContextWindows.ts` (TS) and
-//! `services/hub/cmd/brain/windows.go` (Go). All three are pinned to
-//! `contracts/model-context-windows.json` by the tests at the bottom of this
-//! file and their opposite numbers; edit one table and the others go red.
+//! The table is pinned to `contracts/model-context-windows.json` by the tests
+//! at the bottom of this file. (Its TypeScript and Go twins retired with the
+//! Electron app and the Go brain.)
 //!
 //! The second thing this module owns is the shape of NOT KNOWING. A window is
 //! `Option<u64>` and `None` means "we do not know", which is a different fact
@@ -20,6 +19,7 @@
 //! that is the whole of the "every session starts at 200k and upgrades later"
 //! complaint.
 
+use super::state::Provider;
 use serde::{Deserialize, Serialize};
 
 /// Fresh-Codex spawn request from the cross-language contract fixture's
@@ -236,8 +236,9 @@ pub fn normalize_model_input(
     model_identity: Option<&str>,
     context_window: Option<u64>,
 ) -> Result<Option<PersistedModelSelection>, ModelSelectionError> {
-    let normalized_provider = provider.trim().to_ascii_lowercase();
-    if context_window.is_some() && !matches!(normalized_provider.as_str(), "claude" | "codex") {
+    // Callers pass a wire spelling; match it as the trimmed, lowercased id.
+    let provider = Provider::from(provider.trim().to_ascii_lowercase());
+    if context_window.is_some() && !matches!(provider, Provider::Claude | Provider::Codex) {
         return Err(ModelSelectionError::UnsupportedContextWindow);
     }
     if legacy_model
@@ -256,12 +257,11 @@ pub fn normalize_model_input(
         .filter(|value| !value.is_empty());
     let has_canonical = model_identity.is_some() || context_window.is_some();
 
-    if normalized_provider != "claude" {
+    if !provider.is_claude() {
         if context_window == Some(0) {
             return Err(ModelSelectionError::InvalidContextWindow);
         }
-        if has_canonical && identity.is_none() && legacy.is_none() && normalized_provider != "codex"
-        {
+        if has_canonical && identity.is_none() && legacy.is_none() && provider != Provider::Codex {
             return Err(ModelSelectionError::EmptyModel);
         }
         if let (Some(identity), Some(legacy)) = (identity, legacy) {

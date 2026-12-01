@@ -10,7 +10,7 @@
 use super::*;
 use serde_json::{Value, json};
 use std::time::Duration;
-use wks_native::features::Request;
+use wks_native::requests::SessionsRequest;
 
 fn row(id: &str, name: &str, at: i64, hidden: bool) -> Value {
     json!({"sessionId": id, "name": name, "cwd": "/work/app", "provider": "claude",
@@ -39,24 +39,31 @@ fn history_fixture(
     let (workspace, mut visual, commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            let view = View {
-                connected: true,
-                sessions: Arc::new(vec![Session {
+            let view = {
+                let mut view = View::default();
+                view.shell.connected = true;
+                view.sessions.roster = Arc::new(vec![Session {
                     id: "live".into(),
                     label: "Live one".into(),
                     cwd: "/work/app".into(),
-                    state: "input".into(),
+                    mode: Some("input".into()),
                     provider: "claude".into(),
                     ..Default::default()
-                }]),
-                selected: Some("live".into()),
-                ..Default::default()
+                }]);
+                view.sessions.selected = Some("live".into());
+                view
             };
             this.update_view(Arc::new(view), window, cx);
             this.open_feature(Screen::Recent, window, cx);
         })
     });
-    request_state(&workspace, &mut visual, Request::Recent, 1, value);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Sessions(SessionsRequest::Recent),
+        1,
+        value,
+    );
     (workspace, visual, commands)
 }
 
@@ -65,12 +72,12 @@ fn ids(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Vec<String>
         this.recent_page(cx)
             .groups
             .iter()
-            .flat_map(|g| g.entries.iter().map(|e| e.session.id.clone()))
+            .flat_map(|g| g.entries.iter().map(|e| e.session.id.to_string()))
             .collect()
     })
 }
 
-fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Request> {
+fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<ContextRequest> {
     effects(commands)
         .into_iter()
         .filter_map(|c| match c {
@@ -103,7 +110,12 @@ fn hidden_sessions_stay_in_history_with_a_badge_and_their_own_filter(cx: &mut Te
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.session_archive = Some(Arc::new(json!({"version":2,"archived":{"h1":5}})));
+            view.sessions.set_archive(Some(
+                wks_native::wire::dto::session_sets::archive_set(
+                    &json!({"version":2,"archived":{"h1":5}}),
+                )
+                .unwrap(),
+            ));
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -118,7 +130,7 @@ fn older_sessions_load_from_the_page_cursor(cx: &mut TestAppContext) {
     click(&mut visual, "history-load-more");
     let sent = requests(&mut commands);
     assert!(
-        matches!(sent.as_slice(), [Request::HistoryPage { query, cursor: Some(c) }]
+        matches!(sent.as_slice(), [ContextRequest::Sessions(SessionsRequest::HistoryPage { query, cursor: Some(c) })]
             if query.is_empty() && c == "700:live"),
         "{sent:?}"
     );
@@ -139,7 +151,7 @@ fn delete_asks_first_and_never_offers_a_live_session(cx: &mut TestAppContext) {
     click(&mut visual, "recent-delete-confirm-0");
     let sent = requests(&mut commands);
     assert!(
-        matches!(sent.as_slice(), [Request::ForgetSession { session }] if session == "h1"),
+        matches!(sent.as_slice(), [ContextRequest::Sessions(SessionsRequest::ForgetSession { session })] if session == "h1"),
         "{sent:?}"
     );
     workspace.read_with(&visual, |this, _| {
@@ -162,16 +174,17 @@ fn typing_asks_the_hub_to_search_and_lists_what_it_found(cx: &mut TestAppContext
     visual.simulate_input("zeta");
     visual.run_until_parked();
     assert!(
-        !requests(&mut commands)
-            .iter()
-            .any(|r| matches!(r, Request::HistoryPage { .. })),
+        !requests(&mut commands).iter().any(|r| matches!(
+            r,
+            ContextRequest::Sessions(SessionsRequest::HistoryPage { .. })
+        )),
         "nothing until typing pauses"
     );
     visual.executor().advance_clock(Duration::from_millis(400));
     visual.run_until_parked();
     let sent = requests(&mut commands);
     assert!(
-        matches!(sent.as_slice(), [Request::HistoryPage { query, cursor: None }] if query == "zeta"),
+        matches!(sent.as_slice(), [ContextRequest::Sessions(SessionsRequest::HistoryPage { query, cursor: None })] if query == "zeta"),
         "{sent:?}"
     );
     assert!(ids(&workspace, &visual).is_empty(), "no local match");
@@ -180,10 +193,10 @@ fn typing_asks_the_hub_to_search_and_lists_what_it_found(cx: &mut TestAppContext
     request_state(
         &workspace,
         &mut visual,
-        Request::HistoryPage {
+        ContextRequest::Sessions(SessionsRequest::HistoryPage {
             query: "zeta".into(),
             cursor: None,
-        },
+        }),
         2,
         json!({"history": true, "query": "zeta", "sessions": [row("z9", "Unrelated", 50, false)]}),
     );
@@ -204,10 +217,9 @@ fn an_older_hub_keeps_local_search_without_paging_or_delete(cx: &mut TestAppCont
     visual.simulate_input("deploy");
     visual.executor().advance_clock(Duration::from_millis(400));
     visual.run_until_parked();
-    assert!(
-        !requests(&mut commands)
-            .iter()
-            .any(|r| matches!(r, Request::HistoryPage { .. }))
-    );
+    assert!(!requests(&mut commands).iter().any(|r| matches!(
+        r,
+        ContextRequest::Sessions(SessionsRequest::HistoryPage { .. })
+    )));
     assert_eq!(ids(&workspace, &visual), ["h1"], "local search still works");
 }

@@ -12,12 +12,12 @@ pub enum AppMsg {
     /// A full conversation snapshot, adopted into the session's fold. Only sent
     /// on open and on a delta gap — the steady state is `ConvDelta`.
     Transcript {
-        session_id: String,
+        session_id: SessionId,
         snapshot: Box<serde_json::Value>,
     },
     /// Subagent + workflow progress read off disk for a session.
     Runs {
-        session_id: String,
+        session_id: SessionId,
         runs: Box<crate::runs::SessionRuns>,
     },
     /// One `conversation.delta` frame from claudemon's SSE feed.
@@ -31,7 +31,7 @@ pub enum AppMsg {
     },
     /// A session has no PTY to stream (external/observed-only) — fall back to
     /// the transcript view for it.
-    TerminalUnavailable(String),
+    TerminalUnavailable(SessionId),
     /// A shell spawned for a `new terminal` tab is ready.
     ShellSpawned {
         agent_id: String,
@@ -46,7 +46,7 @@ pub enum AppMsg {
     /// The daemon settled a live permission-mode switch — remember it so the
     /// cycle advances from the real current mode next time.
     PermissionMode {
-        session_id: String,
+        session_id: SessionId,
         mode: String,
     },
     /// A managed provider's launchable models arrived — fold them into the open
@@ -58,8 +58,8 @@ pub enum AppMsg {
     /// A managed (Codex/OpenCode/Pi) session spawned — record its provider so the
     /// model picker and permission-mode cycle pick the managed behaviour for it.
     ManagedSpawned {
-        session_id: String,
-        provider: String,
+        session_id: SessionId,
+        provider: Provider,
     },
     /// `config.projects` read off the hub bus — the human's overrides for each
     /// project's mark. Never sent when there's no bus; every mark is derived
@@ -79,13 +79,13 @@ pub enum AppMsg {
     /// link (`hub:<peer>/sessions.snapshots`). Replaces that hub's remote
     /// sessions wholesale — see [`crate::federation`].
     RemoteSeed {
-        hub: String,
+        hub: HostName,
         agents: Vec<Agent>,
     },
     /// A peer hub reported disconnected (by `federation.peers` at seed time, or
     /// the `hub.peer.disconnected` event): its sessions become tombstones.
     HubDown {
-        hub: String,
+        hub: HostName,
     },
     /// The hub's remote-node registry, from `nodes.list`. The authoritative
     /// roster — it replaces what we hold. `None` is the FEATURE-ABSENT answer
@@ -94,16 +94,16 @@ pub enum AppMsg {
     /// error. See [`crate::nodes`].
     Nodes(Option<Vec<crate::nodes::NodeView>>),
     /// Provider ids whose CLI the host reports as installed
-    /// (`providers.checkAll`). Sets the app's list, which starts as `None` =
+    /// (`launch.providers`). Sets the app's list, which starts as `None` =
     /// "no answer, offer everything". See [`crate::providers`].
-    InstalledProviders(Vec<String>),
+    InstalledProviders(Vec<Provider>),
     /// The outcome of a confirmed `nodes.wake`. `node` is the hub's answer
     /// (normally `waking`) and arrives BEFORE the machine is up — the rest
     /// follows on `node.state_changed`. `error` is a rendered sentence, and a
     /// refused wake must be shown rather than swallowed: it is the only notice
     /// that money was or was not spent.
     NodeWake {
-        id: String,
+        id: HostName,
         node: Option<Box<crate::nodes::NodeView>>,
         error: Option<String>,
     },
@@ -186,7 +186,7 @@ pub struct SpawnForm {
 /// State of the rename overlay: a single text field editing the custom display
 /// name for an agent's cwd.
 pub struct RenameForm {
-    pub cwd: String,
+    pub cwd: ProjectPath,
     pub input: String,
 }
 
@@ -204,19 +204,19 @@ pub struct NodesState {
     pub selected: usize,
     /// The node id awaiting an explicit `y`. Set only by `w` on a node whose
     /// wake would actually be allowed, and cleared by ANY other key.
-    pub confirm: Option<String>,
+    pub confirm: Option<HostName>,
     /// Wakes fired and not yet answered, by node id — so a second `w` can't
     /// fire a second cloud API start (Fly allows one action per second per
     /// machine, and a 429 reads to a person as "the button does nothing").
-    pub pending: std::collections::HashSet<String>,
+    pub pending: std::collections::HashSet<HostName>,
     /// The last wake failure per node id, shown on its row until the hub says
     /// something newer about that node.
-    pub errors: HashMap<String, String>,
+    pub errors: HashMap<HostName, String>,
 }
 
 /// State of the notes scratchpad overlay (a per-cwd markdown note).
 pub struct NotesState {
-    pub cwd: String,
+    pub cwd: ProjectPath,
     pub text: String,
     /// True while typing (append-style editing); false is read/scroll mode.
     pub editing: bool,

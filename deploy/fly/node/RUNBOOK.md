@@ -648,7 +648,7 @@ fly machine stop <machine_id> --app workspacer-node
 fly machine status <machine_id> --app workspacer-node   # → stopped
 ```
 
-Or press **Sleep** in the desktop app's remote-nodes strip, in `/app` or in
+Or press **Sleep** in the desktop app's remote-nodes strip, in `/remote` or in
 `/m`, which calls `nodes.sleep` on the hub and is the path to use day to day.
 Either way the volume stays, so the next wake is a boot and not a re-setup.
 

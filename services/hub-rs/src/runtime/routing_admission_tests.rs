@@ -11,23 +11,26 @@ async fn external_spawn_audits_allow_clamp_and_refusal_once_without_logging_payl
     let directory = tempfile::tempdir().unwrap();
     let tokens = directory.path().join("tokens.json");
     let operator = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "fixture").unwrap();
-    let routing =
-        Arc::new(crate::services::routing::RoutingService::open(directory.path().into()).unwrap());
-    let mut options = Options::default();
-    options.control_plane_only = true;
-    options.routing = Some(routing);
-    options.scoped_tokens = Some(tokens);
+    let routing = Arc::new(
+        crate::services::usage::routing::RoutingService::open(directory.path().into()).unwrap(),
+    );
+    let options = Options {
+        control_plane_only: true,
+        routing: Some(routing),
+        scoped_tokens: Some(tokens),
+        ..Options::default()
+    };
     let hub = Hub::start(options).unwrap();
     hub.ready().await.unwrap();
     let mut provider = hub.handle().connect().await.unwrap();
     next(&mut provider).await;
     provider
         .send(Frame {
-            methods: vec!["agents.spawn".into()],
+            methods: vec!["launch.spawn".into()],
             ..Frame::op("register")
         })
         .unwrap();
-    assert_eq!(next(&mut provider).await.methods, vec!["agents.spawn"]);
+    assert_eq!(next(&mut provider).await.methods, vec!["launch.spawn"]);
     let mut caller = hub
         .handle()
         .connect_authenticated(operator.token.clone(), false)
@@ -45,7 +48,7 @@ async fn external_spawn_audits_allow_clamp_and_refusal_once_without_logging_payl
         request["message"]=json!("SECRET_PROMPT_MUST_NOT_BE_LOGGED");
         request["env"]=json!({"API_KEY":"SECRET_ENV_MUST_NOT_BE_LOGGED"});
         request["callerTokenId"]=json!("FORGED_CREDENTIAL_MUST_NOT_BE_LOGGED");
-        caller.send(Frame{id:decision.into(),method:"agents.spawn".into(),params:Some(request),..Frame::op("call")}).unwrap();
+        caller.send(Frame{id:decision.into(),method:"launch.spawn".into(),params:Some(request),..Frame::op("call")}).unwrap();
         if outcome=="refused" {
             let refusal=next(&mut caller).await;
             assert_eq!(refusal.id,decision);assert_eq!(refusal.op,"error");
@@ -56,7 +59,7 @@ async fn external_spawn_audits_allow_clamp_and_refusal_once_without_logging_payl
             assert_eq!(next(&mut provider).await.op,"subscribed","refused spawn reached provider");
         } else {
             let forwarded=next(&mut provider).await;
-            assert_eq!(forwarded.op,"call");assert_eq!(forwarded.method,"agents.spawn");
+            assert_eq!(forwarded.op,"call");assert_eq!(forwarded.method,"launch.spawn");
             if outcome=="clamped" {
                 assert_eq!(forwarded.params.as_ref().unwrap()["model"],"opus");
                 assert_eq!(forwarded.params.as_ref().unwrap()["capability"],"frontier");
@@ -86,12 +89,15 @@ async fn freshness_has_positive_floors_for_new_sessions_ordinary_resumes_and_abs
         std::fs::write(directory.path().join("routing.yaml"),"roles:\n  reviewer: deep_reviewer\nceilings:\n  default: {max_capability: frontier_plus}\n").unwrap();
         let tokens = directory.path().join("tokens.json");
         let operator = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "fixture").unwrap();
-        let mut options = Options::default();
-        options.control_plane_only = true;
-        options.scoped_tokens = Some(tokens);
+        let mut options = Options {
+            control_plane_only: true,
+            scoped_tokens: Some(tokens),
+            ..Options::default()
+        };
         if policy {
             options.routing = Some(Arc::new(
-                crate::services::routing::RoutingService::open(directory.path().into()).unwrap(),
+                crate::services::usage::routing::RoutingService::open(directory.path().into())
+                    .unwrap(),
             ));
         }
         let hub = Hub::start(options).unwrap();
@@ -100,7 +106,7 @@ async fn freshness_has_positive_floors_for_new_sessions_ordinary_resumes_and_abs
         next(&mut provider).await;
         provider
             .send(Frame {
-                methods: vec!["agents.spawn".into()],
+                methods: vec!["launch.spawn".into()],
                 ..Frame::op("register")
             })
             .unwrap();
@@ -147,7 +153,7 @@ async fn freshness_has_positive_floors_for_new_sessions_ordinary_resumes_and_abs
                 caller
                     .send(Frame {
                         id: "fresh-case".into(),
-                        method: "agents.spawn".into(),
+                        method: "launch.spawn".into(),
                         params: Some(params),
                         ..Frame::op("call")
                     })

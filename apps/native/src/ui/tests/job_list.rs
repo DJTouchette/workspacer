@@ -1,7 +1,9 @@
 //! The Jobs page: a view of the hub's jobs whose only writes are the owner's
 //! approve, pause/resume, run and remove.
 use super::*;
-use wks_native::features::{JobAction, Request};
+use wks_native::fleet::requests::JobAction;
+use wks_native::requests::ContextRequest;
+use wks_native::requests::FleetRequest;
 
 fn listed() -> serde_json::Value {
     serde_json::json!({"jobs":[
@@ -29,25 +31,34 @@ fn jobs_page_reviews_a_proposed_change_and_only_writes_owner_actions(cx: &mut Te
     });
     visual.run_until_parked();
     assert!(
-        effects(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::Jobs))),
+        effects(&mut commands).iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Fleet(FleetRequest::Jobs))
+        )),
         "opening the page reads the jobs"
     );
-    request_state(&workspace, &mut visual, Request::Jobs, 1, listed());
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Fleet(FleetRequest::Jobs),
+        1,
+        listed(),
+    );
 
     // The proposal sorts first and opens to the job it would change.
     click(&mut visual, "job-row-0");
     assert!(visual.debug_bounds("job-detail").is_some());
     assert!(effects(&mut commands).iter().any(|c| matches!(
         c,
-        Command::Request(Request::JobHistory { id }) if id == "change"
+        Command::Request(ContextRequest::Fleet(FleetRequest::JobHistory { id })) if id == "change"
     )));
     click(&mut visual, "job-approve-0");
     let approval = effects(&mut commands)
         .into_iter()
         .find_map(|c| match c {
-            Command::Request(Request::JobAction(JobAction::Save(spec))) => Some(spec),
+            Command::Request(ContextRequest::Fleet(FleetRequest::JobAction(JobAction::Save(
+                spec,
+            )))) => Some(spec),
             _ => None,
         })
         .expect("approve saves the proposal");
@@ -58,22 +69,21 @@ fn jobs_page_reviews_a_proposed_change_and_only_writes_owner_actions(cx: &mut Te
 
     // Removing a job takes a second click; nothing is sent on the first.
     click(&mut visual, "job-remove-1");
-    assert!(
-        !effects(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::JobAction(_))))
-    );
+    assert!(!effects(&mut commands).iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Fleet(FleetRequest::JobAction(_)))
+    )));
     click(&mut visual, "job-remove-1");
     assert!(effects(&mut commands).iter().any(|c| matches!(
         c,
-        Command::Request(Request::JobAction(JobAction::Remove(id))) if id == "job"
+        Command::Request(ContextRequest::Fleet(FleetRequest::JobAction(JobAction::Remove(id)))) if id == "job"
     )));
 
     // A write answers with the refreshed list, which the page then shows.
     request_state(
         &workspace,
         &mut visual,
-        Request::JobAction(JobAction::Remove("job".into())),
+        ContextRequest::Fleet(FleetRequest::JobAction(JobAction::Remove("job".into()))),
         2,
         serde_json::json!({"jobs":[]}),
     );
@@ -94,17 +104,24 @@ fn runs_tab_lists_every_jobs_runs_and_opens_one_to_its_output(cx: &mut TestAppCo
     });
     visual.run_until_parked();
     assert!(
-        effects(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::JobRuns))),
+        effects(&mut commands).iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Fleet(FleetRequest::JobRuns))
+        )),
         "opening the page reads every job's runs"
     );
-    request_state(&workspace, &mut visual, Request::Jobs, 1, listed());
-    let now = wks_native::timing::now_ms();
     request_state(
         &workspace,
         &mut visual,
-        Request::JobRuns,
+        ContextRequest::Fleet(FleetRequest::Jobs),
+        1,
+        listed(),
+    );
+    let now = wks_native::conversation::timing::now_ms();
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Fleet(FleetRequest::JobRuns),
         2,
         serde_json::json!({"runs":[
             {"jobId":"job","startedAt":now - 60_000,"finishedAt":now - 55_000,
@@ -119,9 +136,10 @@ fn runs_tab_lists_every_jobs_runs_and_opens_one_to_its_output(cx: &mut TestAppCo
 
     click(&mut visual, "jobs-tab-runs");
     assert!(
-        effects(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::JobRuns))),
+        effects(&mut commands).iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Fleet(FleetRequest::JobRuns))
+        )),
         "the Runs tab reads the runs again"
     );
     workspace.read_with(&visual, |this, _| assert!(this.extras.job_runs_tab));
@@ -147,23 +165,20 @@ fn runs_tab_lists_every_jobs_runs_and_opens_one_to_its_output(cx: &mut TestAppCo
     });
     assert!(effects(&mut commands).iter().any(|c| matches!(
         c,
-        Command::Request(Request::JobHistory { id }) if id == "job"
+        Command::Request(ContextRequest::Fleet(FleetRequest::JobHistory { id })) if id == "job"
     )));
 
     // A hub that cannot list every job's runs leaves the page usable.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                Request::JobRuns.key(),
-                wks_native::features::RequestState {
-                    request: Request::JobRuns,
-                    number: 3,
-                    loading: false,
-                    error: Some("jobs.history requires {id}".into()),
-                    value: Arc::new(serde_json::Value::Null),
-                },
-            );
+            view.put_request(wks_native::requests::RequestState {
+                request: FleetRequest::JobRuns.into(),
+                number: 3,
+                loading: false,
+                error: Some("jobs.history requires {id}".into()),
+                value: Arc::new(serde_json::Value::Null),
+            });
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -178,9 +193,9 @@ fn runs_tab_lists_every_jobs_runs_and_opens_one_to_its_output(cx: &mut TestAppCo
 fn job_sessions_are_marked_and_open_from_their_run(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = state("b");
-    let mut sessions = (*view.sessions).clone();
-    sessions[0].job_id = "job".into();
-    view.sessions = Arc::new(sessions);
+    let mut sessions = (*view.sessions.roster).clone();
+    sessions[0].job_id = Some("job".into());
+    view.sessions.roster = Arc::new(sessions);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
@@ -191,12 +206,18 @@ fn job_sessions_are_marked_and_open_from_their_run(cx: &mut TestAppContext) {
     visual.run_until_parked();
     assert!(visual.debug_bounds("sidebar-job-0").is_some(), "job chip");
     assert!(visual.debug_bounds("sidebar-job-1").is_none());
-    request_state(&workspace, &mut visual, Request::Jobs, 1, listed());
-    let now = wks_native::timing::now_ms();
     request_state(
         &workspace,
         &mut visual,
-        Request::JobRuns,
+        ContextRequest::Fleet(FleetRequest::Jobs),
+        1,
+        listed(),
+    );
+    let now = wks_native::conversation::timing::now_ms();
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Fleet(FleetRequest::JobRuns),
         2,
         serde_json::json!({"runs":[
             {"jobId":"job","startedAt":now - 60_000,"finishedAt":now - 55_000,
@@ -234,16 +255,13 @@ fn jobs_that_cannot_load_explain_and_retry(cx: &mut TestAppContext) {
             this.update_view(Arc::new(state("a")), window, cx);
             this.open_feature(Screen::Jobs, window, cx);
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                Request::Jobs.key(),
-                wks_native::features::RequestState {
-                    request: Request::Jobs,
-                    number: 1,
-                    loading: false,
-                    error: Some("Unknown method: jobs.list".into()),
-                    value: Arc::new(serde_json::Value::Null),
-                },
-            );
+            view.put_request(wks_native::requests::RequestState {
+                request: FleetRequest::Jobs.into(),
+                number: 1,
+                loading: false,
+                error: Some("Unknown method: jobs.list".into()),
+                value: Arc::new(serde_json::Value::Null),
+            });
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -252,14 +270,21 @@ fn jobs_that_cannot_load_explain_and_retry(cx: &mut TestAppContext) {
     effects(&mut commands);
     click(&mut visual, "jobs-retry");
     assert!(
-        effects(&mut commands)
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::Jobs))),
+        effects(&mut commands).iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Fleet(FleetRequest::Jobs))
+        )),
         "Try again reads the jobs again"
     );
     // Once the hub lists them, the rows show. (Test frames keep every
     // selector ever drawn, so the explanation's absence is not checkable.)
-    request_state(&workspace, &mut visual, Request::Jobs, 2, listed());
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Fleet(FleetRequest::Jobs),
+        2,
+        listed(),
+    );
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.job_rows().map(|rows| rows.len()), Some(2))
     });

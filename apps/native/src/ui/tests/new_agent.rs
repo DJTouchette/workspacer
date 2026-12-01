@@ -1,5 +1,6 @@
 //! Starting an agent: the new-agent form, models, effort, access and resume.
 use super::*;
+use crate::ui::sessions::titles;
 
 /// Open one of the composer's menus and click a row in it.
 fn pick(visual: &mut gpui::VisualTestContext, menu: &'static str, option: &'static str) {
@@ -17,7 +18,7 @@ fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
             this.demo = false;
             this.open_session(Some("a".into()));
             let mut initial = state("a");
-            Arc::make_mut(&mut initial.sessions)[0].cwd = "/work/project".into();
+            Arc::make_mut(&mut initial.sessions.roster)[0].cwd = "/work/project".into();
             this.update_view(Arc::new(initial), window, cx);
         })
     });
@@ -45,22 +46,23 @@ fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut created = state("b");
-            created.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            created.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
                 number: 1,
                 session: Some("b".into()),
                 error: None,
                 unsent_message: None,
             });
             this.update_view(Arc::new(created), window, cx);
-            assert_eq!(this.view.selected.as_deref(), Some("b"));
+            assert_eq!(this.view.selected_id(), Some("b"));
             assert!(!this.new_session);
             assert!(this.requested_session.is_none());
         })
     });
     // The acknowledged launch marks its project recently used on the hub,
     // exactly once, and does nothing else.
-    let Ok(Command::Request(wks_native::features::Request::TouchProject { path, at })) =
-        commands.try_recv()
+    let Ok(Command::Request(ContextRequest::Workspace(
+        wks_native::requests::WorkspaceRequest::TouchProject { path, at },
+    ))) = commands.try_recv()
     else {
         panic!("an acknowledged launch records its project")
     };
@@ -74,7 +76,7 @@ fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
             this.spawn_pending = true;
             this.launched_cwd = "/work/failed".into();
             let mut failed = state("b");
-            failed.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            failed.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
                 number: 2,
                 session: None,
                 error: Some("provider executable not found".into()),
@@ -82,7 +84,7 @@ fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
             });
             this.update_view(Arc::new(failed), window, cx);
             let mut other = state("c");
-            other.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            other.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
                 number: 3,
                 session: Some("c".into()),
                 error: None,
@@ -94,7 +96,9 @@ fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
     assert!(
         std::iter::from_fn(|| commands.try_recv().ok()).all(|c| !matches!(
             c,
-            Command::Request(wks_native::features::Request::TouchProject { .. })
+            Command::Request(ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::TouchProject { .. }
+            ))
         )),
         "another window's launch never records this window's failed folder"
     );
@@ -108,8 +112,8 @@ fn guided_launch_keeps_options_and_start_action_accessible(cx: &mut TestAppConte
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/work/alpha".into();
-            Arc::make_mut(&mut view.sessions)[1].cwd = "/work/beta".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/work/alpha".into();
+            Arc::make_mut(&mut view.sessions.roster)[1].cwd = "/work/beta".into();
             this.update_view(Arc::new(view), window, cx);
             this.show_new_session(window, cx);
             this.prompt
@@ -207,7 +211,7 @@ fn composer_menus_pick_harness_and_access_in_place(cx: &mut TestAppContext) {
 
     // Claude lists every mode, each with what it allows.
     click(&mut visual, "launch-access-menu");
-    for mode in Permission::choices("claude") {
+    for mode in Permission::choices(&wks_native::kernel::Provider::Claude) {
         let selector: &'static str =
             Box::leak(format!("access-option-{}", mode.label()).into_boxed_str());
         assert!(visual.debug_bounds(selector).is_some(), "{selector}");
@@ -235,7 +239,11 @@ fn composer_menus_pick_harness_and_access_in_place(cx: &mut TestAppContext) {
         assert!(this.model_choice.is_empty());
         assert!(this.effort.is_empty());
         assert_eq!(this.context_window, None);
-        assert_eq!(this.permission, this.settings.default_access("codex"));
+        assert_eq!(
+            this.permission,
+            this.settings
+                .default_access(&wks_native::kernel::Provider::Codex)
+        );
         assert!(!this.launch_details_open);
     });
     assert!(
@@ -247,7 +255,7 @@ fn composer_menus_pick_harness_and_access_in_place(cx: &mut TestAppContext) {
     );
     // Codex's menu holds Codex's modes; a mode it lacks is never offered.
     let codex: Vec<String> = workspace.read_with(&visual, |this, _| {
-        launch::access_items(this.provider)
+        launch::access_items(&this.provider)
             .iter()
             .map(|item| item.id().to_owned())
             .collect()
@@ -329,7 +337,11 @@ fn composer_menus_are_keyboard_driven_and_close_on_escape_or_outside(cx: &mut Te
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.provider, "codex");
-        assert_eq!(this.permission, this.settings.default_access("codex"));
+        assert_eq!(
+            this.permission,
+            this.settings
+                .default_access(&wks_native::kernel::Provider::Codex)
+        );
     });
     // A click outside an open menu closes it; the row it covered is gone.
     click(&mut visual, "launch-harness");
@@ -620,7 +632,7 @@ fn uncertain_launch_error_keeps_recovery_and_full_text_reachable(cx: &mut TestAp
             this.show_new_session(window, cx);
             this.projects.cwd = "/work/api".into();
             let mut failed = state("a");
-            failed.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            failed.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
                 number: 1,
                 session: None,
                 error: Some(ERROR.into()),
@@ -802,8 +814,8 @@ fn the_page_shows_one_chooser_at_a_time(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut view = state("a");
-            for session in Arc::make_mut(&mut view.sessions).iter_mut() {
-                session.cwd.clear();
+            for session in Arc::make_mut(&mut view.sessions.roster).iter_mut() {
+                session.cwd = Default::default();
             }
             this.update_view(Arc::new(view), window, cx);
             this.projects.cwd.clear();
@@ -873,7 +885,7 @@ fn new_session_form_creates_once_and_keeps_failed_input(cx: &mut TestAppContext)
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             assert!(this.new_session);
-            this.provider = "codex";
+            this.provider = wks_native::kernel::Provider::Codex;
             this.prompt
                 .update(cx, |input, cx| input.set_value("Hello", window, cx));
         })
@@ -890,7 +902,7 @@ fn new_session_form_creates_once_and_keeps_failed_input(cx: &mut TestAppContext)
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut failed = state("a");
-            failed.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            failed.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
                 number: 1,
                 session: None,
                 error: Some("Launch failed".into()),
@@ -903,7 +915,7 @@ fn new_session_form_creates_once_and_keeps_failed_input(cx: &mut TestAppContext)
             assert_eq!(this.projects.cwd.as_str(), "/work/project");
             assert_eq!(this.spawn_error, "Launch failed");
             let mut success = state("b");
-            success.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            success.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
                 number: 2,
                 session: Some("b".into()),
                 error: None,
@@ -1010,7 +1022,7 @@ fn default_access_applies_on_new_launch_and_provider_switch(cx: &mut TestAppCont
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_new_session(window, cx);
             assert_eq!(this.permission, Permission::FullAccess);
-            this.choose_provider("codex", window, cx);
+            this.choose_provider(wks_native::kernel::Provider::Codex, window, cx);
             assert_eq!(this.permission, Permission::Ask);
             this.permission = Permission::FullAccess;
             this.new_session = false;
@@ -1021,7 +1033,7 @@ fn default_access_applies_on_new_launch_and_provider_switch(cx: &mut TestAppCont
                 Permission::Ask,
                 "a new launch reapplies the saved default even for the same provider"
             );
-            this.choose_provider("claude", window, cx);
+            this.choose_provider(wks_native::kernel::Provider::Claude, window, cx);
             assert_eq!(this.permission, Permission::FullAccess);
             this.select_project("/work/project", window, cx);
             this.create(window, cx);
@@ -1044,7 +1056,7 @@ fn model_menu_shows_catalog_when_custom_is_selected(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut loaded = state("a");
-            loaded.catalog = wks_native::launch::Catalog {
+            loaded.launch.catalog = wks_native::launch::Catalog {
                 key: CatalogKey {
                     provider: "claude".into(),
                     cwd: String::new(),
@@ -1128,7 +1140,7 @@ fn opening_new_agent_uses_an_already_loaded_catalog(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut loaded = state("a");
-            loaded.catalog = wks_native::launch::Catalog {
+            loaded.launch.catalog = wks_native::launch::Catalog {
                 key: CatalogKey {
                     provider: "claude".into(),
                     cwd: String::new(),
@@ -1174,7 +1186,7 @@ fn open_model_dropdown_renders_arriving_catalog(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut loaded = state("a");
-            loaded.catalog = wks_native::launch::Catalog {
+            loaded.launch.catalog = wks_native::launch::Catalog {
                 key: CatalogKey {
                     provider: "claude".into(),
                     cwd: String::new(),
@@ -1213,7 +1225,7 @@ fn open_model_dropdown_takes_a_renamed_alias(cx: &mut TestAppContext) {
     visual.simulate_resize(size(px(1000.), px(700.)));
     let with_label = |label: &str| {
         let mut loaded = state("a");
-        loaded.catalog = wks_native::launch::Catalog {
+        loaded.launch.catalog = wks_native::launch::Catalog {
             key: CatalogKey {
                 provider: "claude".into(),
                 cwd: String::new(),
@@ -1270,7 +1282,7 @@ fn model_picker_keyboard_selection_and_provider_reset(cx: &mut TestAppContext) {
             this.show_new_session(window, cx);
             this.select_project("/work/project", window, cx);
             let mut loaded = state("a");
-            loaded.catalog = wks_native::launch::Catalog {
+            loaded.launch.catalog = wks_native::launch::Catalog {
                 key: CatalogKey {
                     provider: "claude".into(),
                     cwd: String::new(),
@@ -1301,7 +1313,7 @@ fn model_picker_keyboard_selection_and_provider_reset(cx: &mut TestAppContext) {
             this.permission = Permission::Plan;
             this.create(window, cx);
             this.spawn_pending = false;
-            this.choose_provider("codex", window, cx);
+            this.choose_provider(wks_native::kernel::Provider::Codex, window, cx);
             assert!(this.model_choice.is_empty());
             assert_eq!(this.context_window, None);
             assert_eq!(this.permission, Permission::Ask);
@@ -1329,13 +1341,13 @@ fn model_picker_keyboard_selection_and_provider_reset(cx: &mut TestAppContext) {
 fn effort_follows_what_the_composers_model_accepts(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let catalog = |view: &mut View| {
-        view.catalog = wks_native::launch::Catalog {
+        view.launch.catalog = wks_native::launch::Catalog {
             key: CatalogKey {
                 provider: "codex".into(),
                 cwd: "/work/project".into(),
             },
             models: wks_native::launch::parse_models(
-                "codex",
+                &wks_native::kernel::Provider::Codex,
                 serde_json::json!([
                     {"id":"sol","label":"Sol","default":true,
                      "effortLevels":["low","medium","high","xhigh"],"defaultEffort":"medium"},
@@ -1413,7 +1425,7 @@ fn effort_follows_what_the_composers_model_accepts(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.spawn_pending = false;
-            this.choose_provider("claude", window, cx);
+            this.choose_provider(wks_native::kernel::Provider::Claude, window, cx);
             assert!(this.effort.is_empty());
             assert_eq!(
                 this.effort_options().0,
@@ -1445,21 +1457,19 @@ fn effort_follows_what_the_composers_model_accepts(cx: &mut TestAppContext) {
 /// A hub registry reply, as the controller would publish it.
 fn with_registry(view: &mut View, number: u64, mut registry: serde_json::Value) {
     registry["revision"] = serde_json::json!(number);
-    view.requests.insert(
-        "projects",
-        wks_native::features::RequestState {
-            number,
-            request: wks_native::features::Request::Projects,
-            loading: false,
-            value: Arc::new(registry),
-            error: None,
-        },
-    );
+    view.put_request(wks_native::requests::RequestState {
+        number,
+        request: wks_native::requests::WorkspaceRequest::Projects.into(),
+        loading: false,
+        value: Arc::new(registry),
+        error: None,
+    });
 }
 
 #[gpui::test]
 fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mut TestAppContext) {
-    use wks_native::features::Request;
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -1497,8 +1507,10 @@ fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mu
         );
     });
     assert!(
-        std::iter::from_fn(|| commands.try_recv().ok())
-            .any(|c| matches!(c, Command::Request(Request::Projects))),
+        std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::Projects))
+        )),
         "opening the form reads the hub's registry"
     );
     // Launching without a folder explains itself and does not create.
@@ -1517,7 +1529,9 @@ fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mu
         assert!(this.spawn_error.is_empty());
     });
     let inspected = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::InspectProject { path }) => Some(path),
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::InspectProject { path })) => {
+            Some(path)
+        }
         _ => None,
     });
     assert_eq!(
@@ -1560,22 +1574,24 @@ fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mu
 
 #[gpui::test]
 fn fresh_forms_drop_resumed_context_and_stale_folder_checks(cx: &mut TestAppContext) {
-    use wks_native::features::{Request, RequestState};
-    use wks_native::projects::Inspection;
+    use wks_native::requests::WorkspaceRequest;
+
+    use wks_native::requests::RequestState;
+    use wks_native::workspace::projects::Inspection;
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/work/alpha".into();
-            Arc::make_mut(&mut view.sessions)[1].cwd = "/work/beta".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/work/alpha".into();
+            Arc::make_mut(&mut view.sessions.roster)[1].cwd = "/work/beta".into();
             this.update_view(Arc::new(view), window, cx);
             let old = Session {
                 id: "past".into(),
                 label: "Old work".into(),
                 provider: "claude".into(),
                 cwd: "/work/beta".into(),
-                state: "stopped".into(),
+                mode: Some("stopped".into()),
                 ..Default::default()
             };
             this.resume_session(&old, window, cx);
@@ -1603,33 +1619,29 @@ fn fresh_forms_drop_resumed_context_and_stale_folder_checks(cx: &mut TestAppCont
             assert_eq!(this.prompt.read(cx).value().as_ref(), "my draft");
             // A check for a folder that is no longer chosen is not shown.
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "project-inspect",
-                RequestState {
-                    number: 50,
-                    request: Request::InspectProject {
-                        path: "/work/beta".into(),
-                    },
-                    loading: false,
-                    value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
-                    error: None,
-                },
-            );
+            view.put_request(RequestState {
+                number: 50,
+                request: WorkspaceRequest::InspectProject {
+                    path: "/work/beta".into(),
+                }
+                .into(),
+                loading: false,
+                value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
+                error: None,
+            });
             this.update_view(Arc::new(view), window, cx);
             assert!(this.inspection().is_none());
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "project-inspect",
-                RequestState {
-                    number: 51,
-                    request: Request::InspectProject {
-                        path: "/work/alpha".into(),
-                    },
-                    loading: false,
-                    value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
-                    error: None,
-                },
-            );
+            view.put_request(RequestState {
+                number: 51,
+                request: WorkspaceRequest::InspectProject {
+                    path: "/work/alpha".into(),
+                }
+                .into(),
+                loading: false,
+                value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
+                error: None,
+            });
             this.update_view(Arc::new(view), window, cx);
             assert_eq!(
                 this.inspection(),
@@ -1638,18 +1650,16 @@ fn fresh_forms_drop_resumed_context_and_stale_folder_checks(cx: &mut TestAppCont
             // Re-checking the same folder keeps the last answer up rather
             // than blanking it to "Checking folder…" on every open.
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "project-inspect",
-                RequestState {
-                    number: 52,
-                    request: Request::InspectProject {
-                        path: "/work/alpha".into(),
-                    },
-                    loading: true,
-                    value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
-                    error: None,
-                },
-            );
+            view.put_request(RequestState {
+                number: 52,
+                request: WorkspaceRequest::InspectProject {
+                    path: "/work/alpha".into(),
+                }
+                .into(),
+                loading: true,
+                value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
+                error: None,
+            });
             this.update_view(Arc::new(view), window, cx);
             assert!(!this.inspecting());
             assert_eq!(
@@ -1675,7 +1685,7 @@ fn setup_round_trip_preserves_resume_and_model_picker_tracks_actual_choice(
                 id: "past".into(),
                 provider: "codex".into(),
                 cwd: "/project".into(),
-                state: "stopped".into(),
+                mode: Some("stopped".into()),
                 ..Default::default()
             };
             this.resume_session(&old, window, cx);
@@ -1715,7 +1725,7 @@ fn unsupported_provider_is_never_silently_resumed_as_claude(cx: &mut TestAppCont
             let old = Session {
                 id: "other".into(),
                 provider: "pi".into(),
-                state: "stopped".into(),
+                mode: Some("stopped".into()),
                 ..Default::default()
             };
             this.resume_session(&old, window, cx);
@@ -1732,7 +1742,7 @@ fn model_and_resume_keep_the_requested_context_pair(cx: &mut TestAppContext) {
     visual.update(|window, cx| workspace.update(cx, |this, cx| {
         this.demo = false;
         let mut next = state("a");
-        let session = &mut Arc::make_mut(&mut next.sessions)[0];
+        let session = &mut Arc::make_mut(&mut next.sessions.roster)[0];
         session.merge(&serde_json::json!({"provider":"claude","requestedSelection":{"model":"opus","contextWindow":1000000}}));
         let session = session.clone();
         this.update_view(Arc::new(next), window, cx);
@@ -1755,7 +1765,7 @@ fn context_window_choices_are_one_even_row(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut next = state("a");
-            let sessions = Arc::make_mut(&mut next.sessions);
+            let sessions = Arc::make_mut(&mut next.sessions.roster);
             sessions[0].provider = "codex".into();
             sessions[0].model = "gpt-6.1-sol".into();
             sessions[0].context_window = Some(1_000_000);
@@ -1787,8 +1797,8 @@ fn model_page_switches_a_running_sessions_access_live(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].provider = "claude".into();
-            Arc::make_mut(&mut view.sessions)[0].permission_mode = "default".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].provider = "claude".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].permission_mode = "default".into();
             this.update_view(Arc::new(view), window, cx);
             this.open_feature(Screen::Model, window, cx);
         })
@@ -1820,8 +1830,8 @@ fn model_page_switches_a_running_sessions_access_live(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            Arc::make_mut(&mut view.sessions)[0].provider = "codex".into();
-            Arc::make_mut(&mut view.sessions)[0].permission_mode = "ask".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].provider = "codex".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].permission_mode = "ask".into();
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -1833,8 +1843,8 @@ fn model_page_switches_a_running_sessions_access_live(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            Arc::make_mut(&mut view.sessions)[0].provider = "antigravity".into();
-            Arc::make_mut(&mut view.sessions)[0].permission_mode = "default".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].provider = "antigravity".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].permission_mode = "default".into();
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -1875,14 +1885,14 @@ fn antigravity_launch_selects_provider_model_effort_and_auto_mode(cx: &mut TestA
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.catalog = wks_native::launch::Catalog {
+            view.launch.catalog = wks_native::launch::Catalog {
                 key: wks_native::launch::CatalogKey {
                     provider: "antigravity".into(),
                     cwd: "/work/api".into(),
                 },
                 loading: false,
                 models: wks_native::launch::parse_models(
-                    "antigravity",
+                    &wks_native::kernel::Provider::Antigravity,
                     serde_json::json!([
                         {
                             "id": "gemini-4-neon",
@@ -1997,7 +2007,7 @@ fn model_rows_name_the_model_and_keep_the_raw_id() {
     assert_eq!(items[0].title().as_ref(), "Provider default");
     // The title is what search matches: the name, then the muted detail.
     assert_eq!(row("opus").title().as_ref(), "Opus 4.6 opus");
-    let sonnet = wks_native::model::model_display_name("claude-sonnet-4-6");
+    let sonnet = wks_native::launch::model_catalog::model_display_name("claude-sonnet-4-6");
     assert_eq!(launch::model_name(&models[1]), sonnet);
     // Its own pretty name: the ID is not repeated beside it, and search by
     // the raw ID still finds it.
@@ -2008,7 +2018,7 @@ fn model_rows_name_the_model_and_keep_the_raw_id() {
     let special = launch::model_name(&models[2]);
     assert_eq!(
         special,
-        wks_native::model::model_display_name("account-special")
+        wks_native::launch::model_catalog::model_display_name("account-special")
     );
     if special.eq_ignore_ascii_case("account-special") {
         assert_eq!(row("account-special").title().as_ref(), special);
@@ -2023,7 +2033,7 @@ fn model_rows_name_the_model_and_keep_the_raw_id() {
 #[test]
 fn model_menus_do_not_show_which_model_is_the_default() {
     use gpui_component::select::SelectItem;
-    for (harness, _) in launch::HARNESSES {
+    for harness in launch::HARNESSES {
         let models = [
             ModelChoice {
                 id: format!("{harness}-main"),
@@ -2039,8 +2049,8 @@ fn model_menus_do_not_show_which_model_is_the_default() {
         ];
         let launch_items = model_items(&models);
         assert_eq!(launch_items[0].title().as_ref(), "Provider default");
-        let title_rows = titles::title_model_items(harness, &models, "");
-        let first = if harness == "claude" {
+        let title_rows = titles::title_model_items(harness.as_str(), &models, "");
+        let first = if harness.is_claude() {
             "Default"
         } else {
             "Provider default"

@@ -1,0 +1,56 @@
+//! The shared kernel of Workspacer's domain model.
+//!
+//! A deliberately small crate that the Session Engine (claudemon), the Hub
+//! (hub-rs), the native app and the TUI all depend on, so the core terms of
+//! the ubiquitous language have exactly one type each:
+//!
+//! - **ids** ([`SessionId`], [`AgentId`], [`PendingRequestId`], [`JobId`],
+//!   [`HostName`], [`ProfileId`]) and the **path** [`ProjectPath`] (the
+//!   directory a Project is known by, a Session's `cwd`):
+//!   `#[serde(transparent)]` newtypes over `String`, so adopting them never
+//!   changes the wire;
+//! - **enums** ([`Provider`], [`Transport`], [`SessionMode`],
+//!   [`SessionStatus`]): serialized as the exact lowercase strings the engine
+//!   and Hub already use, with a fallback variant so a value from a newer peer
+//!   still parses and round-trips unchanged. [`SessionMode`] is the engine's
+//!   fine state; [`SessionStatus`] is the Hub's coarse lifecycle stamp
+//!   (`active`/`ended`, ...) derived from it;
+//! - **bus vocabulary** ([`methods`], [`events`]): one const per method and
+//!   event topic, generated from `services/hub-rs/assets/hub-vocabulary.json`,
+//!   so a method string is written once;
+//! - **protocol** ([`HUB_PROTOCOL`]): the hub protocol a release speaks, and
+//!   the words an app shows when its hub speaks another
+//!   ([`app_protocol_mismatch`]).
+//!
+//! The glossary that names these concepts lives in
+//! `.rivet/context/paradigms/ubiquitous-language.md`; the plan behind the
+//! crate is `docs/architecture/domain-model.md` (§2 and §4).
+//!
+//! Rules for this crate: no I/O, no async runtime, `serde` as the only
+//! dependency, edition 2021 so every consumer can take it. Anything that wants
+//! to live here needs a reason in review.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+#[macro_use]
+mod wire_enum;
+#[macro_use]
+mod string_newtype;
+
+mod ids;
+mod project;
+mod protocol;
+mod provider;
+mod session;
+mod transport;
+#[rustfmt::skip]
+pub mod vocabulary;
+
+pub use ids::{AgentId, HostName, JobId, PendingRequestId, ProfileId, SessionId};
+pub use project::ProjectPath;
+pub use protocol::{app_protocol_mismatch, HUB_PROTOCOL};
+pub use provider::Provider;
+pub use session::{SessionMode, SessionStatus};
+pub use transport::Transport;
+pub use vocabulary::{events, methods};

@@ -2,30 +2,25 @@
 title: "Fleet Manager: the delegating manager agent, its wake loop, succession and briefs"
 tags: [fleet-manager, wake, supervisor-nudge, worker, parent, briefs, mcp-facade, succession, wire-format, codex, header, block]
 related_paths:
-  - "apps/desktop/src/main/services/supervisorNudge.ts"
-  - "apps/desktop/src/main/shared/fleetMessages.ts"
-  - "apps/desktop/src/main/services/claudeSessionStore.ts"
-  - "apps/desktop/src/main/services/managerSkills.ts"
-  - "apps/desktop/src/main/lib/roleModels.ts"
-  - "apps/desktop/src/main/lib/roleProviders.ts"
-  - "apps/desktop/src/main/lib/workspacerHome.ts"
-  - "apps/desktop/src/main/lib/managedSpawnOptions.ts"
-  - "apps/desktop/src/main/services/briefService.ts"
-  - "apps/desktop/src/main/services/thresholdWatch.ts"
-  - "apps/desktop/src/main/services/progressReports.ts"
-  - "apps/desktop/src/renderer/src/lib/fleetManager.ts"
-  - "apps/desktop/src/renderer/src/hooks/useAgentManager.ts"
-  - "apps/desktop/src/renderer/src/components/settings/SupervisorSection.tsx"
+  - "services/hub-rs/src/services/fleet/wakes.rs"
+  - "services/hub-rs/src/services/fleet/fleet_messages.rs"
+  - "services/hub-rs/src/services/fleet/progress.rs"
+  - "services/hub-rs/src/services/fleet/thresholds.rs"
+  - "services/hub-rs/src/services/fleet/manager_replacements.rs"
+  - "services/hub-rs/src/services/launch/launch_instructions.rs"
+  - "services/hub-rs/assets/manager-doctrine.md"
   - "services/hub/cmd/brain/handlers.go"
   - "services/hub/cmd/hub/mobile.html"
-  - "apps/desktop/src/main/shared/managerDoctrine.ts"
-  - "apps/desktop/src/main/services/managerReplacementService.ts"
-  - "apps/desktop/src/main/services/managerReplacementState.ts"
 owner: Damien Touchette
 last_reviewed: 2026-09-26
 ---
 
 # Fleet Manager: launch, wakes, ownership, and memory
+
+> The Electron app has been deleted. TypeScript file names below (for example
+> `supervisorNudge.ts`) describe how its implementation worked; the live owners
+> are the Rust hub's fleet services listed in `related_paths`, and the manager
+> doctrine is `services/hub-rs/assets/manager-doctrine.md`.
 
 ## Names and scope
 
@@ -93,8 +88,9 @@ information independently of immediate delivery.
 by parent over 1.5 seconds. Delivery rechecks the live worker: a worker that
 resumed working or produced a different reply during asynchronous evidence
 capture must not report an obsolete finish. It derives stopped/failure state,
-validates structured result or terminal escalation, captures review evidence,
-and records the result in dispatch history.
+validates structured result or terminal escalation and records the result in
+dispatch history. (Review evidence capture went with the Electron review board;
+the wake grammar still renders a `reviewEvidenceId` an entry carries.)
 
 Completion and escalation batches are separate. A valid escalation is not a
 successful result, and malformed/missing result data does not waive the requested
@@ -155,11 +151,17 @@ must preserve parse/missing-result caveats.
 
 ## Manager lineage and restart recovery
 
-The private `manager-replacements.json` journal is now durable authority for
-eligible replacement lineage and delivery state. `ManagerReplacementService`
-coordinates preparation, successor creation, worker/task transfer, binding and
-activation through bounded host operations. Desktop and the headless Node
-companion share that service with different host adapters.
+The private `manager-replacements.json` journal is durable authority for manager
+lineage (launch metadata, worker parents, owner redirects, wake signatures).
+Starting a replacement was an Electron board feature and is gone with it: the
+Rust hub has no `ReplacementService` and no bus method that starts, binds or
+resolves a handoff. Because only that board could finish one, startup
+(`ReplacementState::settle_abandoned`, called from `fleet::install` once the
+task store is open) settles every operation an older build left open: where
+task ownership moved, or an interrupted transfer can still be completed, the
+successor owns the fleet; otherwise the handoff is cancelled and the source
+keeps it. Nothing is replayed; held messages stay in the journal. A transfer
+the task store refuses stays fenced and is retried next start.
 
 A host-owned handoff takes precedence over legacy standalone handoff files:
 ownership has already been transferred by the host protocol, so the successor
@@ -168,7 +170,7 @@ unrelated shared handoff file. The facade’s ordinary `spawn_agent` does not le
 manager create its own replacement role.
 
 Standalone recovery still uses the intended predecessor from a handoff file or
-confirmed orphan evidence. `agents.orphans` reports candidates; it does not choose
+confirmed orphan evidence. `sessions.orphans` reports candidates; it does not choose
 one. A bare dangling parent ID is not proof that the parent was the intended
 manager. Live tombstones are bounded projections, retained while associated
 children exist, not a substitute for the durable journal.
@@ -188,9 +190,9 @@ The shared doctrine directs first-turn reading of its own fleet brief, then
 project context relevant to the request, not an unconditional scan/write of every
 project. A brief is durable task memory, not a runtime liveness database.
 
-`brief.append` is an inspect-then-edit addition under an advisory lock with
+`briefs.append` is an inspect-then-edit addition under an advisory lock with
 outside-write checks; overlong lines are refused rather than truncated.
-`brief.check` is a read-only reconciliation report. `brief.archive` moves old
+`briefs.check` is a read-only reconciliation report. `briefs.archive` moves old
 Recently entries into the archive rather than silently deleting their history.
 When result/session fields are supplied, preserve the host’s factual contribution
 and keep the manager’s own text to significance rather than duplicating evidence.

@@ -1,7 +1,7 @@
 //! Authorization compositions are separate decisions from per-method tier
 //! membership. This retains authtoken/composition_test.go without a Go runner.
 //! Concrete closure mechanisms remain tested by jobs.rs, services.rs, stores.rs,
-//! auth.rs, push/tests.rs and the desktop replay containment suites; a closed
+//! auth.rs and push/tests.rs; a closed
 //! entry here is bound to its exact pair and cannot exempt an unrelated pair.
 use serde_json::{Value, json};
 use std::{
@@ -33,13 +33,10 @@ fn scopes() -> BTreeMap<String, BTreeSet<String>> {
 fn closed_pair(proof: &str) -> Option<(&'static str, &'static str)> {
     Some(match proof {
         "jobs-owner" => ("jobs.upsert", "jobs.run"),
-        "layout-scrub" => ("layout.set", "agents.spawn"),
-        // Still provided by Electron, not a new standalone Rust feature.
-        "replay-containment" => ("replay.open", "replay.read"),
+        "layout-scrub" => ("layout.set", "launch.spawn"),
         "terminal-topics" => ("sessions.attachTerminal", "pty.bytes.*"),
-        "saved-session-scrub" => ("sessions.save", "agents.spawn"),
-        "saved-layout-scrub" => ("layouts.save", "agents.spawn"),
-        "push-endpoint" => ("push.subscribe", "agents.sendMessage"),
+        "saved-session-scrub" => ("layoutPresets.save", "launch.spawn"),
+        "push-endpoint" => ("push.subscribe", "sessions.sendMessage"),
         _ => return None,
     })
 }
@@ -57,7 +54,9 @@ fn check(policy: &Value, tiers: &BTreeMap<String, BTreeSet<String>>) -> Vec<Stri
         errors.push("actor classification is incomplete or contradictory".into());
     }
     let pairs = policy["pairs"].as_array().unwrap();
-    if pairs.len() < 8 {
+    // 8 until layouts.save merged into layoutPresets.save: its scrub pair is
+    // the saved-session-scrub pair now.
+    if pairs.len() < 7 {
         errors.push("composition population collapsed".into());
     }
     let mut open_held = 0;
@@ -70,10 +69,10 @@ fn check(policy: &Value, tiers: &BTreeMap<String, BTreeSet<String>>) -> Vec<Stri
         }
         let accepted = words(&pair["acceptedIn"]);
         let closed = pair["closedProof"].as_str();
-        if let Some(proof) = closed {
-            if closed_pair(proof) != Some((a, b)) || !accepted.is_empty() {
-                errors.push(format!("invalid pair-bound closure {a} + {b}"));
-            }
+        if let Some(proof) = closed
+            && (closed_pair(proof) != Some((a, b)) || !accepted.is_empty())
+        {
+            errors.push(format!("invalid pair-bound closure {a} + {b}"));
         }
         for (tier, held) in tiers {
             let both = held.contains(a) && held.contains(b);
@@ -115,18 +114,18 @@ fn check(policy: &Value, tiers: &BTreeMap<String, BTreeSet<String>>) -> Vec<Stri
         }
     }
     for absent in [
-        "agents.spawn",
+        "launch.spawn",
         "terminals.create",
         "sessions.terminalInput",
         "sessions.attachTerminal",
-        "claude.answer",
+        "sessions.answer",
         "fs.write",
         "fs.read",
         "git.commit",
         "git.push",
         "config.save",
         "layout.set",
-        "claude.gate",
+        "sessions.gate",
     ] {
         if tiers["triage"].contains(absent) {
             errors.push(format!("triage acquired deliberately absent {absent}"));
@@ -137,13 +136,10 @@ fn check(policy: &Value, tiers: &BTreeMap<String, BTreeSet<String>>) -> Vec<Stri
 #[test]
 fn accepted_compositions_and_actor_acknowledgments_match_actual_scope_methods() {
     assert_eq!(check(&policy(), &scopes()), Vec::<String>::new());
-    assert_eq!(
-        Scope::Provider.methods(),
-        &["layout.get", "plugins.prepareLaunch"]
-    );
+    assert_eq!(Scope::Provider.methods(), &["layout.get"]);
     assert!(!Scope::Provider.methods().contains(&"*".into()));
     for method in Scope::Provider.methods() {
-        assert!(method == "plugins.prepareLaunch" || Scope::View.methods().contains(method));
+        assert!(Scope::View.methods().contains(method));
     }
 }
 #[test]
@@ -153,22 +149,22 @@ fn composition_mutations_cannot_hide_in_a_closed_or_stale_exception() {
     tiers
         .get_mut("view")
         .unwrap()
-        .insert("agents.sendMessage".into());
+        .insert("sessions.sendMessage".into());
     tiers
         .get_mut("view")
         .unwrap()
-        .insert("claude.approve".into());
+        .insert("sessions.approve".into());
     assert!(check(&p, &tiers).iter().any(|e| e.contains("unaccepted")));
     let mut p = policy();
-    p["pairs"][7]["closedProof"] = json!("push-endpoint");
-    p["pairs"][7]["acceptedIn"] = json!([]);
+    p["pairs"][6]["closedProof"] = json!("push-endpoint");
+    p["pairs"][6]["acceptedIn"] = json!([]);
     assert!(
         check(&p, &scopes())
             .iter()
             .any(|e| e.contains("pair-bound"))
     );
     let mut tiers = scopes();
-    tiers.get_mut("triage").unwrap().remove("claude.approve");
+    tiers.get_mut("triage").unwrap().remove("sessions.approve");
     assert!(
         check(&policy(), &tiers)
             .iter()
@@ -178,7 +174,7 @@ fn composition_mutations_cannot_hide_in_a_closed_or_stale_exception() {
     tiers
         .get_mut("view")
         .unwrap()
-        .insert("sessions.save".into());
+        .insert("layoutPresets.save".into());
     assert!(
         check(&policy(), &tiers)
             .iter()
@@ -188,7 +184,7 @@ fn composition_mutations_cannot_hide_in_a_closed_or_stale_exception() {
     p["actors"]
         .as_array_mut()
         .unwrap()
-        .retain(|x| x != "sessions.save");
+        .retain(|x| x != "layoutPresets.save");
     assert!(
         check(&p, &scopes())
             .iter()
@@ -230,12 +226,12 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
     // Observe broker authorization with inert stand-ins, never invoke a model,
     // send a prompt or resolve a real provider approval.
     for method in [
-        "agents.sendMessage",
-        "claude.approve",
-        "sessions.save",
-        "claude.setPermissionMode",
+        "sessions.sendMessage",
+        "sessions.approve",
+        "layoutPresets.save",
+        "sessions.setPermissionMode",
         "fs.write",
-        "agents.spawn",
+        "launch.spawn",
     ] {
         options = options.handler(method, |caller, _| async move {
             Ok(json!({"scope":caller.scope,"host":caller.authenticated_host}))
@@ -251,7 +247,7 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
                 .await
                 .unwrap(),
         );
-        for method in ["agents.sendMessage", "claude.approve"] {
+        for method in ["sessions.sendMessage", "sessions.approve"] {
             let result = client
                 .call(method, json!({"sessionId":"fixture","text":"inert"}))
                 .await;
@@ -264,10 +260,10 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
             }
         }
         for method in [
-            "sessions.save",
-            "claude.setPermissionMode",
+            "layoutPresets.save",
+            "sessions.setPermissionMode",
             "fs.write",
-            "agents.spawn",
+            "launch.spawn",
         ] {
             assert!(
                 client.call(method, json!({})).await.is_err(),

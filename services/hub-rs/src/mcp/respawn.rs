@@ -126,7 +126,7 @@ pub(super) async fn call(client: &Client, input: Value, session: &str) -> Result
         .with_context(|| format!("respawn_with: could not read {source}'s conversation"))?;
     let mut params = compose(&input, &snapshot, &conversation, session)?;
     params.as_object_mut().unwrap().remove("hub");
-    let mut receipt = super::spawn::call(client, &route("agents.spawn"), params.clone()).await?;
+    let mut receipt = super::spawn::call(client, &route("launch.spawn"), params.clone()).await?;
     if text(&receipt, "sessionId").is_empty() {
         bail!(
             "respawn_with: the spawn returned no sessionId; a worker may already exist. Inspect list_agents before attempting another dispatch. Receipt: {receipt}"

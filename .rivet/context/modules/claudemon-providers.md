@@ -3,8 +3,11 @@ title: Claudemon Multi-Provider Adapters & PTY/Stream Transports
 tags: [claudemon, rust, providers, transports, control-protocol, codex, opencode, subagent, copilot, rollout, thread]
 related_paths:
   - "services/claudemon/src/providers/*.rs"
+  - "services/claudemon/src/providers/adapter.rs"
   - "services/claudemon/src/session/state.rs"
   - "services/claudemon/src/session/store.rs"
+  - "services/claudemon/src/session/store/channels.rs"
+  - "services/claudemon/src/session/store/lifecycle.rs"
   - "services/claudemon/src/session/pricing.rs"
   - "services/claudemon/src/daemon/spawn.rs"
   - "services/claudemon/src/execution.rs"
@@ -39,14 +42,18 @@ when publishing state and cleaning up failed or superseded starts.
 
 | Adapter | Machine interface and session shape |
 | --- | --- |
-| `claude_stream.rs` | Headless stream-json with bidirectional control messages |
-| `codex.rs` | Local WebSocket app-server; headless thread or TUI/RPC hybrid |
+| `claude_stream.rs` + `claude_stream/` | Headless stream-json with bidirectional control messages |
+| `codex.rs` + `codex/` | Local WebSocket app-server; headless thread or TUI/RPC hybrid |
 | `codex_rollout.rs` | Observational rollout tail/replay and Workspacer-ID → native-thread sidecar |
 | `opencode.rs` | Local HTTP server and server-wide SSE, with attached TUI |
 | `copilot.rs` | One noninteractive JSONL process per turn, using a stable native session ID |
 | `pi.rs` | Legacy TUI and stdio-RPC paths with different controls |
 
-These live under `services/claudemon/src/providers`. Pure translators convert
+These live under `services/claudemon/src/providers`. The two largest adapters
+are folders whose parent file holds the module docs and re-exports:
+`codex/{translate,requests,models,client,spawn,prompt,tui,rpc,turns}.rs` and
+`claude_stream/{config,translate,control,driver}.rs`. The Claude context
+inventory scanner is not adapter code; it lives in `session/inventory.rs`. Pure translators convert
 provider messages to `AgentUpdate` values; the shared `apply_updates` layer folds
 usage, conversation, plan and mode into the store. Drivers also own native
 process/channel registration and lifecycle handling, so do not assume every
@@ -56,6 +63,49 @@ store write happens only inside the pure translator or shared apply function.
 admission. It stamps transport before relevant events can arrive. The serde
 `Transport` default remains Pty for legacy snapshots; product-level default-to-
 stream policy is in config/launch construction, not that enum default.
+
+## Provider port (`providers/adapter.rs`)
+
+Provider-specific decisions outside the drivers go through one trait,
+`ProviderAdapter`, instead of `provider == "…"` string matches. Each driver
+owns a stateless `static ADAPTER` next to its code: `claude_pty.rs` (Claude
+PTY/hook path, plus the Claude-transcript helpers both Claude drivers share),
+`claude_stream/adapter.rs`, `codex/adapter.rs`, `copilot.rs`,
+`antigravity.rs`, `opencode.rs` and `pi.rs`. `UnknownAdapter` answers for a
+provider id this build does not know (all capabilities off).
+
+- **Lookup.** `adapter_for(&Provider, &Transport)` (or `session_adapter(state)`)
+  for an existing session: Claude resolves by transport (stream →
+  `ClaudeStreamAdapter`, otherwise `ClaudePtyAdapter`); the others ignore it.
+  `managed_adapter(&Provider)` is the `/sessions/spawn-managed` and
+  `/providers/:provider/models` admission: `None` means 400, and a managed
+  Claude launch is always the stream driver.
+- **Launch.** `spawn(ManagedLaunch)`, `prepare_spawn` (Codex's fresh-life
+  context window), `claims_generation_at_spawn` (Codex publishes its row and
+  claims the driver generation in one transaction), `honours_spawn_env` (the
+  executable preflight searches the spawn env's `PATH`),
+  `bills_claude_account` (config-root stamp), `lists_models`/`list_models`,
+  `fork_plan` (Claude and Codex), and the PTY argv dialect
+  (`pty_argv_model`, `set_pty_argv_model`, `set_pty_argv_context_window`,
+  `tails_pty_rollout`).
+- **Capabilities.** `interrupt_receipts` and `stamps_message_uuids` (Claude
+  stream), `pty_model_command` (Claude PTY's `/model` fallback),
+  `image_use`, `post_switch_context_confirmation`, `stops_when_idle`.
+- **Conversation.** `writes_claude_transcript`, `source_transcript` and
+  `replay_transcript` (history copy and replay), `subagent_conversation`
+  (Claude, Codex, Antigravity; Codex replies carry no `first_seq`).
+
+Controls that depend on a *registered channel* (permission mode, model
+confirmation, Codex extras) still check the channel, not the adapter: a
+channel exists only while its driver is live. The `adapter.rs` tests pin the
+capability table against the name branches it replaced. Identity checks that
+are really about Claude itself (account usage, Claude hooks and subagent
+enrichment) use `Provider::is_claude()`.
+
+`SessionState.provider` is the kernel `Provider`, and `Transport` is the
+kernel enum re-exported; both serialize exactly as the strings they replaced.
+Claudemon keeps its own `Copy` `SessionMode` and converts to the kernel's at
+the boundary.
 
 ## Model catalogs and registered controls
 
@@ -103,7 +153,7 @@ pure. See [Claude asset roots](claude-asset-roots.md) for path/origin resolution
 `pending.raw.pending_id` (a string: the CLI control `request_id` / the codex
 JSON-RPC id). The hub projects it as top-level `pendingRequestId`, and for an
 approval also as `pendingApproval.requestId`. Clients echo it as `requestId` on
-`claude.approve` / `claude.answer` (claudemon `/approve` and `/answer`
+`sessions.approve` / `sessions.answer` (claudemon `/approve` and `/answer`
 `requestId`).
 - claudemon refuses a `requestId` that names a card other than the one shown,
   with 409 `{error, requestId, current}`.
@@ -134,7 +184,7 @@ shown anything that would be granted.
   still hold.
 - `id` is `<pending_id>:<index>`, unique to that request.
 
-The user grants exactly ONE option with `claude.approve {sessionId,
+The user grants exactly ONE option with `sessions.approve {sessionId,
 decision:"yes", alwaysOption:<id>, requestId:<pending_id>}`.
 - `alwaysOption` requires `decision:"yes"` AND `requestId`. The hub rejects it
   otherwise, and claudemon answers 400.
@@ -349,7 +399,7 @@ hook shapes come from the schema only:
   `threadId` is passed, and the reply waits for servers that are still
   starting.
 - `config/mcpServer/reload` takes no params and returns `{}`. Codex has no
-  per-server reconnect, so `claude.mcpReconnect` reloads all servers.
+  per-server reconnect, so `sessions.mcpReconnect` reloads all servers.
 - `hook/started` and `hook/completed {run:{id,eventName,status,sourcePath,entries}}`.
   Only `status:"failed"` adds a notice.
 - Fast mode and interrupt receipts are refused on Codex.
@@ -373,13 +423,13 @@ Hub bus methods:
 
 - `sessions.mcpStatus {sessionId}` returns `{ok, mcpServers}` (view and triage
   tiers).
-- `claude.mcpReconnect {sessionId, server}` returns `{ok, server}` (operator
+- `sessions.mcpReconnect {sessionId, server}` returns `{ok, server}` (operator
   tier, because on Codex it reloads the whole MCP configuration).
-- `claude.setFastMode {sessionId, enabled}` returns `{ok, enabled}` (operator
+- `sessions.setFastMode {sessionId, enabled}` returns `{ok, enabled}` (operator
   tier).
-- `claude.signal` now adds `interrupt: {supported, stillQueued, cancelled}`
+- `sessions.signal` now adds `interrupt: {supported, stillQueued, cancelled}`
   (or `null`), plus `interruptError` when the CLI refused the interrupt.
-- A delivered `agents.sendMessage` result carries `messageUuid` when the driver
+- A delivered `sessions.sendMessage` result carries `messageUuid` when the driver
   stamped one.
 
 Hub message queue: every delivery attempt mints `Entry.message_uuid` and
@@ -598,7 +648,7 @@ null clears it, absent leaves it alone. `POST /sessions/:id/goal/clear`.
 **Thread name.** Snapshot `thread_name` comes from the resume/start result's
 `thread.name` and from `thread/name/updated`. `POST /sessions/:id/thread-name
 {name}` → `thread/name/set`. The hub ranks label sources: launch label
-(`agents.rename`) > cwd rename > `thread_name` > hub auto-title. A hub auto-title
+(`sessions.rename`) > cwd rename > `thread_name` > hub auto-title. A hub auto-title
 also names a Codex thread that has no name yet, and no title model call is
 made for a Codex thread that already has a name.
 
@@ -617,11 +667,11 @@ HTTP replies are `{ok: true, result: <Codex result>}`. Other replies: 400 bad
 params, 404 no session, 501 no live Codex ws driver, 502 Codex refused (`error`
 text), 504 no answer within 20 s.
 
-Hub bus (owner tier only — none are in the view/triage scopes): `agents.review
-{sessionId, target, delivery?: "inline"}`, `agents.setGoal {sessionId, objective?,
-status?, tokenBudget?}`, `agents.clearGoal {sessionId}`,
-`agents.windowsSandboxSetup {sessionId, mode?}`. Each answers `{ok:true,
-result}` or fails with the daemon's own error text. `agents.rename {sessionId,
+Hub bus (owner tier only — none are in the view/triage scopes): `sessions.review
+{sessionId, target, delivery?: "inline"}`, `sessions.setGoal {sessionId, objective?,
+status?, tokenBudget?}`, `sessions.clearGoal {sessionId}`,
+`sessions.windowsSandboxSetup {sessionId, mode?}`. Each answers `{ok:true,
+result}` or fails with the daemon's own error text. `sessions.rename {sessionId,
 name}` sets the launch label (any provider with a launch record) and, for a live
 Codex session, the thread name. It answers `{ok, label, codexThreadNamed?,
 codexThreadError?}`. Snapshot camelCase aliases: `threadName`, `windowsSandbox`,
@@ -738,9 +788,9 @@ error naming the alternative.
 
 | Bus method | claudemon route | Claude stream | Codex |
 | --- | --- | --- | --- |
-| `claude.compact {sessionId, instructions?}` | `POST /sessions/:id/compact {instructions?}` | `/compact [instructions]` as a user message (documented headless path; verified live on 2.1.299) plus a `slash_command` echo; reply `{queued:true}` | `thread/compact/start {threadId}`; reply `{}` |
-| `claude.rewindFiles {sessionId, userMessageId, preview?}` (`preview` is the dry run) | `POST /sessions/:id/rewind-files {user_message_id, dry_run?}` | `rewind_files` control request; reply `RewindFilesResult {canRewind, error?, filesChanged?, insertions?, deletions?, skippedLinks?}` | refused |
-| `claude.revert {sessionId, userMessageId \| beforeTurnId}` | `POST /sessions/:id/revert {user_message_id?, before_turn_id?}` | refused | `thread/revert {threadId, beforeTurnId}`; on success the shown conversation is cut before that turn's user message (a `reset` delta) |
+| `sessions.compact {sessionId, instructions?}` | `POST /sessions/:id/compact {instructions?}` | `/compact [instructions]` as a user message (documented headless path; verified live on 2.1.299) plus a `slash_command` echo; reply `{queued:true}` | `thread/compact/start {threadId}`; reply `{}` |
+| `sessions.rewindFiles {sessionId, userMessageId, preview?}` (`preview` is the dry run) | `POST /sessions/:id/rewind-files {user_message_id, dry_run?}` | `rewind_files` control request; reply `RewindFilesResult {canRewind, error?, filesChanged?, insertions?, deletions?, skippedLinks?}` | refused |
+| `sessions.revert {sessionId, userMessageId \| beforeTurnId}` | `POST /sessions/:id/revert {user_message_id?, before_turn_id?}` | refused | `thread/revert {threadId, beforeTurnId}`; on success the shown conversation is cut before that turn's user message (a `reset` delta) |
 
 HTTP answers: `200 {ok:true, result}`, `502 {ok:false, error}` (provider
 refused), `501` (no live stream/Codex driver), `504` (no answer in 30s), `400`
@@ -763,7 +813,7 @@ Fork (claudemon `/sessions/spawn-managed {provider, cwd, resume:<source>,
 fork:true, fork_before?:<user message uuid>}`): a NEW row id (never the
 source's). "Fork before message U" keeps the history before U. Claude runs
 `--resume <source> --fork-session --session-id <new> [--resume-session-at
-<the nearest user/assistant entry up U's parent chain>]`; forking before the first message is refused, and so is a message absent from the source's visible history. The direct parent is often a `system` row (turn duration, hooks); a resume at one was refused live on 2.1.299 (`error_during_execution`), so those rows (and `attachment` rows) are skipped. Verified live on 2.1.299: forking before the 2nd of three turns resumed at the 1st turn's assistant entry (walking past `stop_hook_summary` and `attachment` rows), and the fork remembered turn 1 only. A `priority:"next"` message sent while IDLE keeps our uuid (verified live); only one steered into a running turn does not. `claude.compact` while a turn runs is fine: `/compact` with `priority:"next"` ran as the command after the turn, keeping its uuid (verified live).
+<the nearest user/assistant entry up U's parent chain>]`; forking before the first message is refused, and so is a message absent from the source's visible history. The direct parent is often a `system` row (turn duration, hooks); a resume at one was refused live on 2.1.299 (`error_during_execution`), so those rows (and `attachment` rows) are skipped. Verified live on 2.1.299: forking before the 2nd of three turns resumed at the 1st turn's assistant entry (walking past `stop_hook_summary` and `attachment` rows), and the fork remembered turn 1 only. A `priority:"next"` message sent while IDLE keeps our uuid (verified live); only one steered into a running turn does not. `sessions.compact` while a turn runs is fine: `/compact` with `priority:"next"` ran as the command after the turn, keeping its uuid (verified live).
 Codex bootstraps the new driver with `thread/fork {threadId:<source thread>,
 lastTurnId?, cwd}` as request id 101 (same capture as `thread/start`); the fork
 point (the turn before U's turn) comes from the LIVE source driver
@@ -771,15 +821,15 @@ point (the turn before U's turn) comes from the LIVE source driver
 needs the source running. The new session is seeded with the source's visible
 history cut at the fork point.
 
-Hub `agents.fork {sessionId, atMessageId?, label?}` (full tier, local only;
+Hub `launch.fork {sessionId, atMessageId?, label?}` (full tier, local only;
 refused for a hub-qualified call and before launch readiness, like
-agents.spawn) returns the agents.spawn receipt (`sessionId` of the new
+launch.spawn) returns the launch.spawn receipt (`sessionId` of the new
 session). It needs this hub's launch record for the source, and takes from it
 provider, cwd, profileId, mcpItemIds, model and parentSessionId; never
 manager, label (pass `label`), permission bypass, or a launch integration
 (such sources are refused). The fork rides OUT OF BAND
 (`SpawnCoordinator::fork_for` → `spawn_admitted(.., Some(ForkSource))`), so
-agents.spawn's wire keys and the spawn-key registries are unchanged and no
-agents.spawn caller can name a fork source. After routing the plan must be a
+launch.spawn's wire keys and the spawn-key registries are unchanged and no
+launch.spawn caller can name a fork source. After routing the plan must be a
 managed stream launch of the source's provider; the coordinator then sets
 `request.{resume, fork, fork_before}` and `metadata.forkedFrom`.

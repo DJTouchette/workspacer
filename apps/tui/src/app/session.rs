@@ -13,14 +13,14 @@ impl App {
     /// resync from the snapshot endpoint instead of rendering a hole.
     pub(in crate::app) fn apply_conv_delta(&mut self, delta: crate::claudemon::ConvDelta) {
         let sid = delta.session_id;
-        let Some(fold) = self.folds.get_mut(&sid) else {
+        let Some(fold) = self.folds.get_mut(sid.as_str()) else {
             return;
         };
         let sequenced = fold.apply_delta(delta.seq, delta.reset, &delta.items);
         if !sequenced {
             // At most one resync in flight per session — see `resyncing`.
-            if self.begin_resync(&sid) {
-                self.load_transcript(sid.clone());
+            if self.begin_resync(sid.as_str()) {
+                self.load_transcript(sid.into_string());
             }
             return;
         }
@@ -56,7 +56,7 @@ impl App {
     /// The folded turns of the open chat, or empty when there is no chat.
     pub fn turns(&self) -> &[Turn] {
         self.chat_session_id()
-            .and_then(|sid| self.folds.get(&sid))
+            .and_then(|sid| self.folds.get(sid.as_str()))
             .map(|f| f.turns())
             .unwrap_or(&[])
     }
@@ -68,7 +68,7 @@ impl App {
     /// answers here — hence the session id in the cache key too.
     pub fn commits(&self) -> u64 {
         self.chat_session_id()
-            .and_then(|sid| self.folds.get(&sid))
+            .and_then(|sid| self.folds.get(sid.as_str()))
             .map(|f| f.commits())
             .unwrap_or(0)
     }
@@ -77,7 +77,7 @@ impl App {
     /// still streaming in. Rendered after the committed turns.
     pub fn pending_text(&self) -> Option<&str> {
         self.chat_session_id()
-            .and_then(|sid| self.folds.get(&sid))
+            .and_then(|sid| self.folds.get(sid.as_str()))
             .and_then(|f| f.pending_text())
     }
 
@@ -90,9 +90,9 @@ impl App {
 
     /// Adopt a full snapshot into a session's fold (open, or a delta gap).
     pub(in crate::app) fn adopt_snapshot(&mut self, sid: &str, snapshot: &serde_json::Value) {
-        let stream = self.transport_for(sid) == "stream";
+        let stream = self.transport_for(sid).is_stream();
         self.folds
-            .entry(sid.to_string())
+            .entry(SessionId::from(sid))
             .or_insert_with(|| crate::types::ConvFold::new(stream))
             .adopt_snapshot(snapshot);
     }
@@ -107,12 +107,12 @@ impl App {
 
     /// A session's wire transport (`"pty"`/`"stream"`), defaulting to PTY for
     /// sessions not (yet) in the live list.
-    pub(in crate::app) fn transport_for(&self, sid: &str) -> String {
+    pub(in crate::app) fn transport_for(&self, sid: &str) -> crate::types::Transport {
         self.all_agents
             .iter()
             .find(|a| a.session_id == sid)
             .map(|a| a.transport.clone())
-            .unwrap_or_else(|| "pty".to_string())
+            .unwrap_or_default()
     }
 
     /// Which transport to respawn an EXISTING session on.
@@ -190,7 +190,7 @@ impl App {
 
     /// Fold a live statusLine tick into the per-session map (the renderer reads
     /// it via `derive_stats`).
-    pub fn apply_status_line(&mut self, session_id: String, status_line: StatusLine) {
+    pub fn apply_status_line(&mut self, session_id: SessionId, status_line: StatusLine) {
         self.status_lines.insert(session_id, status_line);
     }
 

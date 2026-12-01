@@ -5,23 +5,31 @@ use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use wks_native::{
     controller::{Command, Controller, View},
-    features::{JobAction, Request, RequestState},
-    host::{Mode, NativeHost, RustOptions},
-    jobs,
+    embedded::{EmbeddedBackend, Mode, RustOptions},
+    fleet::requests::JobAction,
+    fleet::{
+        jobs,
+        state::{JobList, RunList},
+    },
+    requests::{FleetRequest, Policy, Slot},
 };
 
-async fn run(controller: &Controller, request: Request) -> RequestState {
+async fn run<T>(
+    controller: &Controller,
+    request: FleetRequest,
+    slot: fn(&View) -> &Slot<T, FleetRequest>,
+) -> Slot<T, FleetRequest> {
     let key = request.key();
     let mut views = controller.views.clone();
-    let before = views.borrow().requests.get(key).map_or(0, |s| s.number);
-    controller.command(Command::Request(request)).unwrap();
+    let before = slot(&views.borrow()).number;
+    controller
+        .command(Command::Request(request.into()))
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let view: Arc<View> = views.borrow_and_update().clone();
-            if let Some(state) = view.requests.get(key)
-                && !state.loading
-                && state.number > before
-            {
+            let state = slot(&view);
+            if state.request.is_some() && !state.loading && state.number > before {
                 return state.clone();
             }
             views.changed().await.unwrap();
@@ -29,6 +37,20 @@ async fn run(controller: &Controller, request: Request) -> RequestState {
     })
     .await
     .unwrap_or_else(|_| panic!("{key} never completed"))
+}
+
+fn job_rows(slot: &Slot<JobList, FleetRequest>) -> Vec<jobs::Job> {
+    slot.value
+        .as_deref()
+        .map(|l| l.0.clone())
+        .unwrap_or_default()
+}
+
+fn run_rows(slot: &Slot<RunList, FleetRequest>) -> Vec<jobs::Run> {
+    slot.value
+        .as_deref()
+        .map(|l| l.0.clone())
+        .unwrap_or_default()
 }
 
 #[tokio::test]
@@ -60,7 +82,7 @@ async fn jobs_view_reads_and_owner_writes_round_trip_through_the_hub() {
     )
     .unwrap();
 
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()
@@ -68,26 +90,27 @@ async fn jobs_view_reads_and_owner_writes_round_trip_through_the_hub() {
     let controller = host.controller();
     let mut views = controller.views.clone();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !views.borrow_and_update().connected {
+        while !views.borrow_and_update().shell.connected {
             views.changed().await.unwrap();
         }
     })
     .await
     .unwrap();
 
-    let listed = run(&controller, Request::Jobs).await;
+    let listed = run(&controller, FleetRequest::Jobs, |v| &v.fleet.jobs).await;
     assert_eq!(listed.error, None);
-    let rows = jobs::parse_list(&listed.value);
+    let rows = job_rows(&listed);
     assert_eq!(rows.len(), 2);
     assert!(rows[0].change(), "the waiting proposal comes first");
 
     let approved = run(
         &controller,
-        Request::JobAction(JobAction::Save(rows[0].approval())),
+        FleetRequest::JobAction(JobAction::Save(rows[0].approval())),
+        |v| &v.fleet.job_action,
     )
     .await;
     assert_eq!(approved.error, None);
-    let rows = jobs::parse_list(&approved.value);
+    let rows = job_rows(&approved);
     assert_eq!(rows.len(), 1, "the proposal row is consumed");
     assert_eq!(
         (rows[0].id.as_str(), rows[0].name.as_str()),
@@ -98,14 +121,20 @@ async fn jobs_view_reads_and_owner_writes_round_trip_through_the_hub() {
 
     let started = run(
         &controller,
-        Request::JobAction(JobAction::Run("job".into())),
+        FleetRequest::JobAction(JobAction::Run("job".into())),
+        |v| &v.fleet.job_action,
     )
     .await;
     assert_eq!(started.error, None);
     let history = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let state = run(&controller, Request::JobHistory { id: "job".into() }).await;
-            let runs = jobs::parse_runs(&state.value);
+            let state = run(
+                &controller,
+                FleetRequest::JobHistory { id: "job".into() },
+                |v| &v.fleet.history,
+            )
+            .await;
+            let runs = run_rows(&state);
             if !runs.is_empty() {
                 return runs;
             }
@@ -116,22 +145,24 @@ async fn jobs_view_reads_and_owner_writes_round_trip_through_the_hub() {
     .unwrap();
     assert_eq!(history[0].label(), "ok");
     // Every job's runs together, each saying which job it was.
-    let all = jobs::parse_runs(&run(&controller, Request::JobRuns).await.value);
+    let all = run_rows(&run(&controller, FleetRequest::JobRuns, |v| &v.fleet.runs).await);
     assert_eq!(all.first().map(|r| r.job_id.as_str()), Some("job"));
 
     let paused = run(
         &controller,
-        Request::JobAction(JobAction::Save(rows[0].with_enabled(false))),
+        FleetRequest::JobAction(JobAction::Save(rows[0].with_enabled(false))),
+        |v| &v.fleet.job_action,
     )
     .await;
-    assert!(!jobs::parse_list(&paused.value)[0].enabled);
+    assert!(!job_rows(&paused)[0].enabled);
 
     let removed = run(
         &controller,
-        Request::JobAction(JobAction::Remove("job".into())),
+        FleetRequest::JobAction(JobAction::Remove("job".into())),
+        |v| &v.fleet.job_action,
     )
     .await;
-    assert!(jobs::parse_list(&removed.value).is_empty());
+    assert!(job_rows(&removed).is_empty());
     host.shutdown().await.unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }

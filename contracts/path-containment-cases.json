@@ -68,7 +68,7 @@
         "that file. Naming them is what makes deleting one red.",
         "",
         "Read by cmd/brain/corpusvocab_test.go and by",
-        "apps/desktop/src/main/services/contractsVocabulary.test.ts, which hold every",
+        "services/hub-rs/tests/corpus_vocabulary.rs, which hold every",
         "fixture in contracts/ to its own declaration; the loader existence half is",
         "cmd/brain/contracts_test.go."
       ],
@@ -115,12 +115,11 @@
           ]
         },
         "loaders": [
-          "services/hub-rs/tests/files.rs::shared_active_path_contract",
-          "apps/desktop/src/main/lib/pathConfinement.test.ts::active path contract"
+          "services/hub-rs/tests/files.rs::shared_active_path_contract"
         ]
       },
       "sessionFilenames.cases": {
-        "why": "The fourth copy of containment: sessions.load/save/delete's caller-supplied filename.",
+        "why": "The fourth copy of containment: layoutPresets.load/save/delete's caller-supplied filename.",
         "required": [
           "name",
           "filename",
@@ -161,8 +160,7 @@
           ]
         },
         "loaders": [
-          "services/hub-rs/tests/stores.rs::selected_session_filename_shared_contract",
-          "apps/desktop/src/main/services/sessionService.test.ts::session filenames — cross-language contract"
+          "services/hub-rs/tests/stores.rs::selected_session_filename_shared_contract"
         ]
       },
       "libraryItemDirs.cases": {
@@ -208,19 +206,18 @@
           ]
         },
         "loaders": [
-          "services/hub-rs/src/services/library.rs::selected_library_item_directories_match_corpus"
+          "services/hub-rs/src/services/workspace/library.rs::selected_library_item_directories_match_corpus"
         ]
       },
       "projectDirNames.cases": {
-        "why": "claude.sessionsForDir's encoder. `expect` is the encoded name or null for a refusal — a value, not a verdict word, so there is no verdict vocabulary to close here.",
+        "why": "sessions.forDirectory's encoder. `expect` is the encoded name or null for a refusal — a value, not a verdict word, so there is no verdict vocabulary to close here.",
         "required": [
           "cwd",
           "expect",
           "why"
         ],
         "loaders": [
-          "apps/desktop/src/main/services/claudeSessionList.test.ts::claudeProjectDirName — contracts/path-containment-cases.json projectDirNames",
-          "services/hub-rs/src/services/discovery.rs::project_dir_names_match_reference_corpus"
+          "services/hub-rs/src/services/sessions/discovery.rs::project_dir_names_match_reference_corpus"
         ]
       },
       "spawnCwds.cases": {
@@ -234,7 +231,6 @@
           "services/hub/cmd/brain/spawncwd_test.go::TestSpawnCwdNormalizationContractCases("
         ],
         "loaders": [
-          "apps/desktop/src/main/lib/spawnCwd.test.ts::spawn cwd normalization — cross-language contract",
           "apps/tui/src/profiles.rs::fn spawn_cwds_contract_cases(",
           "services/hub-rs/tests/spawn_cwd.rs::fn terminal_cwd_executes_the_entire_raw_normalization_contract("
         ]
@@ -355,10 +351,10 @@
   ],
   "projectDirNames": {
     "_comment": [
-      "claude.sessionsForDir's encoder, and the one invariant capspec's exemption",
+      "sessions.forDirectory's encoder, and the one invariant capspec's exemption",
       "for it rests on.",
       "",
-      "capspec.unscopedByDecision leaves claude.sessionsForDir unconfined by the",
+      "capspec.unscopedByDecision leaves sessions.forDirectory unconfined by the",
       "bus on the stated grounds that 'cwd is encoded into a ~/.claude/projects",
       "slug by the provider; the caller's string is never opened as a path'. That",
       "sentence was FALSE in both copies. The encoder maps '/', '\\\\' and ':' to",
@@ -429,7 +425,7 @@
   "sessionFilenames": {
     "_comment": [
       "The FOURTH copy of path containment, and the one nothing classified.",
-      "sessions.load / sessions.save / sessions.delete take a caller-supplied",
+      "layoutPresets.load / layoutPresets.save / layoutPresets.delete take a caller-supplied",
       "`filename` off the bus and resolve it inside <configDir>/sessions. capspec",
       "never saw it: pathVerbPrefixes is {fs., search., library., git.} so",
       "sessions.* is not LooksPathBearing, and `filename` was not in pathishParams",
@@ -469,7 +465,7 @@
           }
         },
         "resolvesTo": "config/workspacer/sessions/my-session.yaml",
-        "why": "The regression floor: every sessions.load the app makes looks exactly like this, and a resolver that refused everything would satisfy every other case here."
+        "why": "The regression floor: every layoutPresets.load the app makes looks exactly like this, and a resolver that refused everything would satisfy every other case here."
       },
       {
         "name": "a name that does not exist yet",
@@ -712,7 +708,7 @@
       "stripped only '/' and not the other separator, and it answered '' for an empty",
       "cwd where the twins answer the home directory.",
       "",
-      "`cwd` is not confined by the path guard — capspec lists agents.spawn and",
+      "`cwd` is not confined by the path guard — capspec lists launch.spawn and",
       "terminals.create under unscopedByDecision because a process working directory",
       "IS the point of the call. But the two providers still have to hand the daemon",
       "the same string, and they did not:",

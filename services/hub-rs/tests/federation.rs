@@ -18,7 +18,7 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
             Ok(json!({"host":caller.authenticated_host}))
         })
         .handler(
-            "agents.reportProgress",
+            "fleet.reportProgress",
             |_, params| async move { Ok(params) },
         );
     remote_options.listen = Some("127.0.0.1:0".parse().unwrap());
@@ -68,7 +68,7 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
     );
     let result = viewer
         .call(
-            "hub:worker/agents.reportProgress",
+            "hub:worker/fleet.reportProgress",
             json!({"callerSessionId":"forged","message":"progress"}),
         )
         .await
@@ -91,7 +91,7 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
     );
     assert!(
         owner
-            .call("hub:worker/agents.spawn", json!({}))
+            .call("hub:worker/launch.spawn", json!({}))
             .await
             .unwrap_err()
             .to_string()
@@ -128,14 +128,14 @@ async fn only_the_internal_federation_adapter_can_stamp_a_peer() {
     watcher.recv().await.unwrap();
     watcher
         .send(Frame {
-            topics: vec!["agent.*".into()],
+            topics: vec!["sessions.*".into()],
             ..Frame::op("subscribe")
         })
         .unwrap();
     watcher.recv().await.unwrap();
     let mut publisher = hub.handle().connect().await.unwrap();
     publisher.recv().await.unwrap();
-    let mut event = Event::new("agent.updated", "fixture", json!({}));
+    let mut event = Event::new("sessions.updated", "fixture", json!({}));
     event.hub = "forged-peer".into();
     publisher
         .send(Frame {
@@ -148,7 +148,7 @@ async fn only_the_internal_federation_adapter_can_stamp_a_peer() {
         .unwrap()
         .unwrap();
     assert!(frame.event.unwrap().hub.is_empty());
-    let mut event = Event::new("agent.updated", "fixture", json!({}));
+    let mut event = Event::new("sessions.updated", "fixture", json!({}));
     event.hub = "verified-peer".into();
     hub.handle().publish_wait(event).await.unwrap();
     let frame = tokio::time::timeout(Duration::from_secs(2), watcher.recv())
@@ -188,108 +188,12 @@ fn peer_files_preserve_credentials_and_fail_loudly_on_corruption() {
 }
 
 #[tokio::test]
-async fn owner_peer_configuration_redacts_keeps_and_clears_tokens_and_reloads_links() {
-    use workspacer_hub::auth::{self, Scope};
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("peers.json");
-    let tokens = dir.path().join("tokens.json");
-    let operator = auth::mint(&tokens, Scope::Operator, "operator").unwrap();
-    let mut options = Options::default();
-    options.peers_file = Some(path.clone());
-    options.scoped_tokens = Some(tokens);
-    let hub = Hub::start(options).unwrap();
-    hub.ready().await.unwrap();
-    let owner = Client::connect(&hub.handle()).await.unwrap();
-    let scoped = Client::from_connection(
-        hub.handle()
-            .connect_authenticated(operator.token, false)
-            .await
-            .unwrap(),
-    );
-    assert!(
-        scoped
-            .call("federation.peersConfig", json!({}))
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("server owner")
-    );
-    assert!(
-        scoped
-            .call("federation.savePeersConfig", json!({"peers":[]}))
-            .await
-            .is_err()
-    );
-    let row = json!({"name":"worker","url":"ws://127.0.0.1:9/bus","token":"secret-token","dispatch":true});
-    owner
-        .call("federation.savePeersConfig", json!({"peers":[row]}))
-        .await
-        .unwrap();
-    let rows = owner
-        .call("federation.peersConfig", json!({}))
-        .await
-        .unwrap();
-    assert_eq!(
-        rows,
-        json!([{"name":"worker","url":"ws://127.0.0.1:9/bus","hasToken":true,"dispatch":true}])
-    );
-    let info = owner.call("federation.peers", json!({})).await.unwrap();
-    assert_eq!(info[0]["name"], "worker");
-    assert_eq!(info[0]["dispatch"], true);
-    owner
-        .call(
-            "federation.savePeersConfig",
-            json!({"peers":[{"name":"worker","url":"ws://127.0.0.1:9/bus"}]}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        workspacer_hub::federation::load_peers(&path).unwrap()[0].token,
-        "secret-token"
-    );
-    let before = std::fs::read(&path).unwrap();
-    for rows in [
-        json!([{"name":"worker","url":"ws://localhost?token=secret"}]),
-        json!([{"name":"worker","url":"ws://localhost"},{"name":"worker","url":"ws://localhost"}]),
-    ] {
-        assert!(
-            owner
-                .call("federation.savePeersConfig", json!({"peers":rows}))
-                .await
-                .is_err()
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-    }
-    owner
-        .call(
-            "federation.savePeersConfig",
-            json!({"peers":[{"name":"worker","url":"ws://127.0.0.1:9/bus","token":""}]}),
-        )
-        .await
-        .unwrap();
-    assert!(
-        workspacer_hub::federation::load_peers(&path).unwrap()[0]
-            .token
-            .is_empty()
-    );
-    owner
-        .call("federation.savePeersConfig", json!({"peers":[]}))
-        .await
-        .unwrap();
-    assert_eq!(
-        owner.call("federation.peers", json!({})).await.unwrap(),
-        json!([])
-    );
-    hub.shutdown().unwrap();
-}
-
-#[tokio::test]
 async fn two_hubs_forward_once_and_reconnect_without_replaying_calls() {
     let local = Hub::start(Options::default()).unwrap();
     local.ready().await.unwrap();
     let watcher = Client::connect(&local.handle()).await.unwrap();
     watcher
-        .topics(BTreeSet::from(["agent.*".into(), "layout.*".into()]))
+        .topics(BTreeSet::from(["sessions.*".into(), "layout.*".into()]))
         .await
         .unwrap();
     let mut events = watcher.events();
@@ -325,7 +229,7 @@ async fn two_hubs_forward_once_and_reconnect_without_replaying_calls() {
             .unwrap(),
         json!("barrier")
     );
-    let mut already_forwarded = Event::new("agent.updated", "fixture", json!({"id":"foreign"}));
+    let mut already_forwarded = Event::new("sessions.updated", "fixture", json!({"id":"foreign"}));
     already_forwarded.hub = "third".into();
     remote
         .handle()
@@ -340,7 +244,7 @@ async fn two_hubs_forward_once_and_reconnect_without_replaying_calls() {
     remote
         .handle()
         .publish_wait(Event::new(
-            "agent.updated",
+            "sessions.updated",
             "fixture",
             json!({"id":"owned","cwd":"/peer-only"}),
         ))
@@ -370,7 +274,7 @@ async fn two_hubs_forward_once_and_reconnect_without_replaying_calls() {
     remote
         .handle()
         .publish_wait(Event::new(
-            "agent.snapshot",
+            "sessions.snapshot",
             "fixture",
             owner_snapshot.clone(),
         ))
@@ -407,7 +311,7 @@ async fn two_hubs_forward_once_and_reconnect_without_replaying_calls() {
     replacement
         .handle()
         .publish_wait(Event::new(
-            "agent.updated",
+            "sessions.updated",
             "fixture",
             json!({"id":"after-reconnect"}),
         ))
@@ -422,4 +326,106 @@ async fn two_hubs_forward_once_and_reconnect_without_replaying_calls() {
     assert!(!manager.peers()[0].connected);
     replacement.shutdown().unwrap();
     local.shutdown().unwrap();
+}
+
+/// Hub protocol (`protocol::HUB_PROTOCOL`): a federation link to a peer
+/// whose hello states another protocol (here none: a build before the bus
+/// renames) is refused with the reason on `federation.peers` and on a
+/// qualified call, and this hub refuses an inbound link that asks for another
+/// protocol or none.
+#[tokio::test]
+async fn peers_of_another_hub_protocol_are_refused_with_a_reason() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    use workspacer_hub::protocol::HUB_PROTOCOL;
+    // An older peer: it accepts the link and greets without hubProtocol.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let old = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                let hello = json!({"op":"hello","scope":"operator","methods":["*"]});
+                let _ = socket.send(Message::Text(hello.to_string())).await;
+                while socket.next().await.is_some_and(|m| m.is_ok()) {}
+            });
+        }
+    });
+    let mut options = Options::default();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.token = "protocol-owner".into();
+    options.federation_peers = vec![Peer {
+        name: "old".into(),
+        url: format!("ws://{old}/bus"),
+        token: "old-token".into(),
+        dispatch: true,
+    }];
+    let hub = Hub::start(options).unwrap();
+    let address = hub.ready().await.unwrap().unwrap();
+    let owner = Client::connect(&hub.handle()).await.unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let peers = owner.call("federation.peers", json!({})).await.unwrap();
+            if let Some(error) = peers[0]["error"].as_str() {
+                assert_eq!(peers[0]["connected"], false);
+                return error.to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        error,
+        format!(
+            "peer old runs an older Workspacer (hub protocol 1, this hub speaks {HUB_PROTOCOL}); update both hubs to the same release"
+        )
+    );
+    let refused = owner
+        .call("hub:old/sessions.snapshots", json!({}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("older Workspacer"), "{refused}");
+
+    // Inbound: a link that states no protocol, or another one, is refused
+    // with the reason; this build's protocol is accepted.
+    for (query, accepted) in [
+        ("peer=1".to_owned(), false),
+        ("peer=1&hubProtocol=1".to_owned(), false),
+        (format!("peer=1&hubProtocol={}", HUB_PROTOCOL + 1), false),
+        (format!("peer=1&hubProtocol={HUB_PROTOCOL}"), true),
+    ] {
+        let mut request = format!("ws://{address}/bus?{query}")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("authorization", "Bearer protocol-owner".parse().unwrap());
+        match tokio_tungstenite::connect_async(request).await {
+            Ok((mut socket, _)) => {
+                assert!(accepted, "{query} was accepted");
+                let Some(Ok(Message::Text(hello))) = socket.next().await else {
+                    panic!("no hello");
+                };
+                let hello: serde_json::Value = serde_json::from_str(&hello).unwrap();
+                assert_eq!(hello["hubProtocol"], HUB_PROTOCOL);
+            }
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                assert!(!accepted, "{query} was refused");
+                assert_eq!(response.status(), 409);
+                let body = String::from_utf8(response.into_body().unwrap_or_default()).unwrap();
+                assert!(
+                    body.starts_with("a federation peer runs a")
+                        && body.contains(&format!("this hub speaks {HUB_PROTOCOL}")),
+                    "{body}"
+                );
+            }
+            Err(error) => panic!("{query}: {error}"),
+        }
+    }
+    owner.close();
+    hub.shutdown().unwrap();
 }

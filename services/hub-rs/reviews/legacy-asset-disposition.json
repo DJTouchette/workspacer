@@ -401,7 +401,7 @@
       "pinnedReferenceSha256": "3bd8cf6e67b7655907a0f48e4082309733f1bb69b809383137c9bf71eb5f3e5c",
       "sameAsPinnedReference": true,
       "disposition": "retained-active-owner",
-      "destination": "services/hub-rs/src/services/routing.default.yaml",
+      "destination": "services/hub-rs/src/services/usage/routing.default.yaml",
       "destinationBytes": 4422,
       "destinationSha256": "f170c41106ca70dd80e89f1a260712cb5c5cb490ca8beeaa9ad3c476b293ccea",
       "byteIdentical": false,

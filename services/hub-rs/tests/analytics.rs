@@ -1,9 +1,9 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
-use workspacer_hub::services::{analytics::Analytics, pricing::Pricing};
+use workspacer_hub::services::{usage::analytics::Analytics, usage::pricing::Pricing};
 
 #[tokio::test]
-async fn catalog_leaves_analytics_to_the_real_desktop_provider() {
+async fn catalog_leaves_analytics_to_the_registered_provider() {
     use workspacer_hub::{Hub, Options, client::Client, protocol::Frame};
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("config");
@@ -34,7 +34,7 @@ async fn catalog_leaves_analytics_to_the_real_desktop_provider() {
             provider
                 .send(Frame {
                     id: call.id,
-                    result: Some(json!({"source":"desktop-fixture","method":call.method})),
+                    result: Some(json!({"source":"provider-fixture","method":call.method})),
                     ..Frame::op("result")
                 })
                 .unwrap();
@@ -61,7 +61,7 @@ async fn catalog_leaves_analytics_to_the_real_desktop_provider() {
     for (method, reply) in replies {
         assert_eq!(
             reply.unwrap(),
-            json!({"source":"desktop-fixture","method":method})
+            json!({"source":"provider-fixture","method":method})
         );
     }
 }
@@ -194,7 +194,13 @@ fn persistent_headless_analytics_retains_deduplicated_model_splits_and_filters()
     let db = Analytics::open(path.clone(), pricing.clone()).unwrap();
     let now = 1_790_553_600_000;
     let first = db
-        .observe_and_read("analytics.summary", &json!({}), &rows, &[root.clone()], now)
+        .observe_and_read(
+            "analytics.summary",
+            &json!({}),
+            &rows,
+            std::slice::from_ref(&root),
+            now,
+        )
         .unwrap();
     assert_eq!(first["totals"]["sessions"], 3);
     assert_eq!(first["totals"]["unrecordedSessions"], 1);
@@ -296,20 +302,17 @@ fn pricing_roundtrip_and_shared_cost_contract() {
             "{c}"
         );
     }
-    pricing.save(&json!({"fixture-model":{"input":1,"output":2,"cached_input":0.3,"context_limit":1234}})).unwrap();
-    assert_eq!(pricing.get()["overrides"]["fixture-model"]["output"], 2);
-    assert!(
-        pricing
-            .save(&json!({"bad":{"input":-1,"output":2}}))
-            .is_err()
-    );
-    assert!(pricing.save(&json!([])).is_err());
+    // A user's existing override file still prices its model prefix.
+    std::fs::create_dir_all(pricing.path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &pricing.path,
+        json!({"fixture-model":{"input":1,"output":2,"cached_input":0.3}}).to_string(),
+    )
+    .unwrap();
     assert_eq!(
         pricing.turn_cost(Some("fixture-model"), &json!({"input_tokens":1000000})),
         1.
     );
-    pricing.save(&json!({})).unwrap();
-    assert!(!pricing.path.exists());
 }
 
 #[tokio::test]
@@ -320,7 +323,7 @@ async fn owned_watcher_records_terminal_hooks_without_an_analytics_query_and_joi
     };
     use workspacer_hub::{
         Hub, Options,
-        services::{analytics::Watcher, profiles::Profiles},
+        services::{accounts::profiles::Profiles, usage::analytics::Watcher},
     };
     let dir = tempfile::tempdir().unwrap();
     let mut engine = EmbeddedDaemon::start_with_options(
@@ -432,7 +435,13 @@ fn recomputation_replaces_old_model_slices_and_sidechains_do_not_replace_main_mo
         json!({"session_id":"session","provider":"claude","mode":"stopped","transcript_path":main}),
     ];
     let recent = service
-        .observe_and_read("analytics.recent", &json!({}), &rows, &[root.clone()], 1000)
+        .observe_and_read(
+            "analytics.recent",
+            &json!({}),
+            &rows,
+            std::slice::from_ref(&root),
+            1000,
+        )
         .unwrap();
     assert_eq!(recent[0]["model"], "claude-sonnet");
     assert_eq!(recent[0]["peakContext"], 100);
@@ -479,7 +488,7 @@ fn background_passes_skip_unchanged_rows_and_refold_growing_transcripts_at_most_
             "analytics.recent",
             &json!({}),
             &rows,
-            &[root.clone()],
+            std::slice::from_ref(&root),
             1_000,
         )
         .unwrap();
@@ -491,7 +500,7 @@ fn background_passes_skip_unchanged_rows_and_refold_growing_transcripts_at_most_
             "analytics.recent",
             &json!({}),
             &rows,
-            &[root.clone()],
+            std::slice::from_ref(&root),
             11_000,
         )
         .unwrap();
@@ -504,7 +513,7 @@ fn background_passes_skip_unchanged_rows_and_refold_growing_transcripts_at_most_
             "analytics.recent",
             &json!({}),
             &rows,
-            &[root.clone()],
+            std::slice::from_ref(&root),
             12_000,
         )
         .unwrap();

@@ -26,18 +26,18 @@ automatic retry of work whose outcome is unknown, Electron desktop UI.
 3. Shell items are host code. Submitting one requires the server owner (the
    same check as `jobs.upsert`), or a federation peer whose credential is this
    hub's own host token (see "Identity" below). Spawn items require the
-   authority that `agents.spawn` requires for that caller.
+   authority that `launch.spawn` requires for that caller.
 4. The queue file is written atomically (0600 on POSIX), like `jobs.json`.
 5. Remote submission goes through the existing qualified call
    `hub:<peer>/queue.submit`, only to peers with `dispatch: true`. Nothing new
    bypasses federation's credential checks.
 
-## Resources: `host.resources`
+## Resources: `hosts.resources`
 
 The hub samples resources every 5 s. Linux PSI comes from `/proc/pressure/*`.
 Elsewhere those fields are `null`, which means unknown, not zero.
 
-`host.resources` RPC (any authenticated caller) and `host.resources` event
+`hosts.resources` RPC (any authenticated caller) and `hosts.resources` event
 (published every 15 s and when gate state changes):
 
 ```json
@@ -98,7 +98,7 @@ Exactly one of `spawn` or `shell` is present, matching `kind`.
 detail), so a client can order a `queue.list` row against a `queue.changed`
 event: keep whichever has the larger `updatedAt`.
 
-`spawn` fields reach `agents.spawn` unchanged: `permissionMode` passes through
+`spawn` fields reach `launch.spawn` unchanged: `permissionMode` passes through
 as given (including `bypassPermissions` / `yolo`), and `contextWindow`
 (positive integer, optional) is passed as `contextWindow`, so a queued launch
 matches a direct one. `fullAccess: true` launches with `skipPermissions: true`
@@ -113,7 +113,7 @@ kind.
 Slot lifetime:
 - **shell**: from process start to exit (timeout kills it; the default
   `timeoutSec` is 3600, capped at 86400).
-- **spawn**: from `agents.spawn` until the agent first becomes idle after its
+- **spawn**: from `launch.spawn` until the agent first becomes idle after its
   prompt (turn finished or waiting for input), or ends, or is stopped. The
   item is then `done` (`failed` if the spawn or prompt delivery failed, or the
   session ended with an error). An agent waiting for the user does not hold a
@@ -148,7 +148,7 @@ Identity (hub implementation notes):
   scoped token never qualifies, federated or not. The origin additionally
   requires its own caller to be the owner before forwarding a shell item.
 - Spawn authority: the host or an operator credential (`trusted`, local or
-  federated), or a scoped tier that lists `agents.spawn` (none today). Plugin
+  federated), or a scoped tier that lists `launch.spawn` (none today). Plugin
   connections are refused. The item's agent is started by the hub's own bus
   client with only `provider`, `cwd`, `prompt` (as the spawn `message`),
   `model`, `effort`, `permissionMode`, `label` and, for `source.kind == "job"`,
@@ -163,9 +163,9 @@ Identity (hub implementation notes):
 
 | Method | Auth | Params → Result |
 |---|---|---|
-| `host.resources` | authenticated | `{}` → resources object above |
+| `hosts.resources` | authenticated | `{}` → resources object above |
 | `queue.list` | authenticated | `{ "includePeers"?: bool }` → `{ "host": "...", "items": [...], "peers": [{ "peer": "name", "ok": bool, "error"?: "...", "items": [...] }] }`. Peer fan-out uses a 10 s per-peer budget; a failed peer costs only its rows. |
-| `queue.submit` | spawn: as `agents.spawn`; shell: owner (or host-credential peer) | `{ "host"?: "" \| "local" \| "<peer>" \| "any", "kind", "label"?, "priority"?, "spawn"? \| "shell"?, "source"? }` → `{ "host": "<where it landed>", "item": {...} }`. `host` in the result is this hub's name for a local landing and the **configured peer name** for a remote one. |
+| `queue.submit` | spawn: as `launch.spawn`; shell: owner (or host-credential peer) | `{ "host"?: "" \| "local" \| "<peer>" \| "any", "kind", "label"?, "priority"?, "spawn"? \| "shell"?, "source"? }` → `{ "host": "<where it landed>", "item": {...} }`. `host` in the result is this hub's name for a local landing and the **configured peer name** for a remote one. |
 | `queue.cancel` | owner, or the submitter's own peer credential for `source.kind == "remote"`; `host: "<peer>"` is owner only | `{ "id", "host"? }` → `{ "ok": true, "item": {...} }`. Only `queued` items can be cancelled; a running item is refused with a clear error. `host: "<peer>"` forwards to `hub:<peer>/queue.cancel`. |
 | `queue.config` | authenticated | `{}` → `{ "maxAgents": 4, ... }` (effective values) |
 | `queue.setConfig` | owner | partial object of the keys above → effective config |
@@ -181,12 +181,12 @@ dispatch-enabled. `any` runs placement (same scoring as `queue.targets`) and
 then behaves as local or `<peer>`.
 
 Peer naming: `queue.list` → `peers[].peer`, `queue.targets` → `targets[].host`,
-the submit result's `host`, and the `hub` field of forwarded `host.*` /
+the submit result's `host`, and the `hub` field of forwarded `hosts.*` /
 `queue.*` events all use the peer name as configured on *this* hub (never the
 peer's own hub name). `local` is reserved for this machine in `queue.targets`
 (and `local` / `any` cannot address a peer that happens to be named so).
 
-Peer facts come from `hub:<peer>/host.resources` (cached from forwarded
+Peer facts come from `hub:<peer>/hosts.resources` (cached from forwarded
 events; asked with a 5 s budget when the copy is older than 30 s) and the
 remote-dispatch readiness RPC `hub:<peer>/fleet.dispatchCapabilities`
 (providers and directory choices, 10 s budget), all peers concurrently. This
@@ -303,17 +303,17 @@ absolute in any OS's form (`/x`, `C:\x`, `\\server\x`). At most 1000 links.
 
 | Method | Auth | Params → Result |
 |---|---|---|
-| `projects.links` | authenticated | `{}` → `{ "links": [...] }` |
-| `projects.linkMatrix` | authenticated | `{}` → `{ "projects": [ { "path", "name", "remote", "peers": [ { "peer", "connected", "resolved": { "path", "via" } \| null, "suggestions": [ { "path", "why" } ], "choices": [ {directory…} ] } ] } ] }` for every local project (configured projects plus live local cwds) against every configured peer. The 10 s per-peer budget applies; an unreachable peer has `connected: false` and an empty `choices`. |
-| `projects.setLink` | owner | `{ "localPath", "peer", "peerPath" }` → `{ "links": [...] }`. `peerPath` must be absolute; it is not required to be among the peer's current choices (the peer may be offline). |
-| `projects.removeLink` | owner | `{ "localPath", "peer" }` → `{ "links": [...] }` |
+| `projectLinks.list` | authenticated | `{}` → `{ "links": [...] }` |
+| `projectLinks.matrix` | authenticated | `{}` → `{ "projects": [ { "path", "name", "remote", "peers": [ { "peer", "connected", "resolved": { "path", "via" } \| null, "suggestions": [ { "path", "why" } ], "choices": [ {directory…} ] } ] } ] }` for every local project (configured projects plus live local cwds) against every configured peer. The 10 s per-peer budget applies; an unreachable peer has `connected: false` and an empty `choices`. |
+| `projectLinks.set` | owner | `{ "localPath", "peer", "peerPath" }` → `{ "links": [...] }`. `peerPath` must be absolute; it is not required to be among the peer's current choices (the peer may be offline). |
+| `projectLinks.remove` | owner | `{ "localPath", "peer" }` → `{ "links": [...] }` |
 
-Event `projects.linksChanged`: `{ "links": [...] }`, published only when a
+Event `projectLinks.changed`: `{ "links": [...] }`, published only when a
 call changed something (saving the same `peerPath` again, or removing a link
 that is not there, succeeds without an event). It is not forwarded over
 federation.
 
-`projects.linkMatrix` details: the local projects also include every
+`projectLinks.matrix` details: the local projects also include every
 `localPath` a saved link names (with `"source": "link"`), so a link to a
 folder that is no longer configured or live stays visible and removable.
 Each peer row also carries `link` (the saved `peerPath` or `null`) and, when
@@ -322,10 +322,10 @@ gets no peer rows.
 
 ## Federation
 
-`FORWARD_TOPICS` gains `host.*` and `queue.*`. Forwarded events carry the
+`FORWARD_TOPICS` gains `hosts.*` and `queue.*`. Forwarded events carry the
 configured peer name in `hub` as today. A peer linked twice (two names, same
 URL) forwards each event once per link. Clients may cache peer resources from those events,
-but placement still asks `hub:<peer>/host.resources` (5 s budget) when its
+but placement still asks `hub:<peer>/hosts.resources` (5 s budget) when its
 cached copy is older than 30 s.
 
 ## Jobs integration

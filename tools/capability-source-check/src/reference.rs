@@ -3,7 +3,11 @@
 use crate::Report;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    process::Command,
+};
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Reference {
@@ -19,7 +23,19 @@ pub struct Binding {
 }
 const MANIFEST: &str = "tools/capability-source-check/go-reference-provenance.json";
 const SEAL: &str = "0b06d5507b2ab23d2bd63400e0921fbcaa76407029987607acb7bbe1137d4525";
-const VOCABULARY: &str = "apps/desktop/tests/fixtures/capability-parameter-vocabulary.json";
+/// Where the vocabulary lived when the Go reference was captured (in the
+/// retired Electron app's test fixtures). The sealed capture's digest is of
+/// that historical file; only `--verify-go-reference` reads it, from the
+/// pinned checkout.
+const HISTORICAL_VOCABULARY: &str =
+    "apps/desktop/tests/fixtures/capability-parameter-vocabulary.json";
+/// The live dangerous-name vocabulary the policy check uses.
+pub const VOCABULARY: &str = "tools/capability-source-check/capability-parameter-vocabulary.json";
+/// The reviewed digest of the live vocabulary. It had already drifted from
+/// the Go capture (`vocabularySha256`) before it left the Electron app, so it
+/// carries its own seal: changing the vocabulary means reviewing the change
+/// and updating this constant, never a silent edit.
+const VOCABULARY_SEAL: &str = "53a6f1f58e565acc2118688c6c0ad4f2962343145260736997e6af3f5f5df9c5";
 const SCANNER: &str = "services/hub/cmd/brain/capspec_params_test.go";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -94,13 +110,13 @@ impl Reference {
             }
         }
         errors.extend(self.source_bytes(checkout, false));
-        match std::fs::read(checkout.join(VOCABULARY)) {
+        match std::fs::read(checkout.join(HISTORICAL_VOCABULARY)) {
             Ok(bytes) if digest(&bytes) == self.vocabulary_sha256 => (),
             Ok(_) => errors.push(format!(
-                "historical vocabulary provenance changed: {VOCABULARY}"
+                "historical vocabulary provenance changed: {HISTORICAL_VOCABULARY}"
             )),
             Err(error) => errors.push(format!(
-                "historical vocabulary unavailable: {VOCABULARY}: {error}"
+                "historical vocabulary unavailable: {HISTORICAL_VOCABULARY}: {error}"
             )),
         }
         errors
@@ -128,6 +144,31 @@ impl Reference {
     }
 
     pub fn check(&self, root: &Path, report: &Report) -> Vec<String> {
+        self.check_except(root, report, &BTreeSet::new())
+    }
+    /// `dropped` names original methods deleted together with their feature
+    /// (`droppedMethods` in the surface contract, which the policy check
+    /// requires to have no handler). Their bindings are no longer required;
+    /// the sealed capture, its population and every other binding still are.
+    pub fn check_except(
+        &self,
+        root: &Path,
+        report: &Report,
+        dropped: &BTreeSet<String>,
+    ) -> Vec<String> {
+        self.check_changed(root, report, dropped, &BTreeMap::new())
+    }
+    /// [`Reference::check_except`], also following `renamed` (`renamedMethods`
+    /// in the surface contract, old name to new): an original method's
+    /// bindings are required under its current name, which the policy check
+    /// requires to be the only one with a handler.
+    pub fn check_changed(
+        &self,
+        root: &Path,
+        report: &Report,
+        dropped: &BTreeSet<String>,
+        renamed: &BTreeMap<String, String>,
+    ) -> Vec<String> {
         let mut errors = Vec::new();
         let count: usize = self.methods.values().map(|b| b.dangerous.len()).sum();
         if count != 84 || self.dangerous_bindings != count || self.sources.is_empty() {
@@ -143,13 +184,19 @@ impl Reference {
         errors.extend(self.source_bytes(root, sealed));
         // This current independent vocabulary is never an optional historical path.
         match std::fs::read(root.join(VOCABULARY)) {
-            Ok(bytes) if digest(&bytes) == self.vocabulary_sha256 => (),
-            Ok(_) => errors.push(format!("Go reference provenance changed: {VOCABULARY}")),
+            Ok(bytes) if digest(&bytes) == VOCABULARY_SEAL => (),
+            Ok(_) => errors.push(format!(
+                "live vocabulary changed without review: {VOCABULARY}"
+            )),
             Err(error) => errors.push(format!(
                 "live vocabulary unavailable: {VOCABULARY}: {error}"
             )),
         }
-        for (method, binding) in &self.methods {
+        for (original, binding) in &self.methods {
+            if dropped.contains(original) && !report.methods.contains_key(original) {
+                continue;
+            }
+            let method = renamed.get(original).unwrap_or(original);
             for field in &binding.dangerous {
                 if !report.methods.get(method).is_some_and(|b| {
                     b.fields.iter().any(|p| {

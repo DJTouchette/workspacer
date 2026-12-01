@@ -2,8 +2,8 @@
 title: Launch permission receipts and acknowledged live settings carry different facts
 date: 2026-09-30
 related_paths:
-  - services/hub-rs/src/services/spawn_plan.rs
-  - services/hub-rs/src/services/agent_lifecycle.rs
+  - services/hub-rs/src/services/launch/spawn_plan.rs
+  - services/hub-rs/src/services/launch/agent_lifecycle.rs
   - services/hub-rs/tests/agent_lifecycle.rs
 promoted: false
 ---

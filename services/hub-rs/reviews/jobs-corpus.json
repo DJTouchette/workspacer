@@ -3,7 +3,7 @@
     "services/hub/internal/jobs/migration_test.go": {
       "sha256": "79f53912df2464a816c57e8e5d6c3312b194b07d8d7b8e6d841a0f76897c9ece",
       "replacement": [
-        "services/hub-rs/src/services/jobs.rs"
+        "services/hub-rs/src/services/scheduling/jobs.rs"
       ],
       "tests": [
         "services/hub-rs/tests/jobs.rs",

@@ -22,7 +22,7 @@
       "THE BLOCK REGISTRY. Every array-of-objects block in this file must be",
       "declared here and everything here must be a block — closure in both",
       "directions. Held by cmd/brain/corpusvocab_test.go and",
-      "apps/desktop/src/main/services/contractsVocabulary.test.ts."
+      "services/hub-rs/tests/corpus_vocabulary.rs."
     ],
     "blocks": {
       "cases": {
@@ -48,8 +48,7 @@
           ]
         },
         "loaders": [
-          "services/claudemon/src/session/state.rs::permission_request_contract_cases",
-          "apps/desktop/src/main/services/sessionStore/permissionRequestContract.test.ts::desktop reader"
+          "services/claudemon/src/session/state.rs::permission_request_contract_cases"
         ]
       }
     }

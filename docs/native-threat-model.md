@@ -30,7 +30,7 @@ machines.
 ### Listeners of the embedded backend
 
 `--local` starts the hub, the MCP facade and the claudemon engine inside the
-app's process (`apps/native/src/host/rust_local.rs`,
+app's process (`apps/native/src/embedded/rust_local.rs`,
 `services/hub-rs/src/backend.rs`). It opens loopback TCP listeners:
 
 - the **bus** (`/bus` WebSocket, plus the web routes), on `127.0.0.1`. A first
@@ -67,7 +67,7 @@ Serve, set up from Settings → Remote, which proxies to the loopback port.
 ### The native client's own credential
 
 When the app attaches to an existing hub instead of owning one
-(`apps/native/src/main.rs`, `apps/native/src/bus.rs`):
+(`apps/native/src/main.rs`, `apps/native/src/wire/bus.rs`):
 
 - The hub URL must be `ws://` or `wss://` and may not carry credentials, a
   query or a fragment. The token travels only in the `Authorization` header.
@@ -84,7 +84,7 @@ When the app attaches to an existing hub instead of owning one
 then a bearer token from the `Authorization` header or the `t` query parameter,
 resolved to an identity. Sessions the app launches are given the facade URL and
 a bearer in their MCP configuration
-(`services/hub-rs/src/services/session_facade.rs`). Request bodies are capped
+(`services/hub-rs/src/services/launch/session_facade.rs`). Request bodies are capped
 at 64 MiB. A prompt-injected agent holds a valid MCP credential by design; what
 it can do with it is bounded by the tool catalog and its scope, not by this
 gate.
@@ -92,7 +92,7 @@ gate.
 ## Hub to UI requests
 
 Agents and hub services can ask the window to do things. All of it goes through
-`apps/native/src/ui_requests.rs` and `apps/native/src/ui/bus_commands.rs`.
+`apps/native/src/shell/ui_requests.rs` and `apps/native/src/ui/shell/bus_commands.rs`.
 
 - Only eight topics are parsed (`TOPICS`). Anything else is ignored.
 - A request must be a JSON object of at most 64 KiB. Each field is typed and
@@ -120,10 +120,10 @@ Agents and hub services can ask the window to do things. All of it goes through
   request cannot carry an escape sequence behind the text that was shown. A
   multi-line command for another folder, or one for a non-POSIX path, is typed
   but not run.
-- **Notifications** (`notify.post`, from an agent's `notify` tool or from hub
+- **Notifications** (`notifications.posted`, from an agent's `notify` tool or from hub
   services such as a proposed or failed job): the hub forwards only the
   documented string and boolean fields
-  (`notification_event` in `services/hub-rs/src/services/mod.rs`). The window
+  (`notification_event` in `services/hub-rs/src/services/shell/mod.rs`). The window
   shows the text as a notice, and as an OS notification when the window is not
   active and the request is not `silent`/`inAppOnly`. A click can only select
   the named session. The `url`, `paneType` and `paneSection` fields are not
@@ -135,7 +135,7 @@ whatever the agent wrote. An agent can phrase either to mislead.
 
 ## Links and files in chat
 
-`apps/native/src/links.rs` classifies every link from Markdown, HTML cards,
+`apps/native/src/conversation/links.rs` classifies every link from Markdown, HTML cards,
 image thumbnails and tool file targets in one place.
 
 - Only `http`/`https` URLs reach the system browser. `file:` URLs are treated
@@ -152,13 +152,13 @@ is an operator capability of the connected hub, not something a link triggers.
 
 The terminal pane is the selected session's own shell, on the machine that
 runs the session. Output is untrusted bytes rendered by the app's terminal
-emulator (`apps/native/src/terminal.rs`, pending output capped at 4 MiB per
+emulator (`apps/native/src/sessions/terminal.rs`, pending output capped at 4 MiB per
 session). The emulator's handling of escape sequences (title changes,
 clipboard requests, hyperlinks) has not been reviewed adversarially.
 
 ## Updates
 
-`apps/native/src/updates.rs`, `apps/native/src/update_helper.ps1`.
+`apps/native/src/shell/updates.rs`, `apps/native/src/shell/update_helper.ps1`.
 
 Check, all platforms:
 
@@ -206,7 +206,7 @@ Known limits:
 
 ## Electron import
 
-`apps/native/src/host/electron_import.rs`.
+`apps/native/src/embedded/electron_import.rs`.
 
 - Runs at startup, before the backend opens the store: automatically for a
   default install with no data, with `--import-electron`, or when Settings →
@@ -236,7 +236,7 @@ is already full control.
 
 ## Single-instance guard
 
-`apps/native/src/instance.rs`. One running app per data folder.
+`apps/native/src/shell/instance.rs`. One running app per data folder.
 
 - The owner listens on `127.0.0.1` on an OS-assigned port and writes the port,
   a random token and its PID to `instance.json` in the data folder.
@@ -254,7 +254,7 @@ one at a time, so a local process can delay a raise request.
 
 ## Data folder migration
 
-`apps/native/src/data_dir.rs`. The folder was renamed from
+`apps/native/src/shell/data_dir.rs`. The folder was renamed from
 `Workspacer Native Rust Preview` to `Workspacer Native`.
 
 - On start, a preview folder is renamed to the new name when the new name does
@@ -291,14 +291,12 @@ plane, and its guards do not carry over by default. Specifically not reviewed:
 - Request authentication on the embedded engine's own API and hook listeners.
   This document did not re-read it.
 - Scope enforcement for `view` / `triage` tokens across every bus method.
-- The `/app` web client served by the native hub when a `web` folder or
-  `WORKSPACER_WEBAPP_DIR` is present. The directory is trusted as given.
 - The Windows installer and update helper under a hostile local user, and
   install-folder permissions.
 - Tailscale sharing set up from Settings → Remote.
 - Keep-warm and worktree artifact cleanup in the Rust hub
-  (`services/hub-rs/src/services/keep_warm.rs`,
-  `services/hub-rs/src/services/worktrees/artifact_cleanup.rs`), which are new
+  (`services/hub-rs/src/services/usage/keep_warm.rs`,
+  `services/hub-rs/src/services/workspace/worktrees/artifact_cleanup.rs`), which are new
   ports. Cleanup deletes directories.
 
 ## Known gaps

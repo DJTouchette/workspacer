@@ -3,15 +3,12 @@ title: Shared desktop services in the Rust backend
 tags: [headless, desktop-host, services, parity, authentication, rust]
 related_paths:
   - "contracts/desktop-service-methods.json"
-  - "apps/desktop/scripts/gen-desktop-services.mjs"
-  - "apps/desktop/src/main/headless/desktopHost.ts"
-  - "apps/desktop/src/main/services/nativeDesktopServices.ts"
-  - "apps/desktop/src/renderer/src/backend/desktopServices.ts"
   - "services/hub-rs/src/backend.rs"
   - "services/hub-rs/src/services/mod.rs"
-  - "services/hub-rs/src/services/host_chores.rs"
-  - "services/hub-rs/src/services/keep_warm.rs"
-  - "services/hub-rs/src/services/worktrees/artifact_cleanup_scheduler.rs"
+  - "services/hub-rs/src/services/shell/mod.rs"
+  - "services/hub-rs/src/services/topology/host_chores.rs"
+  - "services/hub-rs/src/services/usage/keep_warm.rs"
+  - "services/hub-rs/src/services/workspace/worktrees/artifact_cleanup_scheduler.rs"
   - "services/hub-rs/COMPANION_RETIREMENT.md"
 owner: Damien Touchette
 last_reviewed: 2026-11-14
@@ -28,10 +25,9 @@ native client. Its owned Rust services replace the private Node companion. No
 
 The native app (the standard client) and `workspacer serve` both install the
 Rust owners. The Electron app is deprecated (final release v0.170.0) but its
-code remains: `apps/desktop/src/main/services/nativeDesktopServices.ts`, the
-public dispatcher in `main/headless/desktopHost.ts`, and their shared JavaScript
-services. In Electron's local composition, Rust owns the control plane and
-Electron registers its desktop services. No release ships that composition. See [the companion retirement map](../../../services/hub-rs/COMPANION_RETIREMENT.md)
+code (`nativeDesktopServices.ts`, the public dispatcher in
+`main/headless/desktopHost.ts` and their shared JavaScript services) was deleted
+with the Electron app. See [the companion retirement map](../../../services/hub-rs/COMPANION_RETIREMENT.md)
 for the exact boundary.
 
 Enabled plugin sidecars and provider CLIs remain external programs. In particular,
@@ -42,7 +38,7 @@ private backend process. Node also remains desktop/build/test tooling.
 
 Keep-warm (`claude.keepWarm`) and worktree artifact cleanup
 (`agents.artifactCleanup`) were Electron main-process timers. They are now
-Rust: `services/hub-rs/src/services/host_chores.rs` starts both from
+Rust: `services/hub-rs/src/services/topology/host_chores.rs` starts both from
 `Backend::initialize` once the engine and hub are ready, and stops them first
 in `Backend::shutdown`. Only a backend that owns its engine runs them, so they
 run under the native app's `--local` mode and `workspacer serve`, and not in a
@@ -51,23 +47,22 @@ Without a configuration directory neither starts.
 
 When no host has registered `notifications.post`, the Rust services install a
 handler that validates the documented fields and publishes them as a
-`notify.post` event (`notification_event` in `services/mod.rs`), the topic
+`notifications.posted` event (`notification_event` in `services/shell/mod.rs`), the topic
 jobs already use. Attached clients decide how to show it; the native app shows
 a notice and, in the background, an OS notification. With no client attached
 the notification is only logged.
 
 ## Registry and authority
 
-`contracts/desktop-service-methods.json` is the shared declaration. The current
-`apps/desktop/scripts/gen-desktop-services.mjs` emits the TypeScript registry;
-Rust imports the portable declaration through its own service composition. The
-generator no longer edits Go capspec or bus sources. Declaration membership is
+`contracts/desktop-service-methods.json` is the shared declaration; Rust reads it
+for its owner-method gates (`services/hub-rs/src/auth.rs`). The TypeScript
+registry generator went with the Electron app. Declaration membership is
 not proof a runtime handler was installed: retain actual service inventory and
 call/refusal tests.
 
 Public `desktop.*` methods require authenticated host provenance at the bus
 boundary; a scoped operator bearer alone does not acquire it. The manifest's
-owner methods and `ui.fonts`/`ui.asset` have distinct gates. Preserve those
+owner methods and `ui.asset` have distinct gates. Preserve those
 boundaries when adding a method to native services, Rust services and the
 renderer bus adapter in `renderer/src/backend/desktopServices.ts`.
 
@@ -84,10 +79,12 @@ forged by a JSON grant. The plugin gets minimal context, not the host's credenti
 bearing environment. Generation-scoped lifecycle cleanup retains failed
 revocations for retry.
 
-The old private `replacement.*` callbacks map to the typed
-`manager_replacements::NativeHost` and durable `ReplacementService`. The journal
-owns uncertain delivery, task-before-worker transfer, held messages and actual
-viewer acknowledgement. Do not recreate the callback strings as public RPCs.
+The old private `replacement.*` callbacks and the Rust `ReplacementService` /
+`NativeHost` that replaced them are gone: manager replacement was an Electron
+board feature and was dropped with it. The journal remains for lineage, fences
+and held messages, and `ReplacementState::settle_abandoned` closes any handoff
+an older build left open at startup. Do not recreate the callback strings as
+public RPCs.
 Caller cancellation or lost acknowledgement is not proof a mutation was rolled
 back and is not authorization to replay it. The spawn coordinator retains
 accepted work beyond its caller, and actual engine observations fence teardown.
@@ -110,14 +107,11 @@ There is no automatic fallback to a current-tree Go service or private companion
 
 ## Validation
 
-From `apps/desktop`, `npm run test:desktop-services` runs the maintained Rust
-integration targets, Electron service tests and stale private-build-output guard.
-It uses both existing language owners; it does not build a private Node bundle.
 From the repository root, `make check-hub-rust-assets` checks portable generators
 and retained assets, and `make test-hub-rust` exercises the shared backend.
 
 Relevant actual tests include launch lifecycle/spawn, plugin preparation,
-manager replacement, workflow/task ownership, fleet review, legacy preservation,
+manager lineage settlement, workflow/task ownership, legacy preservation,
 and headless capability completeness. Browser dispatch fixtures use the actual
 Rust broker with explicit test-support setup; mocked service tests alone do not
 prove process ownership. Electron packaged, native installer and platform gate

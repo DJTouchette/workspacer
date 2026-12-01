@@ -3,7 +3,7 @@
 //! context/Codex/MCP cards and the title capsule's status chips.
 use super::*;
 use serde_json::json;
-use wks_native::codex_extras::{GoalChange, ReviewTarget};
+use wks_native::sessions::codex_extras::{GoalChange, ReviewTarget};
 
 const UUID: &str = "6f1c2e1a-0b5e-4bd8-9f7e-2d6a8a1b9c3d";
 
@@ -11,12 +11,12 @@ const UUID: &str = "6f1c2e1a-0b5e-4bd8-9f7e-2d6a8a1b9c3d";
 /// `row` merged into its snapshot.
 fn chat(provider: &str, transport: &str, items: serde_json::Value, row: serde_json::Value) -> View {
     let mut view = state("a");
-    let session = &mut Arc::make_mut(&mut view.sessions)[0];
+    let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
     session.provider = provider.into();
     session.transport = transport.into();
     session.merge(&row);
     let items: Vec<Item> = serde_json::from_value(items).unwrap();
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: items.len() as u64,
         first_seq: 1,
         items,
@@ -50,7 +50,7 @@ fn acts(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Action> {
         .collect()
 }
 
-fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Request> {
+fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<ContextRequest> {
     effects(commands)
         .into_iter()
         .filter_map(|c| match c {
@@ -96,7 +96,7 @@ fn approvals_offer_each_always_option_in_its_own_words_bound_to_the_card(cx: &mu
                 card: card.clone(),
             }
             .wire("a");
-            assert_eq!(method, "claude.approve");
+            assert_eq!(method, "sessions.approve");
             assert_eq!(
                 params,
                 json!({"sessionId":"a","decision":"yes","alwaysOption":"req-1:0","requestId":"req-1"})
@@ -159,7 +159,7 @@ fn thinking_starts_collapsed_and_compaction_reads_as_a_divider(cx: &mut TestAppC
     assert!(visual.debug_bounds("thinking-body").is_none());
     assert!(visual.debug_bounds("compaction-row").is_some());
     workspace.read_with(&visual, |this, _| {
-        let rows = &this.view.transcript.rows;
+        let rows = &this.view.conversation.transcript.rows;
         assert_eq!(rows[1].role, "Thinking");
         assert_eq!(rows[2].text, "Fixed.", "reasoning never joins the reply");
         assert_eq!(rows[3].text, "Context compacted (auto) · 25k → 2.8k tokens");
@@ -187,7 +187,7 @@ fn sent_mcp_prompts_read_by_server_and_prompt_and_keep_the_raw_command(cx: &mut 
     show(&workspace, &mut visual, view);
     let line = visual.debug_bounds("mcp-command").unwrap();
     workspace.read_with(&visual, |this, _| {
-        let rows = &this.view.transcript.rows;
+        let rows = &this.view.conversation.transcript.rows;
         assert_eq!(rows[0].text, "/compact");
         assert_eq!(rows[1].role, "Command");
         assert_eq!(rows[1].copy_text(), "/mcp__demo__greet Bob");
@@ -241,43 +241,40 @@ fn rewind_files_previews_first_and_only_then_restores(cx: &mut TestAppContext) {
         "Codex's undo is not offered on Claude"
     );
     tap(&mut visual, "rewind-files");
-    let preview = Request::RewindFiles {
+    let preview = SessionsRequest::RewindFiles {
         session: "a".into(),
         message: UUID.into(),
         preview: true,
     };
     assert!(matches!(requests(&mut commands).as_slice(),
-        [Request::RewindFiles { message, preview: true, .. }] if message == UUID));
+        [ContextRequest::Sessions(SessionsRequest::RewindFiles { message, preview: true, .. })] if message == UUID));
     assert!(visual.debug_bounds("message-action-panel").is_some());
     assert!(visual.debug_bounds("rewind-files-confirm").is_none());
     request_state(
         &workspace,
         &mut visual,
-        preview,
+        preview.into(),
         1,
         json!({"ok":true,"result":{"canRewind":true,"filesChanged":["/w/a.rs"],"insertions":0,"deletions":3}}),
     );
     tap(&mut visual, "rewind-files-confirm");
     assert!(matches!(requests(&mut commands).as_slice(),
-        [Request::RewindFiles { message, preview: false, .. }] if message == UUID));
+        [ContextRequest::Sessions(SessionsRequest::RewindFiles { message, preview: false, .. })] if message == UUID));
     // A refusal is shown in the CLI's words.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "rewind-files",
-                wks_native::features::RequestState {
-                    request: Request::RewindFiles {
+            view.put_request(wks_native::requests::RequestState {
+                    request: SessionsRequest::RewindFiles {
                         session: "a".into(),
                         message: UUID.into(),
                         preview: false,
-                    },
+                    }.into(),
                     number: 2,
                     loading: false,
                     error: Some("daemon returned 502 Bad Gateway: {\"ok\":false,\"error\":\"No file checkpoint found for this message.\"}".into()),
                     value: Arc::new(serde_json::Value::Null),
-                },
-            );
+                });
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -310,7 +307,7 @@ fn codex_messages_offer_undo_and_fork_only_with_a_uuid_and_access(cx: &mut TestA
     tap(&mut visual, "fork-from-here");
     tap(&mut visual, "fork-confirm");
     assert!(matches!(requests(&mut commands).as_slice(),
-        [Request::Fork { session, at: Some(at), label: None }] if session == "a" && at == "u-1"));
+        [ContextRequest::Launch(LaunchRequest::Fork { session, at: Some(at), label: None })] if session == "a" && at == "u-1"));
 }
 
 // Debug bounds outlive the frame that drew them, so each "not offered"
@@ -326,7 +323,7 @@ fn a_tier_without_the_calls_shows_no_history_controls(cx: &mut TestAppContext) {
         json!([{"kind":"user_message","text":"Refactor it","uuid":"u-1"}]),
         json!({}),
     );
-    limited.methods = Some(Arc::new(vec!["agents.sendMessage".into()]));
+    limited.shell.methods = Some(Arc::new(vec!["sessions.sendMessage".into()]));
     show(&workspace, &mut visual, limited);
     assert!(visual.debug_bounds("message-receipt").is_none());
     assert!(visual.debug_bounds("undo-from-here").is_none());
@@ -405,7 +402,7 @@ fn session_page_compacts_forks_and_reconnects_mcp_servers(cx: &mut TestAppContex
     tap(&mut visual, "fork-session");
     assert!(matches!(
         requests(&mut commands).as_slice(),
-        [Request::Fork { at: None, .. }]
+        [ContextRequest::Launch(LaunchRequest::Fork { at: None, .. })]
     ));
     assert!(visual.debug_bounds("mcp-reconnect-0").is_none());
     tap(&mut visual, "mcp-reconnect-1");
@@ -584,8 +581,8 @@ fn nothing_reported_means_no_status_chips_and_no_plan_toggle(cx: &mut TestAppCon
 /// elicitation from `server` when one is given.
 fn asking(card: &str, server: Option<&str>, questions: serde_json::Value) -> View {
     let mut view = state("a");
-    let session = &mut Arc::make_mut(&mut view.sessions)[0];
-    session.state = "question".into();
+    let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
+    session.mode = Some("question".into());
     let mut row = json!({"pendingRequestId":card,"pendingQuestions":questions,
         "pendingQuestionSource":"question"});
     if let Some(server) = server {
@@ -619,7 +616,7 @@ fn an_mcp_link_opens_only_once_its_open_answer_is_accepted(cx: &mut TestAppConte
     );
     // A refusal opens nothing.
     let mut refused = view.clone();
-    refused.receipt = Some(Receipt {
+    refused.sessions.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::Answers(vec!["Open".into()], Some("e-1".into())),
@@ -631,7 +628,7 @@ fn an_mcp_link_opens_only_once_its_open_answer_is_accepted(cx: &mut TestAppConte
     tap(&mut visual, "elicitation-open");
     effects(&mut commands);
     let mut accepted = view;
-    accepted.receipt = Some(Receipt {
+    accepted.sessions.receipt = Some(ActionReceipt {
         number: 2,
         session: "a".into(),
         action: Action::Answers(vec!["Open".into()], Some("e-1".into())),
@@ -668,7 +665,7 @@ fn a_look_alike_agent_question_is_never_an_mcp_elicitation(cx: &mut TestAppConte
         [Action::Answers(answers, Some(card))] if answers == &["Open"] && card == "q-1"));
     let accepted = {
         let mut view = asking("q-1", None, link_card());
-        view.receipt = Some(Receipt {
+        view.sessions.receipt = Some(ActionReceipt {
             number: 1,
             session: "a".into(),
             action: Action::Answers(vec!["Open".into()], Some("q-1".into())),
@@ -761,7 +758,10 @@ fn a_card_that_changes_before_the_click_gets_a_fresh_answer(cx: &mut TestAppCont
     // The same words on a new card: the pick is gone and Send binds c-2.
     show(&workspace, &mut visual, asking("c-2", None, questions));
     workspace.read_with(&visual, |this, cx| {
-        assert_eq!(this.tools.question_card.as_deref(), Some("c-2"));
+        assert_eq!(
+            this.tools.question_card.as_ref().map(|id| id.as_str()),
+            Some("c-2")
+        );
         assert!(!this.answers_ready(cx));
     });
     effects(&mut commands);
@@ -773,7 +773,7 @@ fn a_card_that_changes_before_the_click_gets_a_fresh_answer(cx: &mut TestAppCont
     // the card changes under it.
     let approval = |card: &str| {
         let mut view = state("a");
-        Arc::make_mut(&mut view.sessions)[0].merge(&json!({"provider":"claude",
+        Arc::make_mut(&mut view.sessions.roster)[0].merge(&json!({"provider":"claude",
             "pendingRequestId":card,"pendingApproval":{"toolName":"Bash","requestId":card}}));
         view
     };
@@ -781,7 +781,10 @@ fn a_card_that_changes_before_the_click_gets_a_fresh_answer(cx: &mut TestAppCont
     tap(&mut visual, "deny-with-note");
     workspace.read_with(&visual, |this, _| {
         assert!(this.extras.deny_open);
-        assert_eq!(this.tools.deny_card.as_deref(), Some("r-1"));
+        assert_eq!(
+            this.tools.deny_card.as_ref().map(|id| id.as_str()),
+            Some("r-1")
+        );
     });
     show(&workspace, &mut visual, approval("r-2"));
     workspace.read_with(&visual, |this, _| assert!(!this.extras.deny_open));
@@ -805,23 +808,23 @@ fn a_new_rewind_preview_supersedes_and_a_late_one_offers_retry(cx: &mut TestAppC
     effects(&mut commands);
     tap(&mut visual, "rewind-files");
     assert!(matches!(requests(&mut commands).as_slice(),
-        [Request::RewindFiles { message, preview: true, .. }] if message == "u-1"));
+        [ContextRequest::Sessions(SessionsRequest::RewindFiles { message, preview: true, .. })] if message == "u-1"));
     // Still loading: the panel can always be left.
     request_state(
         &workspace,
         &mut visual,
-        Request::RewindFiles {
+        ContextRequest::Sessions(SessionsRequest::RewindFiles {
             session: "a".into(),
             message: "u-1".into(),
             preview: true,
-        },
+        }),
         1,
         serde_json::Value::Null,
     );
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.get_mut("rewind-files").unwrap().loading = true;
+            view.sessions.rewind.loading = true;
             if let Some(action) = this.tools.message_action.as_mut() {
                 action.asked_at = std::time::Instant::now() - session_tools::REWIND_WAIT;
             }
@@ -835,7 +838,7 @@ fn a_new_rewind_preview_supersedes_and_a_late_one_offers_retry(cx: &mut TestAppC
     // Late: Retry asks again (a fresh preview, which supersedes the old).
     tap(&mut visual, "rewind-retry");
     assert!(matches!(requests(&mut commands).as_slice(),
-        [Request::RewindFiles { message, preview: true, .. }] if message == "u-1"));
+        [ContextRequest::Sessions(SessionsRequest::RewindFiles { message, preview: true, .. })] if message == "u-1"));
     tap(&mut visual, "message-action-cancel");
     workspace.read_with(&visual, |this, _| {
         assert!(this.tools.message_action.is_none())
@@ -861,5 +864,5 @@ fn a_confirmed_delivery_is_shown_with_dismiss(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("queue-confirmed").is_some());
     tap(&mut visual, "queue-confirmed-dismiss");
     assert!(matches!(acts(&mut commands).as_slice(),
-        [Action::Queue(wks_native::queue::Op::Remove(id))] if id == "q-9"));
+        [Action::Queue(wks_native::sessions::message_queue::Op::Remove(id))] if id == "q-9"));
 }

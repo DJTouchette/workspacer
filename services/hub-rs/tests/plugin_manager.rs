@@ -68,13 +68,13 @@ fn typed_settings_are_atomic_secret_redacted_and_persistent() {
 #[test]
 fn manifests_reject_namespace_secrets_and_ui_escapes() {
     for patch in [
-        json!({"provides":["agents.spawn"]}),
+        json!({"provides":["launch.spawn"]}),
         json!({"ui":"../"}),
         json!({"ui":"C:\\secret"}),
         json!({"ui":"."}),
         json!({"settings":[{"key":"k","type":"string","secret":true,"scope":"project"}]}),
         json!({"settings":[{"key":"k","type":"string","secret":true,"default":"plaintext"}]}),
-        json!({"tools":[{"name":"x","description":"x","method":"agents.spawn"}]}),
+        json!({"tools":[{"name":"x","description":"x","method":"launch.spawn"}]}),
     ] {
         let mut value = json!({"id":"fixture","apiVersion":"1"});
         value
@@ -87,6 +87,38 @@ fn manifests_reject_namespace_secrets_and_ui_escapes() {
                 .validate()
                 .is_err()
         );
+    }
+}
+#[test]
+fn manifests_cannot_claim_current_or_retired_core_namespaces() {
+    let claim = |id: &str| {
+        serde_json::from_value::<Manifest>(json!({"id":id,"apiVersion":"1"}))
+            .unwrap()
+            .validate()
+    };
+    for id in [
+        "sessions",
+        "launch.extra",
+        "claude",
+        "desktop",
+        "providers",
+        "layouts",
+        "host",
+        "brief",
+        "replay",
+        "projects",
+        "agents",
+        "agent",
+        "fleetWorkflows",
+        "pr",
+        "notify",
+        "claude.helper",
+    ] {
+        let error = claim(id).unwrap_err().to_string();
+        assert!(error.contains("namespace"), "{id}: {error}");
+    }
+    for id in ["example.clock", "workspacer.editor", "claudeish", "hostess"] {
+        assert!(claim(id).is_ok(), "{id}");
     }
 }
 #[tokio::test]
@@ -268,8 +300,15 @@ fn serve_archive(bytes: Vec<u8>) -> String {
     let address = listener.local_addr().unwrap();
     std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        let mut request = [0; 4096];
-        socket.read(&mut request).unwrap();
+        // Read the whole request head before answering, however it arrives.
+        let (mut request, mut chunk) = (Vec::new(), [0; 4096]);
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let read = socket.read(&mut chunk).unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&chunk[..read]);
+        }
         write!(
             socket,
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

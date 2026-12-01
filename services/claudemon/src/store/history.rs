@@ -46,7 +46,7 @@ pub struct HistoryFacts {
     pub id: String,
     pub cwd: String,
     pub provider: String,
-    pub transport: &'static str,
+    pub transport: String,
     pub title: Option<String>,
     pub transcript_path: Option<String>,
     pub config_root: Option<String>,
@@ -63,11 +63,8 @@ impl HistoryFacts {
         Self {
             id: state.session_id.clone(),
             cwd: state.cwd.clone().unwrap_or_default(),
-            provider: state.provider.clone(),
-            transport: match state.transport {
-                crate::session::Transport::Pty => "pty",
-                crate::session::Transport::Stream => "stream",
-            },
+            provider: state.provider.to_string(),
+            transport: state.transport.to_string(),
             title: state
                 .thread_name
                 .as_deref()
@@ -191,7 +188,11 @@ impl HistoryRow {
             "ended_at": self.ended_at,
             "tool_calls": self.tool_calls,
             "user_prompts": self.user_prompts,
-            "first_prompt": self.first_prompt,
+            // An old Claude session recorded its launch preamble as its
+            // first prompt; show what the user typed, or nothing.
+            "first_prompt": self.first_prompt.as_deref().and_then(|prompt| {
+                crate::session::launch_preamble::visible_prompt(&self.id, prompt)
+            }),
             "transcript_copy": self.copy.as_ref().is_some_and(|c| Path::new(&c.copy).is_file()),
             "history": true,
         })
@@ -398,6 +399,7 @@ impl Db {
         if found.is_some() {
             tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
             tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+            tx.execute("DELETE FROM launch_preambles WHERE session_id = ?1", [id])?;
         }
         tx.commit()?;
         Ok(found)

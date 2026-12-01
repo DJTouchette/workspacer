@@ -4,8 +4,8 @@ date: 2026-10-05
 confidence: high
 suggested_doc: agent-spawn
 related_paths:
-  - services/hub-rs/src/services/spawn_plan.rs
-  - services/hub-rs/src/services/agent_spawn.rs
+  - services/hub-rs/src/services/launch/spawn_plan.rs
+  - services/hub-rs/src/services/launch/agent_spawn.rs
   - apps/desktop/src/main/services/fleetPermissions.ts
   - apps/native/src/ui/settings.rs
 promoted: false

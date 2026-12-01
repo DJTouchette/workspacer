@@ -98,7 +98,7 @@ async fn shell_items_run_to_completion_with_exit_code_and_output_tail() {
         }
     }
     assert_eq!(seen, ["queued", "running", "done"]);
-    let resources = client.call("host.resources", json!({})).await.unwrap();
+    let resources = client.call("hosts.resources", json!({})).await.unwrap();
     assert_eq!(resources["queue"]["shellSlots"], 2);
     assert_eq!(resources["queue"]["shellRunning"], 0);
     assert_eq!(resources["queue"]["gate"]["open"], true);
@@ -141,7 +141,7 @@ async fn shell_slots_hold_the_second_item_until_the_first_exits() {
     let waiting = item(&client, &second["item"]["id"]).await;
     assert_eq!(waiting["state"], "queued");
     assert_eq!(waiting["waitReason"], "no free shell slot (1/1 running)");
-    let resources = client.call("host.resources", json!({})).await.unwrap();
+    let resources = client.call("hosts.resources", json!({})).await.unwrap();
     assert_eq!(resources["queue"]["shellRunning"], 1);
     assert_eq!(resources["queue"]["queued"], 1);
     // A running item cannot be cancelled.
@@ -290,9 +290,9 @@ async fn only_the_owner_submits_shell_work_or_changes_limits() {
             .is_err()
     );
     let link = json!({"localPath":directory.path(),"peer":"mac","peerPath":"/Users/dj/app"});
-    for method in ["projects.setLink", "projects.removeLink"] {
+    for method in ["projectLinks.set", "projectLinks.remove"] {
         let mut params = link.clone();
-        if method == "projects.removeLink" {
+        if method == "projectLinks.remove" {
             params.as_object_mut().unwrap().remove("peerPath");
         }
         let refused = operator.call(method, params).await.unwrap_err();
@@ -306,9 +306,9 @@ async fn only_the_owner_submits_shell_work_or_changes_limits() {
     for method in [
         "queue.list",
         "queue.config",
-        "host.resources",
-        "projects.links",
-        "projects.linkMatrix",
+        "hosts.resources",
+        "projectLinks.list",
+        "projectLinks.matrix",
     ] {
         viewer.call(method, json!({})).await.unwrap();
     }
@@ -694,7 +694,7 @@ async fn a_job_with_host_local_enqueues_and_records_where_it_went() {
             .call(
                 "jobs.upsert",
                 json!({"name":"bad","host":"local","trigger":{"kind":"manual"},
-                    "action":{"kind":"call","call":{"method":"sessions.list"}}}),
+                    "action":{"kind":"call","call":{"method":"layoutPresets.list"}}}),
             )
             .await
             .is_err()
@@ -741,7 +741,7 @@ async fn project_links_translate_the_cwd_for_named_and_any_submits() {
     let watcher = Client::connect(&hubs.local.handle()).await.unwrap();
     let mut events = watcher.events();
     watcher
-        .topics(BTreeSet::from(["projects.linksChanged".to_owned()]))
+        .topics(BTreeSet::from(["projectLinks.changed".to_owned()]))
         .await
         .unwrap();
     let pwd_in = |cwd: &Path, host: &str| {
@@ -828,7 +828,7 @@ async fn project_links_translate_the_cwd_for_named_and_any_submits() {
     // The owner links it: now it is used, and the change is published.
     let saved = owner
         .call(
-            "projects.setLink",
+            "projectLinks.set",
             json!({"localPath": local_web, "peer": "box", "peerPath": peer_web}),
         )
         .await
@@ -838,7 +838,7 @@ async fn project_links_translate_the_cwd_for_named_and_any_submits() {
     let event = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let event = events.recv().await.unwrap();
-            if event.topic == "projects.linksChanged" {
+            if event.topic == "projectLinks.changed" {
                 return event;
             }
         }
@@ -847,7 +847,7 @@ async fn project_links_translate_the_cwd_for_named_and_any_submits() {
     .unwrap();
     assert_eq!(event.data.unwrap(), saved);
     assert_eq!(
-        owner.call("projects.links", json!({})).await.unwrap(),
+        owner.call("projectLinks.list", json!({})).await.unwrap(),
         saved
     );
     let landed = owner
@@ -866,7 +866,7 @@ async fn project_links_translate_the_cwd_for_named_and_any_submits() {
     assert_eq!(targets["targets"][1]["resolvedVia"], "link");
 
     // The matrix: the linked local project against every configured peer.
-    let matrix = owner.call("projects.linkMatrix", json!({})).await.unwrap();
+    let matrix = owner.call("projectLinks.matrix", json!({})).await.unwrap();
     let web = matrix["projects"]
         .as_array()
         .unwrap()
@@ -893,7 +893,7 @@ async fn project_links_translate_the_cwd_for_named_and_any_submits() {
     );
     let removed = owner
         .call(
-            "projects.removeLink",
+            "projectLinks.remove",
             json!({"localPath": local_web, "peer": "box"}),
         )
         .await
@@ -902,7 +902,7 @@ async fn project_links_translate_the_cwd_for_named_and_any_submits() {
     assert!(
         owner
             .call(
-                "projects.setLink",
+                "projectLinks.set",
                 json!({"localPath": local_web, "peer": "box", "peerPath": "relative"})
             )
             .await

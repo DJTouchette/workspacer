@@ -98,9 +98,9 @@ def fake_hub(root):
                     out = {"path": req.get("params", {}).get("path") or "/work", "parent": "/", "home": "/work", "dirs": []}
                 elif method == "git.status":
                     out = {"branch": "main", "files": []}
-                elif method == "claude.listModels":
+                elif method == "launch.models":
                     out = {"aliases": [{"model": "opus", "label": "Opus"}]}
-                elif method == "agents.spawn":
+                elif method == "launch.spawn":
                     await send({"op": "error", "id": req["id"], "error": "fixture refuses all launches"})
                     continue
                 await send({"op": "result", "id": req["id"], "result": out})
@@ -233,7 +233,7 @@ def main():
         final = json.loads((root / "saved.json").read_text())
         assert final["projects"]["/work/web/"]["favourite"] is False
         assert final["projects"]["/work/api"]["label"] == "API Server"
-        assert not any(r["method"] == "agents.spawn" for r in calls())
+        assert not any(r["method"] == "launch.spawn" for r in calls())
         (root / "result.json").write_text(json.dumps({"passed": True, **identity}, indent=2))
     finally:
         for _, process in reversed(processes):

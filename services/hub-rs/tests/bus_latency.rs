@@ -114,7 +114,7 @@ async fn hub_samples(payload: &Value, count: usize) -> Vec<Duration> {
     let mut subscriber = connect(address).await;
     write(
         &mut subscriber,
-        Message::Text(json!({"op":"subscribe","topics":["agent.*"]}).to_string()),
+        Message::Text(json!({"op":"subscribe","topics":["sessions.*"]}).to_string()),
     )
     .await;
     let Message::Text(ack) = receive(&mut subscriber).await else {
@@ -126,7 +126,11 @@ async fn hub_samples(payload: &Value, count: usize) -> Vec<Duration> {
     );
     let mut publisher = connect(address).await;
     let frame = serde_json::to_string(&Frame {
-        event: Some(Event::new("agent.snapshot", "workspacer", payload.clone())),
+        event: Some(Event::new(
+            "sessions.snapshot",
+            "workspacer",
+            payload.clone(),
+        )),
         ..Frame::op("publish")
     })
     .unwrap();
@@ -144,7 +148,7 @@ async fn hub_samples(payload: &Value, count: usize) -> Vec<Duration> {
         let received: Frame = serde_json::from_str(&received).unwrap();
         assert_eq!(received.op, "event");
         let event = received.event.unwrap();
-        assert_eq!(event.topic, "agent.snapshot");
+        assert_eq!(event.topic, "sessions.snapshot");
         assert_eq!(event.data.as_ref(), Some(payload));
     }
     publisher.close(None).await.unwrap();
@@ -191,10 +195,11 @@ async fn floor_samples(payload_bytes: usize, count: usize) -> Vec<Duration> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "optimized latency guard; make test-hub-latency runs this explicitly in Linux CI"]
 async fn mature_snapshot_p99_share_stays_within_retained_five_millisecond_budget() {
-    assert!(
-        !cfg!(debug_assertions),
-        "run this budget with --release; Rust debug timings are not comparable to optimized Go"
-    );
+    if cfg!(debug_assertions) {
+        panic!(
+            "run this budget with --release; Rust debug timings are not comparable to optimized Go"
+        );
+    }
     if cfg!(windows) || std::env::var("WORKSPACER_BUS_LATENCY_INSTRUMENTED").as_deref() == Ok("1") {
         println!(
             "{}",

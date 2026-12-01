@@ -2,6 +2,7 @@ use crate::client::Client;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::time::Duration;
+use workspacer_kernel::methods;
 pub(super) fn prepare(params: &mut Value, session: &str) -> Result<()> {
     if !session.is_empty() {
         params["parentSessionId"] = session.into();
@@ -129,7 +130,7 @@ fn resolve_defaults(params: &mut Value, config: &Value) -> Result<()> {
 pub(super) async fn call(client: &Client, method: &str, mut params: Value) -> Result<Value> {
     let config = if needs_config(&params) {
         client
-            .call("config.get", json!({}))
+            .call(methods::CONFIG_GET, json!({}))
             .await
             .unwrap_or(Value::Null)
     } else {
@@ -167,16 +168,21 @@ pub(super) async fn call(client: &Client, method: &str, mut params: Value) -> Re
         );
     }
     let message = params["message"].as_str().unwrap_or("");
-    if !message.trim().is_empty() && receipt["messageQueued"] != true {
-        if receipt.get("messageQueued").is_some() {
+    let read = crate::services::launch::receipt::SpawnReceipt::read(&receipt);
+    if !message.trim().is_empty() && !read.message_queued() {
+        if read.message_unconfirmed() {
             bail!(
                 "Spawn was accepted but its first message was not confirmed; do not repeat the spawn or blindly retry delivery. Receipt: {receipt}"
             );
         }
-        let Some(id) = receipt["sessionId"]
-            .as_str()
+        // An old provider's receipt can be the bare session id.
+        let Some(id) = read
+            .session_id
+            .as_ref()
+            .map(|id| id.as_str())
             .or_else(|| receipt.as_str())
             .filter(|id| !id.is_empty())
+            .map(str::to_owned)
         else {
             bail!(
                 "Spawn may have started but no session identity was returned; do not repeat it. Receipt: {receipt}"
@@ -186,9 +192,9 @@ pub(super) async fn call(client: &Client, method: &str, mut params: Value) -> Re
             .split_once('/')
             .filter(|_| method.starts_with("hub:"))
         {
-            format!("{peer}/agents.sendMessage")
+            format!("{peer}/sessions.sendMessage")
         } else {
-            "agents.sendMessage".into()
+            "sessions.sendMessage".into()
         };
         if let Err(error) = client
             .call(&send, json!({"sessionId":id,"text":message}))

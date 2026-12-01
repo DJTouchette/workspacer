@@ -1,5 +1,6 @@
 //! Markdown tables: wrapping, scrolling, and every column reachable.
 use super::*;
+use crate::ui::workspace::file_viewer;
 
 #[gpui::test]
 fn markdown_table_cells_wrap_inside_their_column(cx: &mut TestAppContext) {
@@ -7,7 +8,7 @@ fn markdown_table_cells_wrap_inside_their_column(cx: &mut TestAppContext) {
     let long = "apps/native/src/ui/transcript.rs keeps growing with words that must wrap \
                     inside this column rather than run across the next one";
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 1,
         first_seq: 1,
         items: vec![Item {
@@ -43,13 +44,13 @@ fn show_assistant_markdown(
         workspace.update(cx, |this, cx| {
             // Later calls replace the message: a newer snapshot of the
             // same one-item conversation.
-            let mut view = if this.view.selected.is_some() {
+            let mut view = if this.view.sessions.selected.is_some() {
                 (*this.view).clone()
             } else {
                 state("a")
             };
-            let seq = view.transcript.seq.unwrap_or(0) + 1;
-            view.transcript.snapshot(ConversationSnapshot {
+            let seq = view.conversation.transcript.seq.unwrap_or(0) + 1;
+            view.conversation.transcript.snapshot(ConversationSnapshot {
                 seq,
                 first_seq: 1,
                 items: vec![Item {

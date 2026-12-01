@@ -52,7 +52,7 @@ async fn publish_until_observed(
 
 fn snapshot(id: &str, mode: &str) -> Event {
     Event::new(
-        "agent.snapshot",
+        "sessions.snapshot",
         "brain",
         json!({"sessionId":id,"session_id":id,"mode":mode,"status":if mode=="stopped"{"ended"}else{"active"}}),
     )
@@ -131,19 +131,6 @@ async fn sidebar_set_is_hub_maintained_shared_and_persistent() {
     })
     .await;
 
-    // Low-level pin/unpin.
-    let pinned = client
-        .call("sessionOpen.set", json!({"sessionId":"pin","open":true}))
-        .await
-        .unwrap();
-    assert!(pinned["open"].get("pin").is_some());
-    assert!(
-        client
-            .call("sessionOpen.set", json!({"sessionId":"pin"}))
-            .await
-            .is_err()
-    );
-
     // A second session is live when the hub stops: it must stay Paused.
     handle
         .publish_wait(snapshot("paused-1", "responding"))
@@ -194,7 +181,7 @@ async fn sidebar_set_is_hub_maintained_shared_and_persistent() {
 }
 
 #[tokio::test]
-async fn view_reads_the_sidebar_and_triage_may_pin_snooze_clean_up_and_bulk_hide() {
+async fn view_reads_the_sidebar_and_triage_may_snooze_clean_up_and_bulk_hide() {
     use workspacer_hub::auth::{self, Scope};
     let dir = tempfile::tempdir().unwrap();
     let mut options = options(dir.path());
@@ -216,13 +203,6 @@ async fn view_reads_the_sidebar_and_triage_may_pin_snooze_clean_up_and_bulk_hide
         ];
         let writes = [
             client
-                .call(
-                    "sessionOpen.set",
-                    json!({"sessionId":format!("pin-{}", scope.name()),"open":true}),
-                )
-                .await
-                .is_ok(),
-            client
                 .call("sessionOpen.snoozeCleanup", json!({}))
                 .await
                 .is_ok(),
@@ -241,15 +221,15 @@ async fn view_reads_the_sidebar_and_triage_may_pin_snooze_clean_up_and_bulk_hide
         match scope {
             Scope::View => {
                 assert_eq!(reads, [true, true]);
-                assert_eq!(writes, [false; 4], "view may not change the sidebar");
+                assert_eq!(writes, [false; 3], "view may not change the sidebar");
             }
             Scope::Triage => {
                 assert_eq!(reads, [true, true]);
-                assert_eq!(writes, [true; 4]);
+                assert_eq!(writes, [true; 3]);
             }
             _ => {
                 assert_eq!(reads, [false, false], "provider holds neither");
-                assert_eq!(writes, [false; 4]);
+                assert_eq!(writes, [false; 3]);
             }
         }
         client.close();

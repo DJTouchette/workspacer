@@ -8,12 +8,6 @@ related_paths:
   - "services/hub-rs/src/runtime/federation_routing_tests.rs"
   - "services/hub-rs/tests/federation.rs"
   - "services/hub-rs/assets/web/mobile.html"
-  - "apps/desktop/src/main/services/federationBridge.ts"
-  - "apps/desktop/src/main/ipcFederationRouting.test.ts"
-  - "apps/desktop/src/main/lib/snapshotLiveness.ts"
-  - "apps/desktop/src/renderer/src/lib/federation.ts"
-  - "apps/desktop/src/renderer/src/components/HubChip.tsx"
-  - "apps/desktop/src/renderer/src/backend/webBackend.ts"
   - "apps/tui/src/federation.rs"
   - "docs/hub-federation.md"
 owner: Damien Touchette
@@ -39,8 +33,10 @@ This crosswalk does not certify platform or release gates.
 ## One local connection, peer provenance
 
 `services/hub/internal/federation/federation.go` creates outbound bus links to
-named peers. Its forwarding list is `agent.*` and `workflow.*` (the Rust
-`FORWARD_TOPICS` adds `host.*` and `queue.*` for the work queue; see
+named peers. Its forwarding list was `agent.*` and `workflow.*`; the Rust
+`FORWARD_TOPICS` forwards `sessions.*` (the session feed, renamed from
+`agent.*`), `agent.dispatch.*`, `workflow.*`, and `hosts.*` and `queue.*` for
+the work queue (see
 [hub-work-queue](hub-work-queue.md)). Forwarded events
 receive the peer name on the envelope and a fresh local broker identity; already
 hub-stamped events are dropped rather than relayed again. This is one-hop event
@@ -59,17 +55,9 @@ contain name, URL, token and optional dispatch (default false). Dispatch is an
 explicit worker-execution opt-in, distinct from linking a peer to view its fleet.
 The configured peer credential limits operations at the destination.
 
-Two save paths currently differ:
-
-- Hub `federation.peersConfig` and `federation.savePeersConfig` require actual
-  authenticated-host ownership. They redact tokens on read, preserve an omitted
-  token, clear an explicitly empty token, validate/persist the new set, and call
-  `Controller.Replace` to replace live links without restarting the hub.
-- The legacy desktop IPC writer persists the file and restarts its app-owned hub;
-  it leaves an adopted external hub running. Remote-client mode does not start a
-  local hub just to reload a file for it.
-
-The web backend uses the hub methods; it is no longer a read-only null stub.
+The hub reads the peers file at startup only. The Electron-only owner editor
+(`federation.peersConfig` / `federation.savePeersConfig`, with live link
+replacement) was dropped with the desktop app; edit the file and restart.
 An operator-scoped credential alone is not the host credential required by these
 administrative handlers. Keep token secrecy, duplicate-name validation and
 keep-versus-clear semantics in parity when changing either path.
@@ -116,7 +104,7 @@ reconnects reseed rather than assuming the missed deltas will replay.
 The desktop can attach a GUI-only viewer to a peer session without creating a
 local MessagePort. Its gate housekeeping can no-op for that remote row; explicit
 local-only operations remain refused. Remote model switching is now qualified
-through `hub:<peer>/claude.setModel`, with only the accepted canonical result
+through `hub:<peer>/sessions.setModel`, with only the accepted canonical result
 updating the mirror. Do not repeat the old blanket claim that every remote model
 switch is forbidden. Separate permission/effort/handoff/terminal handlers have
 their own current routing rules.

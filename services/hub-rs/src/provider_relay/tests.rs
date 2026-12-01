@@ -1,17 +1,18 @@
 use super::*;
+use crate::Options;
 #[test]
 fn declarations_do_not_export_arbitrary_installed_handlers() {
     let available = BTreeSet::from([
         "config.get".into(),
         "jobs.upsert".into(),
         "plugin.private".into(),
-        "agents.spawn".into(),
+        "launch.spawn".into(),
         "files.upload".into(),
     ]);
     let catalog = methods::offered(Scope::Catalog, &available);
     assert!(catalog.contains_key("config.get"));
     assert!(!catalog.contains_key("jobs.upsert"));
-    assert!(!catalog.contains_key("agents.spawn"));
+    assert!(!catalog.contains_key("launch.spawn"));
     let full = methods::offered(Scope::Full, &available);
     assert_eq!(full["files.receiveUpload"], "files.upload");
     assert!(!full.contains_key("plugin.private"));
@@ -62,7 +63,7 @@ async fn catalog_relay_preserves_remote_identity_and_named_liveness() {
         async move {
             writes.fetch_add(1, Ordering::SeqCst);
             if value["hold"] == true { entered.notify_one(); release.notified().await; }
-            Ok(json!({"scope":caller.scope,"host":caller.authenticated_host,"value":value}))
+            Ok(json!({"scope":caller.scope,"host":caller.authenticated_host,"keepsHostTrusted":caller.keeps_host_trusted_config(),"value":value}))
         }
     });
     let worker = crate::Hub::start(options).unwrap();
@@ -107,6 +108,14 @@ async fn catalog_relay_preserves_remote_identity_and_named_liveness() {
             .await
             .unwrap(),
     );
+    // The central owner's call arrives as the host, but a catalog relay
+    // never passes on the trust to write host-trusted config keys.
+    let owner_save = host
+        .call("config.save", json!({"terminal":{"shell":"/bin/sh"}}))
+        .await
+        .unwrap();
+    assert_eq!(owner_save["host"], true);
+    assert_eq!(owner_save["keepsHostTrusted"], false);
     let info = host.call("brain.info", json!({})).await.unwrap();
     assert_eq!(info["node"], "worker-1");
     assert_eq!(info["runtime"], "rust");
@@ -211,7 +220,7 @@ async fn catalog_relay_preserves_remote_identity_and_named_liveness() {
     .unwrap();
     assert_eq!(
         writes.load(Ordering::SeqCst),
-        2,
+        3,
         "reconnect must not replay an accepted mutation"
     );
     assert_eq!(
@@ -221,7 +230,7 @@ async fn catalog_relay_preserves_remote_identity_and_named_liveness() {
             .unwrap()["host"],
         false
     );
-    assert_eq!(writes.load(Ordering::SeqCst), 3);
+    assert_eq!(writes.load(Ordering::SeqCst), 4);
     view.close();
     operator_client.close();
     host.close();
@@ -439,6 +448,7 @@ async fn withheld_registration_recovers_after_other_owner_eviction_without_recon
         &Frame {
             methods: vec!["brain.info".into()],
             wants_caller_context: true,
+            hub_protocol: crate::protocol::HUB_PROTOCOL,
             ..Frame::op("register")
         },
     )
@@ -596,7 +606,7 @@ async fn withheld_registration_recovers_after_other_owner_eviction_without_recon
 }
 
 #[test]
-fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
+fn declared_scope_partition_matches_the_portable_contract() {
     let reference: Value =
         serde_json::from_str(include_str!("../../assets/brain-capabilities.json")).unwrap();
     let names = |value: &Value| -> BTreeSet<String> {
@@ -623,60 +633,16 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     assert_eq!(catalog, expected_catalog);
     assert!(catalog.is_subset(&full) && catalog.len() < full.len());
     for method in [
-        "agents.spawn",
+        "launch.spawn",
         "sessions.transcript",
-        "claude.approve",
+        "sessions.approve",
         "notifications.post",
         "search.project",
     ] {
         assert!(!catalog.contains(method));
     }
-    let desktop = include_str!("../../../../apps/desktop/src/main/services/hubCapabilities.ts");
-    let declarations = |name: &str| -> BTreeSet<String> {
-        regex::Regex::new(&format!(r"(?m)^\s*{name}\(\s*'([A-Za-z][A-Za-z0-9_.]*)'"))
-            .unwrap()
-            .captures_iter(desktop)
-            .map(|c| c[1].to_owned())
-            .collect()
-    };
-    let delegated = declarations("cat");
-    let main = declarations("registerCapability");
-    assert!(
-        delegated.len() >= 20 && main.len() >= 50,
-        "desktop declarations were not read"
-    );
-    assert!(delegated.is_subset(&catalog));
-    assert!(main.is_disjoint(&catalog));
-    assert!(main.contains("fs.readImage") && !delegated.contains("fs.readImage"));
-    assert!(main.contains("agents.summarizeStatus") && !full.contains("agents.summarizeStatus"));
     for methods in [&full, &catalog] {
         assert!(methods.contains("brain.info"));
-    }
-    assert!(!main.contains("brain.info") && !delegated.contains("brain.info"));
-    let overlaps: Value =
-        serde_json::from_str(include_str!("../../assets/provider-scope-overlaps.json")).unwrap();
-    let rows = overlaps["overlaps"].as_array().unwrap();
-    assert_eq!(
-        rows.len(),
-        59,
-        "review the declared overlap contract, do not silently shrink it"
-    );
-    let allowed: BTreeSet<String> = rows
-        .iter()
-        .map(|r| r["method"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        full.intersection(&main).cloned().collect::<BTreeSet<_>>(),
-        allowed
-    );
-    for row in rows {
-        assert!(!row["rationale"].as_str().unwrap().trim().is_empty());
-    }
-    for row in rows.iter().filter(|r| r["requiresAdoptedNote"] == true) {
-        assert!(desktop.contains(&format!(
-            "ADOPTED-DEGRADED: {}",
-            row["method"].as_str().unwrap()
-        )));
     }
     // The public typed boundary deliberately rejects unknown scopes rather than
     // silently broadening a misspelled selection to full registration.
@@ -684,7 +650,7 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
 }
 
 #[tokio::test]
-async fn desktop_hub_only_composition_leaves_notifications_with_desktop_provider() {
+async fn hub_only_composition_leaves_notifications_with_the_worker_provider() {
     let root = tempfile::tempdir().unwrap();
     let argv: Vec<std::ffi::OsString> = vec![
         "workspacer-rust".into(),
@@ -721,45 +687,45 @@ async fn desktop_hub_only_composition_leaves_notifications_with_desktop_provider
             .contains(&json!("notifications.post")),
         "hub-only must not claim log-only delivery"
     );
-    let mut desktop = hub.handle().connect().await.unwrap();
-    desktop.recv().await.unwrap();
-    desktop
+    let mut worker = hub.handle().connect().await.unwrap();
+    worker.recv().await.unwrap();
+    worker
         .send(Frame {
             methods: vec!["notifications.post".into()],
             ..Frame::op("register")
         })
         .unwrap();
-    let accepted = desktop.recv().await.unwrap();
+    let accepted = worker.recv().await.unwrap();
     assert_eq!(accepted.methods, ["notifications.post"]);
     let delivery = tokio::spawn(async move {
-        let call = desktop.recv().await.unwrap();
+        let call = worker.recv().await.unwrap();
         assert_eq!(call.method, "notifications.post");
         assert_eq!(
             call.params,
-            Some(json!({"title":"fixture","body":"desktop owned"}))
+            Some(json!({"title":"fixture","body":"worker owned"}))
         );
-        desktop
+        worker
             .send(Frame {
                 id: call.id,
-                result: Some(json!({"delivery":"desktop-fixture"})),
+                result: Some(json!({"delivery":"worker-fixture"})),
                 ..Frame::op("result")
             })
             .unwrap();
         // Keep the provider alive until the response has crossed the broker.
-        desktop
+        worker
     });
     let caller = Client::connect(&hub.handle()).await.unwrap();
     let result = caller
         .call(
             "notifications.post",
-            json!({"title":"fixture","body":"desktop owned"}),
+            json!({"title":"fixture","body":"worker owned"}),
         )
         .await
         .unwrap();
-    assert_eq!(result, json!({"delivery":"desktop-fixture"}));
-    let desktop = delivery.await.unwrap();
+    assert_eq!(result, json!({"delivery":"worker-fixture"}));
+    let worker = delivery.await.unwrap();
     caller.close();
-    drop(desktop);
+    drop(worker);
     tokio::task::spawn_blocking(move || hub.shutdown())
         .await
         .unwrap()
@@ -786,10 +752,13 @@ async fn partial_duplicate_ack_filters_ungranted_methods_and_shutdown_stops_retr
         let (stream, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
         socket
-            .send(Message::Text(json!({"op":"hello"}).to_string()))
+            .send(Message::Text(
+                json!({"op":"hello","hubProtocol":crate::protocol::HUB_PROTOCOL}).to_string(),
+            ))
             .await
             .unwrap();
         let first = frame(&mut socket).await;
+        assert_eq!(first.hub_protocol, crate::protocol::HUB_PROTOCOL);
         assert_eq!(first.op, "register");
         assert_eq!(first.methods, ["brain.info", "config.get"]);
         assert!(first.wants_caller_context);
@@ -880,4 +849,142 @@ async fn partial_duplicate_ack_filters_ungranted_methods_and_shutdown_stops_retr
     .unwrap()
     .unwrap();
     server.await.unwrap();
+}
+
+/// Hub protocol (`protocol::HUB_PROTOCOL`): a Node's relay refuses an
+/// upstream hub of another protocol and says so in its status; the central
+/// hub refuses a relay registration (its `brain.info` probe) that states
+/// another protocol or none.
+#[tokio::test]
+async fn relay_and_central_refuse_another_hub_protocol_with_a_reason() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                // A build before the hub protocol: no hubProtocol in hello.
+                let _ = socket
+                    .send(Message::Text(json!({"op":"hello"}).to_string()))
+                    .await;
+                while socket.next().await.is_some_and(|m| m.is_ok()) {}
+            });
+        }
+    });
+    let mut options = Options::default();
+    options.provider_relay = Some(Config {
+        url: format!("ws://{address}/bus"),
+        token: "fixture".into(),
+        scope: Scope::Catalog,
+        node_id: String::new(),
+        last_exit_file: None,
+        caller_token: None,
+    });
+    options = options.handler("config.get", |_, _| async { Ok(json!({})) });
+    let worker = crate::Hub::start(options).unwrap();
+    worker.ready().await.unwrap();
+    let admin = Client::connect(&worker.handle()).await.unwrap();
+    let detail = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let status = admin
+                .call("providerRelay.status", Value::Null)
+                .await
+                .unwrap();
+            let detail = status["detail"].as_str().unwrap_or("").to_owned();
+            if detail.contains("hub protocol") {
+                assert_eq!(status["connected"], false);
+                return detail;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        detail,
+        format!(
+            "the upstream hub runs an older Workspacer (hub protocol 1, this hub speaks {}); update both hubs to the same release",
+            crate::protocol::HUB_PROTOCOL
+        )
+    );
+    admin.close();
+    tokio::task::spawn_blocking(move || worker.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let central = crate::Hub::start(Options::default()).unwrap();
+    central.ready().await.unwrap();
+    for (protocol, accepted) in [
+        (0, false),
+        (1, false),
+        (crate::protocol::HUB_PROTOCOL, true),
+    ] {
+        let mut relay = central.handle().connect().await.unwrap();
+        assert_eq!(relay.recv().await.unwrap().op, "hello");
+        relay
+            .send(Frame {
+                methods: vec!["brain.info".into(), "fixture.relayed".into()],
+                wants_caller_context: true,
+                hub_protocol: protocol,
+                ..Frame::op("register")
+            })
+            .unwrap();
+        let reply = relay.recv().await.unwrap();
+        if accepted {
+            assert_eq!(reply.op, "registered");
+        } else {
+            assert_eq!(reply.op, "error");
+            assert!(
+                reply
+                    .error
+                    .starts_with("a Node relay runs an older Workspacer"),
+                "{}",
+                reply.error
+            );
+        }
+    }
+    central.shutdown().unwrap();
+}
+
+/// `config.save` keeps host-trusted keys (here `terminal.shell`) from the
+/// owner's own connection and from the owner's call through a full-scope
+/// relay; through a catalog-scope relay the same owner call drops them.
+#[tokio::test]
+async fn relayed_owner_saves_keep_host_trusted_config_only_at_full_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = Options::default();
+    options.token = "node-owner".into();
+    options.data_dir = Some(dir.path().join("hub"));
+    options.config_dir = Some(dir.path().join("config"));
+    let node = crate::Hub::start(options).unwrap();
+    node.ready().await.unwrap();
+    let upstream_owner = crate::auth::Identity::host("central-owner").provider_caller(7);
+    assert!(upstream_owner.authenticated_host);
+    let save = |client: Client, shell: &'static str| async move {
+        client
+            .call("config.save", json!({"terminal":{"shell":shell}}))
+            .await
+            .unwrap()["terminal"]["shell"]
+            .clone()
+    };
+    let direct = Client::connect(&node.handle()).await.unwrap();
+    assert_eq!(save(direct, "/bin/direct").await, "/bin/direct");
+    let full = Client::from_connection(
+        node.handle()
+            .connect_provider_caller(upstream_owner.clone(), Scope::Full)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(save(full, "/bin/full").await, "/bin/full");
+    let catalog = Client::from_connection(
+        node.handle()
+            .connect_provider_caller(upstream_owner, Scope::Catalog)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(save(catalog, "/bin/catalog").await, "/bin/full");
+    node.shutdown().unwrap();
 }

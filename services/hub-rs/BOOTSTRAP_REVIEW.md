@@ -11,15 +11,15 @@ hash and migration evidence are in `reviews/cmd-hub-main.json`.
 | --- | --- |
 | Broker, identity, scoped credentials, trusted proxy names | `runtime.rs::Hub::start` validates configuration before starting its dedicated actor runtime; `server.rs` and `server/policy.rs` apply credentials and Host/Origin checks at the actual listener. `http.rs` integration tests exercise the real adapter. Network listeners now require a host token; anonymous component startup is retired. |
 | Internal self-dial for jobs/quiescence/uploads | Owned `Handle` and internal `Client::connect_service` replace a TCP loopback credential channel. Runtime installs uploads, jobs, quiescence and remote administration before readiness. Internal identity remains distinct from a person's connection. |
-| Layout and Overview pacing persistence | `services::install` installs layout and pacing handlers using the selected data directory. Standard installs retain the historical workspacer-hub state directory; explicit config/data roots stay isolated. |
+| Layout and Overview pacing persistence | `services::shell::install` installs layout and pacing handlers using the selected data directory. Standard installs retain the historical workspacer-hub state directory; explicit config/data roots stay isolated. |
 | Routing, shared quota sampler, spawn ceiling and audit | Runtime creates one routing owner before installing handlers and spawn services. See `CMD_HUB_ROUTING_REVIEW.md` and the source-level bus admission records for detached fetch lifetime, catalog checks, qualified admission and audit ownership. |
-| Node methods despite absent registry | `services/nodes/mod.rs` installs an empty list and explicit unknown-node wake/sleep responses without polling. The actual full-backend headless inventory calls all three methods, rather than proving only a helper. Root corrected this composition omission in e7504f49. |
+| Node methods despite absent registry | `services/topology/nodes/mod.rs` installs an empty list and explicit unknown-node wake/sleep responses without polling. The actual full-backend headless inventory calls all three methods, rather than proving only a helper. Root corrected this composition omission in e7504f49. |
 | Federation peers/configuration | Runtime loads the selected file, starts one manager, installs owner-only configuration and resume handling, and joins it at shutdown. The legacy argv credential parser `-peer` is retired; current launchers use peers.json and owner APIs. |
-| Web Push | `services/push::install` receives the host/scoped credential validator, opens private persistent state, installs handlers and starts the observer. Initialization failure logs and disables push without preventing readiness. The observer is explicitly stopped and joined. |
+| Web Push | `services::topology::push::install` receives the host/scoped credential validator, opens private persistent state, installs handlers and starts the observer. Initialization failure logs and disables push without preventing readiness. The observer is explicitly stopped and joined. |
 | Plugin HTTP routes, SDK, static UI, settings and install lifecycle | Runtime builds the plugin manager and policy-bound HTTP router, seeds safe examples, then loads plugins after actor readiness. `plugin_manager.rs` exercises real HTTP authority, private settings, UI containment, install consent and process shutdown. Static SDK/origin routes remain in the plugin router. |
 | Remote/mobile/PWA/full web assets | `server/web.rs` owns the routes. Remote/full-app entry pages require operator credentials; static/mobile bootstrap remains public. HTTP host policy wraps the whole server. The CLI process fixture probes public assets and private entry pages; `tests/http.rs` checks host policy across the route registry. |
-| Brain and claudemon siblings | Full standalone uses `Backend` with an owned Rust engine and hub; there is no separate brain child. Catalog/control-plane mode is explicit `--hub-only`; borrowed daemon observation requires `--external-claudemon` and identity/readiness verification. Legacy child binary overrides fail with a clear ownership explanation. |
-| SSE bridge | Owned-engine sessions use the embedded event owner; hub-only borrowed engines use the explicitly configured external adapter. A free-standing arbitrary `--claudemon-events` stream is no longer a second independent source of truth. |
+| Brain and claudemon siblings | Full standalone uses `Backend` with an owned Rust engine and hub; there is no separate brain child. Catalog/control-plane mode is explicit `--hub-only`. Borrowed daemon observation (`--external-claudemon`) served only the Electron app and was removed with it. Legacy child binary overrides fail with a clear ownership explanation. |
+| SSE bridge | Owned-engine sessions use the embedded event owner. The hub-only external adapter went with the Electron app. A free-standing arbitrary `--claudemon-events` stream is no longer a second independent source of truth. |
 | Process confinement and parent death | Plugin children use the shared suspended-launch Windows job owner; PTY children have their own containment. This replaces confining the embedding GUI host in one global job. `cli/parent.rs` watches declared parent PID and stdin EOF; CLI process fixtures verify both signals independently. |
 | Startup/readiness/failure cleanup | `cli/serve.rs` preflights selected ports, retains ownership outside cancellable initialization, waits for the actual MCP catalog, and cleans up failed startup. `Backend::shutdown` joins hub before engine and retains database ownership if cleanup is uncertain. CLI and backend ownership tests use isolated roots/processes. |
 | Shutdown | Actor shutdown keeps the bus pumping while plugins and dispatch receivers stop, closes/drains queued commands before joining observers, then joins owned services, tasks and transports. `lifecycle.rs`, plugin shutdown, the visible-terminal watchdog and queue-drain regression prove the actual ordering. A second launcher signal may force exit; clean shutdown is explicitly awaited. |
@@ -37,8 +37,9 @@ supervisor under `deploy/fly/rust/fixtures` is not copied into the Rust images.
   or upstream `--provider-scope`; no redundant brain subprocess is restored.
   `--brain-mcp-facade` is replaced by the owned facade listener/readiness
   configuration (`--mcp-port`/`--no-mcp` and explicit MCP access policy).
-- `--claudemon`/`--claudemon-events` become owned engine configuration or an
-  explicitly borrowed read-only daemon integration.
+- `--claudemon`/`--claudemon-events` become owned engine configuration. (An
+  explicitly borrowed read-only daemon integration followed, for the Electron
+  app only, and was removed with it.)
 - `--layout-file`, `--routing-file`, and `--usage-prefs-file` component options
   are replaced by launcher configuration/data directories. The full standalone
   owner is persistent; an arbitrary per-component stateless layout/routing
@@ -46,7 +47,8 @@ supervisor under `deploy/fly/rust/fixtures` is not copied into the Rust images.
 - `--plugins-stream-logs` is controlled by `plugin dev`; plain serve remains
   quiet. `--plugins-dir`, `--examples-dir`, `--sidecar-node`, `--plugin-origin`,
   `--trusted-host`, `--peers-file`, `--nodes-file`, `--push-dir`, `--jobs-file`,
-  `--tokens-file` and `--webapp-dir` remain launcher selections.
+  `--tokens-file` remain launcher selections. `--webapp-dir` is accepted and
+  ignored, with a warning, since the `/app` web client was removed.
   `--nodes-keep-failed-wakes-running` still passes directly to the node owner;
   its default remains false, preserving stop-on-failed-wake behavior.
 

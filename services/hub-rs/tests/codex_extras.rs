@@ -1,6 +1,6 @@
 //! The Codex extras bus methods over the real bus and an embedded claudemon:
-//! `agents.review` / `agents.setGoal` / `agents.clearGoal` /
-//! `agents.windowsSandboxSetup` / `agents.rename` are registered, validate
+//! `sessions.review` / `sessions.setGoal` / `sessions.clearGoal` /
+//! `sessions.windowsSandboxSetup` / `sessions.rename` are registered, validate
 //! their params before claudemon is asked, answer a non-Codex session with
 //! claudemon's own reason, and are owner-only (no scoped tier holds them).
 //! The Codex side itself is covered against a fake app-server in claudemon.
@@ -75,35 +75,38 @@ async fn codex_extras_validate_refuse_non_codex_and_stay_owner_only() {
 
     // Refused by the hub before claudemon is asked.
     for (method, params) in [
-        ("agents.review", json!({"sessionId":SID})),
+        ("sessions.review", json!({"sessionId":SID})),
         (
-            "agents.review",
+            "sessions.review",
             json!({"sessionId":SID,"target":{"type":"everything"}}),
         ),
         (
-            "agents.review",
+            "sessions.review",
             json!({"sessionId":SID,"target":{"type":"uncommittedChanges"},"delivery":"later"}),
         ),
         (
-            "agents.review",
+            "sessions.review",
             json!({"sessionId":SID,"target":{"type":"uncommittedChanges"},"delivery":"detached"}),
         ),
         (
-            "agents.review",
+            "sessions.review",
             json!({"sessionId":SID,"target":{"type":"baseBranch","branch":"--upload-pack=x"}}),
         ),
-        ("agents.setGoal", json!({"sessionId":SID})),
-        ("agents.setGoal", json!({"sessionId":SID,"tokenBudget":-5})),
+        ("sessions.setGoal", json!({"sessionId":SID})),
         (
-            "agents.windowsSandboxSetup",
+            "sessions.setGoal",
+            json!({"sessionId":SID,"tokenBudget":-5}),
+        ),
+        (
+            "sessions.windowsSandboxSetup",
             json!({"sessionId":SID,"mode":"root"}),
         ),
-        ("agents.rename", json!({"sessionId":SID,"name":"  "})),
+        ("sessions.rename", json!({"sessionId":SID,"name":"  "})),
         (
-            "agents.rename",
+            "sessions.rename",
             json!({"sessionId":SID,"name":"two\nlines"}),
         ),
-        ("agents.clearGoal", json!({"sessionId":"../x"})),
+        ("sessions.clearGoal", json!({"sessionId":"../x"})),
     ] {
         assert!(
             client.call(method, params.clone()).await.is_err(),
@@ -113,15 +116,15 @@ async fn codex_extras_validate_refuse_non_codex_and_stay_owner_only() {
     // A Claude session has no Codex driver: claudemon's reason comes back.
     for (method, params) in [
         (
-            "agents.review",
+            "sessions.review",
             json!({"sessionId":SID,"target":{"type":"baseBranch","branch":"main"}}),
         ),
         (
-            "agents.setGoal",
+            "sessions.setGoal",
             json!({"sessionId":SID,"objective":"ship"}),
         ),
-        ("agents.clearGoal", json!({"sessionId":SID})),
-        ("agents.windowsSandboxSetup", json!({"sessionId":SID})),
+        ("sessions.clearGoal", json!({"sessionId":SID})),
+        ("sessions.windowsSandboxSetup", json!({"sessionId":SID})),
     ] {
         let error = client.call(method, params).await.unwrap_err().to_string();
         assert!(
@@ -131,7 +134,7 @@ async fn codex_extras_validate_refuse_non_codex_and_stay_owner_only() {
     }
     // No launch record (spawned straight on the engine): nothing to name.
     let error = client
-        .call("agents.rename", json!({"sessionId":SID,"name":"Mine"}))
+        .call("sessions.rename", json!({"sessionId":SID,"name":"Mine"}))
         .await
         .unwrap_err()
         .to_string();
@@ -148,11 +151,11 @@ async fn codex_extras_validate_refuse_non_codex_and_stay_owner_only() {
                 .unwrap(),
         );
         for method in [
-            "agents.review",
-            "agents.setGoal",
-            "agents.clearGoal",
-            "agents.windowsSandboxSetup",
-            "agents.rename",
+            "sessions.review",
+            "sessions.setGoal",
+            "sessions.clearGoal",
+            "sessions.windowsSandboxSetup",
+            "sessions.rename",
         ] {
             let error = scoped
                 .call(method, json!({"sessionId":SID,"objective":"x","name":"x"}))

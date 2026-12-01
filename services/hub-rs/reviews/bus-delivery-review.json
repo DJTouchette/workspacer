@@ -48,7 +48,7 @@
       "sha256": "312109ac7af1413452d18ef132c9b7738b4f4b4f0ff55783f673b8d77a4cc484",
       "replacement": [
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/quiescence.rs"
+        "services/hub-rs/src/services/topology/quiescence.rs"
       ],
       "tests": [
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
@@ -62,7 +62,7 @@
       "sha256": "a417a3b9d41390fdf1d193b3a8489aeee3dd1a5999d055315f3451e4259fe20d",
       "replacement": [
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/quiescence.rs"
+        "services/hub-rs/src/services/topology/quiescence.rs"
       ],
       "tests": [
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
@@ -76,7 +76,7 @@
       "sha256": "4eed43e84518b7a7565a570498affd29a645fa860e17d0d3a56ce1498735bccd",
       "replacement": [
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/quiescence.rs"
+        "services/hub-rs/src/services/topology/quiescence.rs"
       ],
       "tests": [
         "services/hub-rs/src/runtime/bus_audit_tests.rs",

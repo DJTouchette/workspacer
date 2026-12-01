@@ -48,7 +48,7 @@ fn trusted(path: &Path, roots: &[PathBuf]) -> bool {
 
 /// Enrichment only: never mutate mode, pending ownership or background counts.
 pub fn hook(state: &mut SessionState, event: &HookEvent) -> bool {
-    if state.provider != "claude" {
+    if !state.provider.is_claude() {
         return false;
     }
     let Some(id) = event
@@ -127,7 +127,7 @@ pub fn hook(state: &mut SessionState, event: &HookEvent) -> bool {
 /// curl hook under PowerShell; a profile's config dir carries no hooks).
 /// Enrichment only, like [`hook`]: never mode, pending or background counts.
 pub fn stream_frame(state: &mut SessionState, frame: &Value) -> bool {
-    if state.provider != "claude" || frame["type"] != "system" {
+    if !state.provider.is_claude() || frame["type"] != "system" {
         return false;
     }
     let subtype = frame["subtype"].as_str().unwrap_or("");
@@ -227,7 +227,7 @@ pub fn stream_frame(state: &mut SessionState, frame: &Value) -> bool {
 
 /// Exact-session lookup only. Never fall back to a nearby/latest transcript.
 pub async fn discover_parent(state: &SessionState) -> Option<String> {
-    if state.provider != "claude" || !valid_id(&state.session_id) {
+    if !state.provider.is_claude() || !valid_id(&state.session_id) {
         return None;
     }
     let cwd = state.cwd.as_deref()?;
@@ -305,7 +305,7 @@ pub struct Replay {
     pub first_seq: usize,
 }
 pub async fn replay(state: &SessionState, id: &str) -> Result<Replay> {
-    if state.provider != "claude" || !state.subagents.iter().any(|s| s.id == id) {
+    if !state.provider.is_claude() || !state.subagents.iter().any(|s| s.id == id) {
         bail!("child not exposed on parent");
     }
     let main = state

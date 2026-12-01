@@ -2,7 +2,7 @@
 title: Rust cloud client must preserve explicit fractional drain timeouts
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/nodes/cloud.rs
+  - services/hub-rs/src/services/topology/nodes/cloud.rs
 promoted: false
 ---
 

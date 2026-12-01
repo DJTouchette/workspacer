@@ -5,11 +5,16 @@ pub mod codex_controls;
 pub mod conversation;
 pub mod handoff;
 pub mod images;
+pub(crate) mod inventory;
+pub mod launch_preamble;
 pub mod permission_mode;
 pub mod pricing;
 pub mod prompt_cache;
 pub mod provider_status;
 pub mod slash_commands;
+pub mod snapshot;
+#[cfg(test)]
+pub(crate) mod snapshot_cases;
 pub mod state;
 pub mod store;
 pub mod summary_source;
@@ -24,8 +29,8 @@ pub use conversation::ConversationStore;
 pub use permission_mode::{PermissionMode, PermissionSwitchError};
 #[allow(unused_imports)]
 pub use state::{
-    HookEvent, Pending, PendingOwner, PendingWrite, SessionMode, SessionState, StatusLine,
-    Transport,
+    HookEvent, Pending, PendingOwner, PendingWrite, Provider, SessionMode, SessionState,
+    StatusLine, Transport,
 };
 pub use store::{
     ConfirmedModelSwitch, Delivery, ManagedAnswer, ManagedDecision, ManagedPermissionSwitch,

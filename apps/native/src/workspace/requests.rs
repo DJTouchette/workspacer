@@ -1,0 +1,782 @@
+//! The Workspace context's requests: the project registry and groups,
+//! project links, files and git on a session's machine, and pull requests.
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+
+use crate::kernel::methods;
+use crate::requests::{FollowUp, Policy, Settled};
+use crate::wire::backend::Backend;
+use crate::wire::dto::decode::Ack;
+use crate::wire::dto::workspace::{FileWrite, StoredIcon, lists, saved_group_id, status_summary};
+use crate::wire::images::{document_picture, full_image, project_icon};
+use crate::workspace::state::{ProjectTouchReceipt, WorkspaceState};
+
+/// The owner's project-link writes (`projectLinks.set` /
+/// `projectLinks.remove`), each answered with the hub's `{links}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkAction {
+    /// Use `peer_path` on `peer` for the local folder `local_path`.
+    Set {
+        local_path: String,
+        peer: String,
+        peer_path: String,
+    },
+    Remove {
+        local_path: String,
+        peer: String,
+    },
+}
+
+impl LinkAction {
+    /// The (local folder, peer) pair the write is about.
+    pub fn pair(&self) -> (&str, &str) {
+        match self {
+            Self::Set {
+                local_path, peer, ..
+            }
+            | Self::Remove { local_path, peer } => (local_path, peer),
+        }
+    }
+}
+
+/// The owner's writes to a repository from Review. Each one runs in the
+/// repository holding `cwd`; `path: None` stages or unstages everything under
+/// it. There is no discard: the hub offers no way to throw changes away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitAction {
+    Stage {
+        cwd: String,
+        path: Option<String>,
+    },
+    Unstage {
+        cwd: String,
+        path: Option<String>,
+    },
+    Commit {
+        cwd: String,
+        message: String,
+    },
+    Push {
+        cwd: String,
+    },
+    /// Fast-forward only (`git.pull`): never a merge commit.
+    Pull {
+        cwd: String,
+    },
+    /// Throw away one file's unstaged changes (`git.discard`); an untracked
+    /// file is deleted. Destructive, so Review asks twice.
+    Discard {
+        cwd: String,
+        path: String,
+    },
+}
+
+impl GitAction {
+    pub fn cwd(&self) -> &str {
+        match self {
+            Self::Stage { cwd, .. }
+            | Self::Unstage { cwd, .. }
+            | Self::Commit { cwd, .. }
+            | Self::Push { cwd }
+            | Self::Pull { cwd }
+            | Self::Discard { cwd, .. } => cwd,
+        }
+    }
+}
+
+/// A write to a linked pull request's discussion, made as the user signed in
+/// to the provider's CLI on the hub's machine. Each answers with the
+/// refreshed `pr.threads`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrAction {
+    Reply {
+        url: String,
+        thread: String,
+        body: String,
+    },
+    Comment {
+        url: String,
+        body: String,
+    },
+    Resolve {
+        url: String,
+        thread: String,
+        resolved: bool,
+    },
+}
+
+impl PrAction {
+    pub fn url(&self) -> &str {
+        match self {
+            Self::Reply { url, .. } | Self::Comment { url, .. } | Self::Resolve { url, .. } => url,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    /// The hub's shared project registry (`config.projects` and its legacy
+    /// arrays); see [`crate::workspace::projects`].
+    Projects,
+    /// A user-initiated pin/unpin/forget, verified against the hub's reply.
+    SaveProject {
+        path: String,
+        change: crate::workspace::projects::Patch,
+    },
+    /// Record a launch's project as recently used. Its own key, so it never
+    /// supersedes a user's save.
+    TouchProject {
+        path: String,
+        at: i64,
+    },
+    /// Whether a directory exists on the hub and what git says about it.
+    InspectProject {
+        path: String,
+    },
+    /// One level of the hub's filesystem, for choosing a remote folder.
+    BrowseFolders {
+        path: String,
+    },
+    /// Downloaded project icons (`iconFile`) from the hub's
+    /// `<configDir>/project-icons/`, as small PNGs keyed by file name.
+    ProjectIcons {
+        files: Vec<String>,
+    },
+    /// Projects as named groups of folders (`projectGroups.list`;
+    /// docs/features/projects.md).
+    ProjectGroups,
+    /// Create or change a project (`projectGroups.save` with the editor's
+    /// params, revision included), answered with the refreshed list plus
+    /// `saved` (the project's id). Never superseded.
+    SaveProjectGroup {
+        params: Value,
+    },
+    /// Delete a project (`projectGroups.remove`); its folders and their
+    /// settings are untouched. Answered with the refreshed list.
+    RemoveProjectGroup {
+        id: String,
+        revision: u64,
+    },
+    /// Every local project against every peer (`projectLinks.matrix`) and
+    /// the saved links (`projectLinks.list`), read together; see
+    /// `project_links::Snapshot`.
+    ProjectLinks,
+    /// Save or remove a project link, answered with `{links}`. Never
+    /// superseded.
+    LinkAction(LinkAction),
+    /// A linked pull request's discussion (`pr.threads`).
+    PrThreads {
+        url: String,
+    },
+    /// The open pull request for the branch checked out in `cwd`
+    /// (`pr.forBranch`): what the Pull request page offers to link.
+    PrForBranch {
+        cwd: String,
+    },
+    /// Link a session to a pull request (`sessions.linkPullRequest`), or unlink it
+    /// (`sessions.unlinkPullRequest`, `url: None`). The session's snapshot carries the result.
+    PrLink {
+        session: String,
+        url: Option<String>,
+    },
+    /// Reply, comment or resolve; answers with the refreshed threads.
+    PrAction(PrAction),
+    /// The pull request provider a folder resolves to (`pr.detect`).
+    PrDetect {
+        cwd: String,
+    },
+    /// Whether `gh` and `az` are installed and signed in on the hub.
+    PrProviders,
+    Changes {
+        cwd: String,
+    },
+    Diff {
+        cwd: String,
+        path: String,
+        staged: bool,
+        untracked: bool,
+    },
+    /// The repository's recent commits (`git.log`, newest first).
+    Log {
+        cwd: String,
+    },
+    /// One commit's whole patch (`git.commitDiff`). Shares the `diff` slot,
+    /// so choosing a commit replaces a working-tree diff and vice versa.
+    CommitDiff {
+        cwd: String,
+        hash: String,
+    },
+    /// Stage, unstage, commit or push. Never superseded while in flight.
+    Git(GitAction),
+    TurnChanges {
+        session: String,
+        turn: String,
+        cwd: String,
+    },
+    CardDiff {
+        session: String,
+        path: String,
+    },
+    /// Read-only view of a chat-linked file on the session's machine.
+    FilePreview {
+        session: String,
+        target: crate::conversation::links::FileTarget,
+    },
+    /// Write an edited file back on the session's machine. Unless `force`,
+    /// the hub's current contents must still equal `base` (what the editor
+    /// loaded); otherwise nothing is written and the answer is a conflict.
+    SaveFile {
+        session: String,
+        path: String,
+        contents: String,
+        base: String,
+        force: bool,
+    },
+    /// One directory of a file explorer, read on the session's machine by
+    /// `fs.listEntries`. `.git` is always omitted; git-ignored entries are
+    /// omitted unless `include_ignored` (older hubs always omit them, and say
+    /// so by not echoing `includeIgnored: true`). Entries say whether git
+    /// tracks them (`tracked`) where the hub can tell.
+    ListDir {
+        path: String,
+        include_ignored: bool,
+    },
+    /// The pictures a previewed Markdown document shows, read on the
+    /// session's machine by `fs.readImage` (bounded in number and size) and
+    /// returned by path as PNGs no wider than the reading column needs.
+    DocumentImages {
+        paths: Vec<String>,
+    },
+}
+
+impl Policy for Request {
+    fn key(&self) -> &'static str {
+        match self {
+            Self::Projects => "projects",
+            Self::SaveProject { .. } => "project-save",
+            Self::TouchProject { .. } => "project-touch",
+            Self::InspectProject { .. } => "project-inspect",
+            Self::BrowseFolders { .. } => "project-browse",
+            Self::ProjectIcons { .. } => "project-icons",
+            Self::ProjectGroups => "project-groups",
+            Self::SaveProjectGroup { .. } => "project-group-save",
+            Self::RemoveProjectGroup { .. } => "project-group-remove",
+            Self::ProjectLinks => "project-links",
+            Self::LinkAction(_) => "link-action",
+            Self::PrThreads { .. } => "pr-threads",
+            Self::PrForBranch { .. } => "pr-branch",
+            Self::PrLink { .. } => "pr-link",
+            Self::PrAction(_) => "pr-action",
+            Self::PrDetect { .. } => "pr-detect",
+            Self::PrProviders => "pr-providers",
+            Self::Changes { .. } => "changes",
+            Self::Diff { .. } | Self::CommitDiff { .. } => "diff",
+            Self::Log { .. } => "git-log",
+            Self::Git(_) => "git-action",
+            Self::TurnChanges { .. } => "turn-changes",
+            Self::CardDiff { .. } => "card-diff",
+            Self::FilePreview { .. } => "file-preview",
+            Self::SaveFile { .. } => "file-save",
+            Self::ListDir { .. } => "file-tree",
+            Self::DocumentImages { .. } => "document-images",
+        }
+    }
+
+    fn never_superseded(&self) -> bool {
+        matches!(
+            self,
+            Self::SaveProject { .. }
+                | Self::SaveProjectGroup { .. }
+                | Self::RemoveProjectGroup { .. }
+                | Self::LinkAction(_)
+                | Self::PrLink { .. }
+                | Self::PrAction(_)
+                | Self::Git(_)
+                | Self::SaveFile { .. }
+        )
+    }
+
+    fn method(&self) -> Option<&'static str> {
+        match self {
+            Self::PrThreads { .. } => Some(methods::PR_THREADS),
+            Self::PrForBranch { .. } => Some(methods::PR_FOR_BRANCH),
+            Self::PrLink { url: Some(_), .. } => Some(methods::SESSIONS_LINK_PULL_REQUEST),
+            Self::PrLink { url: None, .. } => Some(methods::SESSIONS_UNLINK_PULL_REQUEST),
+            Self::PrAction(PrAction::Reply { .. }) => Some(methods::PR_REPLY),
+            Self::PrAction(PrAction::Comment { .. }) => Some(methods::PR_COMMENT),
+            Self::PrAction(PrAction::Resolve { .. }) => Some(methods::PR_RESOLVE),
+            Self::PrDetect { .. } => Some(methods::PR_DETECT),
+            Self::PrProviders => Some(methods::PR_PROVIDERS),
+            Self::ProjectGroups => Some(methods::PROJECT_GROUPS_LIST),
+            Self::SaveProjectGroup { .. } => Some(methods::PROJECT_GROUPS_SAVE),
+            Self::RemoveProjectGroup { .. } => Some(methods::PROJECT_GROUPS_REMOVE),
+            _ => None,
+        }
+    }
+
+    /// Each accepted touch keeps its own job. Jobs queue on the shared
+    /// per-hub FIFO transaction lock; never cancel an acknowledged launch's
+    /// recency update merely because another launch used the same slot.
+    fn queued(&self) -> bool {
+        matches!(self, Self::TouchProject { .. })
+    }
+
+    /// Every touch settles its own receipt.
+    fn settles_out_of_order(&self) -> bool {
+        matches!(self, Self::TouchProject { .. })
+    }
+
+    fn keeps(&self, before: &Self, before_failed: bool) -> bool {
+        match (self, before) {
+            // Re-checking the same folder keeps the last answer up (the New
+            // Agent form asks on every open) instead of blanking it.
+            (Self::InspectProject { path }, Self::InspectProject { path: was }) => {
+                path == was && !before_failed
+            }
+            // A refresh of the same pull request keeps its threads on screen.
+            (Self::PrThreads { url }, Self::PrThreads { url: was }) => url == was,
+            // Project links stay on screen while a re-read (a refresh, a link
+            // change) is running.
+            (Self::ProjectLinks, _) => !before_failed,
+            _ => false,
+        }
+    }
+}
+
+impl Request {
+    /// Make the wire calls that answer this request.
+    pub async fn run(&self, backend: &Backend) -> Result<Value> {
+        match self {
+            Self::Projects => {
+                let mut revision = backend.project_write().await;
+                let config = backend.call(methods::CONFIG_GET, json!({})).await?;
+                Ok(project_snapshot(&config, &mut revision))
+            }
+            Self::SaveProject { path, change } => save_project(backend, path, change).await,
+            Self::TouchProject { path, at } => {
+                save_project(
+                    backend,
+                    path,
+                    &crate::workspace::projects::Patch::Touch(*at),
+                )
+                .await
+            }
+            Self::InspectProject { path } => inspect_project(backend, path).await,
+            Self::BrowseFolders { path } => {
+                backend
+                    .call(methods::FS_LIST_DIR, json!({"path":path}))
+                    .await
+            }
+            Self::ProjectIcons { files } => {
+                let mut icons = serde_json::Map::new();
+                for file in files.iter().take(16) {
+                    let icon = match backend
+                        .call(methods::UI_ASSET, json!({"file":file,"kind":"icon"}))
+                        .await
+                    {
+                        Ok(value) => tokio::task::spawn_blocking(move || project_icon(&value))
+                            .await
+                            .unwrap_or_else(|e| Err(e.into())),
+                        Err(error) => Err(error),
+                    };
+                    icons.insert(
+                        file.clone(),
+                        icon.unwrap_or_else(|e| json!({"error":e.to_string()})),
+                    );
+                }
+                Ok(Value::Object(icons))
+            }
+            Self::ProjectGroups => backend.call(methods::PROJECT_GROUPS_LIST, json!({})).await,
+            Self::SaveProjectGroup { params } => {
+                let saved = backend
+                    .call(methods::PROJECT_GROUPS_SAVE, params.clone())
+                    .await?;
+                let mut list = backend
+                    .call(methods::PROJECT_GROUPS_LIST, json!({}))
+                    .await?;
+                list["saved"] = saved_group_id(&saved);
+                Ok(list)
+            }
+            Self::RemoveProjectGroup { id, revision } => {
+                backend
+                    .call(
+                        methods::PROJECT_GROUPS_REMOVE,
+                        json!({"id":id,"revision":revision}),
+                    )
+                    .await?;
+                backend.call(methods::PROJECT_GROUPS_LIST, json!({})).await
+            }
+            Self::ProjectLinks => Ok(backend.project_links_snapshot().await),
+            Self::LinkAction(action) => {
+                let links = match action {
+                    LinkAction::Set {
+                        local_path,
+                        peer,
+                        peer_path,
+                    } => {
+                        ensure!(
+                            crate::launch::absolute_directory(peer_path),
+                            "Choose a full folder path on {peer}."
+                        );
+                        backend
+                            .project_set_link(local_path, peer, peer_path)
+                            .await?
+                    }
+                    LinkAction::Remove { local_path, peer } => {
+                        backend.project_remove_link(local_path, peer).await?
+                    }
+                };
+                ensure!(
+                    crate::workspace::project_links::parse_links(&links).is_some(),
+                    "The hub saved the link but did not list the links."
+                );
+                Ok(links)
+            }
+            Self::PrThreads { url } => backend.call(methods::PR_THREADS, json!({"url":url})).await,
+            Self::PrForBranch { cwd } => {
+                backend
+                    .call(methods::PR_FOR_BRANCH, json!({"cwd":cwd}))
+                    .await
+            }
+            Self::PrLink { session, url } => match url {
+                Some(url) => {
+                    let value = backend
+                        .call(
+                            methods::SESSIONS_LINK_PULL_REQUEST,
+                            json!({"sessionId":session,"url":url.trim()}),
+                        )
+                        .await?;
+                    Ack::parse(&value).check("The hub did not link the pull request")?;
+                    Ok(value)
+                }
+                None => {
+                    backend
+                        .call(
+                            methods::SESSIONS_UNLINK_PULL_REQUEST,
+                            json!({"sessionId":session}),
+                        )
+                        .await
+                }
+            },
+            Self::PrAction(action) => {
+                let (method, params) = match action {
+                    PrAction::Reply { url, thread, body } => (
+                        methods::PR_REPLY,
+                        json!({"url":url,"threadId":thread,"body":body}),
+                    ),
+                    PrAction::Comment { url, body } => {
+                        (methods::PR_COMMENT, json!({"url":url,"body":body}))
+                    }
+                    PrAction::Resolve {
+                        url,
+                        thread,
+                        resolved,
+                    } => (
+                        methods::PR_RESOLVE,
+                        json!({"url":url,"threadId":thread,"resolved":resolved}),
+                    ),
+                };
+                backend.call(method, params).await?;
+                backend
+                    .call(methods::PR_THREADS, json!({"url":action.url()}))
+                    .await
+            }
+            Self::PrDetect { cwd } => backend.call(methods::PR_DETECT, json!({"cwd":cwd})).await,
+            Self::PrProviders => backend.call(methods::PR_PROVIDERS, json!({})).await,
+            Self::Changes { cwd } => backend.call(methods::GIT_STATUS, json!({"cwd":cwd})).await,
+            Self::Diff {
+                cwd,
+                path,
+                staged,
+                untracked,
+            } => {
+                backend
+                    .call(
+                        methods::GIT_DIFF,
+                        json!({"cwd":cwd,"path":path,"staged":staged,"untracked":untracked}),
+                    )
+                    .await
+            }
+            Self::Log { cwd } => {
+                let value = backend
+                    .call(methods::GIT_LOG, json!({"cwd":cwd,"limit":50}))
+                    .await?;
+                ensure!(lists(&value, "commits"), "The hub returned no commits.");
+                Ok(value)
+            }
+            Self::CommitDiff { cwd, hash } => {
+                backend
+                    .call(methods::GIT_COMMIT_DIFF, json!({"cwd":cwd,"hash":hash}))
+                    .await
+            }
+            Self::Git(action) => {
+                let (method, params) = match action {
+                    GitAction::Stage { cwd, path } => (
+                        methods::GIT_STAGE,
+                        json!({"cwd":cwd,"path":path.as_deref().unwrap_or("")}),
+                    ),
+                    GitAction::Unstage { cwd, path } => (
+                        methods::GIT_UNSTAGE,
+                        json!({"cwd":cwd,"path":path.as_deref().unwrap_or("")}),
+                    ),
+                    GitAction::Commit { cwd, message } => {
+                        ensure!(!message.trim().is_empty(), "Write a commit message first.");
+                        (methods::GIT_COMMIT, json!({"cwd":cwd,"message":message}))
+                    }
+                    GitAction::Push { cwd } => (methods::GIT_PUSH, json!({"cwd":cwd})),
+                    GitAction::Pull { cwd } => (methods::GIT_PULL, json!({"cwd":cwd})),
+                    GitAction::Discard { cwd, path } => {
+                        ensure!(!path.is_empty(), "Choose a file to discard.");
+                        (methods::GIT_DISCARD, json!({"cwd":cwd,"path":path}))
+                    }
+                };
+                let value = backend.call(method, params).await?;
+                Ack::parse(&value).check("The hub did not apply the git change.")?;
+                Ok(value)
+            }
+            Self::TurnChanges { cwd, .. } => {
+                let (status, staged, unstaged) = tokio::join!(
+                    backend.call(methods::GIT_STATUS, json!({"cwd":cwd})),
+                    backend.call(methods::GIT_NUMSTAT, json!({"cwd":cwd,"staged":true})),
+                    backend.call(methods::GIT_NUMSTAT, json!({"cwd":cwd,"staged":false}))
+                );
+                Ok(json!({"status":status?,"staged":staged?,"unstaged":unstaged?}))
+            }
+            Self::CardDiff { session, path } => {
+                backend
+                    .call(
+                        methods::UI_HTML_CARD_DIFF,
+                        json!({"ownerId":session,"target":path}),
+                    )
+                    .await
+            }
+            Self::FilePreview { target, .. } => {
+                let fail = |e: anyhow::Error| {
+                    anyhow::anyhow!(crate::conversation::links::read_error(
+                        target,
+                        &e.to_string()
+                    ))
+                };
+                match target.kind {
+                    crate::conversation::links::FileKind::Text => {
+                        let value = backend
+                            .call(methods::FS_READ, json!({"path":target.path}))
+                            .await
+                            .map_err(fail)?;
+                        let contents = FileWrite::parse(&value)
+                            .contents
+                            .ok_or_else(|| anyhow::anyhow!("The hub returned no file contents."))?;
+                        crate::conversation::links::check_text(&contents)?;
+                        Ok(value)
+                    }
+                    crate::conversation::links::FileKind::Image => {
+                        let value = backend
+                            .call(methods::FS_READ_IMAGE, json!({"path":target.path}))
+                            .await
+                            .map_err(fail)?;
+                        tokio::task::spawn_blocking(move || full_image(value))
+                            .await?
+                            .map_err(fail)
+                    }
+                }
+            }
+            Self::SaveFile {
+                path,
+                contents,
+                base,
+                force,
+                ..
+            } => save_file(backend, path, contents, base, *force).await,
+            Self::ListDir {
+                path,
+                include_ignored,
+            } => {
+                let value = backend
+                    .call(
+                        methods::FS_LIST_ENTRIES,
+                        json!({"path":path,"includeIgnored":include_ignored,"markTracked":true}),
+                    )
+                    .await?;
+                ensure!(
+                    lists(&value, "entries"),
+                    "The hub returned no directory entries."
+                );
+                Ok(value)
+            }
+            Self::DocumentImages { paths } => {
+                let mut pictures = serde_json::Map::new();
+                for path in paths.iter().take(crate::conversation::document::MAX_IMAGES) {
+                    let picture = backend
+                        .call(methods::FS_READ_IMAGE, json!({"path":path}))
+                        .await;
+                    let picture = match picture {
+                        Ok(value) => tokio::task::spawn_blocking(move || document_picture(value))
+                            .await
+                            .unwrap_or_else(|e| Err(e.into())),
+                        Err(error) => Err(error),
+                    };
+                    pictures.insert(
+                        path.clone(),
+                        picture.unwrap_or_else(|e| json!({"error":e.to_string()})),
+                    );
+                }
+                Ok(Value::Object(pictures))
+            }
+        }
+    }
+}
+
+/// Fold a finished Workspace request into the slice: hold the newest
+/// project registry a read or write returned, keep a receipt for each launch
+/// touch, and report a link change.
+pub fn apply(
+    request: &Request,
+    settled: &Settled<'_>,
+    state: &mut WorkspaceState,
+) -> Option<FollowUp> {
+    if let Request::TouchProject { path, at } = request {
+        state.touch_receipts.push_back(ProjectTouchReceipt {
+            number: settled.number,
+            path: path.clone(),
+            at: *at,
+            error: settled.error.map(str::to_owned),
+        });
+        if state.touch_receipts.len() > 128 {
+            state.touch_receipts.pop_front();
+        }
+    }
+    if !settled.ok() {
+        return None;
+    }
+    match request {
+        Request::Projects | Request::SaveProject { .. } | Request::TouchProject { .. } => {
+            state.adopt_registry(crate::wire::dto::workspace::registry(settled.reply));
+            None
+        }
+        // A saved or removed link changes what the matrix resolves.
+        Request::LinkAction(_) => Some(FollowUp::LinksChanged),
+        _ => None,
+    }
+}
+
+/// Local projection metadata only, never sent to config.save. Allocate while
+/// holding the hub transaction guard, before another read/write can begin.
+fn project_snapshot(config: &Value, revision: &mut u64) -> Value {
+    *revision += 1;
+    let mut snapshot = crate::workspace::projects::registry(config);
+    snapshot["revision"] = json!(*revision);
+    snapshot
+}
+
+/// Read, patch and write back the shared registry, then confirm the hub kept
+/// the change: `config.save` answers a skipped write with the old config.
+/// The whole round holds the hub's project-write lock, so a pin and a launch
+/// touch (separate request keys, separate receipts) cannot both read the same
+/// map and have the later wholesale save erase the earlier change.
+async fn save_project(
+    backend: &Backend,
+    path: &str,
+    change: &crate::workspace::projects::Patch,
+) -> Result<Value> {
+    // A new icon URL is fetched by the hub (ui.downloadProjectIcon:
+    // http(s) only, image types only, 2 MiB, content-addressed) BEFORE the
+    // registry transaction, so a slow host never holds the write lock and a
+    // failed download saves nothing rather than a half-applied identity.
+    let resolved;
+    let change = match change {
+        crate::workspace::projects::Patch::Identity(identity) => {
+            let mut identity = identity.normalized()?;
+            if !identity.favicon.is_empty() && identity.icon_file.is_empty() {
+                let stored = backend
+                    .call(
+                        methods::UI_DOWNLOAD_PROJECT_ICON,
+                        json!({"url":identity.favicon}),
+                    )
+                    .await
+                    .map_err(|e| anyhow::anyhow!("Couldn't download the icon: {e}"))?;
+                let ack = Ack::parse(&stored);
+                ensure!(
+                    !ack.refused(),
+                    "Couldn't download the icon: {}",
+                    ack.error().unwrap_or("refused")
+                );
+                identity.icon_file = StoredIcon::parse(&stored)
+                    .file
+                    .ok_or_else(|| anyhow::anyhow!("The hub stored no icon file"))?;
+                identity = identity.normalized()?;
+            }
+            resolved = crate::workspace::projects::Patch::Identity(identity);
+            &resolved
+        }
+        other => other,
+    };
+    let mut revision = backend.project_write().await;
+    let current = backend.call(methods::CONFIG_GET, json!({})).await?;
+    let partial = crate::workspace::projects::patch(&current, path, change)?;
+    let saved = backend.call(methods::CONFIG_SAVE, partial).await?;
+    crate::workspace::projects::verify(&saved, path, change)?;
+    Ok(project_snapshot(&saved, &mut revision))
+}
+
+/// Compare and write under the owning host's file lock. The distinct method
+/// makes old hubs fail safely instead of ignoring a new conditional parameter.
+async fn save_file(
+    backend: &Backend,
+    path: &str,
+    contents: &str,
+    base: &str,
+    force: bool,
+) -> Result<Value> {
+    ensure!(
+        contents.len() <= crate::conversation::links::MAX_EDITABLE_BYTES,
+        "This file is {}; the editor saves files up to {}.",
+        crate::conversation::links::size(contents.len() as u64),
+        crate::conversation::links::size(crate::conversation::links::MAX_EDITABLE_BYTES as u64)
+    );
+    let saved = backend
+        .call(
+            methods::FS_COMPARE_WRITE,
+            json!({
+                "path":path,"contents":contents,"expected":base,"force":force
+            }),
+        )
+        .await?;
+    let write = FileWrite::parse(&saved);
+    if write.saved == Some(true) {
+        ensure!(
+            write.contents.as_deref() == Some(contents),
+            "The hub returned an invalid save acknowledgement."
+        );
+        let readback = backend.call(methods::FS_READ, json!({"path":path})).await?;
+        ensure!(
+            FileWrite::parse(&readback).contents.as_deref() == Some(contents),
+            "The file changed again after saving. Reload to see the current contents."
+        );
+    } else {
+        ensure!(
+            write.saved == Some(false) && write.conflict.is_some(),
+            "The hub does not support guarded editor saves. Update the hub and try again."
+        );
+    }
+    Ok(saved)
+}
+
+/// `exists` comes from listing the folder; `git` from `git.status`, whose
+/// failure on an existing folder is reported, not treated as a missing one.
+async fn inspect_project(backend: &Backend, path: &str) -> Result<Value> {
+    if let Err(error) = backend
+        .call(methods::FS_LIST_DIR, json!({"path":path}))
+        .await
+    {
+        return Ok(json!({"path":path,"exists":false,"error":error.to_string()}));
+    }
+    Ok(
+        match backend.call(methods::GIT_STATUS, json!({"cwd":path})).await {
+            Ok(status) => {
+                let (branch, changes) = status_summary(&status);
+                json!({"path":path,"exists":true,"git":{"branch":branch,"changes":changes}})
+            }
+            Err(error) => json!({"path":path,"exists":true,"gitError":error.to_string()}),
+        },
+    )
+}

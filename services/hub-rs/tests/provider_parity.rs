@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
-use workspacer_hub::services::{files, library::Library, stores::Stores};
+use workspacer_hub::services::{
+    shell::stores::Stores, workspace::files, workspace::library::Library,
+};
 #[path = "support/sweepguard.rs"]
 mod sweepguard;
 
@@ -157,7 +159,10 @@ fn actual_library_suffix_and_blank_title_fields_match_desktop() {
 fn actual_store_listers_keep_non_timestamp_scalars_last_and_preserve_dates() {
     let root = tempfile::tempdir().unwrap();
     let stores = Stores::new(root.path().into());
-    for (kind, field) in [("layouts", "createdAt"), ("sessions", "timestamp")] {
+    // Saved layout presets (`sessions/`; the layout-template store merged
+    // into them).
+    {
+        let (kind, field) = ("sessions", "timestamp");
         let folder = root.path().join(kind);
         std::fs::create_dir(&folder).unwrap();
         for (i, time) in [
@@ -177,33 +182,20 @@ fn actual_store_listers_keep_non_timestamp_scalars_last_and_preserve_dates() {
             )
             .unwrap();
         }
-        let odd = if kind == "layouts" {
-            "5"
-        } else {
-            "2026-03-01T00:00:00.000Z"
-        };
+        let odd = "2026-03-01T00:00:00.000Z";
         std::fs::write(
             folder.join("aaa.yaml"),
             format!("id: aaa\nname: aaa\n{field}: {odd}\nagents: []\n"),
         )
         .unwrap();
-        let rows = stores.call(&format!("{kind}.list"), json!({})).unwrap();
-        let key = if kind == "layouts" { "id" } else { "name" };
+        let rows = stores.call("layoutPresets.list", json!({})).unwrap();
         let names = rows
             .as_array()
             .unwrap()
             .iter()
-            .map(|r| r[key].as_str().unwrap())
+            .map(|r| r["name"].as_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(
-            names,
-            if kind == "layouts" {
-                vec!["real1", "real2", "real3", "aaa"]
-            } else {
-                vec!["aaa", "real1", "real2", "real3"]
-            },
-            "{kind}"
-        );
+        assert_eq!(names, vec!["aaa", "real1", "real2", "real3"], "{kind}");
     }
 }
 
@@ -211,27 +203,20 @@ fn actual_store_listers_keep_non_timestamp_scalars_last_and_preserve_dates() {
 fn actual_saved_timestamps_are_quoted_and_roundtrip() {
     let root = tempfile::tempdir().unwrap();
     let stores = Stores::new(root.path().into());
-    for (store, field) in [("layouts", "createdAt"), ("sessions", "timestamp")] {
+    {
+        let (store, field) = ("sessions", "timestamp");
         let saved = stores
-            .call(
-                &format!("{store}.save"),
-                json!({"name":"😀 Café", "agents":[]}),
-            )
+            .call("layoutPresets.save", json!({"name":"😀 Café", "agents":[]}))
             .unwrap();
-        let (filename, document) = if store == "layouts" {
-            (format!("{}.yaml", saved["id"].as_str().unwrap()), saved)
-        } else {
-            let filename = saved.as_str().unwrap().to_owned();
-            let loaded = stores
-                .call("sessions.load", json!({"filename":filename}))
-                .unwrap();
-            (filename, loaded)
-        };
+        let filename = saved.as_str().unwrap().to_owned();
+        let document = stores
+            .call("layoutPresets.load", json!({"filename":filename}))
+            .unwrap();
         let bytes = std::fs::read(root.path().join(store).join(filename)).unwrap();
         let yaml = String::from_utf8(bytes).unwrap();
         assert!(yaml.contains(&format!("{field}: \"")), "{yaml}");
         assert_eq!(serde_yaml::from_str::<Value>(&yaml).unwrap(), document);
-        let listed = stores.call(&format!("{store}.list"), json!({})).unwrap();
+        let listed = stores.call("layoutPresets.list", json!({})).unwrap();
         assert_eq!(listed[0][field], document[field]);
         println!(
             "WKS_STORE_YAML_PARITY={}",
@@ -287,7 +272,8 @@ fn emit_timestamp_matrix() {
         ("uri-string", "", "!<tag:yaml.org,2002:str> 2026-03-01"),
     ];
     let mut receipts = Vec::new();
-    for (store, field) in [("layouts", "createdAt"), ("sessions", "timestamp")] {
+    {
+        let (store, field) = ("sessions", "timestamp");
         for (name, prefix, scalar) in cases {
             let root = tempfile::tempdir().unwrap();
             let folder = root.path().join(store);
@@ -300,7 +286,7 @@ fn emit_timestamp_matrix() {
             let file = folder.join("item.yaml");
             std::fs::write(&file, &yaml).unwrap();
             let rows = Stores::new(root.path().into())
-                .call(&format!("{store}.list"), json!({}))
+                .call("layoutPresets.list", json!({}))
                 .unwrap();
             let row = rows.as_array().unwrap().first();
             receipts.push(json!({"case":name,"store":store,"yaml":yaml,"present":row.is_some(),"projection":row.map(|r|r[field].clone())}));
@@ -318,7 +304,8 @@ fn emit_timestamp_matrix() {
 fn old_rust_saved_timestamps_keep_dates_order_and_load_documents() {
     let root = tempfile::tempdir().unwrap();
     let stores = Stores::new(root.path().into());
-    for (store, field) in [("sessions", "timestamp"), ("layouts", "createdAt")] {
+    {
+        let (store, field) = ("sessions", "timestamp");
         let folder = root.path().join(store);
         std::fs::create_dir(&folder).unwrap();
         let mut original_files = Vec::new();
@@ -335,18 +322,19 @@ fn old_rust_saved_timestamps_keep_dates_order_and_load_documents() {
             );
             let file = folder.join(format!("{id}.yaml"));
             std::fs::write(&file, &raw).unwrap();
-            if store == "sessions" {
-                assert_eq!(
-                    stores
-                        .call("sessions.load", json!({"filename":format!("{id}.yaml")}))
-                        .unwrap(),
-                    document
-                );
-            }
+            assert_eq!(
+                stores
+                    .call(
+                        "layoutPresets.load",
+                        json!({"filename":format!("{id}.yaml")})
+                    )
+                    .unwrap(),
+                document
+            );
             assert_eq!(std::fs::read_to_string(&file).unwrap(), raw);
             original_files.push((file, raw));
         }
-        let rows = stores.call(&format!("{store}.list"), json!({})).unwrap();
+        let rows = stores.call("layoutPresets.list", json!({})).unwrap();
         assert_eq!(rows[0]["name"], "newer");
         assert_eq!(rows[0][field], "2026-03-01T00:00:00.000Z");
         assert_eq!(rows[1][field], "2025-01-01T00:00:00.000Z");

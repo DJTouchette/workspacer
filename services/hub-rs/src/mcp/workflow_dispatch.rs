@@ -10,7 +10,7 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("")
 }
 fn failure(phase: &str, error: impl ToString, uncertain: bool) -> Value {
-    json!({"ok":false,"phase":phase,"error":error.to_string(),"admissionUncertain":uncertain,"instructions":if uncertain{"Spawn admission or delivery may be uncertain. Do not repeat this call; inspect manager_context, list_agents and list_dispatches to reconcile the existing worker first."}else{"No worker was dispatched; an explicit conditional decision may already be recorded. Refresh task state before retrying."}})
+    json!({"ok":false,"phase":phase,"error":error.to_string(),"admissionUncertain":uncertain,"instructions":if uncertain{"Spawn admission or delivery may be uncertain. Do not repeat this call; inspect manager_context and list_agents to reconcile the existing worker first."}else{"No worker was dispatched; an explicit conditional decision may already be recorded. Refresh task state before retrying."}})
 }
 fn route_receipt(decision: &Value) -> Value {
     let mut value = json!({});
@@ -41,7 +41,7 @@ pub(super) async fn call(client: &Client, params: Value, session: &str) -> Resul
         }),
         Arc::new(move |params| {
             let client = launch_client.clone();
-            Box::pin(async move { super::spawn::call(&client, "agents.spawn", params).await })
+            Box::pin(async move { super::spawn::call(&client, "launch.spawn", params).await })
         }),
     )
     .await
@@ -74,14 +74,13 @@ async fn dispatch(input: Value, session: &str, call: Call, launch: Launch) -> Re
     let watch = input
         .get("watchContextUsedPct")
         .filter(|value| !value.is_null());
-    if let Some(watch) = watch {
-        if !execution.is_empty()
+    if let Some(watch) = watch
+        && (!execution.is_empty()
             || watch
                 .as_f64()
-                .is_none_or(|value| !value.is_finite() || value <= 0. || value > 100.)
-        {
-            bail!("watchContextUsedPct must be in (0,100] and is local-only");
-        }
+                .is_none_or(|value| !value.is_finite() || value <= 0. || value > 100.))
+    {
+        bail!("watchContextUsedPct must be in (0,100] and is local-only");
     }
     let choice = input.get("modelSelection").filter(|value| !value.is_null());
     if let Some(choice) = choice {
@@ -145,7 +144,7 @@ async fn dispatch(input: Value, session: &str, call: Call, launch: Launch) -> Re
         prepare["run"] = input["run"].clone();
         prepare["reason"] = input["reason"].clone();
     }
-    let prepared = match call("fleetWorkflows.request".into(), prepare).await {
+    let prepared = match call("workflows.request".into(), prepare).await {
         Ok(value) => value,
         Err(error) => return Ok(failure("prepare", error, false)),
     };
@@ -302,7 +301,7 @@ async fn dispatch(input: Value, session: &str, call: Call, launch: Launch) -> Re
             receipt["watchError"]="No confirmed sessionId; inspect admission before arming a watch. Do not repeat the spawn.".into();
         } else {
             match call(
-                "agents.notifyWhen".into(),
+                "fleet.notifyWhen".into(),
                 json!({"sessionId":id,"notifySessionId":session,"contextUsedPct":watch}),
             )
             .await
@@ -340,7 +339,7 @@ mod tests {
                     .unwrap()
                     .push((method.clone(), params.clone()));
                 match method.as_str() {
-                    "fleetWorkflows.request" => {
+                    "workflows.request" => {
                         assert_eq!(params["callerSessionId"], "manager");
                         Ok(plan())
                     }
@@ -351,7 +350,7 @@ mod tests {
                             json!({"eligible":true,"role":"reviewer","provider":"codex","model":"gpt-fixture","decisionId":"decision","capability":"worker.review"}),
                         )
                     }
-                    "agents.notifyWhen" => bail!("telemetry unavailable"),
+                    "fleet.notifyWhen" => bail!("telemetry unavailable"),
                     _ => panic!("unexpected method"),
                 }
             })
@@ -396,7 +395,7 @@ mod tests {
             json!({"ok":true,"dispatch":{"taskId":"other"}}),
         ] {
             let call: Call = Arc::new(move |method, _| {
-                assert_eq!(method, "fleetWorkflows.request");
+                assert_eq!(method, "workflows.request");
                 let value = response.clone();
                 Box::pin(async move { Ok(value) })
             });
@@ -421,7 +420,7 @@ mod tests {
         params["modelSelection"] =
             json!({"provider":"claude","model":"sonnet","contextWindow":200000});
         let call: Call = Arc::new(|method, _| {
-            assert_eq!(method, "fleetWorkflows.request");
+            assert_eq!(method, "workflows.request");
             Box::pin(async { Ok(plan()) })
         });
         let count = Arc::new(Mutex::new(0));
@@ -492,7 +491,7 @@ mod tests {
         params["run"] = false.into();
         params["reason"] = "not needed".into();
         let call: Call = Arc::new(|method, params| {
-            assert_eq!(method, "fleetWorkflows.request");
+            assert_eq!(method, "workflows.request");
             assert_eq!(params["run"], false);
             Box::pin(async { Ok(json!({"ok":true,"skipped":true})) })
         });
@@ -523,7 +522,7 @@ mod tests {
                 Box::pin(async move {
                     *seen.lock().unwrap() += 1;
                     match method.as_str() {
-                        "fleetWorkflows.request" => Ok(plan()),
+                        "workflows.request" => Ok(plan()),
                         "routing.select" => Ok(response),
                         _ => panic!("unexpected post-refusal call"),
                     }

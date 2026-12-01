@@ -12,7 +12,7 @@ promoted: false
 # Hub templates must render after worktree allocation
 
 ## Observation
-Desktop agents.spawn resolves library templates against the requested project cwd but the execution cwd can change during worktree allocation. Automatic {{cwd}} must be rendered only after allocation while {{projectCwd}} retains the validated requested project path; templateParams must not override either host-owned value.
+Desktop launch.spawn resolves library templates against the requested project cwd but the execution cwd can change during worktree allocation. Automatic {{cwd}} must be rendered only after allocation while {{projectCwd}} retains the validated requested project path; templateParams must not override either host-owned value.
 
 ## Impact
 Rendering before allocation can instruct an agent to inspect the primary checkout while it executes in a worktree.

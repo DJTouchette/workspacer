@@ -47,6 +47,7 @@ use tokio::process::Command;
 
 use crate::providers::claude_stream::{translate, StreamTotals};
 use crate::providers::{rate_limits_from, AgentUpdate};
+use crate::session::state::Provider;
 use crate::store::{Db, HeartbeatRow};
 
 use super::api::ApiState;
@@ -67,7 +68,7 @@ pub struct HeartbeatRequest {
     pub argv: Vec<String>,
     /// 'claude' (default) or 'codex'.
     #[serde(default)]
-    pub provider: Option<String>,
+    pub provider: Option<Provider>,
     #[serde(default)]
     pub model: Option<String>,
 }
@@ -77,10 +78,10 @@ pub async fn handle(State(state): State<ApiState>, Json(req): Json<HeartbeatRequ
     if req.argv.is_empty() {
         return (StatusCode::BAD_REQUEST, "argv must be non-empty").into_response();
     }
-    let provider = req.provider.as_deref().unwrap_or("claude").to_string();
-    let model = match (&req.model, provider.as_str()) {
+    let provider = req.provider.clone().unwrap_or_default();
+    let model = match (&req.model, &provider) {
         (Some(m), _) => m.clone(),
-        (None, "claude") => CLAUDE_DEFAULT_MODEL.to_string(),
+        (None, Provider::Claude) => CLAUDE_DEFAULT_MODEL.to_string(),
         // Codex: no forced model — the account default runs the tiny turn.
         (None, _) => String::new(),
     };
@@ -92,15 +93,15 @@ pub async fn handle(State(state): State<ApiState>, Json(req): Json<HeartbeatRequ
     // register it so `SessionStore::ingest` drops those hooks — a warm must
     // never surface as a session in the sidebar. Codex warms go through a
     // throwaway `app-server` that fires no such hooks, so they need no id.
-    let heartbeat_sid = (provider == "claude").then(|| uuid::Uuid::new_v4().to_string());
+    let heartbeat_sid = (provider.is_claude()).then(|| uuid::Uuid::new_v4().to_string());
     if let Some(sid) = &heartbeat_sid {
         state.store.mark_heartbeat(sid);
     }
 
     let run = async {
-        match provider.as_str() {
-            "claude" => run_ping_claude(&req.argv, &model, heartbeat_sid.as_deref()).await,
-            "codex" => run_ping_codex(&req.argv, &model).await,
+        match &provider {
+            Provider::Claude => run_ping_claude(&req.argv, &model, heartbeat_sid.as_deref()).await,
+            Provider::Codex => run_ping_codex(&req.argv, &model).await,
             other => anyhow::bail!("unsupported heartbeat provider '{other}'"),
         }
     };
@@ -125,7 +126,7 @@ pub async fn handle(State(state): State<ApiState>, Json(req): Json<HeartbeatRequ
         id: 0,
         at,
         ok,
-        provider,
+        provider: provider.to_string(),
         model,
         resets_at,
         duration_ms: Some(started.elapsed().as_millis() as i64),

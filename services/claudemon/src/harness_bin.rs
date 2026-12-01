@@ -1,21 +1,22 @@
 //! The one rule for which harness binary a launch or probe runs.
 //!
 //! Every place that starts a harness CLI resolves it here: the hub's session
-//! spawns, keep-warm pings, one-shot completions and `providers.checkAll`
+//! spawns, keep-warm pings, one-shot completions and `launch.providers`
 //! (`services/hub-rs/src/services/models.rs`), and the probes this daemon
-//! starts on its own: the model list behind `providers.listModels` and the
+//! starts on its own: the model list behind `launch.models` and the
 //! Claude account-usage probe ([`crate::daemon::spawn::resolve_provider_bin`]).
 //! The native Settings tab shows, probes and updates the path
-//! `providers.checkAll` reports from here; its own detection and `~/`
+//! `launch.providers` reports from here; its own detection and `~/`
 //! handling are cross-checked against this module by a test.
 //!
 //! Precedence, first match wins:
 //!
 //! 1. the hub owner's `agents.binaries.<provider>` override, trimmed;
 //! 2. `WKS_<PROVIDER>_BIN` in this process's environment ([`env_var`]:
-//!    `WKS_CLAUDE_BIN`, `WKS_CODEX_BIN`, ...). It is the legacy Claude escape
-//!    hatch, and how the deprecated Electron app hands `agents.binaries` to a
-//!    standalone claudemon, which has no host override tier;
+//!    `WKS_CLAUDE_BIN`, `WKS_CODEX_BIN`, ...), a general override for whoever
+//!    starts the process. It began as the Claude escape hatch, and it is the
+//!    only override a standalone claudemon has, since nothing hosts it to
+//!    supply tier 1;
 //! 3. the first `PATH` entry holding the provider's executable
 //!    (`.cmd`, `.exe`, then bare on Windows);
 //! 4. the bare executable name, so a just-installed CLI still works and a
@@ -39,8 +40,8 @@ pub fn binary_name(provider: &str) -> &str {
     }
 }
 
-/// The environment variable naming a provider's launcher (`WKS_CODEX_BIN`),
-/// spelled as the Electron app's `providerBinaryEnv` exports it.
+/// The environment variable naming a provider's launcher (`WKS_CODEX_BIN`):
+/// `WKS_`, the provider id upper-cased, then `_BIN`.
 pub fn env_var(provider: &str) -> String {
     format!("WKS_{}_BIN", provider.to_ascii_uppercase())
 }
@@ -78,9 +79,17 @@ pub fn configured(config: &Value, provider: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// This process's home folder, for `~/`.
+/// This process's home folder, for `~/`: the platform's home variable
+/// (`HOME`, or `USERPROFILE` on Windows), else the OS account's profile. The
+/// variable comes first on Windows too, as for the hub's own home
+/// (`workspacer-rust` identity), so whoever starts the process can point
+/// `~/` somewhere else on every platform; for a normal login it already
+/// names the profile folder.
 pub fn home_dir() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()))
 }
 
 /// `raw` with a leading `~/` (or `~\` on Windows) replaced by `home`. Every
@@ -109,7 +118,7 @@ pub enum Tier {
 }
 
 impl Tier {
-    /// The tier as `providers.checkAll` reports it (`source`).
+    /// The tier as `launch.providers` reports it (`source`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Override => "override",
@@ -264,9 +273,9 @@ mod tests {
         }
     }
 
-    /// `WKS_<PROVIDER>_BIN` is a tier for every provider (a standalone
-    /// claudemon started by the Electron app gets `agents.binaries` only this
-    /// way), below the override and above `PATH`; blank means unset.
+    /// `WKS_<PROVIDER>_BIN` is a tier for every provider (the only override a
+    /// standalone claudemon has), below the override and above `PATH`; blank
+    /// means unset.
     #[test]
     fn the_environment_tier_sits_between_the_override_and_path() {
         let (root, path) = fixture_path();

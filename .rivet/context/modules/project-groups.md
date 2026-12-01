@@ -2,11 +2,11 @@
 title: Project groups
 tags: [projects, groups, hub, config, revision]
 related_paths:
-  - "services/hub-rs/src/services/project_groups.rs"
+  - "services/hub-rs/src/services/workspace/project_groups.rs"
   - "services/hub-rs/src/runtime.rs"
   - "services/hub-rs/tests/project_groups.rs"
   - "docs/features/projects.md"
-  - "apps/native/src/projects.rs"
+  - "apps/native/src/workspace/projects.rs"
 owner: Damien Touchette
 last_reviewed: 2026-11-01
 ---
@@ -18,7 +18,7 @@ Design and contract: `docs/features/projects.md`.
 ## A separate file, not a config.yaml key
 
 Groups live in `<config_dir>/project-groups.json`, written only by
-`projectGroups.save` / `projectGroups.remove` in `services/project_groups.rs`.
+`projectGroups.save` / `projectGroups.remove` in `services/workspace/project_groups.rs`.
 Both config.yaml writers (hub `config.save` and desktop's TypeScript writer)
 deep-merge saves, so a client holding a stale copy would resurrect a deleted
 group or undo a rename. The per-folder `projects:` map in config.yaml is

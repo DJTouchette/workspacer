@@ -25,7 +25,7 @@ launch implementation gap was found in this bounded comparison.
 
 One actual consumer was stale: `deploy/fly/combined/verify-web-capabilities.py`
 required the retired `plugins.prepareLaunch` method. The verifier now requires
-public `agents.spawn` and `plugins.manifests` plus authenticated
+public `launch.spawn` and `plugins.manifests` plus authenticated
 `health.launchReady === true`. Five local positive/negative tests include the
 Python-assembled remote program with mocked SSH/network; they do not call a live
 machine. The image still deliberately includes Node22 for providers/plugins,

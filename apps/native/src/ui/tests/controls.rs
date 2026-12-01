@@ -40,7 +40,11 @@ impl Render for HoverControls {
                     workspace
                         .file_button(
                             "file",
-                            wks_native::links::tool_file("/repo", "src/main.rs", None),
+                            wks_native::conversation::links::tool_file(
+                                "/repo",
+                                "src/main.rs",
+                                None,
+                            ),
                             "src/main.rs",
                             cx,
                         )
@@ -182,7 +186,7 @@ fn font_controls_preserve_drafts_and_survive_theme_changes(cx: &mut TestAppConte
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            view.transcript.snapshot(ConversationSnapshot {
+            view.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 50,
                 first_seq: 1,
                 items: (0..50)
@@ -261,7 +265,7 @@ fn switching_themes_preserves_session_and_draft(cx: &mut TestAppContext) {
             for appearance in Appearance::ALL {
                 this.set_appearance(appearance, window, cx);
                 assert_eq!(this.appearance, appearance);
-                assert_eq!(this.view.selected.as_deref(), Some("a"));
+                assert_eq!(this.view.selected_id(), Some("a"));
                 assert_eq!(this.composer.read(cx).value().as_ref(), "Keep my draft");
                 let theme = gpui_component::Theme::global(cx);
                 assert_eq!(theme.is_dark(), appearance.is_dark());
@@ -315,7 +319,10 @@ fn keyboard_controls_skip_disabled_actions_and_keep_their_geometry(cx: &mut Test
     }));
     workspace.read_with(&visual, |this, cx| {
         assert!(this.sidebar_collapsed);
-        assert_eq!(this.layout.peek, Some(crate::ui::portrait::Peek::Pinned));
+        assert_eq!(
+            this.layout.peek,
+            Some(crate::ui::shell::portrait::Peek::Pinned)
+        );
         assert!(!this.new_session);
         assert_eq!(this.composer.read(cx).value().as_str(), "Keyboard draft");
     });

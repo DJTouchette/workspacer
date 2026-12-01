@@ -117,7 +117,7 @@ class ReferenceCommands(unittest.TestCase):
         with patch.object(ref, "run", return_value=subprocess.CompletedProcess([], 0, exported)) as run:
             ref.invoke("parity", ref.ROOT, old)
         calls = run.call_args_list
-        self.assertEqual(len(calls), 11)
+        self.assertEqual(len(calls), 10)
         self.assertEqual(calls[0].args[0], ["cargo", "test", "--locked", "--manifest-path", str(ref.ROOT / "services/hub-rs/Cargo.toml")])
         build = calls[1].args[0]
         self.assertEqual(build[:4], ["go", "build", "-mod=readonly", "-o"])
@@ -135,8 +135,7 @@ class ReferenceCommands(unittest.TestCase):
         ]
         for call, (packages, pattern) in zip(calls[3:9], expected):
             self.assertEqual(call.args, (["go", "test", "-mod=readonly", *packages, "-run", pattern, "-count=1"], old / "services/hub"))
-        self.assertEqual(calls[9].args, (["npm", "run", "test:main", "--", "src/main/shared/structuredResult.test.ts", "src/main/shared/workerEscalation.test.ts", "src/main/shared/fleetMessages.test.ts", "src/main/services/thresholdWatch.test.ts"], ref.ROOT / "apps/desktop"))
-        self.assertEqual(calls[10].args[0], ["go", "run", "-mod=readonly", "./cmd/hub-reference", "--snapshot"])
+        self.assertEqual(calls[9].args[0], ["go", "run", "-mod=readonly", "./cmd/hub-reference", "--snapshot"])
 
     def test_routing_harness_uses_historical_script_and_cannot_park(self):
         with patch.dict(ref.os.environ, {"NO_COLOR": "1"}), patch.object(ref, "run") as run:
@@ -158,13 +157,10 @@ class ReferenceCommands(unittest.TestCase):
         with patch.object(ref, "validate", return_value=ref.ROOT), patch.object(ref, "invoke", side_effect=subprocess.CalledProcessError(7, ["go", "test"])), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(ref.main(["test"]), 7)
 
-    def test_make_and_npm_optional_commands_delegate_only_to_wrapper(self):
+    def test_make_optional_commands_delegate_only_to_wrapper(self):
         make = (ref.ROOT / "Makefile").read_text()
         for target, command in [("test-hub-reference", "test"), ("test-hub-parity", "parity"), ("test-routing-harness", "routing-harness"), ("hub-vocabulary", "vocabulary-check")]:
             self.assertIn(f"{target}:\n\tpython3 scripts/hub-reference.py {command}\n", make)
-        package = json.loads((ref.ROOT / "apps/desktop/package.json").read_text())
-        self.assertEqual(package["scripts"]["test:hub-reference"], "python3 ../../scripts/hub-reference.py test")
-        self.assertIn("cargo test --locked", package["scripts"]["test:hub"])
 
 
 if __name__ == "__main__":

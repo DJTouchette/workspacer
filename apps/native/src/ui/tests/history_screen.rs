@@ -1,6 +1,7 @@
 //! Session history: grouped by project, searchable on the page, keyboard
 //! driven, with the All / Archived toggle and per-group folding.
 use super::*;
+use crate::ui::sessions::history;
 use serde_json::json;
 
 /// What the hub's `sessions.recent` answers (newest first, as it sorts).
@@ -60,18 +61,20 @@ fn history_fixture(
     let (workspace, mut visual, commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.projects.registry = Some(Arc::new(json!({
-                "projects": {"/work/shop": {"label": "Shop", "lastOpened": 5}},
-                "favourites": [], "recent": [], "configured": [],
-                "worktreeRoot": "/trees",
-            })));
+            this.projects.registry = Some(Arc::new(wks_native::wire::dto::workspace::registry(
+                &json!({
+                    "projects": {"/work/shop": {"label": "Shop", "lastOpened": 5}},
+                    "favourites": [], "recent": [], "configured": [],
+                    "worktreeRoot": "/trees",
+                }),
+            )));
             let mut view = state("a");
-            let sessions = Arc::make_mut(&mut view.sessions);
+            let sessions = Arc::make_mut(&mut view.sessions.roster);
             sessions.push(Session {
                 id: "manager".into(),
                 label: "Manager".into(),
                 cwd: "/srv/notes".into(),
-                state: "input".into(),
+                mode: Some("input".into()),
                 ..Default::default()
             });
             sessions.push(Session {
@@ -80,14 +83,20 @@ fn history_fixture(
                 cwd: "/trees/elsewhere/worker".into(),
                 parent_session_id: "manager".into(),
                 model: "claude-opus-5-5".into(),
-                state: "input".into(),
+                mode: Some("input".into()),
                 ..Default::default()
             });
             this.update_view(Arc::new(view), window, cx);
             this.open_feature(Screen::Recent, window, cx);
         })
     });
-    request_state(&workspace, &mut visual, Request::Recent, 1, recent_rows());
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Sessions(SessionsRequest::Recent),
+        1,
+        recent_rows(),
+    );
     (workspace, visual, commands)
 }
 
@@ -99,7 +108,7 @@ fn page(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Vec<(Strin
             .map(|g| {
                 (
                     g.name.clone(),
-                    g.entries.iter().map(|e| e.session.id.clone()).collect(),
+                    g.entries.iter().map(|e| e.session.id.to_string()).collect(),
                 )
             })
             .collect()
@@ -292,7 +301,7 @@ fn history_keyboard_cursor_opens_the_highlighted_session(cx: &mut TestAppContext
     let opened: Vec<String> = effects(&mut commands)
         .into_iter()
         .filter_map(|c| match c {
-            Command::OpenRecent(s) => Some(s.id),
+            Command::OpenRecent(s) => Some(s.id.into_string()),
             _ => None,
         })
         .collect();
@@ -310,7 +319,7 @@ fn history_rows_open_on_click_and_their_actions_stay_their_own(cx: &mut TestAppC
         effects(commands)
             .into_iter()
             .filter_map(|c| match c {
-                Command::OpenRecent(s) => Some(s.id),
+                Command::OpenRecent(s) => Some(s.id.into_string()),
                 _ => None,
             })
             .collect()
@@ -350,7 +359,7 @@ fn an_empty_hidden_filter_offers_the_way_back(cx: &mut TestAppContext) {
 #[gpui::test]
 fn history_groups_fold_and_show_more_instead_of_truncating(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _updates) = fixture(cx);
-    let rows: Vec<_> = (0..(recent::GROUP_ROWS + 3))
+    let rows: Vec<_> = (0..(history::GROUP_ROWS + 3))
         .map(|i| {
             json!({"sessionId": format!("big-{i}"), "cwd": "/work/big", "mode": "stopped",
                         "updatedAt": 1000 - i as i64})
@@ -365,16 +374,22 @@ fn history_groups_fold_and_show_more_instead_of_truncating(cx: &mut TestAppConte
             this.open_feature(Screen::Recent, window, cx);
         })
     });
-    request_state(&workspace, &mut visual, Request::Recent, 1, json!(rows));
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Sessions(SessionsRequest::Recent),
+        1,
+        json!(rows),
+    );
     // Tall enough for every row once the group shows them all.
     visual.simulate_resize(size(px(1000.), px(1400.)));
     visual.run_until_parked();
     let on_screen = |visual: &VisualTestContext| {
         workspace.read_with(visual, |this, cx| this.recent_page(cx).rows.len())
     };
-    assert_eq!(on_screen(&visual), recent::GROUP_ROWS + 1);
+    assert_eq!(on_screen(&visual), history::GROUP_ROWS + 1);
     click(&mut visual, "history-more-0");
-    assert_eq!(on_screen(&visual), recent::GROUP_ROWS + 4);
+    assert_eq!(on_screen(&visual), history::GROUP_ROWS + 4);
     // Folding a group takes its rows off the page and out of the cursor.
     click(&mut visual, "history-group-0");
     assert_eq!(on_screen(&visual), 1);
@@ -403,21 +418,21 @@ fn history_groups_fold_and_show_more_instead_of_truncating(cx: &mut TestAppConte
         assert!(this.extras.recent.query.read(cx).value().is_empty())
     });
     click(&mut visual, "history-group-0");
-    assert_eq!(on_screen(&visual), recent::GROUP_ROWS + 4);
+    assert_eq!(on_screen(&visual), history::GROUP_ROWS + 4);
 }
 
 #[test]
 fn history_rows_name_only_where_they_differ_from_their_group() {
-    let group = wks_native::history::Group {
+    let group = wks_native::sessions::history::Group {
         key: String::new(),
         name: "Shop".into(),
         path: "/work/shop".into(),
-        kind: wks_native::history::GroupKind::Project,
+        kind: wks_native::sessions::history::GroupKind::Project,
         entries: Vec::new(),
         total: 0,
         updated_at: 0,
     };
-    let place = |cwd: &str| recent::recent_place(cwd, &group, "/trees");
+    let place = |cwd: &str| history::recent_place(cwd, &group, "/trees");
     assert_eq!(place("/work/shop/"), "");
     assert_eq!(place("/work/shop/api/v2"), "api/v2");
     assert_eq!(place("/trees/shop/fix"), "worktree fix");
@@ -439,12 +454,18 @@ fn history_nests_sessions_under_the_parent_listed_with_them(cx: &mut TestAppCont
             row["parentSessionId"] = json!("s1");
         }
     }
-    request_state(&workspace, &mut visual, Request::Recent, 2, rows);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Sessions(SessionsRequest::Recent),
+        2,
+        rows,
+    );
     let shape = workspace.read_with(&visual, |this, cx| {
         this.recent_page(cx).groups[0]
             .entries
             .iter()
-            .map(|e| (e.session.id.clone(), e.depth))
+            .map(|e| (e.session.id.to_string(), e.depth))
             .collect::<Vec<_>>()
     });
     // The lineage keeps the place its newest member (w1) earns it.

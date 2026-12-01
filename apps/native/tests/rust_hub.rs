@@ -1,12 +1,13 @@
 #![cfg(feature = "rust-hub")]
 use serde_json::json;
 use std::time::Duration;
-use wks_native::{backend::Backend, bus::Event};
+use wks_native::workspace::files::SaveOutcome;
+use wks_native::{wire::backend::Backend, wire::bus::Event};
 
 #[tokio::test]
 async fn owned_rust_host_survives_viewer_drop_and_joins_every_reported_listener() {
-    use wks_native::host::{
-        Mode, NativeHost, RustOptions, Status, verify_owned_listeners_released,
+    use wks_native::embedded::{
+        EmbeddedBackend, Mode, RustOptions, Status, verify_owned_listeners_released,
     };
     let root = std::env::temp_dir().join(format!(
         "wks-native-owned-{}-{}",
@@ -20,7 +21,7 @@ async fn owned_rust_host_survives_viewer_drop_and_joins_every_reported_listener(
     options.home_dir = root.join("home");
     std::fs::create_dir(&options.home_dir).unwrap();
     options.usage_poll_on_boot = Some(false);
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     let status = host.status();
     let ready = tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
@@ -32,7 +33,7 @@ async fn owned_rust_host_survives_viewer_drop_and_joins_every_reported_listener(
     let controller = host.controller();
     let mut views = controller.views.clone();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !views.borrow_and_update().connected {
+        while !views.borrow_and_update().shell.connected {
             views.changed().await.unwrap();
         }
     })
@@ -57,7 +58,7 @@ async fn owned_rust_host_survives_viewer_drop_and_joins_every_reported_listener(
 /// restart on the same data directory must bind the same MCP port.
 #[tokio::test]
 async fn owned_rust_host_keeps_its_mcp_port_across_restarts() {
-    use wks_native::host::{Mode, NativeHost, RustOptions};
+    use wks_native::embedded::{EmbeddedBackend, Mode, RustOptions};
     let root = std::env::temp_dir().join(format!(
         "wks-native-mcp-port-{}-{}",
         std::process::id(),
@@ -72,7 +73,7 @@ async fn owned_rust_host_keeps_its_mcp_port_across_restarts() {
         std::fs::create_dir_all(&options.home_dir).unwrap();
         options.usage_poll_on_boot = Some(false);
         options.claude_hooks = false;
-        let host = NativeHost::start(Mode::Rust(options)).unwrap();
+        let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
         let ready = tokio::time::timeout(Duration::from_secs(30), host.ready())
             .await
             .unwrap()
@@ -100,13 +101,13 @@ async fn native_backend_uses_in_memory_calls_and_events() {
     assert!(matches!(events.recv().await.unwrap(), Event::Connected));
     assert_eq!(backend.snapshots().await.unwrap(), json!([]));
     backend
-        .topics(["agent.snapshot".into()].into())
+        .topics(["sessions.snapshot".into()].into())
         .await
         .unwrap();
     backend.snapshots().await.unwrap(); // actor barrier after subscription
     hub.handle()
         .publish(workspacer_hub::protocol::Event::new(
-            "agent.snapshot",
+            "sessions.snapshot",
             "fixture",
             json!({"sessionId":"one"}),
         ))
@@ -116,7 +117,7 @@ async fn native_backend_uses_in_memory_calls_and_events() {
         .unwrap()
         .unwrap();
     assert!(
-        matches!(event,Event::Data {topic,data,..} if topic=="agent.snapshot" && data["sessionId"]=="one")
+        matches!(event,Event::Data {topic,data,..} if topic=="sessions.snapshot" && data["sessionId"]=="one")
     );
     hub.shutdown().unwrap();
     assert!(backend.snapshots().await.is_err());
@@ -196,9 +197,9 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     use std::sync::Arc;
     use wks_native::{
         controller::{Command, View},
-        features::Request,
-        host::{Mode, NativeHost, RustOptions},
-        terminal::{self, Status},
+        embedded::{EmbeddedBackend, Mode, RustOptions},
+        requests::WorkspaceRequest,
+        sessions::terminal::{self, Status},
     };
     let root = std::env::temp_dir().join(format!(
         "wks-native-editor-{}-{}",
@@ -232,7 +233,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     let project_path = std::fs::canonicalize(&project).unwrap();
     let project_str = project_path.to_string_lossy().into_owned();
 
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()
@@ -256,44 +257,49 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         .await
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
     }
-    wait(&mut views, "connection", |v| v.connected).await;
+    wait(&mut views, "connection", |v| v.shell.connected).await;
 
     // Explorer listings: ignored entries only on request; `.git` never.
     let list = |include_ignored| {
         controller
-            .command(Command::Request(Request::ListDir {
-                path: project_str.clone(),
-                include_ignored,
-            }))
+            .command(Command::Request(
+                wks_native::requests::ContextRequest::Workspace(WorkspaceRequest::ListDir {
+                    path: project_str.clone(),
+                    include_ignored,
+                }),
+            ))
             .unwrap()
     };
     let names = |view: &View| -> Vec<String> {
-        view.requests["file-tree"].value["entries"]
-            .as_array()
+        view.workspace
+            .file_tree
+            .ready()
             .unwrap()
+            .entries
             .iter()
-            .map(|e| e["name"].as_str().unwrap().to_owned())
+            .map(|e| e.name.clone())
             .collect()
     };
     list(false);
     let view = wait(&mut views, "listing", |v| {
-        v.requests.get("file-tree").is_some_and(|s| !s.loading)
+        v.workspace.file_tree.status().is_some_and(|s| !s.loading)
     })
     .await;
-    assert_eq!(view.requests["file-tree"].error, None);
+    assert_eq!(view.workspace.file_tree.error, None);
     // Folders first, then files; `target` is git-ignored and `.git` omitted.
     assert_eq!(names(&view), ["src", ".gitignore"]);
-    let first = view.requests["file-tree"].number;
+    let first = view.workspace.file_tree.number;
     list(true);
     let view = wait(&mut views, "listing with ignored", |v| {
-        v.requests
-            .get("file-tree")
+        v.workspace
+            .file_tree
+            .status()
             .is_some_and(|s| !s.loading && s.number > first)
     })
     .await;
     let all = names(&view);
     assert!(all.contains(&"target".to_owned()) && !all.contains(&".git".to_owned()));
-    assert_eq!(view.requests["file-tree"].value["includeIgnored"], true);
+    assert!(view.workspace.file_tree.ready().unwrap().include_ignored);
 
     // Saves compare against what the editor loaded, then verify the write.
     let file = project_path
@@ -302,31 +308,34 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         .into_owned();
     let save = |contents: &str, base: &str, force: bool| {
         controller
-            .command(Command::Request(Request::SaveFile {
-                session: String::new(),
-                path: file.clone(),
-                contents: contents.into(),
-                base: base.into(),
-                force,
-            }))
+            .command(Command::Request(
+                wks_native::requests::ContextRequest::Workspace(WorkspaceRequest::SaveFile {
+                    session: String::new(),
+                    path: file.clone(),
+                    contents: contents.into(),
+                    base: base.into(),
+                    force,
+                }),
+            ))
             .unwrap()
     };
     let mut last = 0;
     let mut saved = async |views: &mut tokio::sync::watch::Receiver<Arc<View>>| {
         let view = wait(views, "save", |v| {
-            v.requests
-                .get("file-save")
+            v.workspace
+                .file_save
+                .status()
                 .is_some_and(|s| !s.loading && s.number > last)
         })
         .await;
-        last = view.requests["file-save"].number;
-        let state = view.requests["file-save"].clone();
+        let state = view.workspace.file_save.clone();
+        last = state.number;
         assert_eq!(state.error, None);
-        (*state.value).clone()
+        state.ready().unwrap().clone()
     };
     save("fn two() {}\n", "fn one() {}\n", false);
     let result = saved(&mut views).await;
-    assert_eq!(result["saved"], true);
+    assert!(matches!(result, SaveOutcome::Saved(_)));
     assert_eq!(
         std::fs::read_to_string(project.join("src/lib.rs")).unwrap(),
         "fn two() {}\n"
@@ -335,14 +344,13 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     std::fs::write(project.join("src/lib.rs"), "fn theirs() {}\n").unwrap();
     save("fn mine() {}\n", "fn two() {}\n", false);
     let result = saved(&mut views).await;
-    assert_eq!(result["conflict"], "changed");
-    assert_eq!(result["current"], "fn theirs() {}\n");
+    assert_eq!(result, SaveOutcome::Changed("fn theirs() {}\n".into()));
     assert_eq!(
         std::fs::read_to_string(project.join("src/lib.rs")).unwrap(),
         "fn theirs() {}\n"
     );
     save("fn mine() {}\n", "fn two() {}\n", true);
-    assert_eq!(saved(&mut views).await["saved"], true);
+    assert!(matches!(saved(&mut views).await, SaveOutcome::Saved(_)));
     assert_eq!(
         std::fs::read_to_string(project.join("src/lib.rs")).unwrap(),
         "fn mine() {}\n"
@@ -359,18 +367,20 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     let view = wait(&mut views, "live terminal", |v| {
-        v.terminals
-            .get(&agent)
+        v.sessions
+            .terminals
+            .get(agent.as_str())
             .is_some_and(|t| t.status == Status::Live)
-            || v.terminals
-                .get(&agent)
+            || v.sessions
+                .terminals
+                .get(agent.as_str())
                 .is_some_and(|t| t.status == Status::Failed)
     })
     .await;
-    let state = view.terminals[&agent].clone();
+    let state = view.sessions.terminals[agent.as_str()].clone();
     assert_eq!(state.status, Status::Live, "{:?}", state.error);
     let shell = state.shell.clone().unwrap();
-    let feed = view.terminal_feed.clone();
+    let feed = view.sessions.terminal_feed.clone();
     let mut screen = terminal::Emulator::new(30, 100);
     let read_until = async |screen: &mut terminal::Emulator,
                             views: &mut tokio::sync::watch::Receiver<Arc<View>>,
@@ -408,7 +418,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     controller.command(Command::Refresh).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let view = views.borrow().clone();
-    assert!(!view.sessions.iter().any(|s| s.id == shell));
+    assert!(!view.sessions.roster.iter().any(|s| s.id == shell));
 
     // Hidden and reopened: the same shell, its earlier output replayed.
     controller
@@ -417,7 +427,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     wait(&mut views, "detached", |v| {
-        v.terminals[&agent].status == Status::Detached
+        v.sessions.terminals[agent.as_str()].status == Status::Detached
     })
     .await;
     controller
@@ -429,10 +439,14 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     let view = wait(&mut views, "re-attached", |v| {
-        v.terminals[&agent].status == Status::Live && v.terminals[&agent].attach > state.attach
+        v.sessions.terminals[agent.as_str()].status == Status::Live
+            && v.sessions.terminals[agent.as_str()].attach > state.attach
     })
     .await;
-    assert_eq!(view.terminals[&agent].shell.as_ref(), Some(&shell));
+    assert_eq!(
+        view.sessions.terminals[agent.as_str()].shell.as_ref(),
+        Some(&shell)
+    );
     let mut replay = terminal::Emulator::new(30, 100);
     read_until(&mut replay, &mut views, "wks-42").await;
 
@@ -452,12 +466,16 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     let second_view = wait(&mut views, "second shell", |v| {
-        v.terminals
+        v.sessions
+            .terminals
             .get("second-agent")
             .is_some_and(|t| t.status == Status::Live)
     })
     .await;
-    let second_shell = second_view.terminals["second-agent"].shell.clone().unwrap();
+    let second_shell = second_view.sessions.terminals["second-agent"]
+        .shell
+        .clone()
+        .unwrap();
     assert_ne!(second_shell, shell);
     controller
         .command(Command::Terminal(terminal::Command::Input {
@@ -483,7 +501,9 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     .unwrap();
     assert!(!second_screen.text().contains("wks-42"));
     assert_eq!(
-        views.borrow().terminals[&agent].shell.as_ref(),
+        views.borrow().sessions.terminals[agent.as_str()]
+            .shell
+            .as_ref(),
         Some(&shell)
     );
 
@@ -497,14 +517,17 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     let view = wait(&mut views, "restarted", |v| {
-        v.terminals[&agent].status == Status::Live
-            && v.terminals[&agent]
+        v.sessions.terminals[agent.as_str()].status == Status::Live
+            && v.sessions.terminals[agent.as_str()]
                 .shell
                 .as_ref()
                 .is_some_and(|s| s != &shell)
     })
     .await;
-    assert_ne!(view.terminals[&agent].shell.as_ref(), Some(&shell));
+    assert_ne!(
+        view.sessions.terminals[agent.as_str()].shell.as_ref(),
+        Some(&shell)
+    );
 
     drop(views);
     drop(controller);

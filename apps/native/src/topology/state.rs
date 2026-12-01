@@ -1,0 +1,62 @@
+//! The Topology slice of the published view: Hosts, the work queue's
+//! placement and remote access.
+use crate::requests::{Slot, TopologyRequest};
+use crate::topology::hosts::{Item, Live, Snapshot, Targets};
+use crate::topology::remote::Remote;
+
+#[derive(Clone, Debug, Default)]
+pub struct TopologyState {
+    /// `hosts.resources` and `queue.changed` events since the last Hosts
+    /// snapshot, local and forwarded from peers; see [`Live`].
+    pub hosts_live: Live,
+    /// The Hosts snapshot (`Request::Hosts`).
+    pub hosts: Slot<Snapshot, TopologyRequest>,
+    /// A Hosts write (cancel, limits), answered with a fresh snapshot.
+    pub host_action: Slot<Snapshot, TopologyRequest>,
+    /// `queue.targets` for the launch picker; its request names the folder.
+    pub targets: Slot<Targets, TopologyRequest>,
+    /// A launch sent through the queue, and where it was placed.
+    pub submit: Slot<Submitted, TopologyRequest>,
+    /// Remote access (`Request::Remote`).
+    pub remote: Slot<Remote, TopologyRequest>,
+    /// A remote-access change, answered with the new state.
+    pub remote_action: Slot<Remote, TopologyRequest>,
+}
+
+crate::typed_slots!(TopologyState {
+    "hosts" => hosts,
+    "host-action" => host_action,
+    "queue-targets" => targets,
+    "queue-submit" => submit,
+    "remote" => remote,
+    "remote-action" => remote_action,
+});
+
+impl TopologyState {
+    /// The newest snapshot the hub returned, from a read or a write.
+    pub fn host_snapshot(&self) -> Option<&Snapshot> {
+        newest([&self.hosts, &self.host_action])
+    }
+
+    /// The newest remote-access state, from a read or a change.
+    pub fn remote_state(&self) -> Option<&Remote> {
+        newest([&self.remote, &self.remote_action])
+    }
+}
+
+/// The answer of whichever settled slot started last.
+fn newest<T, const N: usize>(slots: [&Slot<T, TopologyRequest>; N]) -> Option<&T> {
+    slots
+        .into_iter()
+        .filter_map(|slot| Some((slot.number, slot.ready()?)))
+        .max_by_key(|(number, _)| *number)
+        .map(|(_, value)| value)
+}
+
+/// Where `queue.submit` placed a launch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Submitted {
+    /// `local`, or the peer's name.
+    pub host: String,
+    pub item: Item,
+}

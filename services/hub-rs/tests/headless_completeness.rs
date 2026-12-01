@@ -2,21 +2,17 @@
 use claudemon::daemon::{ServeConfig, embedded::Options as EngineOptions};
 use serde_json::json;
 use std::{collections::BTreeSet, time::Duration};
-use workspacer_hub::{Options, backend::Backend, client::Client};
+use workspacer_hub::{Options, backend::Backend, client::Client, services::namespaces};
 
 #[tokio::test]
 async fn every_shipped_client_literal_has_a_registered_headless_provider() {
+    let _engine = ENGINE.lock().await;
     let brief_methods = declared_brief_methods();
     let calls = regex::Regex::new(
         r"(?s)(?:\bclient\s*\.\s*call|\bbusCall|\bcall)(?:<.*?>)?\(\s*'([a-z][\w.]*\.[\w.]+)'",
     )
     .unwrap();
     let clients: Vec<_> = [
-        (
-            "web",
-            include_str!("../../../apps/desktop/src/renderer/src/backend/webBackend.ts"),
-            71,
-        ),
         ("mobile", include_str!("../assets/web/mobile.html"), 19),
         ("remote", include_str!("../assets/web/remote.html"), 8),
     ]
@@ -35,31 +31,7 @@ async fn every_shipped_client_literal_has_a_registered_headless_provider() {
     })
     .collect();
     let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("config");
-    let mut options = Options::default();
-    options.home_dir = Some(root.path().join("home"));
-    options.config_dir = Some(config.clone());
-    // These are the full standalone composition inputs set by cli/serve.rs,
-    // not additional method registrations invented by this fixture.
-    options.data_dir = Some(config.clone());
-    options.jobs_file = Some(config.join("jobs.json"));
-    options.scoped_tokens = Some(config.join("tokens.json"));
-    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
-    options.token = "headless-inventory-fixture".into();
-    let owner = Backend::start(
-        ServeConfig {
-            host: "127.0.0.1".into(),
-            hook_port: 0,
-            api_port: 0,
-            db_path: root.path().join("daemon.db"),
-        },
-        EngineOptions {
-            usage_poll_on_boot: Some(false),
-        },
-        options,
-    )
-    .await
-    .unwrap();
+    let owner = full_backend(&root).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let (health, provided) = loop {
         let health = owner.handle().health().await.unwrap();
@@ -112,9 +84,126 @@ async fn every_shipped_client_literal_has_a_registered_headless_provider() {
     }
 }
 
+/// The full standalone composition: the inputs cli/serve.rs sets, not extra
+/// method registrations invented by a fixture. Every service installs.
+async fn full_backend(root: &tempfile::TempDir) -> Backend {
+    let config = root.path().join("config");
+    let mut options = Options::default();
+    options.home_dir = Some(root.path().join("home"));
+    options.config_dir = Some(config.clone());
+    options.data_dir = Some(config.clone());
+    options.jobs_file = Some(config.join("jobs.json"));
+    options.scoped_tokens = Some(config.join("tokens.json"));
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    options.token = "headless-inventory-fixture".into();
+    Backend::start(
+        ServeConfig {
+            host: "127.0.0.1".into(),
+            hook_port: 0,
+            api_port: 0,
+            db_path: root.path().join("daemon.db"),
+        },
+        EngineOptions {
+            usage_poll_on_boot: Some(false),
+        },
+        options,
+    )
+    .await
+    .unwrap()
+}
+
+/// One claudemon runtime per process: the full compositions take turns.
+static ENGINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Vocabulary methods no Rust owner registers in the standalone composition.
+/// `fleet.selectDispatchModel` exists only with a workers-only pairing
+/// (`Paired::install`). (agents.summarizeStatus and fleet.dispatches, which
+/// only the Electron main process answered, left the vocabulary with their
+/// MCP tools.) Shrink this list, never grow it.
+const UNOWNED: &[&str] = &["fleet.selectDispatchModel"];
+
+/// The production registration is the Published Language: building it
+/// proves no method has two owners (`Options::handler` panics on a duplicate,
+/// naming both sites), and the vocabulary and the handlers must agree.
+#[tokio::test]
+async fn production_registration_matches_the_vocabulary() {
+    let _engine = ENGINE.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let owner = full_backend(&root).await;
+    let handlers = owner.handle().registered_handlers().await.unwrap();
+    let health = owner.handle().health().await.unwrap();
+    owner.shutdown().await.unwrap();
+    assert!(handlers.len() >= 150, "registration unexpectedly sparse");
+    let provided: BTreeSet<String> = health["methodNames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap().to_owned())
+        .collect();
+    let vocabulary: BTreeSet<String> =
+        serde_json::from_str::<serde_json::Value>(include_str!("../assets/hub-vocabulary.json"))
+            .unwrap()["methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|method| method.as_str().unwrap().to_owned())
+            .collect();
+    let unhandled: Vec<_> = vocabulary
+        .iter()
+        .filter(|method| !provided.contains(*method) && !UNOWNED.contains(&method.as_str()))
+        .collect();
+    assert!(
+        unhandled.is_empty(),
+        "vocabulary methods without a handler: {unhandled:?}"
+    );
+    let stale: Vec<_> = UNOWNED
+        .iter()
+        .filter(|method| provided.contains(**method) || !vocabulary.contains(**method))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "UNOWNED entries now owned or gone: {stale:?}"
+    );
+    // Plugin methods arrive as socket providers, not host handlers; internal
+    // methods are hub-to-itself plumbing outside the Published Language.
+    let unlisted: Vec<_> = handlers
+        .iter()
+        .filter(|(method, _)| !method.starts_with("internal.") && !vocabulary.contains(*method))
+        .map(|(method, site)| format!("{method} (registered at {site})"))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "handlers missing from assets/hub-vocabulary.json: {unlisted:?}"
+    );
+}
+
+/// Every handler of the production composition was registered by the
+/// context that owns its namespace (`services::namespaces::OWNERS`), or is a
+/// listed exception (`EXCEPTIONS`, which only shrinks).
+#[tokio::test]
+async fn every_registered_method_belongs_to_the_context_that_installed_it() {
+    let _engine = ENGINE.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let owner = full_backend(&root).await;
+    let contexts = owner.handle().registered_contexts().await.unwrap();
+    let handlers = owner.handle().registered_handlers().await.unwrap();
+    owner.shutdown().await.unwrap();
+    assert_eq!(
+        contexts.keys().collect::<Vec<_>>(),
+        handlers.keys().collect::<Vec<_>>(),
+        "every handler has a recorded context"
+    );
+    let problems = namespaces::registration_violations(&contexts);
+    assert!(
+        problems.is_empty(),
+        "namespace ownership broken:\n{}",
+        problems.join("\n")
+    );
+}
+
 fn declared_brief_methods() -> BTreeSet<String> {
     let binding =
-        regex::Regex::new(r#""(brief_[a-zA-Z_]+)"\s*=>\s*"(brief\.[a-zA-Z.]+)""#).unwrap();
+        regex::Regex::new(r#""(brief_[a-zA-Z_]+)"\s*=>\s*"(briefs\.[a-zA-Z.]+)""#).unwrap();
     let bindings: std::collections::BTreeMap<_, _> = binding
         .captures_iter(include_str!("../src/mcp.rs"))
         .map(|capture| (capture[1].to_owned(), capture[2].to_owned()))
@@ -159,21 +248,21 @@ fn declared_brief_methods() -> BTreeSet<String> {
 fn headless_port_keeps_explicit_scope_standing_and_shared_client_wire_markers() {
     use workspacer_hub::auth::Scope;
     let standing: std::collections::BTreeMap<_, _> = [
-        ("agents.reportProgress", true),
+        ("fleet.reportProgress", true),
         ("sessions.recent", true),
-        ("agents.reparent", false),
-        ("agents.close", false),
-        ("agents.orphans", false),
-        ("agents.notifyWhen", false),
-        ("brief.append", false),
-        ("brief.archive", false),
-        ("brief.check", false),
+        ("sessions.reparent", false),
+        ("sessions.close", false),
+        ("sessions.orphans", false),
+        ("fleet.notifyWhen", false),
+        ("briefs.append", false),
+        ("briefs.archive", false),
+        ("briefs.check", false),
         ("terminals.open", false),
         ("fs.readImage", false),
-        ("claude.setPermissionMode", false),
-        ("claude.setModel", false),
-        ("claude.setEffort", false),
-        ("claude.handoffBrief", false),
+        ("sessions.setPermissionMode", false),
+        ("sessions.setModel", false),
+        ("sessions.setEffort", false),
+        ("launch.handoffBrief", false),
     ]
     .into();
     for method in declared_brief_methods() {
@@ -210,22 +299,11 @@ fn headless_port_keeps_explicit_scope_standing_and_shared_client_wire_markers() 
             "mobile lost escalation marker {marker}"
         );
     }
-    let progress = include_str!("../../../apps/desktop/src/main/services/progressReports.ts");
-    for declaration in [
-        "export const NOTE_MAX = 500",
-        "export const MIN_INTERVAL_MS = 60_000",
-        "export const MAX_REPORTS = 20",
-    ] {
-        assert!(
-            progress.contains(declaration),
-            "progress bounds drifted: {declaration}"
-        );
-    }
 }
 
 #[test]
 fn orphan_candidates_exclude_dead_children_and_keep_adoption_guidance() {
-    use workspacer_hub::services::agent_ops::orphans;
+    use workspacer_hub::services::sessions::agent_ops::orphans;
     let rows = [
         json!({"sessionId":"live-parent","status":"active","isWakeTarget":true}),
         json!({"sessionId":"live-child","status":"active","parentSessionId":"live-parent"}),

@@ -34,7 +34,7 @@ fn credential<'a>(headers: &'a HeaderMap, query: &'a BTreeMap<String, String>) -
 }
 fn host(s: &HttpState, h: &HeaderMap, q: &BTreeMap<String, String>) -> bool {
     credential(h, q).is_some_and(|token| {
-        s.host_token.is_empty() || crate::auth::credential_eq(&s.host_token, &token)
+        s.host_token.is_empty() || crate::auth::credential_eq(&s.host_token, token)
     }) && s.policy.host(h, None)
         && s.policy.origin(h, None)
 }

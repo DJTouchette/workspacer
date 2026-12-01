@@ -1,0 +1,606 @@
+//! Agent shells: one hub-owned shell per agent, attached while shown. The
+//! loop's bookkeeping for each (`Shell`) and the window's projection
+//! (`SessionsState::terminals`).
+use anyhow::{Result, anyhow};
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::time::Instant;
+
+use crate::controller::*;
+use crate::kernel::{SessionId, methods};
+
+pub(crate) enum ShellStep {
+    Created(Result<Value>),
+    Attached(Result<Value>),
+    Input(Result<Value>),
+    Resized,
+    Keepalive(Result<Value>),
+}
+
+/// Loop-side bookkeeping for one agent's shell; the window's projection is
+/// `SessionsState::terminals`.
+pub(crate) struct Shell {
+    pub(crate) id: Option<String>,
+    pub(crate) cwd: String,
+    /// The window shows this terminal: keep its output streaming.
+    pub(crate) wanted: bool,
+    pub(crate) attached: bool,
+    /// Bumped when the shell is replaced; older completions are ignored.
+    pub(crate) generation: u64,
+    pub(crate) input: Vec<u8>,
+    pub(crate) input_busy: bool,
+    pub(crate) size: (u16, u16),
+    pub(crate) resize_pending: bool,
+    pub(crate) resize_busy: bool,
+    pub(crate) last_keepalive: Instant,
+}
+
+/// Keyboard input is batched per call; this much may queue behind a slow hub.
+pub(crate) const MAX_TERMINAL_INPUT: usize = 1024 * 1024;
+
+pub(crate) const TERMINAL_KEEPALIVE: Duration = Duration::from_secs(8);
+
+impl ControllerLoop {
+    pub(crate) fn set_terminal(
+        &mut self,
+        agent: &str,
+        f: impl FnOnce(&mut crate::sessions::terminal::Terminal),
+    ) {
+        let entry = self
+            .view
+            .sessions
+            .terminals
+            .entry(agent.into())
+            .or_insert_with(|| crate::sessions::terminal::Terminal {
+                agent: agent.to_owned(),
+                ..Default::default()
+            });
+        f(entry);
+        self.dirty = true;
+    }
+
+    pub(crate) fn forget_shell_row(&mut self, id: &str) {
+        if self.sessions.remove(id).is_some() {
+            self.fleet_dirty = true;
+        }
+    }
+
+    pub(crate) async fn terminal(&mut self, command: crate::sessions::terminal::Command) {
+        use crate::sessions::terminal::{Command as T, Status};
+        match command {
+            T::Adopt(known) => {
+                for (agent, id) in known {
+                    if self.shells.contains_key(&agent) || id.is_empty() {
+                        continue;
+                    }
+                    self.shell_generation += 1;
+                    self.forget_shell_row(&id);
+                    self.shells.insert(
+                        agent.clone(),
+                        Shell {
+                            id: Some(id.clone()),
+                            cwd: String::new(),
+                            wanted: false,
+                            attached: false,
+                            generation: self.shell_generation,
+                            input: Vec::new(),
+                            input_busy: false,
+                            size: (
+                                crate::sessions::terminal::DEFAULT_COLS,
+                                crate::sessions::terminal::DEFAULT_ROWS,
+                            ),
+                            resize_pending: false,
+                            resize_busy: false,
+                            last_keepalive: Instant::now(),
+                        },
+                    );
+                    self.set_terminal(&agent, |t| {
+                        t.shell = Some(id);
+                        t.status = Status::Detached;
+                    });
+                }
+            }
+            T::Open {
+                agent,
+                cwd,
+                cols,
+                rows,
+            } => {
+                let shell = self.shells.entry(agent.clone()).or_insert_with(|| Shell {
+                    id: None,
+                    cwd: cwd.clone(),
+                    wanted: false,
+                    attached: false,
+                    generation: 0,
+                    input: Vec::new(),
+                    input_busy: false,
+                    size: (cols, rows),
+                    resize_pending: false,
+                    resize_busy: false,
+                    last_keepalive: Instant::now(),
+                });
+                shell.wanted = true;
+                if shell.cwd.is_empty() {
+                    shell.cwd = cwd;
+                }
+                if shell.size != (cols, rows) {
+                    shell.size = (cols, rows);
+                    shell.resize_pending = shell.id.is_some();
+                }
+                if !self.view.shell.connected {
+                    self.set_terminal(&agent, |t| {
+                        t.status = Status::Failed;
+                        t.error = Some("Reconnect to the hub to open a terminal.".into());
+                    });
+                    return;
+                }
+                let shell = &self.shells[&agent];
+                match (&shell.id, shell.attached) {
+                    (Some(_), true) => {}
+                    (Some(_), false) => self.attach_shell(&agent).await,
+                    (None, _) => self.create_shell(&agent),
+                }
+                self.flush_resize(&agent);
+            }
+            T::Hide { agent } => {
+                let Some(shell) = self.shells.get_mut(&agent) else {
+                    return;
+                };
+                shell.wanted = false;
+                let detach = shell.attached.then(|| shell.id.clone()).flatten();
+                shell.attached = false;
+                if let Some(id) = detach {
+                    let backend = self.backend.clone();
+                    // Fire and forget: the lease also lapses on its own.
+                    tokio::spawn(async move {
+                        let _ = backend
+                            .call(methods::SESSIONS_DETACH_TERMINAL, json!({"sessionId":id}))
+                            .await;
+                    });
+                    self.set_terminal(&agent, |t| {
+                        if t.status == Status::Live || t.status == Status::Attaching {
+                            t.status = Status::Detached;
+                        }
+                    });
+                }
+                self.subscribe().await;
+            }
+            T::Input { agent, bytes } => {
+                let Some(shell) = self.shells.get_mut(&agent) else {
+                    return;
+                };
+                if shell.input.len() + bytes.len() > MAX_TERMINAL_INPUT {
+                    self.set_terminal(&agent, |t| {
+                        t.error = Some(
+                            "Input is arriving faster than the hub accepts it; some was not sent."
+                                .into(),
+                        );
+                    });
+                    return;
+                }
+                shell.input.extend_from_slice(&bytes);
+                self.flush_input(&agent);
+            }
+            T::Resize { agent, cols, rows } => {
+                let Some(shell) = self.shells.get_mut(&agent) else {
+                    return;
+                };
+                if shell.size != (cols, rows) {
+                    shell.size = (cols, rows);
+                    shell.resize_pending = true;
+                    self.flush_resize(&agent);
+                }
+            }
+            T::Restart {
+                agent,
+                cwd,
+                cols,
+                rows,
+            } => {
+                if let Some(shell) = self.shells.get_mut(&agent) {
+                    if let Some(id) = shell.id.take() {
+                        self.view.sessions.terminal_feed.forget(&id);
+                        self.retired_shells.insert(id.clone());
+                        let backend = self.backend.clone();
+                        tokio::spawn(async move {
+                            let _ = backend
+                                .call(
+                                    methods::SESSIONS_SIGNAL,
+                                    json!({"sessionId":id,"signal":"SIGKILL"}),
+                                )
+                                .await;
+                        });
+                    }
+                    shell.cwd = cwd;
+                    shell.size = (cols, rows);
+                    shell.wanted = true;
+                    shell.attached = false;
+                    shell.input.clear();
+                } else {
+                    return Box::pin(self.terminal(T::Open {
+                        agent,
+                        cwd,
+                        cols,
+                        rows,
+                    }))
+                    .await;
+                }
+                if self.view.shell.connected {
+                    self.create_shell(&agent);
+                }
+                self.subscribe().await;
+            }
+        }
+    }
+
+    pub(crate) fn create_shell(&mut self, agent: &str) {
+        use crate::sessions::terminal::Status;
+        self.shell_generation += 1;
+        let generation = self.shell_generation;
+        let Some(shell) = self.shells.get_mut(agent) else {
+            return;
+        };
+        shell.generation = generation;
+        shell.id = None;
+        shell.attached = false;
+        shell.input_busy = false;
+        shell.resize_busy = false;
+        shell.resize_pending = false;
+        let (cwd, (cols, rows)) = (shell.cwd.clone(), shell.size);
+        self.set_terminal(agent, |t| {
+            t.status = Status::Starting;
+            t.error = None;
+            t.shell = None;
+        });
+        let shown = cwd.clone();
+        self.set_terminal(agent, |t| t.cwd = shown);
+        let backend = self.backend.clone();
+        let (epoch, agent) = (self.epoch, agent.to_owned());
+        self.push_in_flight(Box::pin(async move {
+            // The shared default shell, read fresh: a change in Settings (here
+            // or on desktop) applies to the next shell; running ones keep theirs.
+            // An unreadable setting fails the start rather than guessing a shell.
+            let result = match backend.call(methods::CONFIG_GET, json!({})).await {
+                Ok(config) => {
+                    let shell = crate::sessions::terminal::configured_shell(&config);
+                    let params = crate::sessions::terminal::create_params(&cwd, cols, rows, &shell);
+                    backend.call(methods::TERMINALS_CREATE, params).await
+                }
+                Err(error) => Err(error),
+            };
+            Completion::Terminal(epoch, agent, generation, ShellStep::Created(result))
+        }));
+    }
+
+    pub(crate) async fn attach_shell(&mut self, agent: &str) {
+        use crate::sessions::terminal::Status;
+        let Some(shell) = self.shells.get_mut(agent) else {
+            return;
+        };
+        let Some(id) = shell.id.clone() else {
+            return;
+        };
+        shell.attached = true;
+        shell.last_keepalive = Instant::now();
+        let generation = shell.generation;
+        // Whatever arrives next is the attach's replay of the whole screen.
+        self.view.sessions.terminal_feed.reset(&id);
+        self.set_terminal(agent, |t| {
+            t.status = Status::Attaching;
+            t.error = None;
+            t.shell = Some(id.clone());
+            t.attach += 1;
+        });
+        // Subscribe before attaching: the replay is published immediately.
+        self.subscribe().await;
+        let backend = self.backend.clone();
+        let (epoch, agent) = (self.epoch, agent.to_owned());
+        self.push_in_flight(Box::pin(async move {
+            let result = backend
+                .call(methods::SESSIONS_ATTACH_TERMINAL, json!({"sessionId":id}))
+                .await;
+            Completion::Terminal(epoch, agent, generation, ShellStep::Attached(result))
+        }));
+    }
+
+    pub(crate) fn flush_input(&mut self, agent: &str) {
+        let Some(shell) = self.shells.get_mut(agent) else {
+            return;
+        };
+        let Some(id) = shell.id.clone() else {
+            return;
+        };
+        if shell.input_busy || shell.input.is_empty() || !self.view.shell.connected {
+            return;
+        }
+        shell.input_busy = true;
+        let bytes = std::mem::take(&mut shell.input);
+        let generation = shell.generation;
+        let backend = self.backend.clone();
+        let (epoch, agent) = (self.epoch, agent.to_owned());
+        self.push_in_flight(Box::pin(async move {
+            use base64::Engine;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let result = backend
+                .call(
+                    methods::SESSIONS_TERMINAL_INPUT,
+                    json!({"sessionId":id,"bytesB64":encoded}),
+                )
+                .await;
+            Completion::Terminal(epoch, agent, generation, ShellStep::Input(result))
+        }));
+    }
+
+    pub(crate) fn flush_resize(&mut self, agent: &str) {
+        let Some(shell) = self.shells.get_mut(agent) else {
+            return;
+        };
+        let Some(id) = shell.id.clone() else {
+            return;
+        };
+        if shell.resize_busy || !shell.resize_pending || !self.view.shell.connected {
+            return;
+        }
+        shell.resize_busy = true;
+        shell.resize_pending = false;
+        let (cols, rows) = shell.size;
+        let generation = shell.generation;
+        let backend = self.backend.clone();
+        let (epoch, agent) = (self.epoch, agent.to_owned());
+        self.push_in_flight(Box::pin(async move {
+            let result = backend
+                .call(
+                    methods::SESSIONS_TERMINAL_RESIZE,
+                    json!({"sessionId":id,"cols":cols,"rows":rows}),
+                )
+                .await;
+            {
+                let _ = result;
+                Completion::Terminal(epoch, agent, generation, ShellStep::Resized)
+            }
+        }));
+    }
+
+    pub(crate) fn keep_terminals_alive(&mut self) {
+        let due: Vec<_> = self
+            .shells
+            .iter_mut()
+            .filter(|(_, s)| s.attached && s.last_keepalive.elapsed() >= TERMINAL_KEEPALIVE)
+            .filter_map(|(agent, s)| {
+                s.last_keepalive = Instant::now();
+                Some((agent.clone(), s.id.clone()?, s.generation))
+            })
+            .collect();
+        for (agent, id, generation) in due {
+            let backend = self.backend.clone();
+            let epoch = self.epoch;
+            self.push_in_flight(Box::pin(async move {
+                let result = backend
+                    .call(
+                        methods::SESSIONS_TERMINAL_KEEPALIVE,
+                        json!({"sessionId":id}),
+                    )
+                    .await;
+                Completion::Terminal(epoch, agent, generation, ShellStep::Keepalive(result))
+            }));
+        }
+    }
+
+    pub(crate) fn agent_of_shell(&self, id: &str) -> Option<String> {
+        self.shells
+            .iter()
+            .find(|(_, s)| s.id.as_deref() == Some(id))
+            .map(|(agent, _)| agent.clone())
+    }
+
+    pub(crate) async fn terminal_bytes(&mut self, id: &str, data: &Value) {
+        use base64::Engine;
+        let Some(agent) = self.agent_of_shell(id) else {
+            return;
+        };
+        if !self.shells[&agent].attached {
+            return;
+        }
+        let Some(bytes) = data
+            .as_str()
+            .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+        else {
+            return;
+        };
+        if self.view.sessions.terminal_feed.push(id, &bytes) {
+            // Only a status change republishes; the bytes wake the window
+            // through the feed.
+            match self
+                .view
+                .sessions
+                .terminals
+                .get(agent.as_str())
+                .map(|t| t.status)
+            {
+                Some(crate::sessions::terminal::Status::Attaching) => self
+                    .set_terminal(&agent, |t| {
+                        t.status = crate::sessions::terminal::Status::Live
+                    }),
+                None => self.set_terminal(&agent, |_| {}),
+                Some(_) => {}
+            }
+        } else {
+            // The window fell behind; a fresh attach replays the screen.
+            self.attach_shell(&agent).await;
+        }
+    }
+
+    /// `pty.exit` (the shell ended) or `pty.desync` (its stream broke).
+    pub(crate) async fn terminal_signal(&mut self, id: &str, exited: bool) {
+        let Some(agent) = self.agent_of_shell(id) else {
+            return;
+        };
+        if exited {
+            self.shell_ended(&agent, id).await;
+        } else if self.shells[&agent].attached {
+            self.attach_shell(&agent).await;
+        }
+    }
+
+    pub(crate) async fn shell_ended(&mut self, agent: &str, id: &str) {
+        if let Some(shell) = self.shells.get_mut(agent) {
+            shell.id = None;
+            shell.attached = false;
+            shell.input.clear();
+        }
+        self.retired_shells.insert(id.to_owned());
+        self.set_terminal(agent, |t| {
+            t.status = crate::sessions::terminal::Status::Exited;
+            t.shell = None;
+        });
+        self.subscribe().await;
+    }
+
+    pub(crate) async fn terminal_done(&mut self, agent: String, generation: u64, step: ShellStep) {
+        use crate::sessions::terminal::Status;
+        if self
+            .shells
+            .get(&agent)
+            .is_none_or(|s| s.generation != generation)
+        {
+            return;
+        }
+        match step {
+            ShellStep::Created(result) => {
+                let id = result.and_then(|v| {
+                    crate::wire::dto::session::named_session(&v)
+                        .map(SessionId::into_string)
+                        .ok_or_else(|| anyhow!("The hub started no shell (no session id)."))
+                });
+                match id {
+                    Ok(id) => {
+                        self.forget_shell_row(&id);
+                        let shell = self.shells.get_mut(&agent).unwrap();
+                        shell.id = Some(id.clone());
+                        self.set_terminal(&agent, |t| t.shell = Some(id));
+                        if self.shells[&agent].wanted {
+                            self.attach_shell(&agent).await;
+                        } else {
+                            self.set_terminal(&agent, |t| t.status = Status::Detached);
+                        }
+                        self.flush_input(&agent);
+                    }
+                    Err(error) => self.set_terminal(&agent, |t| {
+                        t.status = Status::Failed;
+                        t.error = Some(format!("Couldn’t start a terminal: {error}"));
+                    }),
+                }
+            }
+            ShellStep::Attached(Ok(_)) => {
+                self.set_terminal(&agent, |t| {
+                    if t.status == Status::Attaching {
+                        t.status = Status::Live;
+                    }
+                });
+                self.flush_resize(&agent);
+            }
+            ShellStep::Attached(Err(error)) => {
+                let message = error.to_string();
+                let id = self.shells[&agent].id.clone().unwrap_or_default();
+                self.shells.get_mut(&agent).unwrap().attached = false;
+                if message.contains("no PTY") || message.contains("not found") {
+                    // A remembered shell that no longer exists: start over.
+                    self.retired_shells.insert(id.clone());
+                    self.view.sessions.terminal_feed.forget(&id);
+                    if self.shells[&agent].wanted {
+                        self.create_shell(&agent);
+                    } else {
+                        self.shell_ended(&agent, &id).await;
+                    }
+                } else {
+                    self.set_terminal(&agent, |t| {
+                        t.status = Status::Failed;
+                        t.error = Some(format!("Couldn’t attach to the terminal: {message}"));
+                    });
+                }
+                self.subscribe().await;
+            }
+            ShellStep::Input(result) => {
+                self.shells.get_mut(&agent).unwrap().input_busy = false;
+                if let Err(error) = result {
+                    self.set_terminal(&agent, |t| {
+                        t.error = Some(format!("Input was not delivered: {error}"))
+                    });
+                } else if self
+                    .view
+                    .sessions
+                    .terminals
+                    .get(agent.as_str())
+                    .is_some_and(|t| {
+                        t.error
+                            .as_deref()
+                            .is_some_and(|e| e.starts_with("Input was not delivered"))
+                    })
+                {
+                    self.set_terminal(&agent, |t| t.error = None);
+                }
+                self.flush_input(&agent);
+            }
+            ShellStep::Resized => {
+                self.shells.get_mut(&agent).unwrap().resize_busy = false;
+                self.flush_resize(&agent);
+            }
+            ShellStep::Keepalive(Ok(value))
+                if crate::wire::dto::decode::Ack::parse(&value).refused() =>
+            {
+                // The lease lapsed: re-prime the stream with a replay.
+                if self.shells[&agent].attached {
+                    self.attach_shell(&agent).await;
+                }
+            }
+            ShellStep::Keepalive(_) => {}
+        }
+    }
+
+    /// After a reconnect, resume every terminal still on screen.
+    pub(crate) async fn reopen_terminals(&mut self) {
+        let agents: Vec<_> = self
+            .shells
+            .iter()
+            .filter(|(_, s)| s.wanted)
+            .map(|(agent, s)| (agent.clone(), s.id.is_some()))
+            .collect();
+        for (agent, exists) in agents {
+            if exists {
+                self.attach_shell(&agent).await;
+            } else if self
+                .view
+                .sessions
+                .terminals
+                .get(agent.as_str())
+                .is_none_or(|t| t.status != crate::sessions::terminal::Status::Exited)
+            {
+                self.create_shell(&agent);
+            }
+        }
+    }
+
+    pub(crate) fn terminals_disconnected(&mut self) {
+        use crate::sessions::terminal::Status;
+        let mut changed = Vec::new();
+        for (agent, shell) in &mut self.shells {
+            shell.attached = false;
+            shell.input.clear();
+            shell.input_busy = false;
+            shell.resize_busy = false;
+            if shell.wanted {
+                changed.push(agent.clone());
+            }
+        }
+        for agent in changed {
+            self.set_terminal(&agent, |t| {
+                if t.status != Status::Exited {
+                    t.status = Status::Attaching;
+                    t.error = Some(
+                        "Connection lost. The terminal resumes when the hub reconnects.".into(),
+                    );
+                }
+            });
+        }
+    }
+}

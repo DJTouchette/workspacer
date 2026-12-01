@@ -6,7 +6,7 @@ suggested_doc: native-embedded-backend
 related_paths:
   - apps/native/src/features.rs
   - apps/native/src/ui.rs
-  - services/hub-rs/src/services/files.rs
+  - services/hub-rs/src/services/workspace/files.rs
 promoted: false
 ---
 

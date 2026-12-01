@@ -2,9 +2,9 @@
 title: Native embedded backend lifetime and hub integration
 tags: [native, gpui, claudemon, embedded, tokio, channels, hub, shutdown]
 related_paths:
-  - "apps/native/src/host.rs"
-  - "apps/native/src/host/rust_local.rs"
-  - "apps/native/src/backend.rs"
+  - "apps/native/src/embedded/mod.rs"
+  - "apps/native/src/embedded/rust_local.rs"
+  - "apps/native/src/wire/backend.rs"
   - "apps/native/src/controller.rs"
   - "services/claudemon/src/daemon/embedded.rs"
   - "services/hub-rs/src/backend.rs"
@@ -13,18 +13,18 @@ last_reviewed: 2026-09-29
 
 # Native embedded backend
 
-`NativeHost` starts an owned OS thread and Tokio runtime without entering a
+`EmbeddedBackend` (`embedded::EmbeddedBackend`, formerly `NativeHost`) starts an owned OS thread and Tokio runtime without entering a
 runtime on GPUI's thread. The UI sends bounded typed controller commands and
-receives the latest immutable view through Tokio watch. Keeping the host alive
-keeps the worker alive without a window; dropping a UI receiver is not shutdown.
+receives the latest immutable view through Tokio watch. Keeping the `EmbeddedBackend` alive
+keeps the controller loop alive without a window; dropping a UI receiver is not shutdown.
 
 Existing-hub and demo modes remain independent from local embedding. Explicit
 `--local` or `--rust-local-dir` selects the shared Rust `Backend` (the `rust-hub`
 feature is required). The default directory is `Workspacer Native` in the
 platform local-data directory; a folder left by a preview build
 (`Workspacer Native Rust Preview`) is renamed to it on first launch when that
-is safe (`apps/native/src/data_dir.rs`), and one app runs per data folder
-(`apps/native/src/instance.rs`). An override directory owns its own config, hub data and
+is safe (`apps/native/src/shell/data_dir.rs`), and one app runs per data folder
+(`apps/native/src/shell/instance.rs`). An override directory owns its own config, hub data and
 SQLite file. Old service-bundle/database overrides and custom hub/MCP ports are
 refused. Bare GUI startup still attaches to an existing hub.
 

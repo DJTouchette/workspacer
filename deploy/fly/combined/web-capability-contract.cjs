@@ -1,14 +1,14 @@
 'use strict';
 
 // Read-only evidence for the current owned Rust backend. A registered method
-// alone does not establish that its engine/facade/coordinator can launch.
+// alone does not establish that its engine/facade/coordinator can launch;
+// health's launchReady does.
 function validateWebCapabilityInventory(output) {
   const required = [
     'git.stage', 'git.unstage', 'git.commit', 'git.push', 'git.commitDiff',
-    'git.commitNumstat', 'fs.watch', 'fs.unwatch', 'fleetWorkflows.request',
-    'desktop.managerReplacement', 'desktop.filePickerList', 'desktop.readFileBytes',
-    'desktop.sessionGrantReconcile', 'files.receiveUpload', 'agents.spawn',
-    'plugins.manifests', 'federation.peersConfig', 'remote.tailscaleServe', 'ui.asset',
+    'fs.watch', 'fs.unwatch', 'workflows.request', 'files.receiveUpload',
+    'launch.spawn', 'plugins.manifests', 'federation.peers', 'remote.tailscaleServe',
+    'ui.asset',
   ];
   const methods = Array.isArray(output.registeredMethods) ? output.registeredMethods : [];
   const failures = required
@@ -27,10 +27,6 @@ function validateWebCapabilityInventory(output) {
   }
   if (!output.network?.available || !output.network?.serveActive || !output.network?.canServe) {
     failures.push('network adapter unavailable');
-  }
-  if (output.runtime?.hub !== 'ready' || output.runtime?.claudemon !== 'ready' ||
-      output.runtime?.facade !== 'ready') {
-    failures.push('runtime not ready');
   }
   return { ok: failures.length === 0, failures };
 }

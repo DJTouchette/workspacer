@@ -10,9 +10,9 @@ impl App {
     pub(in crate::app) fn next_untiled_agent(&self) -> Option<String> {
         self.all_agents
             .iter()
-            .map(|a| &a.session_id)
-            .find(|sid| !self.tiles.contains(sid) && !self.is_shell_session(sid))
-            .cloned()
+            .map(|a| a.session_id.as_str())
+            .find(|sid| !self.tiles.iter().any(|t| t == sid) && !self.is_shell_session(sid))
+            .map(str::to_owned)
     }
 
     /// Split the focused pane: tile another agent beside/below it and move focus
@@ -96,7 +96,7 @@ impl App {
         // (peer-hub) sessions are proactively transcript-only — never warm a
         // PTY stream that can't exist here.
         let transcript_only = tab.kind == TabKind::Claude
-            && (self.no_terminal.contains(&tab.session_id)
+            && (self.no_terminal.contains(tab.session_id.as_str())
                 || self.is_stream_session(&tab.session_id)
                 || self.is_remote_session(&tab.session_id));
         if transcript_only {
@@ -162,7 +162,7 @@ impl App {
                 Ok(sid) => {
                     let _ = tx.send(AppMsg::ShellSpawned {
                         agent_id: id,
-                        session_id: sid,
+                        session_id: sid.into_string(),
                     });
                 }
                 Err(e) => {

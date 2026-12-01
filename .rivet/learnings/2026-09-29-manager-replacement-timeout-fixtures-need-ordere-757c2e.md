@@ -4,7 +4,7 @@ date: 2026-09-29
 suggested_doc: fleet-manager
 related_paths:
   - services/hub-rs/tests/manager_replacements.rs
-  - services/hub-rs/src/services/manager_replacements/service.rs
+  - services/hub-rs/src/services/fleet/manager_replacements/service.rs
 promoted: false
 ---
 

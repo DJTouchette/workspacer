@@ -12,8 +12,8 @@ use claudemon::daemon::{
 use serde_json::{Value, json};
 use std::time::Duration;
 use workspacer_hub::services::{
-    message_queue::{Delivery, Queues},
-    snapshots::compat,
+    sessions::message_queue::{Delivery, Queues},
+    sessions::snapshots::compat,
 };
 
 const SID: &str = "receipt-hub";

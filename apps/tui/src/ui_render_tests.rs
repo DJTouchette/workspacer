@@ -269,7 +269,7 @@ fn node_rows() -> Vec<crate::nodes::NodeView> {
 fn nodes_state(confirm: Option<&str>) -> crate::app::NodesState {
     crate::app::NodesState {
         selected: 0,
-        confirm: confirm.map(String::from),
+        confirm: confirm.map(crate::types::HostName::from),
         pending: std::collections::HashSet::new(),
         errors: std::collections::HashMap::new(),
     }

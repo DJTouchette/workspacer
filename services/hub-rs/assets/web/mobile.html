@@ -3531,7 +3531,7 @@
     for (const b of askDock.querySelectorAll('[data-submit]')) b.onclick = () => submitAnswers(b.dataset.submit);
 
     // Launch-setting chips. Switching needs operator scope AND a provider that
-    // serves claude.setModel / claude.setPermissionMode. Scope is known from
+    // serves sessions.setModel / sessions.setPermissionMode. Scope is known from
     // the hello frame up front;
     // the provider gap only shows itself on the first rejection, which latches
     // the chips read-only from then on.
@@ -3539,9 +3539,9 @@
     const t = stats(s);
     const live = canSwitch();
     // Claude effort uses a different delivering capability than model changes
-    // (`claude.setEffort`, not `claude.setModel`). A token may be allowed one
+    // (`sessions.setEffort`, not `sessions.setModel`). A token may be allowed one
     // without the other, so the effort chip must gate on the method it calls.
-    // Managed effort still rides claude.setModel structurally.
+    // Managed effort still rides sessions.setModel structurally.
     const effortLive = canEffortSwitch(caps);
     const model = t.model || shortModel((s.settings && s.settings.model) || '') || 'default';
     const effort = (s.settings && s.settings.effort) || '';
@@ -3579,9 +3579,9 @@
   // read-only rather than letting them keep
   // offering a menu that can only fail.
   let switchUnsupported = false;
-  const canSwitch = () => isOperator() && can('claude.setModel') && !switchUnsupported;
+  const canSwitch = () => isOperator() && can('sessions.setModel') && !switchUnsupported;
   const canEffortSwitch = (caps) => isOperator() &&
-    can(caps.provider === 'claude' ? 'claude.setEffort' : 'claude.setModel') &&
+    can(caps.provider === 'claude' ? 'sessions.setEffort' : 'sessions.setModel') &&
     !switchUnsupported;
   function noteSwitchFailure(e) {
     const m = errText(e);
@@ -3618,7 +3618,7 @@
     try {
       if (caps.modelSource === 'claude') {
         // Qualified: a remote session's model catalog lives on ITS hub.
-        const r = await call(qualify(s.sessionId, 'claude.listModels'), {});
+        const r = await call(qualify(s.sessionId, 'launch.models'), {});
         const seen = (r && r.seen) || [];
         const aliases = (r && r.aliases) || [];
         const aliasRows = aliases.map((a) => {
@@ -3655,7 +3655,7 @@
             run: () => setModel(s.sessionId, m.legacy, null, m.id, m.contextWindow),
           })));
       } else {
-        const list = await call(qualify(s.sessionId, 'providers.listModels'), { provider: caps.provider, cwd: agentPath(s) });
+        const list = await call(qualify(s.sessionId, 'launch.models'), { provider: caps.provider, cwd: agentPath(s) });
         rows = (list || []).map((m) => ({ label: m.label || m.id, run: () => setModel(s.sessionId, m.id, null, m.id, null) }));
       }
     } catch (e) { rows = [{ label: 'Could not load models: ' + errText(e), disabled: true }]; }
@@ -4083,23 +4083,23 @@
   }
 
   // ══ spawn ═════════════════════════════════════════════════════════════════
-  let providerProbe = null;   // providers.checkAll result, when we may ask
+  let providerProbe = null;   // launch.providers result, when we may ask
   let spawnSubmitting = false;
   let spawnModels = [], spawnModelsKey = '', spawnModelsLoading = false, spawnModelsError = '', spawnModelsGeneration = 0;
   async function loadSpawnModels() {
     const provider = S.spawn.provider || 'claude', cwd = S.spawn.cwd || '';
     const key = JSON.stringify([provider, cwd]);
-    if (spawnModelsKey === key || !can('agents.spawn')) return;
+    if (spawnModelsKey === key || !can('launch.spawn')) return;
     spawnModelsKey = key; const generation = ++spawnModelsGeneration;
     spawnModels = []; spawnModelsLoading = true; spawnModelsError = '';
     try {
       let rows;
       if (provider === 'claude') {
-        const catalog = await call('claude.listModels', {});
+        const catalog = await call('launch.models', {});
         rows = [...(catalog?.aliases || []).map(a => ({ value: a.model || a.value, contextWindow: a.contextWindow, legacyValue: a.value, label: a.label || a.value })), ...(catalog?.seen || []).map(value => ({value}))]
           .map(m => { let selection = claudeModelWire(m.value, m.contextWindow ?? null); if (selection && selection.contextWindow == null && m.legacyValue) { const compatible = claudeModelWire(m.legacyValue, null); if (compatible && compatible.id.toLowerCase() === selection.id.toLowerCase()) selection = compatible; } return selection ? {id:selection.id, contextWindow:selection.contextWindow, label:m.label || shortModel(selection.legacy) || selection.id} : null; }).filter(Boolean);
       } else {
-        const catalog = await call('providers.listModels', {provider, cwd});
+        const catalog = await call('launch.models', {provider, cwd});
         rows = (Array.isArray(catalog) ? catalog : []).filter(m => m && typeof m.id === 'string').map(m => ({id:m.id, label:m.label || m.id, contextWindow:m.contextWindow ?? null}));
       }
       if (generation !== spawnModelsGeneration) return;
@@ -4146,7 +4146,7 @@
     const caps = capsFor(S.spawn.provider);
     if (!S.spawn.permissionMode) S.spawn.permissionMode = caps.modes[0].id;
     const installed = providerProbe?.find(p => p.provider === S.spawn.provider);
-    const allowed = can('agents.spawn') && !!S.spawn.cwd && !(installed && !installed.found) && !spawnSubmitting;
+    const allowed = can('launch.spawn') && !!S.spawn.cwd && !(installed && !installed.found) && !spawnSubmitting;
     void loadSpawnModels();
 
     const dirRows = list.map((d, i) => `
@@ -4253,8 +4253,8 @@
   async function loadSpawnExtras() {
     spawnModelsKey = "";
     S.spawn.model = "";
-    if (can('providers.checkAll')) {
-      try { providerProbe = await call('providers.checkAll', {}); } catch { providerProbe = null; }
+    if (can('launch.providers')) {
+      try { providerProbe = await call('launch.providers', {}); } catch { providerProbe = null; }
     }
     if (can('library.list')) {
       try {
@@ -4266,7 +4266,7 @@
   }
 
   async function doSpawn() {
-    if (spawnSubmitting || !can('agents.spawn')) return;
+    if (spawnSubmitting || !can('launch.spawn')) return;
     if ((S.spawn.permissionMode === 'yolo' || S.spawn.permissionMode === 'bypassPermissions') && !scope.fullAccess) { toast('Full access requires an operator pairing'); return; }
     const cwd = (S.spawn.cwd || '').trim();
     if (!cwd) { toast('Pick a project directory'); return; }
@@ -4294,7 +4294,7 @@
     const firstText = (S.spawn.message || '').trim();
     if (firstText) opts.message = firstText;
     try {
-      const r = await call('agents.spawn', opts);
+      const r = await call('launch.spawn', opts);
       const id = r && r.sessionId;
       toast('Dispatched');
       S.spawn.label = '';
@@ -4306,7 +4306,7 @@
       // rather than leaving a worker with no task and saying nothing.
       const needsSend = firstText && !(r && r.messageQueued);
       if (id && needsSend) {
-        try { await call('agents.sendMessage', { sessionId: id, text: firstText }); }
+        try { await call('sessions.sendMessage', { sessionId: id, text: firstText }); }
         catch (e) { toast('Prompt not sent: ' + errText(e)); }
       }
       if (id && sessions.get(id)) openChat(id);
@@ -4321,10 +4321,10 @@
     if (sessions.get(sessionId)) { openChat(sessionId); return; }
     const r = (recents || []).find((x) => x.sessionId === sessionId);
     if (!r) return;
-    if (!can('agents.spawn')) { toast('Resuming needs an operator token'); return; }
+    if (!can('launch.spawn')) { toast('Resuming needs an operator token'); return; }
     toast('Resuming…');
     try {
-      const out = await call('agents.spawn', {
+      const out = await call('launch.spawn', {
         cwd: r.cwd, provider: r.provider || 'claude', transport: 'stream', resumeSessionId: sessionId,
       });
       await seed();
@@ -4336,7 +4336,7 @@
   // ══ actions ═══════════════════════════════════════════════════════════════
   function approve(id, decision) {
     if (hubGone(id)) { toast('Hub offline'); return; }
-    call(qualify(id, 'claude.approve'), { sessionId: id, decision })
+    call(qualify(id, 'sessions.approve'), { sessionId: id, decision })
       .then(() => toast(decision === 'no' ? 'Denied' : decision === 'always' ? 'Always allowed' : 'Approved'))
       .catch((e) => toast('Failed: ' + errText(e)));
   }
@@ -4354,7 +4354,7 @@
     // Capture the question set + anchor now: the snapshot may clear
     // pendingQuestions before the call resolves.
     const anchorLen = s ? convTurns(s).length : 0;
-    call(qualify(id, 'claude.answer'), { sessionId: id, answers })
+    call(qualify(id, 'sessions.answer'), { sessionId: id, answers })
       .then(() => {
         recordResolved(id, false, describeAnswers(questions, answers), questions, anchorLen);
         for (let qi = 0; qi < questions.length; qi++) S.picks.delete(pickKey(id, qi));
@@ -4369,23 +4369,23 @@
     const questions = (s && s.pendingQuestions) || [];
     const anchorLen = s ? convTurns(s).length : 0;
     recordResolved(id, true, null, questions, anchorLen);
-    call(qualify(id, 'claude.signal'), { sessionId: id, signal: 'SIGINT' })
+    call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGINT' })
       .then(() => toast('Declined')).catch((e) => toast('Failed: ' + errText(e)));
     afterData();
   }
   function interrupt(id) {
     if (hubGone(id)) { toast('Hub offline'); return; }
-    call(qualify(id, 'claude.signal'), { sessionId: id, signal: 'SIGINT' })
+    call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGINT' })
       .then(() => toast('Interrupted')).catch((e) => toast('Failed: ' + errText(e)));
   }
   function stopSession(id) {
     if (hubGone(id)) { toast('Hub offline'); return; }
     if (!window.confirm('Stop this session? Unlike Interrupt, this ends the process (SIGTERM) — the current turn is lost. The session becomes Stopped and can be resumed later.')) return;
-    call(qualify(id, 'claude.signal'), { sessionId: id, signal: 'SIGTERM' })
+    call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGTERM' })
       .then(() => toast('Stopped')).catch((e) => toast('Failed: ' + errText(e)));
   }
   function setPermissionMode(id, mode) {
-    call(qualify(id, 'claude.setPermissionMode'), { sessionId: id, mode })
+    call(qualify(id, 'sessions.setPermissionMode'), { sessionId: id, mode })
       .then((r) => toast(r && r.ok === false ? (r.error || 'Could not switch mode') : 'Mode: ' + mode))
       .catch((e) => toast('Failed: ' + noteSwitchFailure(e)));
   }
@@ -4395,7 +4395,7 @@
     if (modelIdentity) params.modelIdentity = modelIdentity;
     if (contextWindow != null) params.contextWindow = contextWindow;
     if (effort) params.effort = effort;
-    call(qualify(id, 'claude.setModel'), params)
+    call(qualify(id, 'sessions.setModel'), params)
       .then((r) => {
         if (r && r.ok === false) { toast(r.error || 'Could not switch'); return; }
         const acceptedModel = (r && (r.model || (r.requestedSelection && r.requestedSelection.model))) || model;
@@ -4409,7 +4409,7 @@
       .catch((e) => toast('Failed: ' + noteSwitchFailure(e)));
   }
   function setEffort(id, effort) {
-    call(qualify(id, 'claude.setEffort'), { sessionId: id, effort })
+    call(qualify(id, 'sessions.setEffort'), { sessionId: id, effort })
       .then((r) => toast(r && r.ok === false
         ? (r.error || 'Could not switch effort')
         : 'Effort switch accepted: ' + effort))
@@ -4522,7 +4522,7 @@
     if (!text) return;
     if (hubGone(S.sessionId)) { toast('Hub offline'); return; }
     sendBtn.disabled = true;
-    call(qualify(S.sessionId, 'agents.sendMessage'), { sessionId: S.sessionId, text })
+    call(qualify(S.sessionId, 'sessions.sendMessage'), { sessionId: S.sessionId, text })
       .then(() => { msgEl.value = ''; S.attach = []; renderAttach(); autosize(); })
       .catch((e) => toast('Send failed: ' + errText(e)))
       .finally(() => { sendBtn.disabled = false; });
@@ -4751,7 +4751,7 @@
       clearTimeout(watchdog);
       backoff = 500; attempt = 0; lastActivity = Date.now(); connected = true;
       reportInteraction(true);
-      sock.send(JSON.stringify({ op: 'subscribe', topics: ['agent.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed'] }));
+      sock.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed'] }));
       // Everything else waits for `hello` — see onDiscover. Firing the optional
       // lookups here would run their can() guards before we know our scope,
       // when can() answers true for everything, so a view/triage token would
@@ -4805,7 +4805,7 @@
         // snapshot (and remember it) so this session renders with its hub chip
         // and every later call for it goes hub-qualified. Unstamped = local.
         const peer = f.event.hub || '';
-        if (t === 'agent.snapshot' && f.event.data && f.event.data.sessionId) {
+        if (t === 'sessions.snapshot' && f.event.data && f.event.data.sessionId) {
           const snap = f.event.data;
           if (peer) {
             snap.hub = peer;

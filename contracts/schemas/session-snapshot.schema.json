@@ -1,0 +1,404 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://workspacer.dev/contracts/session-snapshot.schema.json",
+  "title": "SessionSnapshot",
+  "description": "One published claudemon session row: services/claudemon/src/session/snapshot.rs (SessionSnapshot). Served by GET /sessions (each element), GET /sessions/:id and as `state` in the /events `session.update` frame (see $defs.sessionUpdateFrame). Clients must be lenient: unknown keys are allowed and new optional keys appear additively. A key listed in `required` is always present, with `null` where its type allows; every other key is omitted, never null, until known. `usage` and `archived` are REST-row decorations (absent on the event stream; `state_only` rows carry `archived` but no `usage`, `resolved_context_window` or `prompt_cache`). Out of scope: the sparse history row GET /sessions/:id returns for a session evicted from memory (marked `history: true`, from store::history::HistoryRow::to_json). Golden instances: session-snapshot-cases.json.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "session_id",
+    "cwd",
+    "mode",
+    "pending",
+    "started_at",
+    "updated_at",
+    "tool_calls",
+    "user_prompts",
+    "last_event",
+    "transcript_path",
+    "provider",
+    "transport",
+    "compacting",
+    "compaction_count",
+    "background_tasks"
+  ],
+  "properties": {
+    "execution_engine": { "$ref": "#/$defs/executionEngine" },
+    "session_id": { "type": "string", "description": "Kernel SessionId." },
+    "cwd": {
+      "type": ["string", "null"],
+      "description": "Kernel ProjectPath: the directory the Provider CLI runs in, spelled as given (never normalized)."
+    },
+    "mode": {
+      "description": "Kernel SessionMode as the engine reports it. Hub overlays (paused, archived, starting) are not modes.",
+      "enum": ["unknown", "input", "responding", "approval", "question", "stopped"]
+    },
+    "pending": {
+      "description": "The single displayed card, or null. Mirrors `mode` (approval/question).",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/pending" }]
+    },
+    "started_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "tool_calls": { "type": "integer", "minimum": 0 },
+    "user_prompts": { "type": "integer", "minimum": 0 },
+    "last_event": { "type": ["string", "null"] },
+    "transcript_path": { "type": ["string", "null"] },
+    "config_root": { "type": "string" },
+    "status_line": { "$ref": "#/$defs/statusLine" },
+    "provider": {
+      "type": "string",
+      "description": "Kernel Provider: claude, codex, copilot, antigravity, pi, opencode, or an id a newer engine knows (kept verbatim)."
+    },
+    "transport": { "enum": ["pty", "stream"], "description": "Kernel Transport." },
+    "permission_mode": { "type": "string" },
+    "stop_reason": { "type": "string", "description": "Only \"idle\" today: idle shutdown, resumes on the next message." },
+    "plan": { "$ref": "#/$defs/plan" },
+    "subagents": { "type": "array", "items": { "$ref": "#/$defs/subagent" } },
+    "compacting": { "type": "boolean" },
+    "last_compact_at": { "type": "integer", "description": "Unix seconds." },
+    "compaction_count": { "type": "integer", "minimum": 0 },
+    "background_tasks": { "type": "integer", "minimum": 0 },
+    "background_task_list": { "type": "array", "items": { "$ref": "#/$defs/backgroundTask" } },
+    "goal": { "$ref": "#/$defs/codexGoal" },
+    "thread_name": { "type": "string" },
+    "windows_sandbox": { "$ref": "#/$defs/windowsSandbox" },
+    "collaboration_mode": { "type": "string" },
+    "slash_commands": { "type": "array", "items": { "$ref": "#/$defs/slashCommand" } },
+    "requested_model": { "type": "string" },
+    "requested_selection": { "$ref": "#/$defs/modelSelection" },
+    "message_receipts": { "type": "array", "items": { "$ref": "#/$defs/messageReceipt" } },
+    "mcp_servers": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/mcpServer" },
+      "description": "Absent until reported; an empty array is a confirmed \"no servers\"."
+    },
+    "active_hooks": { "type": "array", "items": { "$ref": "#/$defs/activeHook" } },
+    "fast_mode": { "type": "string" },
+    "fast_mode_disabled_reason": { "type": "string" },
+    "resolved_context_window": { "type": "integer", "minimum": 0 },
+    "prompt_cache": { "$ref": "#/$defs/promptCache" },
+    "usage": { "$ref": "#/$defs/usage" },
+    "archived": { "type": "boolean" }
+  },
+  "$defs": {
+    "sessionUpdateFrame": {
+      "description": "The /events `session.update` SSE data.",
+      "type": "object",
+      "required": ["session_id", "event", "state"],
+      "properties": {
+        "session_id": { "type": "string" },
+        "event": { "type": "string" },
+        "state": { "$ref": "#" }
+      }
+    },
+    "executionEngine": {
+      "type": "object",
+      "required": ["id", "api_version", "implementation_version", "generation", "readiness"],
+      "properties": {
+        "id": { "type": "string" },
+        "api_version": { "type": "integer" },
+        "implementation_version": { "type": "string" },
+        "generation": { "type": "integer" },
+        "readiness": { "type": "string" }
+      }
+    },
+    "pending": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "tool", "summary", "raw"],
+          "properties": {
+            "kind": { "const": "approval" },
+            "tool": { "type": ["string", "null"] },
+            "summary": { "type": ["string", "null"] },
+            "raw": { "description": "The provider's request payload; `raw.pending_id` is echoed back as requestId." }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "questions", "raw"],
+          "properties": {
+            "kind": { "const": "question" },
+            "questions": { "type": "array", "items": { "$ref": "#/$defs/pendingQuestion" } },
+            "raw": {}
+          }
+        }
+      ]
+    },
+    "pendingQuestion": {
+      "type": "object",
+      "required": ["question", "header", "multi_select", "options"],
+      "properties": {
+        "question": { "type": "string" },
+        "header": { "type": ["string", "null"] },
+        "multi_select": { "type": "boolean" },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["label", "description"],
+            "properties": {
+              "label": { "type": "string" },
+              "description": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "secret": { "type": "boolean", "description": "Present (true) only for a sensitive answer." },
+        "elicitation": { "type": "string", "description": "The MCP server asking; set only by the engine's elicitation mapping." }
+      }
+    },
+    "statusLine": {
+      "type": "object",
+      "properties": {
+        "model_display": { "type": "string" },
+        "effort": { "type": "string" },
+        "context_used_pct": { "type": "number" },
+        "context_window_size": { "type": "integer" },
+        "context_usage_state": { "enum": ["waiting_for_runtime_usage"] },
+        "context_health": { "$ref": "#/$defs/contextHealth" },
+        "total_input_tokens": { "type": "integer" },
+        "total_output_tokens": { "type": "integer" },
+        "cached_input_tokens": { "type": "integer" },
+        "cost_usd": { "type": "number" },
+        "five_hour_pct": { "type": "number" },
+        "five_hour_resets_at": { "type": "integer" },
+        "five_hour_window_minutes": { "type": "integer" },
+        "seven_day_pct": { "type": "number" },
+        "seven_day_resets_at": { "type": "integer" },
+        "seven_day_window_minutes": { "type": "integer" },
+        "monthly_pct": { "type": "number" },
+        "monthly_resets_at": { "type": "integer" },
+        "monthly_window_minutes": { "type": "integer" },
+        "rate_limit_warning": { "type": "string" },
+        "overage_out_of_credits": { "type": "boolean" },
+        "capabilities": { "$ref": "#/$defs/capabilities" },
+        "received_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "contextHealth": {
+      "type": "object",
+      "required": ["used_tokens", "window_tokens", "used_pct", "window_source", "observed_at", "epoch", "provider"],
+      "properties": {
+        "used_tokens": { "type": "integer" },
+        "window_tokens": { "type": "integer" },
+        "used_pct": { "type": "number" },
+        "window_source": { "type": "string" },
+        "observed_at": { "type": "string", "format": "date-time" },
+        "epoch": { "type": "string", "description": "u64 as decimal digits (exceeds JS/Go float precision)." },
+        "provider": { "type": "string" }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "required": ["mcp_servers", "skills", "plugins", "agents", "memory_files"],
+      "properties": {
+        "fast_mode": { "type": "boolean" },
+        "output_style": { "type": "string" },
+        "api_key_source": { "type": "string" },
+        "mcp_servers": { "type": "integer" },
+        "skills": { "type": "integer" },
+        "plugins": { "type": "integer" },
+        "agents": { "type": "integer" },
+        "memory_files": { "type": "integer" },
+        "inventory": { "$ref": "#/$defs/contextInventory" }
+      }
+    },
+    "contextInventory": {
+      "type": "object",
+      "properties": {
+        "mcp_servers": { "type": "array", "items": { "$ref": "#/$defs/contextItem" } },
+        "skills": { "type": "array", "items": { "$ref": "#/$defs/contextItem" } },
+        "agents": { "type": "array", "items": { "$ref": "#/$defs/contextItem" } },
+        "plugins": { "type": "array", "items": { "$ref": "#/$defs/contextItem" } },
+        "memory_files": { "type": "array", "items": { "$ref": "#/$defs/contextItem" } },
+        "tools": { "type": "array", "items": { "type": "string" } },
+        "slash_commands": { "type": "array", "items": { "type": "string" } },
+        "claude_code_version": { "type": "string" }
+      }
+    },
+    "contextItem": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "path": { "type": "string" },
+        "status": { "type": "string" },
+        "source": { "type": "string" },
+        "description": { "type": "string" },
+        "bytes": { "type": "integer" },
+        "est_tokens": { "type": "integer" }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "required": ["steps"],
+      "properties": {
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["content", "status"],
+            "properties": {
+              "content": { "type": "string" },
+              "status": { "enum": ["pending", "in_progress", "completed"] },
+              "activeForm": { "type": "string" }
+            }
+          }
+        },
+        "updatedAt": { "type": "string" }
+      }
+    },
+    "subagent": {
+      "type": "object",
+      "required": ["id", "type", "status", "startedAt"],
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string" },
+        "status": { "enum": ["running", "complete"] },
+        "startedAt": { "type": "integer" },
+        "completedAt": { "type": "integer" },
+        "description": { "type": "string" },
+        "toolUseId": { "type": "string" },
+        "model": { "type": "string" },
+        "lastToolName": { "type": "string" },
+        "lastToolSummary": { "type": "string" },
+        "tokens": { "type": "integer" },
+        "costUSD": { "type": "number" },
+        "toolCalls": { "type": "integer" }
+      }
+    },
+    "backgroundTask": {
+      "type": "object",
+      "required": ["id", "taskType", "status", "startedAt", "hasOutput"],
+      "properties": {
+        "id": { "type": "string" },
+        "taskType": { "type": "string" },
+        "status": { "type": "string" },
+        "description": { "type": "string" },
+        "startedAt": { "type": "integer", "description": "Unix ms." },
+        "endedAt": { "type": "integer" },
+        "toolUseId": { "type": "string" },
+        "subagentType": { "type": "string" },
+        "workflowName": { "type": "string" },
+        "summary": { "type": "string" },
+        "lastToolName": { "type": "string" },
+        "error": { "type": "string" },
+        "usage": {
+          "type": "object",
+          "required": ["totalTokens", "toolUses", "durationMs"],
+          "properties": {
+            "totalTokens": { "type": "integer" },
+            "toolUses": { "type": "integer" },
+            "durationMs": { "type": "integer" }
+          }
+        },
+        "ambient": { "type": "boolean" },
+        "ownedBySubagent": { "type": "boolean" },
+        "subagentId": { "type": "string" },
+        "hasOutput": { "type": "boolean" },
+        "redirectFile": { "type": "string" },
+        "command": { "type": "string" },
+        "pid": { "type": "integer" }
+      }
+    },
+    "codexGoal": {
+      "type": "object",
+      "required": ["objective", "status"],
+      "properties": {
+        "objective": { "type": "string" },
+        "status": { "type": "string" },
+        "tokenBudget": { "type": "integer" },
+        "tokensUsed": { "type": "integer" },
+        "timeUsedSeconds": { "type": "integer" }
+      }
+    },
+    "windowsSandbox": {
+      "type": "object",
+      "required": ["ready", "status"],
+      "properties": {
+        "ready": { "type": "boolean" },
+        "status": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    },
+    "slashCommand": {
+      "type": "object",
+      "required": ["name", "insert", "kind"],
+      "properties": {
+        "name": { "type": "string" },
+        "insert": { "type": "string" },
+        "description": { "type": "string" },
+        "kind": { "type": "string" }
+      }
+    },
+    "modelSelection": {
+      "type": "object",
+      "required": ["model", "context_window"],
+      "properties": {
+        "model": { "type": "string" },
+        "context_window": { "type": ["integer", "null"] }
+      }
+    },
+    "messageReceipt": {
+      "type": "object",
+      "required": ["uuid", "state", "at"],
+      "properties": {
+        "uuid": { "type": "string" },
+        "state": { "type": "string" },
+        "at": { "type": "integer" }
+      }
+    },
+    "mcpServer": {
+      "type": "object",
+      "required": ["name", "status"],
+      "properties": {
+        "name": { "type": "string" },
+        "status": { "type": "string" },
+        "error": { "type": "string" }
+      }
+    },
+    "activeHook": {
+      "type": "object",
+      "required": ["id", "name", "event", "started_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "event": { "type": "string" },
+        "started_at": { "type": "integer" }
+      }
+    },
+    "promptCache": {
+      "type": "object",
+      "required": ["ttl_seconds", "last_request_at", "expires_at", "context_tokens", "estimated"],
+      "properties": {
+        "ttl_seconds": { "type": "integer" },
+        "last_request_at": { "type": "integer", "description": "Unix ms." },
+        "expires_at": { "type": "integer", "description": "Unix ms." },
+        "context_tokens": { "type": "integer" },
+        "estimated": { "type": "boolean" },
+        "model": { "type": "string" },
+        "cold_cost_usd": { "type": "number" },
+        "warm_cost_usd": { "type": "number" }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "required": ["model", "context_tokens", "cost_usd"],
+      "properties": {
+        "model": { "type": ["string", "null"] },
+        "context_tokens": { "type": "integer" },
+        "context_limit": { "type": "integer", "description": "Omitted when the window is unknown; never a guessed 200000." },
+        "cost_usd": { "type": "number" },
+        "cache": {
+          "type": "object",
+          "required": ["fresh", "write", "read"],
+          "properties": {
+            "fresh": { "type": "integer" },
+            "write": { "type": "integer" },
+            "read": { "type": "integer" }
+          }
+        }
+      }
+    }
+  }
+}

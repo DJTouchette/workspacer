@@ -1,0 +1,106 @@
+//! What the session service asks of Fleet, owned here so Sessions does not
+//! depend on Fleet's implementation (see `docs/architecture/domain-model.md`,
+//! section 6). Fleet implements [`FleetHooks`] (`services::fleet::hooks`)
+//! and the hub injects it through `services::Services::fleet_hooks`.
+//!
+//! Each port is optional, as each Fleet part is: a hub without a config
+//! directory keeps no dispatch records and no replacement state, and one
+//! without an engine has no wakes or workflow artifacts. A missing port means
+//! the session service skips that step, exactly as it did when it held the
+//! Fleet services directly.
+use anyhow::Result;
+use claudemon::{
+    daemon::embedded::EmbeddedClient,
+    session::{Delivery, MessageSender},
+};
+use futures_util::future::BoxFuture;
+use serde_json::Value;
+use std::sync::Arc;
+
+/// The Fleet side of a session's lifecycle, as Sessions sees it.
+pub(crate) trait FleetHooks: Send + Sync {
+    /// Dispatch records: the task history of dispatched workers.
+    fn task_history(&self) -> Option<Arc<dyn TaskHistory>>;
+    /// Wakes: completion and idle deliveries to a session's manager.
+    fn wakes(&self) -> Option<Arc<dyn WakeObserver>>;
+    /// Manager replacement: lineage guards and where a message goes now.
+    fn lineage(&self) -> Option<Arc<dyn ManagerLineage>>;
+    /// Workflow artifacts merged into a session's row.
+    fn workflow_artifacts(&self) -> Option<Arc<dyn WorkflowRows>>;
+    /// The header an agent-to-agent message carries, naming its sender.
+    fn sender_header(&self, from: &str, label: &str) -> String;
+}
+
+/// Dispatch records observe every projected row. Both calls block (fsync).
+pub(crate) trait TaskHistory: Send + Sync {
+    fn observe_batch(&self, rows: &[Value]) -> Result<()>;
+    /// A manual reparent moves `from`'s records to `to`.
+    fn adopt(&self, from: &str, to: &str) -> Result<()>;
+}
+
+/// Wakes watch the rows Sessions publishes.
+pub(crate) trait WakeObserver: Send + Sync {
+    /// Seed from the first projection without delivering anything.
+    fn prime(&self, rows: &[Value]);
+    fn observe(&self, row: &Value, now_ms: i64);
+    fn forget(&self, id: &str);
+}
+
+/// Held while a manual lineage edit (close, reparent) runs.
+pub(crate) type LineageGuard = Box<dyn std::any::Any + Send>;
+
+/// Manager replacement state and its tracked message delivery.
+pub(crate) trait ManagerLineage: Send + Sync {
+    /// Refuse, or hold off, replacement operations on `ids` while the guard
+    /// lives.
+    fn manual_admission(&self, ids: &[&str]) -> Result<LineageGuard>;
+    /// Record a manual reparent before lifecycle persistence is awaited.
+    fn note_manual_reparent(
+        &self,
+        from: &str,
+        to: &str,
+        workers: &[String],
+        successor: Value,
+    ) -> Result<()>;
+    /// The session a message to `id` reaches now (its successor, if any).
+    fn wake_target(&self, id: &str) -> Result<String>;
+    /// Send through the replacement-aware tracker, which may hold the
+    /// message for a successor. `Err` means its own bookkeeping failed around
+    /// the send, so the message may have gone out.
+    #[allow(clippy::too_many_arguments)]
+    fn send<'a>(
+        &'a self,
+        engine: &'a EmbeddedClient,
+        target: &'a str,
+        text: &'a str,
+        delivery: Delivery,
+        sender: MessageSender,
+        uuid: Option<&'a str>,
+        images: &'a [String],
+    ) -> BoxFuture<'a, Result<TrackedSend>>;
+}
+
+/// What became of one tracked send.
+pub(crate) enum TrackedSend {
+    /// Accepted (or durably held): the `sessions.sendMessage` wire result.
+    Accepted(Value),
+    /// Definitely not delivered.
+    Rejected(String),
+    /// May have been delivered; never replayed automatically.
+    Uncertain(String),
+}
+
+/// Where workflow artifact scans deliver a row update: session id, the
+/// identity the scan saw, the update, and events to publish after it.
+pub(crate) type WorkflowSink =
+    Arc<dyn Fn(String, Value, Value, Vec<Value>) -> BoxFuture<'static, Result<()>> + Send + Sync>;
+
+/// Workflow artifacts projected onto session rows.
+pub(crate) trait WorkflowRows: Send + Sync {
+    fn enrich(&self, row: Value) -> Value;
+    /// What a scan was keyed on; an update for another identity is stale.
+    fn identity(&self, row: &Value) -> Value;
+    /// Merge a scan's update into the current row.
+    fn merge(&self, row: Value, update: &Value) -> Value;
+    fn set_sink(&self, sink: WorkflowSink);
+}

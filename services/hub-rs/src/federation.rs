@@ -1,6 +1,5 @@
 //! Owned outbound peer links. Local routing authorization stays in the broker;
 //! the destination additionally enforces the configured peer credential.
-pub mod config;
 use crate::{
     Handle,
     client::{Client, DisconnectReason},
@@ -15,8 +14,17 @@ use std::{
     time::Duration,
 };
 use tokio::task::JoinSet;
+use workspacer_kernel::methods;
 
-pub const FORWARD_TOPICS: [&str; 4] = ["agent.*", "workflow.*", "host.*", "queue.*"];
+/// The session feed, hub-to-hub dispatch results, workflows and the host
+/// work queue. `agent.dispatch.*` keeps its name: older peers publish it.
+pub const FORWARD_TOPICS: [&str; 5] = [
+    "sessions.*",
+    "agent.dispatch.*",
+    "workflow.*",
+    "hosts.*",
+    "queue.*",
+];
 
 pub fn load_peers(path: &std::path::Path) -> Result<Vec<Peer>> {
     let bytes = match std::fs::read(path) {
@@ -69,13 +77,14 @@ impl Peer {
         // Replace existing peer flags: Go's query decoder uses the first value.
         let pairs: Vec<_> = url
             .query_pairs()
-            .filter(|(key, _)| key != "peer")
+            .filter(|(key, _)| key != "peer" && key != "hubProtocol")
             .map(|(key, value)| (key.into_owned(), value.into_owned()))
             .collect();
         url.set_query(None);
         url.query_pairs_mut()
             .extend_pairs(pairs)
-            .append_pair("peer", "1");
+            .append_pair("peer", "1")
+            .append_pair("hubProtocol", &crate::protocol::HUB_PROTOCOL.to_string());
         Ok(url.into())
     }
 }
@@ -90,6 +99,10 @@ pub struct PeerInfo {
     #[serde(skip_serializing_if = "is_zero")]
     pub last_seen: i64,
     pub dispatch: bool,
+    /// Why the link is refused, when it is: the peer speaks another hub
+    /// protocol (see [`crate::protocol::HUB_PROTOCOL`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 fn is_zero(value: &i64) -> bool {
     *value == 0
@@ -184,6 +197,11 @@ impl Routes {
                     "federation peer is paused after machine stop; explicit owner resume is required; call was not submitted"
                 );
             }
+            if state.client.is_none()
+                && let Some(error) = &state.info.error
+            {
+                bail!("federation peer refused: {error}; call was not submitted");
+            }
             state
                 .client
                 .clone()
@@ -255,6 +273,7 @@ impl Manager {
                         power_paused: paused_endpoints.contains(&peer.url),
                         last_seen: 0,
                         dispatch: peer.dispatch,
+                        error: None,
                     },
                     client: None,
                     stopped: false,
@@ -386,9 +405,30 @@ async fn run_link(hub: Handle, link: Arc<Link>) {
         if !wait_unpaused(&link).await {
             return;
         }
-        let client = match Client::connect_remote(&address, &link.peer.token).await {
-            Ok(client) => client,
+        let who = format!("peer {}", link.peer.name);
+        let client = match Client::connect_hub(&address, &link.peer.token, &who, false).await {
+            Ok((client, _)) => {
+                link.state.lock().unwrap().info.error = None;
+                client
+            }
             Err(error) => {
+                if let Some(mismatch) = error.downcast_ref::<crate::protocol::HubProtocolMismatch>()
+                {
+                    // Said once per change, then retried slowly: the peer
+                    // keeps refusing until one side is updated.
+                    let reason = mismatch.to_string();
+                    let changed = {
+                        let mut state = link.state.lock().unwrap();
+                        let changed = state.info.error.as_deref() != Some(reason.as_str());
+                        state.info.error = Some(reason.clone());
+                        changed
+                    };
+                    if changed {
+                        eprintln!("federation: refused link to {who}: {reason}");
+                    }
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    continue;
+                }
                 if error
                     .downcast_ref::<DisconnectReason>()
                     .is_some_and(DisconnectReason::is_power_paused)
@@ -449,7 +489,7 @@ async fn run_link(hub: Handle, link: Arc<Link>) {
                 biased;
                 reason=client.disconnected_reason()=>break reason,
                 event=events.recv()=>match event {
-                    Ok(event)=>if let Some(event)=forward_event(&link.peer.name,event){if hub.publish_wait(event).await.is_err(){client.close();return;}},
+                    Ok(event)=>if let Some(event)=forward_event(&link.peer.name,event)&& hub.publish_wait(event).await.is_err(){client.close();return;},
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{
                         // Reseed fleet consumers on the existing socket. Closing
                         // it here could discard a queued4001 and turn repair into
@@ -494,8 +534,8 @@ async fn run_link(hub: Handle, link: Arc<Link>) {
 }
 /// Registration is internal; the public entry point independently checks actual
 /// owner provenance rather than treating a scoped operator as wake authority.
-pub(crate) fn install_resume(options: crate::Options, routes: Routes) -> crate::Options {
-    options.handler("federation.resumePeer", move |caller, params| {
+pub(crate) fn install_resume(registrar: &mut crate::Registrar, routes: Routes) {
+    registrar.handler(methods::FEDERATION_RESUME_PEER, move |caller, params| {
         let routes = routes.clone();
         async move {
             if !caller.authenticated_host
@@ -511,7 +551,7 @@ pub(crate) fn install_resume(options: crate::Options, routes: Routes) -> crate::
                 .ok_or_else(|| anyhow!("federation.resumePeer requires name"))?;
             Ok(json!({"ok":true,"resumed":routes.resume_peer(peer)?}))
         }
-    })
+    });
 }
 
 #[cfg(test)]
@@ -519,7 +559,7 @@ mod tests {
     use super::*;
     #[test]
     fn forwarding_is_one_hop_and_excludes_remote_control_topics() {
-        let event = Event::new("agent.updated", "brain", json!({"cwd":"/remote/path"}));
+        let event = Event::new("sessions.updated", "brain", json!({"cwd":"/remote/path"}));
         let forwarded = forward_event("worker", event.clone()).unwrap();
         assert_eq!(forwarded.data, event.data);
         assert_eq!(forwarded.hub, "worker");
@@ -529,9 +569,15 @@ mod tests {
         // The forwarded set is pinned: a topic joins it only on purpose.
         assert_eq!(
             FORWARD_TOPICS,
-            ["agent.*", "workflow.*", "host.*", "queue.*"]
+            [
+                "sessions.*",
+                "agent.dispatch.*",
+                "workflow.*",
+                "hosts.*",
+                "queue.*"
+            ]
         );
-        for topic in ["host.resources", "queue.changed"] {
+        for topic in ["hosts.resources", "queue.changed"] {
             let forwarded = forward_event("worker", Event::new(topic, "queue", json!({}))).unwrap();
             assert_eq!(
                 forwarded.hub, "worker",
@@ -541,7 +587,7 @@ mod tests {
         for topic in [
             "hub.peer.connected",
             "jobs.changed",
-            "notify.post",
+            "notifications.posted",
             "config.changed",
         ] {
             assert!(forward_event("worker", Event::new(topic, "hub", json!({}))).is_none());
@@ -562,16 +608,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("peer".into(), "1".into())]
         );
-        assert_eq!(forwarding_budget("agents.spawn"), Duration::from_secs(355));
+        assert_eq!(forwarding_budget("launch.spawn"), Duration::from_secs(355));
         assert_eq!(
-            forwarding_budget("claude.handoffAgentBrief"),
+            forwarding_budget("launch.handoffAgentBrief"),
             Duration::from_secs(175)
         );
         assert_eq!(
-            forwarding_budget("claude.handoffSummaryBrief"),
+            forwarding_budget("launch.handoffSummaryBrief"),
             Duration::from_secs(145)
         );
-        assert_eq!(forwarding_budget("agents.list"), Duration::from_secs(25));
+        assert_eq!(
+            forwarding_budget("sessions.snapshots"),
+            Duration::from_secs(25)
+        );
     }
 
     #[tokio::test]

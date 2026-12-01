@@ -156,7 +156,7 @@ async fn task_reference_requests_preserve_cas_conflicts_and_refuse_invalid_ident
     let mut options = Options::default();
     options.scoped_tokens = Some(tokens.clone());
     let facade = Facade::start(options).await;
-    let worker=provider(&facade,&["fleetWorkflows.request"],move|_,params|{captured.lock().unwrap().push(params);Ok(json!({"ok":false,"code":"conflict","currentRevision":8,"references":{"tickets":[{"id":"HUMAN"}]}}))}).await;
+    let worker=provider(&facade,&["workflows.request"],move|_,params|{captured.lock().unwrap().push(params);Ok(json!({"ok":false,"code":"conflict","currentRevision":8,"references":{"tickets":[{"id":"HUMAN"}]}}))}).await;
 
     for (tool, args, op) in [
         (
@@ -341,13 +341,13 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
     let captured_conversation = conversation.clone();
     let captured_seen = seen.clone();
     let captured_behavior = behavior.clone();
-    let worker=provider(&facade,&["sessions.snapshot","sessions.conversation","config.get","agents.spawn","agents.sendMessage"],move|method,params|{
+    let worker=provider(&facade,&["sessions.snapshot","sessions.conversation","config.get","launch.spawn","sessions.sendMessage"],move|method,params|{
             captured_seen.lock().unwrap().push((method.into(),params));
             let behavior=captured_behavior.lock().unwrap().clone();
             match method{
                 "sessions.snapshot"=>Ok(captured_snapshot.lock().unwrap().clone()),"sessions.conversation"=>Ok(captured_conversation.lock().unwrap().clone()),"config.get"=>Ok(json!({"claude":{"skipPermissionsDefault":true}})),
-                "agents.spawn"=>match behavior.as_str(){"spawn-fails"=>anyhow::bail!("spawn refused"),"bare"=>Ok(json!("successor")),"legacy"|"send-fails"=>Ok(json!({"sessionId":"successor"})),"missing-id"=>Ok(json!({"messageQueued":true})),"no-history"=>Ok(json!({"sessionId":"successor","messageQueued":true})),_=>Ok(json!({"sessionId":"successor","messageQueued":true,"taskId":"task","dispatchId":"dispatch"}))},
-                "agents.sendMessage" if behavior=="send-fails"=>anyhow::bail!("delivery acknowledgement lost"),"agents.sendMessage"=>Ok(json!({"ok":true})),_=>unreachable!()
+                "launch.spawn"=>match behavior.as_str(){"spawn-fails"=>anyhow::bail!("spawn refused"),"bare"=>Ok(json!("successor")),"legacy"|"send-fails"=>Ok(json!({"sessionId":"successor"})),"missing-id"=>Ok(json!({"messageQueued":true})),"no-history"=>Ok(json!({"sessionId":"successor","messageQueued":true})),_=>Ok(json!({"sessionId":"successor","messageQueued":true,"taskId":"task","dispatchId":"dispatch"}))},
+                "sessions.sendMessage" if behavior=="send-fails"=>anyhow::bail!("delivery acknowledgement lost"),"sessions.sendMessage"=>Ok(json!({"ok":true})),_=>unreachable!()
             }
     }).await;
     let args = json!({"sessionId":"predecessor","amendment":"only repair parser"});
@@ -363,7 +363,7 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
         .lock()
         .unwrap()
         .iter()
-        .find(|(m, _)| m == "agents.spawn")
+        .find(|(m, _)| m == "launch.spawn")
         .unwrap()
         .1
         .clone();
@@ -395,7 +395,7 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
             .lock()
             .unwrap()
             .iter()
-            .any(|(m, _)| m == "agents.sendMessage")
+            .any(|(m, _)| m == "sessions.sendMessage")
     );
     for (mode, is_error, spawn_count, send_count) in [
         ("legacy", false, 1, 1),
@@ -423,17 +423,17 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
         }
         let calls = seen.lock().unwrap();
         assert_eq!(
-            calls.iter().filter(|(m, _)| m == "agents.spawn").count(),
+            calls.iter().filter(|(m, _)| m == "launch.spawn").count(),
             spawn_count
         );
         assert_eq!(
             calls
                 .iter()
-                .filter(|(m, _)| m == "agents.sendMessage")
+                .filter(|(m, _)| m == "sessions.sendMessage")
                 .count(),
             send_count
         );
-        for (_, p) in calls.iter().filter(|(m, _)| m == "agents.sendMessage") {
+        for (_, p) in calls.iter().filter(|(m, _)| m == "sessions.sendMessage") {
             assert_eq!(p["sessionId"], "successor");
             assert_eq!(p["text"], spawn["message"]);
         }
@@ -446,7 +446,7 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
         .lock()
         .unwrap()
         .iter()
-        .find(|(m, _)| m == "agents.spawn")
+        .find(|(m, _)| m == "launch.spawn")
         .unwrap()
         .1
         .clone();
@@ -480,7 +480,7 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
             .lock()
             .unwrap()
             .iter()
-            .any(|(m, _)| m == "agents.spawn")
+            .any(|(m, _)| m == "launch.spawn")
     );
     facade.close();
     worker.await.unwrap();
@@ -513,7 +513,7 @@ async fn spawn_defaults_and_legacy_grant_metadata_preserve_the_provider_wire() {
     });
     options.scoped_tokens = Some(tokens);
     let facade = Facade::start(options).await;
-    let worker = provider(&facade, &["agents.spawn"], |_, params| {
+    let worker = provider(&facade, &["launch.spawn"], |_, params| {
         Ok(json!({"sessionId":"worker","params":params}))
     })
     .await;
@@ -633,7 +633,7 @@ async fn spawn_defaults_and_legacy_grant_metadata_preserve_the_provider_wire() {
 }
 #[tokio::test]
 async fn routing_forecast_fields_reach_weighted_selection_and_help_tracks_live_tiers() {
-    use workspacer_hub::services::routing::RoutingService;
+    use workspacer_hub::services::usage::routing::RoutingService;
     let root = tempfile::tempdir().unwrap();
     let service = Arc::new(RoutingService::open(root.path().into()).unwrap());
     let routing = service.clone();
@@ -645,11 +645,9 @@ async fn routing_forecast_fields_reach_weighted_selection_and_help_tracks_live_t
     });
     options.scoped_tokens = Some(tokens);
     let facade = Facade::start(options).await;
-    let worker = provider(
-        &facade,
-        &["agents.spawn", "fleetWorkflows.request"],
-        |_, _| Ok(json!({})),
-    )
+    let worker = provider(&facade, &["launch.spawn", "workflows.request"], |_, _| {
+        Ok(json!({}))
+    })
     .await;
     let input = json!({"role":"implementer","expectedWork":[{"phase":"implementation","count":2},{"phase":"review","count":4},{"phase":"haruspicy","count":3}]});
     let choice = success(&facade.call("parity-owner", "select_model", input).await);
@@ -715,123 +713,10 @@ async fn routing_forecast_fields_reach_weighted_selection_and_help_tracks_live_t
     worker.await.unwrap();
 }
 #[tokio::test]
-async fn status_summary_federation_never_substitutes_local_lookalikes_or_hides_denial() {
-    use workspacer_hub::{client::Client, federation::Peer};
-    fn summary(reason: &str) -> Value {
-        json!({"contract":"agent-status-summary/v1","status":"unavailable","reason":reason,"activity":null,"progress":null,"blocker":null,"nextStep":null,"earliestRetainedTask":null,"latestExplicitProgress":null,"source":null,"provider":null,"model":null,"cached":false,"unknowns":[reason]})
-    }
-    let calls = Arc::new(AtomicUsize::new(0));
-    let count = calls.clone();
-    let mut peer_options =
-        Options::default().handler("agents.summarizeStatus", move |_, params| {
-            let count = count.clone();
-            async move {
-                count.fetch_add(1, Ordering::SeqCst);
-                assert!(params.get("hub").is_none());
-                if params["sessionId"] == "denied" {
-                    anyhow::bail!("permission denied: no provider for agents.summarizeStatus")
-                }
-                Ok(summary("peer-only"))
-            }
-        });
-    peer_options.token = "summary-peer".into();
-    peer_options.listen = Some("127.0.0.1:0".parse().unwrap());
-    let peer = Hub::start(peer_options).unwrap();
-    let peer_addr = peer.ready().await.unwrap().unwrap();
-    let mut old_options = Options::default();
-    old_options.token = "summary-old".into();
-    old_options.listen = Some("127.0.0.1:0".parse().unwrap());
-    let old = Hub::start(old_options).unwrap();
-    let old_addr = old.ready().await.unwrap().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let tokens = root.path().join("tokens.json");
-    let view = auth::mint(&tokens, Scope::View, "summary-reader").unwrap();
-    let mut options = Options::default().handler("agents.summarizeStatus", |_, _| async {
-        Ok(summary("LOCAL-LOOKALIKE"))
-    });
-    options.scoped_tokens = Some(tokens.clone());
-    options.federation_peers = vec![
-        Peer {
-            name: "peer".into(),
-            url: format!("ws://{peer_addr}/bus"),
-            token: "summary-peer".into(),
-            dispatch: false,
-        },
-        Peer {
-            name: "old".into(),
-            url: format!("ws://{old_addr}/bus"),
-            token: "summary-old".into(),
-            dispatch: false,
-        },
-    ];
-    let facade = Facade::start(options).await;
-    let bus = Client::connect(&facade.hub.handle()).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let peers = bus.call("federation.peers", json!({})).await.unwrap();
-            if peers
-                .as_array()
-                .is_some_and(|p| p.len() == 2 && p.iter().all(|p| p["connected"] == true))
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    for scope in [Scope::View, Scope::Triage, Scope::Operator] {
-        let token = auth::mint(&tokens, scope, "summary-tier").unwrap();
-        assert!(
-            facade
-                .list(&token.token)
-                .await
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t["name"] == "summarize_agent_status")
-        );
-    }
-    let remote = success(
-        &facade
-            .call(
-                &view.token,
-                "summarize_agent_status",
-                json!({"hub":"peer","sessionId":"same-id"}),
-            )
-            .await,
-    );
-    assert_eq!(remote["reason"], "peer-only");
-    let unsupported = success(
-        &facade
-            .call(
-                &view.token,
-                "summarize_agent_status",
-                json!({"hub":"old","sessionId":"same-id"}),
-            )
-            .await,
-    );
-    assert_eq!(unsupported["reason"], "desktop-summary-unavailable");
-    let denied = facade
-        .call(
-            &view.token,
-            "summarize_agent_status",
-            json!({"hub":"peer","sessionId":"denied"}),
-        )
-        .await;
-    assert_eq!(denied["result"]["isError"], true);
-    assert_eq!(denied["result"]["content"][0]["text"], "permission denied");
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-    bus.close();
-    facade.close();
-    peer.shutdown().unwrap();
-    old.shutdown().unwrap();
-}
-#[tokio::test]
 async fn progress_schema_tiers_non_session_identity_and_provider_refusal_are_preserved() {
     let root = tempfile::tempdir().unwrap();
     let tokens = root.path().join("tokens.json");
-    let mut options = Options::default().handler("agents.reportProgress", |_, p| async move {
+    let mut options = Options::default().handler("fleet.reportProgress", |_, p| async move {
         if p["callerSessionId"].as_str().unwrap_or("").is_empty() {
             anyhow::bail!(
                 "report_progress: the host could not identify your session from your credential"
@@ -860,7 +745,7 @@ async fn progress_schema_tiers_non_session_identity_and_provider_refusal_are_pre
             scope
                 .methods()
                 .iter()
-                .any(|p| workspacer_hub::protocol::matches(p, "agents.reportProgress"))
+                .any(|p| workspacer_hub::protocol::matches(p, "fleet.reportProgress"))
         );
         let body = success(
             &facade
@@ -893,8 +778,7 @@ async fn progress_schema_tiers_non_session_identity_and_provider_refusal_are_pre
 }
 #[tokio::test]
 async fn actual_wildcard_facade_pins_health_and_mcp_hosts_to_the_accepting_socket() {
-    let mut options =
-        Options::default().handler("app.getCwd", |_, _| async { Ok(json!("/fixture")) });
+    let mut options = Options::default().handler("fs.cwd", |_, _| async { Ok(json!("/fixture")) });
     options.control_plane_only = true;
     options.token = "host-pin".into();
     options.mcp_listen = Some("0.0.0.0:0".parse().unwrap());
@@ -974,7 +858,7 @@ async fn composed_workflow_inputs_cannot_forge_host_metadata_or_start_unbounded_
     let count = calls.clone();
     let worker = provider(
         &facade,
-        &["fleetWorkflows.request", "agents.spawn"],
+        &["workflows.request", "launch.spawn"],
         move |_, _| {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(json!({}))
@@ -1033,11 +917,11 @@ async fn typed_legacy_wire_omits_value_zeros_but_keeps_pointer_values_and_opaque
     let worker = provider(
         &facade,
         &[
-            "agents.notifyWhen",
+            "fleet.notifyWhen",
             "terminals.create",
             "sessions.terminalResize",
             "sessions.terminalInput",
-            "claude.answer",
+            "sessions.answer",
             "routing.select",
             "config.save",
             "library.save",
@@ -1103,15 +987,15 @@ async fn explicit_null_context_remains_provider_default_across_canonical_mcp_spa
     let facade = Facade::start(options).await;
     let seen = Arc::new(Mutex::new(Vec::new()));
     let calls = seen.clone();
-    let worker=provider(&facade,&["config.get","agents.spawn","sessions.snapshot","sessions.conversation","claude.setModel","fleetWorkflows.request","agents.notifyWhen"],move|method,params|{
+    let worker=provider(&facade,&["config.get","launch.spawn","sessions.snapshot","sessions.conversation","sessions.setModel","workflows.request","fleet.notifyWhen"],move|method,params|{
         calls.lock().unwrap().push((method.to_owned(),params.clone()));
         match method{
             "config.get"=>Ok(json!({"claude":{}})),
             "sessions.snapshot"=>Ok(json!({"provider":"codex","cwd":"/repo","requestedSelection":{"model":"gpt-fixture","contextWindow":400000}})),
             "sessions.conversation"=>Ok(json!({"items":[{"kind":"user_message","text":"original task"}]})),
-            "fleetWorkflows.request"=>Ok(json!({"ok":true,"dispatch":{"taskId":"task","cwd":"/repo","stepId":"implement","expectedTaskRevision":0,"role":"implementer","stage":"implement","template":"ship-task","toolScope":"operator"}})),
-            "agents.spawn"=>Ok(json!({"sessionId":"successor","messageQueued":true,"params":params})),
-            "claude.setModel"|"agents.notifyWhen"=>Ok(params),_=>panic!("unexpected composed call")
+            "workflows.request"=>Ok(json!({"ok":true,"dispatch":{"taskId":"task","cwd":"/repo","stepId":"implement","expectedTaskRevision":0,"role":"implementer","stage":"implement","template":"ship-task","toolScope":"operator"}})),
+            "launch.spawn"=>Ok(json!({"sessionId":"successor","messageQueued":true,"params":params})),
+            "sessions.setModel"|"fleet.notifyWhen"=>Ok(params),_=>panic!("unexpected composed call")
         }
     }).await;
     for (args, window) in [
@@ -1181,4 +1065,49 @@ async fn explicit_null_context_remains_provider_default_across_canonical_mcp_spa
     }
     facade.close();
     worker.await.unwrap();
+}
+#[tokio::test]
+async fn layout_template_tools_keep_the_template_shape_over_the_preset_store() {
+    use workspacer_hub::services::shell::stores::Stores;
+    let root = tempfile::tempdir().unwrap();
+    let stores = Arc::new(Stores::new(root.path().into()));
+    let mut options = Options::default();
+    for method in [
+        "layoutPresets.list",
+        "layoutPresets.load",
+        "layoutPresets.save",
+        "layoutPresets.delete",
+    ] {
+        let stores = stores.clone();
+        options = options.handler(method, move |_, params| {
+            let stores = stores.clone();
+            async move { stores.call(method, params) }
+        });
+    }
+    let facade = Facade::start(options).await;
+    let saved = success(
+        &facade
+            .call(
+                "parity-owner",
+                "save_layout",
+                json!({"id":"focus","agents":[{"id":"a","tabs":[]}]}),
+            )
+            .await,
+    );
+    assert_eq!(saved["id"], "focus");
+    assert_eq!(saved["name"], "focus");
+    assert_eq!(saved["agents"], json!([{"id":"a","tabs":[]}]));
+    assert!(saved["createdAt"].as_str().is_some_and(|s| !s.is_empty()));
+    let listed = success(&facade.call("parity-owner", "list_layouts", json!({})).await);
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["id"], "focus");
+    assert_eq!(listed[0]["agents"], json!([{"id":"a","tabs":[]}]));
+    success(
+        &facade
+            .call("parity-owner", "delete_layout", json!({"id":"focus"}))
+            .await,
+    );
+    let listed = success(&facade.call("parity-owner", "list_layouts", json!({})).await);
+    assert_eq!(listed, json!([]));
+    facade.close();
 }

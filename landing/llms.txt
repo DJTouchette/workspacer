@@ -49,13 +49,13 @@
 Full-text plugin reference for LLMs: [build-plugin.md](build-plugin.md) is the complete, plain-Markdown how-to. Point here for copy-paste manifests and bus code.
 
 - [Build a plugin (HTML)](build-plugin.html): the rendered how-to page.
-- [The two kinds](build-plugin.html#intro): webview (`ui`) vs sidecar (`server`), and where each shows up. Sidecars, provided methods and agent tools work wherever the hub runs; panes, widgets and hotkeys render only in the Electron app and its web build.
+- [The two kinds](build-plugin.html#intro): webview (`ui`) vs sidecar (`server`), and where each shows up. Sidecars, provided methods and agent tools work wherever the hub runs; panes, widgets and hotkeys render only in the deprecated Electron app.
 - [Widgets](build-plugin.html#widgets): small pane-less UI contributions (Electron app only).
 - [Your first plugin](build-plugin.html#first): folder, minimal manifest, the webview page, and a sidecar sketch.
 - [The manifest](build-plugin.html#manifest): the `plugin.json` fields: `id`, `apiVersion` (must be `"1"`), `version` (release version; drives update detection), `server`, `ui`, `panes`, `hotkeys`, `settings`, `capabilities`, `provides`, `tools` (MCP tools contributed to agents via the workspacer facade), `emits`/`consumes`, `install`.
 - [The bus protocol](build-plugin.html#bus): the hub's WebSocket bus (sidecars are handed its address as `HUB_URL`; a standalone `workspacer serve` listens on `ws://127.0.0.1:7895/bus`), and the `subscribe` / `call` / `publish` / `register` ops.
 - [Capabilities & trust](build-plugin.html#capabilities): enabled plugins are trusted; manifest methods/paths are advisory except provider namespace, routing/provenance, integrity, and UI isolation boundaries.
-- [Events you can consume](build-plugin.html#events): `agent.state_changed`, `agent.snapshot`, `workflow.completed`/`failed`, `ui.*`, `fs.changed`, and what you can emit.
+- [Events you can consume](build-plugin.html#events): `sessions.snapshot` (the per-session wake-up), `workflow.completed`/`failed`, `ui.*`, `fs.changed`, and what you can emit.
 - [Settings](build-plugin.html#settings): typed manifest settings; live for webviews, restart for sidecars.
 - [Developing with hot-reload](build-plugin.html#dev): dev hub, `workspacer plugin dev <dir>`.
 - [Publishing](build-plugin.html#publishing): own git repo, install via `owner/repo`, the [workspacer-plugins](https://github.com/DJTouchette/workspacer-plugins) catalog.

@@ -3,8 +3,8 @@ title: Routing mirror sampling and caller cancellation have separate owners
 date: 2026-09-29
 suggested_doc: limit-aware-routing
 related_paths:
-  - services/hub-rs/src/services/routing/sampler.rs
-  - services/hub-rs/src/services/routing/preview.rs
+  - services/hub-rs/src/services/usage/routing/sampler.rs
+  - services/hub-rs/src/services/usage/routing/preview.rs
 promoted: false
 ---
 

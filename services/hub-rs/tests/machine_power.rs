@@ -11,8 +11,8 @@ use std::{
 use workspacer_hub::{
     Caller,
     services::{
-        machine_power::{Controller, PowerProvider, Timing, idle_inputs},
-        quiescence::{
+        topology::machine_power::{Controller, PowerProvider, Timing, idle_inputs},
+        topology::quiescence::{
             Evidence, JobInfo, Tunables, evaluate, power::PowerConfig, source::EvidenceSource,
         },
     },
@@ -28,6 +28,7 @@ fn caller() -> Caller {
         scope: "operator".into(),
         plugin_id: String::new(),
         token_id: "scoped-operator".into(),
+        relay_scope: None,
     }
 }
 #[derive(Default)]

@@ -70,7 +70,7 @@ def extract(archive, destination):
 def validate_bundle(bundle, commit, platform):
     suffix = '.exe' if platform == 'windows-x64' else ''
     for name in ('workspacer' + suffix, 'workspacer-rust' + suffix,
-                 'claudemon' + suffix, 'web/index.html', 'README.md', 'build-stamp'):
+                 'claudemon' + suffix, 'README.md', 'build-stamp'):
         require((bundle / name).is_file(), 'missing server payload: ' + name)
     require((bundle / 'examples').is_dir(), 'missing plugin examples')
     fields = {}
@@ -90,7 +90,8 @@ def validate_bundle(bundle, commit, platform):
                 digest.update(chunk)
             return digest.digest()
     require(digest(alias) == digest(backend), 'CLI alias differs from Rust backend')
-    for legacy in ('hub', 'brain', 'mcp-facade', 'desktop-host.cjs', 'node'):
+    # web/ held the full browser client (/app), removed with the Electron app.
+    for legacy in ('hub', 'brain', 'mcp-facade', 'desktop-host.cjs', 'node', 'web'):
         require(not (bundle / legacy).exists() and not (bundle / (legacy + '.exe')).exists(),
                 'retired runtime present: ' + legacy)
     return alias
@@ -120,6 +121,17 @@ def endpoint(value, scheme, path):
             and not parsed.fragment and not parsed.username and not parsed.password,
             'unexpected readiness endpoint')
     return parsed.port
+
+
+def status_of(port, path, token=None):
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+    try:
+        connection.request('GET', path, headers={'Authorization': 'Bearer ' + token} if token else {})
+        response = connection.getresponse()
+        response.read(64 * 1024)
+        return response.status
+    finally:
+        connection.close()
 
 
 def get(port, path, token=None):
@@ -282,8 +294,8 @@ def smoke(command, bundle, root, timeout=45):
                     'MCP identity, hub or initial catalog mismatch')
             for version in ('2026-07-28', '2025-11-25'):
                 mcp_catalog(mcp, token, version)
-            require(get(hub, '/app/', token)[0] == (bundle / 'web/index.html').read_bytes(),
-                    'packaged sibling web entry was not served')
+            require(status_of(hub, '/app/', token) == 404,
+                    'the removed full web client (/app) is still served')
             # status issues an authenticated real WebSocket brain.info call.
             # Its exit code alone excludes brain failure, so check every field.
             status = subprocess.run(command + ['status', '--json', '--host', '127.0.0.1',

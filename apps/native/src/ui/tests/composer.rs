@@ -24,7 +24,7 @@ fn keyboard_send_preserves_unicode_and_failed_drafts(cx: &mut TestAppContext) {
     assert_eq!(session, "a");
     assert_eq!(text, "résumé 🦀");
     let mut failed = state("a");
-    failed.receipt = Some(Receipt {
+    failed.sessions.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::Send(text.clone()),
@@ -47,7 +47,7 @@ fn enter_sends_setting_swaps_send_and_newline_in_the_composer_only(cx: &mut Test
     use gpui::EntityInputHandler;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut working = state("a");
-    Arc::make_mut(&mut working.sessions)[0].state = "responding".into();
+    Arc::make_mut(&mut working.sessions.roster)[0].mode = Some("responding".into());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.settings.enter_sends = true;
@@ -107,7 +107,7 @@ fn enter_sends_setting_swaps_send_and_newline_in_the_composer_only(cx: &mut Test
         other => panic!("Enter sends: {:?}", other.map(|_| ())),
     }
     let mut busy = state("a");
-    busy.busy = true;
+    busy.shell.busy = true;
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(busy), window, cx);
@@ -155,7 +155,10 @@ fn enter_sends_setting_swaps_send_and_newline_in_the_composer_only(cx: &mut Test
 #[gpui::test]
 fn draft_images_preview_as_thumbnails_and_stay_removable(cx: &mut TestAppContext) {
     use base64::Engine;
-    use wks_native::features::{Request, RequestState};
+    use wks_native::requests::SessionsRequest;
+
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let shot = "/hub/uploads/a/Screenshot.png";
     visual.update(|window, cx| {
@@ -174,7 +177,9 @@ fn draft_images_preview_as_thumbnails_and_stay_removable(cx: &mut TestAppContext
     visual.run_until_parked();
     let mut requested = None;
     while let Ok(command) = commands.try_recv() {
-        if let Command::Request(Request::Previews { paths }) = command {
+        if let Command::Request(ContextRequest::Sessions(SessionsRequest::Previews { paths })) =
+            command
+        {
             requested = Some(paths);
         }
     }
@@ -197,20 +202,18 @@ fn draft_images_preview_as_thumbnails_and_stay_removable(cx: &mut TestAppContext
         .unwrap();
     let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
     let mut next = state("a");
-    next.requests.insert(
-        "previews",
-        RequestState {
-            number: 1,
-            request: Request::Previews {
-                paths: vec![shot.into()],
-            },
-            loading: false,
-            value: Arc::new(serde_json::json!({
-                shot: {"width":4,"height":3,"dataUrl":format!("data:image/png;base64,{data}")}
-            })),
-            error: None,
-        },
-    );
+    next.put_request(RequestState {
+        number: 1,
+        request: SessionsRequest::Previews {
+            paths: vec![shot.into()],
+        }
+        .into(),
+        loading: false,
+        value: Arc::new(serde_json::json!({
+            shot: {"width":4,"height":3,"dataUrl":format!("data:image/png;base64,{data}")}
+        })),
+        error: None,
+    });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(next), window, cx))
     });
@@ -257,7 +260,7 @@ fn late_send_completion_does_not_clear_another_sessions_draft(cx: &mut TestAppCo
             this.composer
                 .update(cx, |input, cx| input.set_value("Beta draft", window, cx));
             let mut acknowledged = state("b");
-            acknowledged.receipt = Some(Receipt {
+            acknowledged.sessions.receipt = Some(ActionReceipt {
                 number: 1,
                 session: "a".into(),
                 action: Action::Send("Alpha draft".into()),
@@ -276,7 +279,7 @@ fn conversation_retry_and_first_message_keep_the_draft(cx: &mut TestAppContext) 
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.loading = true;
+            next.conversation.loading = true;
             this.update_view(Arc::new(next), window, cx);
             this.composer.update(cx, |input, cx| {
                 input.set_value("Retain my draft", window, cx)
@@ -288,7 +291,7 @@ fn conversation_retry_and_first_message_keep_the_draft(cx: &mut TestAppContext) 
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.notice = "Conversation unavailable: request timed out".into();
+            next.shell.notice = "Conversation unavailable: request timed out".into();
             this.update_view(Arc::new(next), window, cx);
         })
     });
@@ -324,15 +327,17 @@ fn conversation_retry_and_first_message_keep_the_draft(cx: &mut TestAppContext) 
 fn chat_and_composer_share_centered_edges_with_compact_approval(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = state("a");
-    view.sessions = Arc::new(vec![Session {
+    view.sessions.roster = Arc::new(vec![Session {
         id: "a".into(),
         label: "Alpha".into(),
-        approval: Some(serde_json::json!({
-            "toolName": "Bash", "toolInput": {"command": "cargo test"}
-        })),
+        approval: Some(wks_native::wire::dto::session::approval(
+            &serde_json::json!({
+                "toolName": "Bash", "toolInput": {"command": "cargo test"}
+            }),
+        )),
         ..Default::default()
     }]);
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 1,
         first_seq: 1,
         items: vec![Item {
@@ -369,7 +374,7 @@ fn floating_composer_keeps_the_last_message_clear_without_shortening_the_viewpor
 ) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 30,
         first_seq: 1,
         items: (0..30)
@@ -434,11 +439,13 @@ fn conversation_dock_wheel_never_clips_the_composer_top(cx: &mut TestAppContext)
             state("a")
         };
         if approval {
-            Arc::make_mut(&mut view.sessions)[0].approval = Some(serde_json::json!({
-                "toolName": "Bash", "toolInput": {"command": "cargo test"}
-            }));
+            Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(
+                wks_native::wire::dto::session::approval(&serde_json::json!({
+                    "toolName": "Bash", "toolInput": {"command": "cargo test"}
+                })),
+            );
         }
-        view.transcript.snapshot(ConversationSnapshot {
+        view.conversation.transcript.snapshot(ConversationSnapshot {
             seq: 20,
             first_seq: 1,
             items: (0..20)
@@ -583,10 +590,10 @@ fn short_physical_windows_bound_long_notices_and_many_attachments(cx: &mut TestA
             workspace.update(cx, |this, cx| {
                 this.apply_typography(cx);
                 let mut next = question_state();
-                Arc::make_mut(&mut next.sessions)[0].merge(&serde_json::json!({
+                Arc::make_mut(&mut next.sessions.roster)[0].merge(&serde_json::json!({
                     "statusLine": {"contextUsedPct": 42.0, "contextWindowSize": 200000}
                 }));
-                next.notice = format!(
+                next.shell.notice = format!(
                     "Model change refused: {}",
                     "The host returned a detailed explanation. ".repeat(40)
                 );
@@ -654,7 +661,7 @@ fn response_actions_preserve_drafts_and_validate_worker_ownership(cx: &mut TestA
                 .update(cx, |input, cx| input.set_value("My draft", window, cx));
             this.card_action(
                 "a",
-                &wks_native::transcript::CardAction::FillComposer {
+                &wks_native::conversation::presentation::CardAction::FillComposer {
                     label: "Continue".into(),
                     text: "Proposed follow-up".into(),
                 },
@@ -667,7 +674,7 @@ fn response_actions_preserve_drafts_and_validate_worker_ownership(cx: &mut TestA
             );
             this.card_action(
                 "a",
-                &wks_native::transcript::CardAction::OpenWorker {
+                &wks_native::conversation::presentation::CardAction::OpenWorker {
                     label: "Unrelated".into(),
                     session_id: "b".into(),
                 },
@@ -694,7 +701,7 @@ fn an_explicit_target_never_sends_to_the_default_session(cx: &mut TestAppContext
             });
             this.update_view(Arc::new(state("a")), window, cx);
             this.send(&SendMessage, window, cx);
-            assert!(this.view.selected.is_none());
+            assert!(this.view.sessions.selected.is_none());
         })
     });
     assert!(matches!(commands.try_recv().unwrap(),Command::Select(id) if id == "b"));
@@ -706,11 +713,11 @@ fn an_explicit_target_never_sends_to_the_default_session(cx: &mut TestAppContext
                 input.set_value("still targeted", window, cx)
             });
             let mut disappeared = state("a");
-            disappeared.sessions = Arc::new(vec![disappeared.sessions[0].clone()]);
+            disappeared.sessions.roster = Arc::new(vec![disappeared.sessions.roster[0].clone()]);
             this.update_view(Arc::new(disappeared), window, cx);
             this.send(&SendMessage, window, cx);
-            assert!(!this.view.connected);
-            assert_eq!(this.view.selected.as_deref(), Some("b"));
+            assert!(!this.view.shell.connected);
+            assert_eq!(this.view.selected_id(), Some("b"));
         })
     });
     assert!(commands.try_recv().is_err());
@@ -733,7 +740,9 @@ fn secondary_views_preserve_drafts_and_only_request_reads(cx: &mut TestAppContex
     });
     assert!(matches!(
         commands.try_recv().unwrap(),
-        Command::Request(wks_native::features::Request::Changes { .. })
+        Command::Request(wks_native::requests::ContextRequest::Workspace(
+            wks_native::requests::WorkspaceRequest::Changes { .. }
+        ))
     ));
     assert!(commands.try_recv().is_err());
 }
@@ -755,7 +764,7 @@ fn attachment_receipts_preserve_new_drafts_and_other_sessions(cx: &mut TestAppCo
             this.composer
                 .update(cx, |input, cx| input.set_value("other draft", window, cx));
             let mut next = state("b");
-            next.receipt = Some(Receipt {
+            next.sessions.receipt = Some(ActionReceipt {
                 number: 1,
                 session: "a".into(),
                 action: Action::Send("[Image: /remote/screen.png]\ninspect this".into()),
@@ -786,7 +795,7 @@ fn failed_attachment_send_keeps_original_draft_and_file(cx: &mut TestAppContext)
                 .update(cx, |input, cx| input.set_value("inspect this", window, cx));
             this.send(&SendMessage, window, cx);
             let mut next = state("a");
-            next.receipt = Some(Receipt {
+            next.sessions.receipt = Some(ActionReceipt {
                 number: 1,
                 session: "a".into(),
                 action: Action::Send("[Image: /remote/screen.png]\ninspect this".into()),
@@ -829,7 +838,9 @@ fn deny_with_note_sends_the_note_and_closes_with_its_approval(cx: &mut TestAppCo
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut view = state("a");
-                Arc::make_mut(&mut view.sessions)[0].approval = approval;
+                Arc::make_mut(&mut view.sessions.roster)[0].approval = approval
+                    .as_ref()
+                    .map(wks_native::wire::dto::session::approval);
                 this.update_view(Arc::new(view), window, cx);
             })
         });
@@ -879,10 +890,12 @@ fn a_finished_plan_reads_as_a_plan_with_approve_and_keep_planning(cx: &mut TestA
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].approval = Some(serde_json::json!({
-                "toolName": "ExitPlanMode",
-                "toolInput": {"plan": "## Plan\n\n1. Add the parser\n2. Wire the CLI"},
-            }));
+            Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(
+                wks_native::wire::dto::session::approval(&serde_json::json!({
+                    "toolName": "ExitPlanMode",
+                    "toolInput": {"plan": "## Plan\n\n1. Add the parser\n2. Wire the CLI"},
+                })),
+            );
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -915,7 +928,7 @@ fn a_spent_usage_window_offers_the_other_agent_or_waiting(cx: &mut TestAppContex
             workspace.update(cx, |this, cx| {
                 this.demo = false;
                 let mut view = state("a");
-                let session = &mut Arc::make_mut(&mut view.sessions)[0];
+                let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
                 session.provider = "claude".into();
                 session.merge(&serde_json::json!({"statusLine": status}));
                 this.update_view(Arc::new(view), window, cx);
@@ -923,7 +936,7 @@ fn a_spent_usage_window_offers_the_other_agent_or_waiting(cx: &mut TestAppContex
         });
         visual.run_until_parked();
     };
-    let reset = wks_native::timing::now_ms() / 1000 + 2 * 3600 + 600;
+    let reset = wks_native::conversation::timing::now_ms() / 1000 + 2 * 3600 + 600;
     show(
         &mut visual,
         serde_json::json!({"fiveHourPct": 100.0, "fiveHourResetsAt": reset}),
@@ -944,7 +957,7 @@ fn a_spent_usage_window_offers_the_other_agent_or_waiting(cx: &mut TestAppContex
             Some(("a".into(), "5-hour", Some(reset)))
         );
         assert!(
-            this.view.sessions[0].limits.exhausted().is_some(),
+            this.view.sessions.roster[0].limits.exhausted().is_some(),
             "dismissing hides the card, not the limit"
         );
     });
@@ -982,17 +995,17 @@ fn sent_actions(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Acti
 /// A Claude stream session mid-turn, and a Claude terminal session beside it.
 fn image_sessions() -> View {
     let mut next = state("a");
-    let sessions = Arc::make_mut(&mut next.sessions);
+    let sessions = Arc::make_mut(&mut next.sessions.roster);
     sessions[0].provider = "claude".into();
     sessions[0].transport = "stream".into();
-    sessions[0].state = "responding".into();
+    sessions[0].mode = Some("responding".into());
     sessions[1].provider = "claude".into();
     sessions[1].transport = "pty".into();
     next
 }
 
 /// On a Claude stream (or Codex) session a small image goes as a real image
-/// (`images` on agents.sendMessage) and is only named in the text; an
+/// (`images` on sessions.sendMessage) and is only named in the text; an
 /// oversize image and a PDF stay path markers; a terminal session gets
 /// markers for everything; and images refuse the queue with a notice.
 #[gpui::test]
@@ -1015,9 +1028,10 @@ fn stream_sessions_send_small_images_as_images_and_refuse_to_queue_them(cx: &mut
                 );
             }
             this.extras.attachment_sizes.insert(shot.into(), 1_000);
-            this.extras
-                .attachment_sizes
-                .insert(big.into(), wks_native::features::MAX_IMAGE_BYTES + 1);
+            this.extras.attachment_sizes.insert(
+                big.into(),
+                wks_native::sessions::attachments::MAX_IMAGE_BYTES + 1,
+            );
             cx.notify();
         })
     });
@@ -1065,7 +1079,7 @@ fn stream_sessions_send_small_images_as_images_and_refuse_to_queue_them(cx: &mut
 /// it for that draft, and once an argument is typed Tab queues again.
 #[gpui::test]
 fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppContext) {
-    use wks_native::model::SlashCommand;
+    use wks_native::sessions::slash_commands::SlashCommand;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let command = |name: &str, insert: &str| SlashCommand {
         name: name.into(),
@@ -1075,8 +1089,8 @@ fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppCo
     };
     let mut next = state("a");
     {
-        let session = &mut Arc::make_mut(&mut next.sessions)[0];
-        session.state = "responding".into();
+        let session = &mut Arc::make_mut(&mut next.sessions.roster)[0];
+        session.mode = Some("responding".into());
         session.slash_commands = vec![
             command("compact", "/compact"),
             command("code-review", "/code-review"),
@@ -1129,7 +1143,7 @@ fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppCo
     assert!(
         matches!(
             &queued[..],
-            [Action::Queue(wks_native::queue::Op::Add(text))] if text == "$review-pr now"
+            [Action::Queue(wks_native::sessions::message_queue::Op::Add(text))] if text == "$review-pr now"
         ),
         "{queued:?}"
     );
@@ -1171,7 +1185,7 @@ fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppCo
 /// A session with more `/` entries than the menu shows at once: built-ins,
 /// two skills and two MCP servers' prompts, listed last by the catalog.
 fn slash_catalog_view() -> View {
-    use wks_native::model::SlashCommand;
+    use wks_native::sessions::slash_commands::SlashCommand;
     let entry = |name: &str, kind: &str, description: &str| SlashCommand {
         name: name.into(),
         insert: format!("/{name}"),
@@ -1194,7 +1208,7 @@ fn slash_catalog_view() -> View {
     ));
     commands.push(entry("mcp__github__review-pr", "command", ""));
     let mut view = state("a");
-    Arc::make_mut(&mut view.sessions)[0].slash_commands = commands;
+    Arc::make_mut(&mut view.sessions.roster)[0].slash_commands = commands;
     view
 }
 
@@ -1298,7 +1312,7 @@ fn slash_menu_scrolls_to_the_highlight_and_jumps_to_mcp_prompts(cx: &mut TestApp
 /// A session's `/` catalog: `commands` built-ins, then two prompts from
 /// the `demo` MCP server.
 fn slash_view_with_mcp_after(commands: usize) -> View {
-    use wks_native::model::SlashCommand;
+    use wks_native::sessions::slash_commands::SlashCommand;
     let entry = |name: String| SlashCommand {
         insert: format!("/{name}"),
         name,
@@ -1311,7 +1325,7 @@ fn slash_view_with_mcp_after(commands: usize) -> View {
     rows.push(entry("mcp__demo__greet".into()));
     rows.push(entry("mcp__demo__wave".into()));
     let mut view = state("a");
-    Arc::make_mut(&mut view.sessions)[0].slash_commands = rows;
+    Arc::make_mut(&mut view.sessions.roster)[0].slash_commands = rows;
     view
 }
 
@@ -1320,7 +1334,7 @@ fn slash_view_with_mcp_after(commands: usize) -> View {
 /// does the height the list actually has (not just the eight-row cap).
 #[gpui::test]
 fn slash_jump_links_follow_what_the_first_screen_shows(cx: &mut TestAppContext) {
-    use super::super::slash::SlashLayout;
+    use super::super::sessions::slash::SlashLayout;
     // Six built-ins push the demo prompt's row (under its label) just past
     // eight rows' height; five leave it whole on screen.
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
@@ -1437,9 +1451,11 @@ fn slash_menu_beside_a_tall_question_card_keeps_the_title_reserve(cx: &mut TestA
     let options: Vec<_> = (0..6)
         .map(|ix| serde_json::json!({"label": format!("Option {ix}"), "description": "A choice that needs a line of its own to explain itself"}))
         .collect();
-    Arc::make_mut(&mut view.sessions)[0].questions = Some(serde_json::json!([
-        {"question": "Which way should the migration go?", "options": options}
-    ]));
+    Arc::make_mut(&mut view.sessions.roster)[0].questions = Some(
+        wks_native::wire::dto::session::question_set(&serde_json::json!([
+            {"question": "Which way should the migration go?", "options": options}
+        ])),
+    );
     let view = Arc::new(view);
     let mut tight = 0;
     for zoom_steps in [0, 2] {
@@ -1489,9 +1505,11 @@ fn slash_menu_never_squeezes_the_approval_cards_actions(cx: &mut TestAppContext)
     let _reset = Reset;
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = slash_catalog_view();
-    Arc::make_mut(&mut view.sessions)[0].approval = Some(serde_json::json!({
-        "toolName": "Bash", "toolInput": {"command": "cargo test"}
-    }));
+    Arc::make_mut(&mut view.sessions.roster)[0].approval = Some(
+        wks_native::wire::dto::session::approval(&serde_json::json!({
+            "toolName": "Bash", "toolInput": {"command": "cargo test"}
+        })),
+    );
     let view = Arc::new(view);
     let mut whole = 0;
     for zoom_steps in [0, 2] {

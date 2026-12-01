@@ -1,9 +1,9 @@
 #![cfg(unix)]
 //! Conversation-history controls through the real bus, the embedded engine and
 //! a deterministic fake Claude stream CLI (no model calls): the conversation
-//! carries reasoning and user-message uuids, `claude.compact` marks a
-//! compaction boundary, `claude.rewindFiles` returns the CLI's own verdict, and
-//! `claude.revert` is refused for Claude with the alternative named.
+//! carries reasoning and user-message uuids, `sessions.compact` marks a
+//! compaction boundary, `sessions.rewindFiles` returns the CLI's own verdict, and
+//! `sessions.revert` is refused for Claude with the alternative named.
 use claudemon::{
     child_env::SanitizeChildEnvironment,
     daemon::{ServeConfig, embedded::Options as EngineOptions},
@@ -14,7 +14,7 @@ use std::{
     process::Command,
     time::Duration,
 };
-use workspacer_hub::{Options, backend::Backend, client::Client, services::config::Config};
+use workspacer_hub::{Options, backend::Backend, client::Client, services::shell::config::Config};
 
 const TEST: &str = "history_controls_reach_the_stream_cli_through_the_bus";
 
@@ -195,7 +195,7 @@ async fn run(root: PathBuf) {
 
     let receipt = client
         .call(
-            "agents.spawn",
+            "launch.spawn",
             json!({"cwd":project,"provider":"claude","transport":"stream","message":"hello"}),
         )
         .await
@@ -249,7 +249,7 @@ async fn run(root: PathBuf) {
     // lands on the conversation and the row.
     let compacted = client
         .call(
-            "claude.compact",
+            "sessions.compact",
             json!({"sessionId":id,"instructions":"keep the API notes"}),
         )
         .await
@@ -275,7 +275,7 @@ async fn run(root: PathBuf) {
     // Rewind files: the CLI's own verdict comes back either way.
     let preview = client
         .call(
-            "claude.rewindFiles",
+            "sessions.rewindFiles",
             json!({"sessionId":id,"userMessageId":uuid,"preview":true}),
         )
         .await
@@ -287,7 +287,7 @@ async fn run(root: PathBuf) {
     );
     let refused = client
         .call(
-            "claude.rewindFiles",
+            "sessions.rewindFiles",
             json!({"sessionId":id,"userMessageId":uuid}),
         )
         .await
@@ -307,17 +307,17 @@ async fn run(root: PathBuf) {
     // Claude does not revert turns; malformed calls never reach the engine.
     let revert = client
         .call(
-            "claude.revert",
+            "sessions.revert",
             json!({"sessionId":id,"userMessageId":uuid}),
         )
         .await
         .unwrap_err();
     assert!(revert.to_string().contains("rewindFiles"), "{revert}");
     for (method, bad) in [
-        ("claude.rewindFiles", json!({"sessionId":id})),
-        ("claude.revert", json!({"sessionId":id})),
+        ("sessions.rewindFiles", json!({"sessionId":id})),
+        ("sessions.revert", json!({"sessionId":id})),
         (
-            "claude.rewindFiles",
+            "sessions.rewindFiles",
             json!({"sessionId":id,"userMessageId":"../x"}),
         ),
     ] {
@@ -329,7 +329,7 @@ async fn run(root: PathBuf) {
     // own id, and shows only the history before the message.
     client
         .call(
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"sessionId":id,"text":"second"}),
         )
         .await
@@ -353,7 +353,7 @@ async fn run(root: PathBuf) {
     .await;
     let forked = client
         .call(
-            "agents.fork",
+            "launch.fork",
             json!({"sessionId":id,"atMessageId":second,"label":"forked"}),
         )
         .await
@@ -416,7 +416,7 @@ async fn run(root: PathBuf) {
         json!({}),
     ] {
         assert!(
-            client.call("agents.fork", bad.clone()).await.is_err(),
+            client.call("launch.fork", bad.clone()).await.is_err(),
             "{bad}"
         );
     }
@@ -426,7 +426,7 @@ async fn run(root: PathBuf) {
     //     worktree, routed and recorded against the source's PROJECT.
     let planned = client
         .call(
-            "agents.spawn",
+            "launch.spawn",
             json!({"cwd":project,"provider":"claude","transport":"stream",
                    "permissionMode":"plan","worktree":true,"message":"plan it"}),
         )
@@ -461,7 +461,7 @@ async fn run(root: PathBuf) {
         json!({"cwd":project,"provider":"claude","transport":"stream",
                "parentSessionId":id,"message":"child"}),
     ] {
-        let receipt = client.call("agents.spawn", source.clone()).await.unwrap();
+        let receipt = client.call("launch.spawn", source.clone()).await.unwrap();
         let source_id = receipt["sessionId"].as_str().unwrap().to_owned();
         let source_argv = argv_of(&root, &source_id).await;
         assert!(
@@ -517,7 +517,7 @@ async fn spawn_and_fork(client: &Client, root: &Path, source: &str) -> Forked {
     })
     .await;
     let forked = client
-        .call("agents.fork", json!({"sessionId":source}))
+        .call("launch.fork", json!({"sessionId":source}))
         .await
         .unwrap();
     let id = forked["sessionId"].as_str().unwrap().to_owned();

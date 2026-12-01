@@ -1,5 +1,5 @@
 //! Real image input for managed sends: the files a client uploaded through
-//! the hub's `files.upload`, attached to `agents.sendMessage` as `images`.
+//! the hub's `files.upload`, attached to `sessions.sendMessage` as `images`.
 //!
 //! Only an upload can be attached. A client names a path, and [`confine_in`]
 //! accepts it only when it is a file the upload landing pad wrote: directly
