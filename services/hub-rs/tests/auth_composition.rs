@@ -1,7 +1,7 @@
 //! Authorization compositions are separate decisions from per-method tier
 //! membership. This retains authtoken/composition_test.go without a Go runner.
 //! Concrete closure mechanisms remain tested by jobs.rs, services.rs, stores.rs,
-//! auth.rs, push/tests.rs and the desktop replay containment suites; a closed
+//! auth.rs and push/tests.rs; a closed
 //! entry here is bound to its exact pair and cannot exempt an unrelated pair.
 use serde_json::{Value, json};
 use std::{
@@ -34,8 +34,6 @@ fn closed_pair(proof: &str) -> Option<(&'static str, &'static str)> {
     Some(match proof {
         "jobs-owner" => ("jobs.upsert", "jobs.run"),
         "layout-scrub" => ("layout.set", "agents.spawn"),
-        // Still provided by Electron, not a new standalone Rust feature.
-        "replay-containment" => ("replay.open", "replay.read"),
         "terminal-topics" => ("sessions.attachTerminal", "pty.bytes.*"),
         "saved-session-scrub" => ("sessions.save", "agents.spawn"),
         "saved-layout-scrub" => ("layouts.save", "agents.spawn"),
@@ -137,13 +135,10 @@ fn check(policy: &Value, tiers: &BTreeMap<String, BTreeSet<String>>) -> Vec<Stri
 #[test]
 fn accepted_compositions_and_actor_acknowledgments_match_actual_scope_methods() {
     assert_eq!(check(&policy(), &scopes()), Vec::<String>::new());
-    assert_eq!(
-        Scope::Provider.methods(),
-        &["layout.get", "plugins.prepareLaunch"]
-    );
+    assert_eq!(Scope::Provider.methods(), &["layout.get"]);
     assert!(!Scope::Provider.methods().contains(&"*".into()));
     for method in Scope::Provider.methods() {
-        assert!(method == "plugins.prepareLaunch" || Scope::View.methods().contains(method));
+        assert!(Scope::View.methods().contains(method));
     }
 }
 #[test]

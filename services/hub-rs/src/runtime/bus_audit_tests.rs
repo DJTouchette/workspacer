@@ -348,11 +348,6 @@ async fn passive_request_shapes_preserve_foreground_activity() {
             false,
         ),
         (
-            "desktop.managerReplacement",
-            Some(json!({"REQUEST":{"ACTION":"list"}})),
-            true,
-        ),
-        (
             "fleetWorkflows.request",
             Some(json!({"op":"list", "request": 3})),
             false,
@@ -372,10 +367,6 @@ async fn passive_request_shapes_preserve_foreground_activity() {
     assert!(!passive_request(
         "desktop.providerReadiness",
         Some(&json!({"checK":true}))
-    ));
-    assert!(passive_request(
-        "desktop.managerReplacement",
-        Some(&json!({"requeſt":{"action":"list"}}))
     ));
     let mut core = core();
     let mut mailbox = peer(&mut core, 1, Identity::host("fixture"), 64);
@@ -558,7 +549,7 @@ async fn registered_private_desktop_names_remain_unreachable_even_to_owner() {
         .send(Frame {
             methods: vec![
                 "desktop.internal.acceptSpawn".into(),
-                "desktop.worktreeInfo".into(),
+                "desktop.providerReadiness".into(),
                 "plugins.fixtureExtension".into(),
             ],
             ..Frame::op("register")
@@ -577,7 +568,7 @@ async fn registered_private_desktop_names_remain_unreachable_even_to_owner() {
     assert_eq!(refusal.op, "error");
     assert_eq!(refusal.id, "private");
     assert!(refusal.error.contains("desktop services"));
-    for method in ["desktop.worktreeInfo", "plugins.fixtureExtension"] {
+    for method in ["desktop.providerReadiness", "plugins.fixtureExtension"] {
         owner
             .send(Frame {
                 id: method.into(),

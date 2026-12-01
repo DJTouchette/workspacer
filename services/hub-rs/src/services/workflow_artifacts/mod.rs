@@ -224,7 +224,7 @@ impl Service {
 pub(crate) fn prepare(mut options: Options, _hub: Handle) -> Options {
     if let (Some(home), Some(config)) = (options.home_dir.clone(), options.config_dir.clone()) {
         let (stop, _) = watch::channel(false);
-        let artifacts = Artifacts::new(home.clone(), config, super::local_lookup(&options));
+        let artifacts = Artifacts::new(home.clone(), config);
         options.workflow_artifacts = Some(Arc::new(Service {
             artifacts,
             pricing: Pricing::new(home),

@@ -6,8 +6,6 @@
   },
   "hub": [
     "federation.peers",
-    "federation.peersConfig",
-    "federation.savePeersConfig",
     "files.upload",
     "fleet.quiescence",
     "host.resources",
@@ -24,7 +22,6 @@
     "nodes.list",
     "nodes.sleep",
     "nodes.wake",
-    "plugins.prepareLaunch",
     "plugins.tools",
     "projectGroups.list",
     "projectGroups.remove",
@@ -38,7 +35,6 @@
     "push.revoke",
     "push.subscribe",
     "push.test",
-    "push.unsubscribe",
     "queue.cancel",
     "queue.config",
     "queue.list",
@@ -47,7 +43,6 @@
     "queue.targets",
     "remote.pairingInfo",
     "remote.setSharing",
-    "remote.sharingInfo",
     "remote.tailscaleInfo",
     "remote.tailscaleServe",
     "remote.tokenGetOrCreate",
@@ -64,13 +59,10 @@
     "sessionArchive.setMany",
     "sessionOpen.cleanup",
     "sessionOpen.get",
-    "sessionOpen.set",
     "sessionOpen.snoozeCleanup",
     "sessionSeen.get",
     "sessionSeen.mark",
-    "usage.pacingSchedule",
-    "usage.report",
-    "usage.setPacingSchedule"
+    "usage.report"
   ],
   "full": [
     "agents.close",
@@ -92,7 +84,6 @@
     "analytics.recent",
     "analytics.summary",
     "app.getCwd",
-    "app.supervisorHome",
     "brain.info",
     "brief.append",
     "brief.archive",
@@ -122,43 +113,15 @@
     "config.getPath",
     "config.reload",
     "config.save",
-    "desktop.agentRuntimeStatus",
-    "desktop.agentSuggestTitle",
-    "desktop.claudeProfilesAccounts",
     "desktop.claudeProfilesAdd",
-    "desktop.claudeProfilesAddAccount",
-    "desktop.claudeProfilesLoginStatus",
-    "desktop.claudeProfilesRemove",
     "desktop.claudeProfilesUpdate",
     "desktop.diagnose",
-    "desktop.dispatchHistoryRead",
     "desktop.downloadProjectIcon",
-    "desktop.filePickerList",
-    "desktop.fleetReviewForget",
-    "desktop.fleetReviewRead",
     "desktop.fleetWorkflowRequest",
     "desktop.htmlCardReadDiff",
-    "desktop.installUiFont",
-    "desktop.keepWarmHeartbeats",
-    "desktop.loadBriefBoard",
-    "desktop.managerReplacement",
-    "desktop.managerRequestPrepare",
     "desktop.managerRequestSend",
-    "desktop.moveBriefCard",
-    "desktop.pricingGetRates",
-    "desktop.pricingSaveOverrides",
     "desktop.providerReadiness",
-    "desktop.readFileBytes",
     "desktop.saveConfig",
-    "desktop.sessionGrantReconcile",
-    "desktop.taskInspectorEdit",
-    "desktop.taskInspectorOpen",
-    "desktop.toolsStatus",
-    "desktop.workflowAgentConversation",
-    "desktop.workflowAgentTranscript",
-    "desktop.worktreeCreate",
-    "desktop.worktreeInfo",
-    "desktop.worktreeRemove",
     "files.receiveUpload",
     "fleet.dispatchCapabilities",
     "fleetWorkflows.request",
@@ -172,7 +135,6 @@
     "fs.write",
     "git.commit",
     "git.commitDiff",
-    "git.commitNumstat",
     "git.diff",
     "git.discard",
     "git.log",
@@ -233,8 +195,7 @@
     "sessions.transcript",
     "terminals.create",
     "terminals.open",
-    "ui.asset",
-    "ui.fonts"
+    "ui.asset"
   ],
   "catalog": [
     "brain.info",
@@ -264,11 +225,139 @@
     "sessions.load",
     "sessions.save"
   ],
-  "architecturalRetirements": {
+  "architecturalRetirements": {},
+  "droppedMethods": {
+    "app.supervisorHome": {
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.agentRuntimeStatus": {
+      "reason": "Electron-only host status panels, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.agentSuggestTitle": {
+      "reason": "Electron-only host status panels, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.claudeProfilesAccounts": {
+      "reason": "Electron-only Claude profile accounts UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.claudeProfilesAddAccount": {
+      "reason": "Electron-only Claude profile accounts UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.claudeProfilesLoginStatus": {
+      "reason": "Electron-only Claude profile accounts UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.claudeProfilesRemove": {
+      "reason": "Electron-only Claude profile accounts UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.dispatchHistoryRead": {
+      "reason": "Electron-only manager replacement, request prepare, dispatch history and task inspector UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.filePickerList": {
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.fleetReviewForget": {
+      "reason": "Electron-only fleet review board, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.fleetReviewRead": {
+      "reason": "Electron-only fleet review board, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.installUiFont": {
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.keepWarmHeartbeats": {
+      "reason": "Electron-only host status panels, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.loadBriefBoard": {
+      "reason": "Electron-only brief board UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.managerReplacement": {
+      "reason": "Electron-only manager replacement, request prepare, dispatch history and task inspector UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.managerRequestPrepare": {
+      "reason": "Electron-only manager replacement, request prepare, dispatch history and task inspector UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.moveBriefCard": {
+      "reason": "Electron-only brief board UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.pricingGetRates": {
+      "reason": "Electron-only pricing overrides editor, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.pricingSaveOverrides": {
+      "reason": "Electron-only pricing overrides editor, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.readFileBytes": {
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.sessionGrantReconcile": {
+      "reason": "Electron-only host status panels, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.taskInspectorEdit": {
+      "reason": "Electron-only manager replacement, request prepare, dispatch history and task inspector UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.taskInspectorOpen": {
+      "reason": "Electron-only manager replacement, request prepare, dispatch history and task inspector UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.toolsStatus": {
+      "reason": "Electron-only host status panels, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.workflowAgentConversation": {
+      "reason": "Electron-only workflow agent viewer, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.workflowAgentTranscript": {
+      "reason": "Electron-only workflow agent viewer, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.worktreeCreate": {
+      "reason": "Electron-only worktree management UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.worktreeInfo": {
+      "reason": "Electron-only worktree management UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.worktreeRemove": {
+      "reason": "Electron-only worktree management UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "federation.peersConfig": {
+      "reason": "Electron-only federation peer config editor, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "federation.savePeersConfig": {
+      "reason": "Electron-only federation peer config editor, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "git.commitNumstat": {
+      "reason": "Electron-only sharing info, usage pacing schedule and commit numstat views, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
     "plugins.prepareLaunch": {
-      "reason": "Private callback from the Go brain process is replaced by owned in-process launch integration with actor-verified launch authority. External plugin prepare methods remain callable only through the validated integration path.",
-      "replacement": "services/hub-rs/src/plugins/launch.rs",
-      "tests": "services/hub-rs/src/plugins/launch/tests.rs"
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "push.unsubscribe": {
+      "reason": "Electron-only web push unsubscribe without a caller, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "remote.sharingInfo": {
+      "reason": "Electron-only sharing info, usage pacing schedule and commit numstat views, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "replay.close": {
+      "reason": "Electron-only transcript worktree replay (never had a Rust handler), dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "replay.diff": {
+      "reason": "Electron-only transcript worktree replay (never had a Rust handler), dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "replay.open": {
+      "reason": "Electron-only transcript worktree replay (never had a Rust handler), dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "replay.read": {
+      "reason": "Electron-only transcript worktree replay (never had a Rust handler), dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "replay.seek": {
+      "reason": "Electron-only transcript worktree replay (never had a Rust handler), dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "sessionOpen.set": {
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "ui.fonts": {
+      "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "usage.pacingSchedule": {
+      "reason": "Electron-only sharing info, usage pacing schedule and commit numstat views, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "usage.setPacingSchedule": {
+      "reason": "Electron-only sharing info, usage pacing schedule and commit numstat views, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
     }
   },
   "currentAdditions": {

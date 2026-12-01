@@ -315,10 +315,7 @@ async fn provider_publish_uses_declared_grant_even_when_registration_is_shadowed
     wide.close(None).await.unwrap();
     let (mut node, hello) = connect(address, "bus-fixture-provider", false).await;
     assert_eq!(hello["scope"], "provider");
-    assert_eq!(
-        hello["methods"],
-        json!(["layout.get", "plugins.prepareLaunch"])
-    );
+    assert_eq!(hello["methods"], json!(["layout.get"]));
     send(&mut node,json!({"op":"register","methods":["sessions.snapshots","sessions.attachTerminal","terminals.open"]})).await;
     assert_eq!(receive(&mut node).await, json!({"op":"registered"}));
     send(

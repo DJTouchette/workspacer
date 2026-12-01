@@ -172,12 +172,6 @@ async fn review_reads_and_mutations_use_the_selected_repository_and_cwd() {
             .unwrap()
             .contains("+child")
     );
-    assert_eq!(
-        call("git.commitNumstat", json!({"cwd":sub,"hash":hash}))
-            .await
-            .unwrap()["files"][0]["added"],
-        1
-    );
     assert!(
         call(
             "git.diff",
@@ -406,15 +400,6 @@ async fn stage_delete_unstage_commit_and_local_push_preserve_selected_cwd() {
             .as_str()
             .unwrap()
             .contains("+brand new line")
-    );
-    assert_eq!(
-        call("git.commitNumstat", json!({"cwd":front,"hash":hash}))
-            .await
-            .unwrap()["files"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
     );
     let remote = tempfile::tempdir().unwrap();
     let template = tempfile::tempdir().unwrap();

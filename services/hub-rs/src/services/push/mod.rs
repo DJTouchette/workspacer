@@ -12,7 +12,6 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use web_push_native::p256::elliptic_curve::subtle::ConstantTimeEq;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
@@ -212,22 +211,6 @@ impl Manager {
         })?;
         Ok(json!({"ok":true}))
     }
-    fn unsubscribe(&self, params: Value) -> Result<Value> {
-        let endpoint = params["endpoint"].as_str().unwrap_or("");
-        let auth = params["auth"].as_str().unwrap_or("");
-        self.change(|rows| {
-            if let Some(row) = rows.get(endpoint) {
-                anyhow::ensure!(
-                    row.keys.auth.is_empty()
-                        || bool::from(row.keys.auth.as_bytes().ct_eq(auth.as_bytes())),
-                    "push.unsubscribe auth does not match subscription"
-                );
-                rows.remove(endpoint);
-            }
-            Ok(())
-        })?;
-        Ok(json!({"ok":true}))
-    }
     fn list(&self) -> Value {
         let rows: Vec<_> = self
             .subscriptions
@@ -321,7 +304,6 @@ impl Manager {
         for method in [
             "push.key",
             "push.subscribe",
-            "push.unsubscribe",
             "push.list",
             "push.revoke",
             "push.test",
@@ -333,7 +315,6 @@ impl Manager {
                     match method {
                         "push.key" => Ok(json!({"publicKey":service.keys.public_key})),
                         "push.subscribe" => service.subscribe(caller, params),
-                        "push.unsubscribe" => service.unsubscribe(params),
                         "push.list" => Ok(service.list()),
                         "push.revoke" => service.revoke(params),
                         _ => {

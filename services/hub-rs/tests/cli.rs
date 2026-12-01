@@ -266,11 +266,6 @@ fn standalone_smoke(parent_pipe: bool) {
         json!({"version":7,"data":{"migrationFixture":true}}).to_string(),
     )
     .unwrap();
-    std::fs::write(
-        historical.join("usage-pacing.json"),
-        json!({"schedule":"five_day"}).to_string(),
-    )
-    .unwrap();
     std::fs::write(historical.join("jobs.json"),json!({"jobs":[{"id":"retained-job","name":"Retained job","enabled":false,"trigger":{"kind":"manual"},"action":{"kind":"call","call":{"method":"config.get"}}}]}).to_string()).unwrap();
     let db = root.path().join("engine.sqlite");
     let api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -371,16 +366,13 @@ fn standalone_smoke(parent_pipe: bool) {
             .await
             .unwrap();
             let layout = bus.call("layout.get", json!({})).await.unwrap();
-            let pacing = bus.call("usage.pacingSchedule", json!({})).await.unwrap();
             let jobs = bus.call("jobs.list", json!({})).await.unwrap();
             if parent_pipe {
                 assert_eq!(layout["version"], 7);
                 assert_eq!(layout["data"]["migrationFixture"], true);
-                assert_eq!(pacing["schedule"], "five_day");
                 assert_eq!(jobs["jobs"][0]["id"], "retained-job");
             } else {
                 assert_eq!(layout["version"], 0);
-                assert_eq!(pacing["schedule"], "");
                 assert!(jobs["jobs"].as_array().unwrap().is_empty());
             }
             bus.close();
@@ -799,17 +791,6 @@ fn quiet_control_plane_starts_without_engine_or_hook_side_effects() {
             .await
             .unwrap();
             assert_eq!(bus.call("nodes.list", json!({})).await.unwrap(), json!([]));
-            let peers = bus.call("federation.peersConfig", json!({})).await;
-            if origin_override == Some("") {
-                assert!(
-                    peers
-                        .unwrap_err()
-                        .to_string()
-                        .contains("disabled by the server launcher")
-                );
-            } else {
-                assert_eq!(peers.unwrap(), json!([]));
-            }
             bus.close();
         });
         assert!(!db.exists());

@@ -59,11 +59,6 @@
       "requiresAdoptedNote": false
     },
     {
-      "method": "app.supervisorHome",
-      "rationale": "Returns the serving host configured supervisor directory; actual filesystem behavior has owning handler tests.",
-      "requiresAdoptedNote": false
-    },
-    {
       "method": "brief.append",
       "rationale": "Both modify the same selected brief using additive insertion, lock/CAS checks and selected-object containment.",
       "requiresAdoptedNote": false
@@ -151,11 +146,6 @@
     {
       "method": "git.commitDiff",
       "rationale": "Reads the selected commit diff through literal Git arguments and worktree operand containment. Ordinary host cwd access remains ambient; selected Git operands stay contained.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "git.commitNumstat",
-      "rationale": "Reads selected commit line statistics with the shared wire shape. Ordinary host cwd access remains ambient; selected Git operands stay contained.",
       "requiresAdoptedNote": false
     },
     {

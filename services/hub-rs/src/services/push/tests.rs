@@ -153,11 +153,6 @@ async fn preferences_revocation_proof_and_test_accounting_use_one_bounded_transp
     assert_eq!(response["delivered"], 1);
     assert_eq!(response["gone"], 1);
     assert_eq!(manager.list()["subscriptions"].as_array().unwrap().len(), 1);
-    assert!(
-        manager
-            .unsubscribe(json!({"endpoint":second["endpoint"],"auth":"wrong"}))
-            .is_err()
-    );
     valid.store(false, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
         manager.broadcast(event(Kind::Test)).await.unwrap()["devices"],
@@ -165,7 +160,7 @@ async fn preferences_revocation_proof_and_test_accounting_use_one_bounded_transp
     );
     assert_eq!(manager.list()["subscriptions"][0]["revoked"], true);
     manager
-        .unsubscribe(json!({"endpoint":second["endpoint"],"auth":second["keys"]["auth"]}))
+        .revoke(json!({"endpoint":second["endpoint"]}))
         .unwrap();
     assert!(
         manager.list()["subscriptions"]

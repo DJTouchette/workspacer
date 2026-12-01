@@ -673,7 +673,6 @@ struct State {
     checked: Instant,
     stamp: String,
     error: Option<String>,
-    schedule: String,
     catalog: Value,
     preferences: Option<preferences::Sources>,
 }
@@ -712,7 +711,6 @@ impl RoutingService {
                 checked: Instant::now(),
                 stamp,
                 error,
-                schedule: String::new(),
                 catalog: json!({}),
                 preferences,
             }),
@@ -780,9 +778,6 @@ impl RoutingService {
     pub fn catalog(&self) -> Value {
         self.state.lock().unwrap().catalog.clone()
     }
-    pub fn apply_schedule(&self, schedule: &str) {
-        self.state.lock().unwrap().schedule = schedule.into();
-    }
     pub fn sanitize_spawn(&self, params: &mut Value) -> Result<Vec<String>> {
         sanitize(&self.matrix(), params)
     }
@@ -794,18 +789,7 @@ impl RoutingService {
         Ok(out)
     }
     pub fn usage_report(&self, report: &Value, now: i64) -> Value {
-        let mut config = self.matrix()["thresholds"]["pacing"].clone();
-        let schedule = self.state.lock().unwrap().schedule.clone();
-        match schedule.as_str() {
-            "five_day" => {
-                config["seven_day"]["curve"] = "five_day".into();
-                config["seven_day"]["weekend_weight"] = 0.into();
-                config["seven_day"]["weekend"] = "spend_tail".into();
-                config["seven_day"]["weekend_reserve_pct"] = 0.into();
-            }
-            "seven_day" => config["seven_day"]["curve"] = "calendar".into(),
-            _ => {}
-        }
+        let config = self.matrix()["thresholds"]["pacing"].clone();
         limits::projection(report, &config, now)
     }
 }
@@ -852,37 +836,6 @@ mod tests {
             let got = select(&matrix, &case["request"], &report, now).unwrap();
             check(case["name"].as_str().unwrap(), &case["expect"], &got);
         }
-    }
-    #[test]
-    fn overview_schedule_does_not_modify_routing_policy() {
-        let dir = tempfile::tempdir().unwrap();
-        let service = RoutingService::open(dir.path().into()).unwrap();
-        let before = service.matrix();
-        let before_decision = select(&before, &json!({"role":"scout"}), &json!({}), 100).unwrap();
-        service.apply_schedule("five_day");
-        assert_eq!(before, service.matrix());
-        assert_eq!(
-            before_decision,
-            select(&service.matrix(), &json!({"role":"scout"}), &json!({}), 100).unwrap()
-        );
-        let now = chrono::DateTime::parse_from_rfc3339("2026-09-24T12:00:00Z")
-            .unwrap()
-            .timestamp();
-        let reset = chrono::DateTime::parse_from_rfc3339("2026-09-28T00:00:00Z")
-            .unwrap()
-            .timestamp();
-        let report = json!({"providers":[{"provider":"codex","accounts":[{"account":"","windows":{"seven_day":{"used_percent":{"state":"ok","value":40},"resets_at":reset,"window_minutes":10080}}}]}]});
-        let five = service.usage_report(&report, now);
-        assert_eq!(
-            five["providers"][0]["accounts"][0]["windows"]["seven_day"]["pace"]["curve"],
-            "five_day"
-        );
-        service.apply_schedule("seven_day");
-        let seven = service.usage_report(&report, now);
-        assert_eq!(
-            seven["providers"][0]["accounts"][0]["windows"]["seven_day"]["pace"]["curve"],
-            "calendar"
-        );
     }
     #[test]
     fn bad_managed_overlay_preserves_host_ceiling_at_boot() {

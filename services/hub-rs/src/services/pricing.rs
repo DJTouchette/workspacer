@@ -1,21 +1,15 @@
-//! Editable software cost estimates; never provider billing or live prices.
-use crate::{Caller, Options};
-use anyhow::{Context, Result, bail};
-use claudemon::session::{pricing, windows};
+//! Software cost estimates; never provider billing or live prices. A user's
+//! existing `model-rates.json` overrides still apply to the built-in rates.
+use claudemon::session::pricing;
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::path::PathBuf;
 pub struct Pricing {
     pub path: PathBuf,
-    lock: Mutex<()>,
 }
 impl Pricing {
     pub fn new(home: PathBuf) -> Self {
         Self {
             path: home.join(".workspacer/model-rates.json"),
-            lock: Mutex::new(()),
         }
     }
     pub fn overrides(&self) -> Value {
@@ -25,55 +19,6 @@ impl Pricing {
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .filter(|v| v.is_object() || v.is_array())
             .unwrap_or(json!({}))
-    }
-    pub fn defaults() -> Value {
-        let mut out = json!({});
-        for (prefix, rate) in pricing::builtin_rates() {
-            let mut row = json!({"input":rate.input,"output":rate.output,"contextLimit":windows::window_for(prefix)});
-            if let Some(n) = rate.cached_input {
-                row["cachedInput"] = n.into();
-            }
-            out[*prefix] = row;
-        }
-        out
-    }
-    pub fn get(&self) -> Value {
-        json!({"defaults":Self::defaults(),"overrides":self.overrides()})
-    }
-    pub fn save(&self, overrides: &Value) -> Result<Value> {
-        let map = overrides
-            .as_object()
-            .context("Rate overrides must be an object")?;
-        for row in map.values() {
-            for key in ["input", "output"] {
-                if !row[key].as_f64().is_some_and(|n| n.is_finite() && n >= 0.) {
-                    bail!("Rates must have nonnegative finite input and output values");
-                }
-            }
-            for key in ["cached_input", "context_limit"] {
-                if row
-                    .get(key)
-                    .is_some_and(|v| !v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.))
-                {
-                    bail!("Invalid {key}");
-                }
-            }
-        }
-        let _guard = self.lock.lock().unwrap();
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let _file = crate::auth::StoreLock::take(&self.path.with_extension("json.rust.lock"))?;
-        if map.is_empty() {
-            match std::fs::remove_file(&self.path) {
-                Ok(()) => (),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e.into()),
-            }
-        } else {
-            super::config::atomic_bytes(&self.path, &serde_json::to_vec_pretty(overrides)?)?;
-        }
-        Ok(json!({"ok":true}))
     }
     pub fn turn_cost(&self, model: Option<&str>, usage: &Value) -> f64 {
         Self::turn_cost_with(&self.overrides(), model, usage)
@@ -118,26 +63,4 @@ impl Pricing {
             + n(&usage["output_tokens"]) * rates.1)
             / 1_000_000.
     }
-}
-pub fn install(mut options: Options, service: Arc<Pricing>) -> Options {
-    for method in ["desktop.pricingGetRates", "desktop.pricingSaveOverrides"] {
-        let service = service.clone();
-        options = options.handler(method, move |caller: Caller, params| {
-            let service = service.clone();
-            async move {
-                if !caller.authenticated_host || !caller.trusted {
-                    bail!("pricing requires an authenticated desktop user");
-                }
-                tokio::task::spawn_blocking(move || {
-                    if method == "desktop.pricingGetRates" {
-                        Ok(service.get())
-                    } else {
-                        service.save(&params["overrides"])
-                    }
-                })
-                .await?
-            }
-        });
-    }
-    options
 }

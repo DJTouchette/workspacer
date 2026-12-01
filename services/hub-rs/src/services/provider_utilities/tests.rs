@@ -93,21 +93,6 @@ fn completion_output_never_uses_json_bookkeeping_as_title() {
         text::Failure::Unsupported
     );
 }
-#[test]
-fn tools_status_is_discovery_not_inference() {
-    let rows = tools::status();
-    let list = rows.as_array().unwrap();
-    assert_eq!(list.len(), 8);
-    assert!(
-        list.iter()
-            .any(|row| row["id"] == "antigravity" && row["bin"] == "agy")
-    );
-    for row in list {
-        assert!(row["available"].is_boolean());
-        assert!(row.get("responding").is_none());
-        assert!(row["features"].is_array());
-    }
-}
 struct FakePing {
     count: std::sync::atomic::AtomicUsize,
     active: Arc<std::sync::atomic::AtomicUsize>,
@@ -226,17 +211,12 @@ async fn no_owned_engine_never_borrows_account_readiness_and_titles_degrade() {
     let config = Arc::new(Config::open(root.path().join("config.yaml")));
     let service = Service::new(config, root.path().into(), None);
     assert_eq!(service.check("codex").await, json!({"state":"unsupported"}));
-    assert_eq!(
-        service
-            .title(&json!({"userMessage":"# Repair login\nbody","provider":"unknown"}))
-            .await
-            .unwrap(),
-        "Repair login"
-    );
-    assert_eq!(
-        service.title(&json!({"userMessage":" "})).await.unwrap(),
-        Value::Null
-    );
+    let degraded = service
+        .suggest("unknown", "# Repair login\nbody", "", false)
+        .await;
+    assert_eq!(degraded.title.as_deref(), Some("Repair login"));
+    assert_eq!(degraded.source, "fallback");
+    assert_eq!(service.suggest("claude", " ", "", false).await.title, None);
 }
 #[tokio::test]
 async fn startup_check_is_inert_until_first_readiness_request_and_runs_only_once() {
@@ -249,17 +229,17 @@ async fn startup_check_is_inert_until_first_readiness_request_and_runs_only_once
     let task = tokio::spawn(service.clone().run());
     assert_eq!(
         service
-            .title(&json!({"provider":"unknown","userMessage":"Repair startup"}))
+            .suggest("unknown", "Repair startup", "", false)
             .await
-            .unwrap(),
-        "Repair startup"
+            .title
+            .as_deref(),
+        Some("Repair startup")
     );
-    let _ = tools::status();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         ping.count.load(Ordering::SeqCst),
         0,
-        "constructing services/title/tools must not invoke a provider"
+        "constructing services and titling must not invoke a provider"
     );
     assert_eq!(service.read("codex")["state"], "unchecked");
     tokio::time::timeout(Duration::from_secs(1), ping.entered.notified())
@@ -482,34 +462,6 @@ async fn suggest_failure_is_a_labelled_fallback_never_a_model_title() {
     let outcome = service.suggest("claude", "   ", "", true).await;
     assert_eq!((outcome.title, outcome.source), (None, "none"));
     assert!(fake.calls.lock().unwrap().is_empty());
-}
-#[tokio::test]
-async fn legacy_title_rpc_honours_the_fixed_harness_and_the_off_switch() {
-    let (_root, service, fake) = titled(
-        json!({"agents":{"autoTitle":{"provider":"codex","models":{"codex":"gpt-5.4-mini"}}}}),
-        Ok("Repair the cache".into()),
-    );
-    assert_eq!(
-        service
-            .title(&json!({"userMessage":"fix cache","provider":"claude"}))
-            .await
-            .unwrap(),
-        "Repair the cache"
-    );
-    assert_eq!(fake.calls.lock().unwrap()[0].0, "codex");
-    service
-        .config
-        .save(json!({"agents":{"autoTitle":{"enabled":false}}}), true)
-        .unwrap();
-    assert!(!service.titles_enabled());
-    assert_eq!(
-        service
-            .title(&json!({"userMessage":"fix cache","provider":"claude"}))
-            .await
-            .unwrap(),
-        Value::Null
-    );
-    assert_eq!(fake.calls.lock().unwrap().len(), 1);
 }
 #[tokio::test]
 async fn handoff_summaries_use_the_title_target_and_report_failures_by_reason() {

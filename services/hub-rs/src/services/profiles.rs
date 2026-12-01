@@ -177,7 +177,6 @@ impl Profiles {
         let method = match method {
             "desktop.claudeProfilesAdd" => "claude.profiles.add",
             "desktop.claudeProfilesUpdate" => "claude.profiles.update",
-            "desktop.claudeProfilesRemove" => "claude.profiles.remove",
             other => other,
         };
         if method == "claude.profiles.list" {
@@ -335,22 +334,11 @@ pub(crate) fn install(mut options: Options, directory: PathBuf) -> Options {
         "claude.profiles.remove",
         "desktop.claudeProfilesAdd",
         "desktop.claudeProfilesUpdate",
-        "desktop.claudeProfilesRemove",
     ] {
         let profiles = profiles.clone();
         options = options.handler(method, move |_, params| {
             let profiles = profiles.clone();
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    let result = profiles.call(method, params)?;
-                    Ok(if method == "desktop.claudeProfilesRemove" {
-                        Value::Null
-                    } else {
-                        result
-                    })
-                })
-                .await?
-            }
+            async move { tokio::task::spawn_blocking(move || profiles.call(method, params)).await? }
         });
     }
     options

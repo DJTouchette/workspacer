@@ -1,5 +1,5 @@
-//! Concrete embedded-daemon adapter. Viewer bindings are the authenticated
-//! owner's attached-pane map, matching the former headless companion protocol.
+//! Concrete embedded-daemon adapter. It recovers and fences handoffs recorded
+//! by earlier builds; no bus method starts a new replacement.
 use super::{
     MessageTracker, ReplacementHost, ReplacementService, ReplacementState, SendOutcome, Timing,
     messages,
@@ -42,7 +42,6 @@ pub struct NativeHost {
     requests: Arc<ManagerRequests>,
     rows: Arc<RwLock<BTreeMap<String, Value>>>,
     tokens: PathBuf,
-    bindings: Mutex<BTreeMap<String, String>>,
     pub tracker: Arc<MessageTracker>,
     wakes: Arc<dyn WakeControl>,
     review: Option<Arc<crate::services::fleet_review::ReviewStore>>,
@@ -82,7 +81,6 @@ impl NativeHost {
                 .scoped_tokens
                 .clone()
                 .context("Replacement requires session credential store")?,
-            bindings: Mutex::new(BTreeMap::new()),
             tracker: options
                 .message_tracker
                 .clone()
@@ -90,32 +88,6 @@ impl NativeHost {
             wakes,
             review: options.review_store.clone(),
         }))
-    }
-    pub fn set_viewer_bindings(&self, value: &Value) -> Result<()> {
-        let pairs = value
-            .as_array()
-            .context("Invalid manager viewer bindings")?;
-        if pairs.len() > 256 {
-            bail!("Invalid manager viewer bindings");
-        }
-        let mut next = BTreeMap::new();
-        for pair in pairs {
-            let pair = pair
-                .as_array()
-                .filter(|p| p.len() == 2)
-                .context("Invalid viewer identity")?;
-            let pane = pair[0]
-                .as_str()
-                .filter(|v| v.encode_utf16().count() <= 256)
-                .context("Invalid viewer pane")?;
-            let id = pair[1]
-                .as_str()
-                .filter(|v| v.encode_utf16().count() <= 256)
-                .context("Invalid viewer session")?;
-            next.insert(pane.into(), id.into());
-        }
-        *self.bindings.lock().unwrap() = next;
-        Ok(())
     }
     fn enrich(&self, row: Value) -> Value {
         self.state.enrich(self.lifecycle.enrich(row))
@@ -343,12 +315,10 @@ impl ReplacementHost for NativeHost {
                 && s["backgroundTasks"].as_u64().unwrap_or(0) == 0
         })
     }
-    fn bound(&self, pane: &str, id: &str) -> bool {
-        self.bindings
-            .lock()
-            .unwrap()
-            .get(pane)
-            .is_some_and(|s| s == id)
+    /// Only an owner viewer's attached-pane map acknowledged a successor, and
+    /// no client reports one since the desktop replacement board was dropped.
+    fn bound(&self, _pane: &str, _id: &str) -> bool {
+        false
     }
     fn receipt(&self, id: String) -> BoxFuture<'_, Result<String>> {
         Box::pin(async move {
@@ -553,8 +523,7 @@ impl ReplacementHost for NativeHost {
             .map(|d| json!({"requestId":request_id,"deliveryId":d["deliveryId"]})))
     }
 }
-/// Call only once the concrete wake actor exists. The owner browser must submit
-/// its attached viewer bindings; no layout guess is treated as acknowledgement.
+/// Call only once the concrete wake actor exists.
 pub fn install(
     options: Options,
     wakes: Arc<dyn WakeControl>,
@@ -564,34 +533,9 @@ pub fn install(
     let service = ReplacementService::new(
         host.state.clone(),
         options.workflow_runtime.as_ref().unwrap().tasks.clone(),
-        host.clone(),
+        host,
         Timing::default(),
     );
-    let handle = service.clone();
-    let options = options.handler("desktop.managerReplacement", move |caller, params| {
-        let host = host.clone();
-        let service = handle.clone();
-        async move {
-            if !caller.authenticated_host || !caller.trusted {
-                bail!("desktop.managerReplacement requires authenticated owner authority");
-            }
-            host.set_viewer_bindings(&params["bindings"])?;
-            let result = service.request(params["request"].clone()).await;
-            let ids: Vec<_> = service
-                .state
-                .records()
-                .iter()
-                .flat_map(|o| {
-                    [
-                        text(&o["sourceSessionId"]).to_string(),
-                        text(&o["successorSessionId"]).to_string(),
-                    ]
-                })
-                .collect();
-            host.publish_ids(&ids).await?;
-            Ok(result)
-        }
-    });
     Ok((options, service))
 }
 

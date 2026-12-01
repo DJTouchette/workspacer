@@ -1,9 +1,6 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
-use workspacer_hub::services::{
-    briefs::{Briefs, cards, document, report},
-    config::Config,
-};
+use workspacer_hub::services::briefs::{Briefs, document, report};
 #[test]
 fn shared_document_archive_and_check_contract() {
     #[path = "support/sweepguard.rs"]
@@ -67,35 +64,11 @@ fn shared_document_archive_and_check_contract() {
     check.require_every("brief check", 6).unwrap();
 }
 #[test]
-fn cards_match_shipping_typescript_reference() {
-    let rows: Vec<Value> = serde_json::from_str(include_str!("fixtures/brief-cards.json")).unwrap();
-    for row in rows {
-        let content = row["content"].as_str().unwrap();
-        let (cards, extras) = cards::cards(content, &row["index"], false);
-        assert_eq!(
-            json!({"cards":cards,"extras":extras}),
-            row["expected"],
-            "{content}"
-        );
-        assert_eq!(
-            json!(
-                document::parse(content)
-                    .entries
-                    .iter()
-                    .map(|e| &e.id)
-                    .collect::<Vec<_>>()
-            ),
-            row["ids"]
-        );
-    }
-}
-#[test]
-fn real_parallel_appends_archive_and_board_move_preserve_text() {
+fn real_parallel_appends_and_archive_preserve_text() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir(&home).unwrap();
-    let cfg = Arc::new(Config::open(dir.path().join("config.yaml")));
-    let service = Arc::new(Briefs::new(cfg, home.clone()));
+    let service = Arc::new(Briefs::new());
     let threads:Vec<_>=(0..12).map(|i|{let service=service.clone();let home=home.clone();std::thread::spawn(move||service.call("brief.append",json!({"project":home,"section":"Recently","line":format!("entry {i}  unchanged")}),&[]).unwrap())}).collect();
     for thread in threads {
         thread.join().unwrap();
@@ -120,25 +93,6 @@ fn real_parallel_appends_archive_and_board_move_preserve_text() {
             .unwrap()["archived"],
         0
     );
-    let board = service
-        .call("desktop.loadBriefBoard", json!({}), &[])
-        .unwrap();
-    assert_eq!(board["lanes"][0]["cards"].as_array().unwrap().len(), 12);
-    let id = board["lanes"][0]["cards"][0]["id"].clone();
-    let moved = service
-        .call(
-            "desktop.moveBriefCard",
-            json!({"request":{"key":home,"entryId":id,"to":"Now"}}),
-            &[],
-        )
-        .unwrap();
-    assert!(
-        moved["cards"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["id"] == id && c["column"] == "Now")
-    );
     let bytes = std::fs::read(home.join(".workspacer/brief.md")).unwrap();
     assert!(
         service
@@ -152,15 +106,6 @@ fn real_parallel_appends_archive_and_board_move_preserve_text() {
     assert_eq!(
         bytes,
         std::fs::read(home.join(".workspacer/brief.md")).unwrap()
-    );
-    assert!(
-        service
-            .call(
-                "desktop.moveBriefCard",
-                json!({"key":dir.path(),"entryId":id,"to":"Now"}),
-                &[]
-            )
-            .is_err()
     );
 }
 #[cfg(any(unix, windows))]
@@ -176,10 +121,7 @@ fn composed_path_symlink_escape_is_refused() {
     #[cfg(windows)]
     std::os::windows::fs::symlink_dir(&other, home.join(".workspacer"))
         .expect("Windows contract CI must provide symlink privilege");
-    let service = Briefs::new(
-        Arc::new(Config::open(dir.path().join("config.yaml"))),
-        home.clone(),
-    );
+    let service = Briefs::new();
     for method in ["brief.append", "brief.archive", "brief.check"] {
         assert!(
             service
@@ -214,10 +156,7 @@ fn reference_writer_lock_is_respected_and_stale_lease_recovers() {
     std::fs::create_dir(&hidden).unwrap();
     let lock = hidden.join("brief.md.lock");
     std::fs::write(&lock, "123 2026-09-28T00:00:00Z\n").unwrap();
-    let service = Briefs::new(
-        Arc::new(Config::open(dir.path().join("config.yaml"))),
-        dir.path().into(),
-    );
+    let service = Briefs::new();
     let release = lock.clone();
     let thread = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -354,10 +293,7 @@ fn legacy_result_vectors_preserve_significance_facts_and_session_links() {
 #[test]
 fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
     let root = tempfile::tempdir().unwrap();
-    let service = Briefs::new(
-        Arc::new(Config::open(root.path().join("config.yaml"))),
-        root.path().into(),
-    );
+    let service = Briefs::new();
     for patch in [
         json!({}),
         json!({"count":1,"keep":1}),
@@ -568,10 +504,7 @@ fn ambient_windows_project_spellings_and_ordinal_containment_match_reference() {
     use workspacer_hub::services::paths;
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("FleetManager");
-    let service = Briefs::new(
-        Arc::new(Config::open(root.path().join("config.yaml"))),
-        home.clone(),
-    );
+    let service = Briefs::new();
     for project in [
         home.join("Projects/Client"),
         root.path().join("Outside"),

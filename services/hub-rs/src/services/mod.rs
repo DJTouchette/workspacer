@@ -1,5 +1,4 @@
 //! Host-owned services, shared by embedded and standalone runtimes.
-pub mod account_setup;
 pub mod agent_lifecycle;
 pub mod agent_ops;
 pub mod agent_spawn;
@@ -20,7 +19,6 @@ pub mod git;
 pub mod harness_binaries;
 pub(crate) mod host_chores;
 pub mod host_resources;
-pub mod host_status;
 pub mod html_card;
 pub mod image_preview;
 pub mod jobs;
@@ -67,7 +65,6 @@ pub mod terminals;
 pub mod thresholds;
 pub mod ui_assets;
 pub mod uploads;
-pub mod usage_prefs;
 pub mod wakes;
 pub mod work_queue;
 pub mod worker_results;
@@ -157,7 +154,6 @@ pub(crate) fn install_config(
     directory: PathBuf,
     handle: Handle,
 ) -> anyhow::Result<Options> {
-    options = host_status::install(options, handle.clone());
     options = uploads::install(options);
     let scope = if options.engine.is_some() {
         "full"
@@ -207,9 +203,6 @@ pub(crate) fn install_config(
     options = library::install(options, directory.clone(), handle.clone());
     options = stores::install(options, directory.clone());
     options = profiles::install(options, directory.clone());
-    if let Some(home) = options.home_dir.clone() {
-        options = profile_accounts::install(options, directory.clone(), home);
-    }
     let config = Arc::new(config::Config::open(directory.join("config.yaml")));
     // The work queue's `queue.*` limits live in this same shared file.
     options.shared_config = Some(config.clone());
@@ -233,7 +226,7 @@ pub(crate) fn install_config(
     if let Some(home) = options.home_dir.clone() {
         options = discovery::install(options, home.clone());
         options = ui_assets::install(options, home.clone(), directory.clone());
-        options = briefs::install(options, config.clone(), home, handle.clone());
+        options = briefs::install(options, handle.clone());
     }
     if let Some(home) = options.home_dir.clone() {
         options = fleet_review::install(options, directory.clone(), home);
@@ -255,14 +248,12 @@ pub(crate) fn install_config(
     ));
     options.replacements = Some(replacements);
     if let Some(home) = options.home_dir.clone() {
-        let pricing = Arc::new(pricing::Pricing::new(home.clone()));
-        options = pricing::install(options, pricing.clone());
         // Catalog-only composition leaves analytics to the desktop provider.
         // An unavailable local source must not claim and shadow that capability.
         if options.engine.is_some() {
             let analytics = Arc::new(analytics::Analytics::open(
                 directory.join("headless-analytics.sqlite"),
-                pricing,
+                Arc::new(pricing::Pricing::new(home.clone())),
             )?);
             let (configured, watcher) = analytics::install(
                 options,
@@ -521,7 +512,6 @@ pub(crate) fn install(
             }
         });
     let get = open.clone();
-    let kept = open.clone();
     let snooze = open.clone();
     let cleanup_open = open.clone();
     let cleanup_archive = archive.clone();
@@ -529,10 +519,6 @@ pub(crate) fn install(
         .handler("sessionOpen.get", move |_, _| {
             let service = get.clone();
             async move { Ok(service.get()) }
-        })
-        .handler("sessionOpen.set", move |_, params| {
-            let service = open.clone();
-            async move { tokio::task::spawn_blocking(move || service.set(params)).await? }
         })
         .handler("sessionOpen.snoozeCleanup", move |_, _| {
             let service = snooze.clone();
@@ -574,24 +560,10 @@ pub(crate) fn install(
         // Historical shape (`{sessions:[{sessionId,since}]}`, newest first),
         // now served from the hub's open set: open, unended ids.
         .handler("sessions.kept", move |_, _| {
-            let service = kept.clone();
+            let service = open.clone();
             async move { Ok(service.kept()) }
         });
-    let mut prefs = usage_prefs::UsagePrefs::open(Some(directory.join("usage-pacing.json")));
-    if let Some(routing) = options.routing.clone() {
-        prefs = prefs.with_routing(routing);
-    }
-    let prefs = Arc::new(prefs);
-    let get = prefs.clone();
-    Ok(options
-        .handler("usage.pacingSchedule", move |_, params| {
-            let service = get.clone();
-            async move { service.get(params) }
-        })
-        .handler("usage.setPacingSchedule", move |caller, params| {
-            let service = prefs.clone();
-            async move { service.set(&caller, params) }
-        }))
+    Ok(options)
 }
 
 pub(crate) fn atomic_json(

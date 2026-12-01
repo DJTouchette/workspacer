@@ -1,6 +1,5 @@
 //! Owned outbound peer links. Local routing authorization stays in the broker;
 //! the destination additionally enforces the configured peer credential.
-pub mod config;
 use crate::{
     Handle,
     client::{Client, DisconnectReason},

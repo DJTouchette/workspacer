@@ -35,13 +35,6 @@ fn commit(cwd: &Path) {
     git(cwd, &["add", "."]);
     git(cwd, &["commit", "-qm", "fixture"]);
 }
-fn request(id: &str, file: Option<&str>) -> Value {
-    let mut r = json!({"ownerSessionId":"manager","workerSessionId":"worker","evidenceId":id});
-    if let Some(file) = file {
-        r["file"] = json!(file);
-    }
-    r
-}
 struct Fixture {
     root: tempfile::TempDir,
     repo: PathBuf,
@@ -101,6 +94,25 @@ impl Fixture {
             &std::fs::read(self.root.path().join("config/fleet-review.json")).unwrap(),
         )
         .unwrap()
+    }
+    /// The persisted evidence record, or null once evicted.
+    fn record(&self, id: &str) -> Value {
+        self.persisted()["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+    fn file(&self, id: &str, path: &str) -> Value {
+        self.record(id)["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["path"] == path)
+            .cloned()
+            .unwrap_or(Value::Null)
     }
 }
 #[tokio::test]
@@ -187,11 +199,11 @@ async fn production_teardown_preserves_full_range_for_finish_wake_history_and_re
         .unwrap();
     let id = task["attempts"][0]["reviewEvidenceId"].as_str().unwrap();
     assert!(sent.lock().unwrap()[0].contains(id));
-    let before = f.review.read(&request(id, Some("first.txt")));
-    assert_eq!(before["evidence"]["headCommit"], head);
-    assert_eq!(before["evidence"]["baseCommit"], allocation["baseCommit"]);
+    let before = f.record(id);
+    assert_eq!(before["headCommit"], head);
+    assert_eq!(before["baseCommit"], allocation["baseCommit"]);
     assert!(
-        before["evidence"]["files"][0]["diff"]
+        f.file(id, "first.txt")["diff"]
             .as_str()
             .unwrap()
             .contains("+first change")
@@ -202,30 +214,11 @@ async fn production_teardown_preserves_full_range_for_finish_wake_history_and_re
     );
     std::fs::write(f.repo.join("first.txt"), "unrelated manager HEAD\n").unwrap();
     commit(&f.repo);
-    let reopened = ReviewStore::new(f.root.path().join("config"), f.home.clone());
-    assert_eq!(reopened.read(&request(id, Some("first.txt"))), before);
-    assert!(
-        reopened.read(&request(id, None))["evidence"]["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|v| v.get("diff").is_none())
-    );
-    assert_eq!(
-        reopened.forget(&request(id, None)).unwrap(),
-        json!({"ok":true})
-    );
-    assert!(
-        f.review
-            .capture("manager", "worker", "session-ended")
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert_eq!(f.record(id), before);
     engine.shutdown().await.unwrap();
 }
 #[tokio::test]
-async fn adoption_readers_and_exact_selectors_preserve_immutable_records() {
+async fn adoption_moves_capture_to_the_successor_and_keeps_the_record() {
     let f = Fixture::new();
     let (cwd, _) = f.allocate().await;
     std::fs::write(cwd.join("first.txt"), "changed\n").unwrap();
@@ -236,36 +229,10 @@ async fn adoption_readers_and_exact_selectors_preserve_immutable_records() {
         .await
         .unwrap()
         .unwrap();
-    let before = f.review.read(&request(&id, Some("first.txt")));
-    for patch in [
-        json!({"ownerSessionId":"wrong"}),
-        json!({"workerSessionId":"wrong"}),
-        json!({"evidenceId":"wrong"}),
-        json!({"file":"../first.txt"}),
-        json!({"file":"/etc/passwd"}),
-        json!({"file":":(glob)*"}),
-        json!({"revision":"HEAD"}),
-        json!({"cwd":f.repo}),
-        json!({"command":"status"}),
-    ] {
-        let mut r = request(&id, None);
-        r.as_object_mut()
-            .unwrap()
-            .extend(patch.as_object().unwrap().clone());
-        assert_eq!(f.review.read(&r)["ok"], false);
-    }
-    assert_eq!(
-        f.review.forget(&request(&id, Some("missing"))).unwrap()["ok"],
-        false
-    );
-    assert_eq!(f.review.read(&request(&id, Some("first.txt"))), before);
+    let before = f.record(&id);
     f.review.adopt_owner("manager", "successor").unwrap();
     f.review.adopt_owner("successor", "next").unwrap();
-    for owner in ["manager", "successor", "next"] {
-        let mut r = request(&id, Some("first.txt"));
-        r["ownerSessionId"] = json!(owner);
-        assert_eq!(f.review.read(&r), before);
-    }
+    assert_eq!(f.record(&id), before);
     assert!(
         f.review
             .capture("manager", "worker", "turn-ended")
@@ -282,7 +249,7 @@ async fn adoption_readers_and_exact_selectors_preserve_immutable_records() {
     );
 }
 #[tokio::test]
-async fn generations_revocation_and_concurrent_capture_do_not_resurrect_old_data() {
+async fn generations_and_concurrent_capture_do_not_resurrect_old_data() {
     let f = Fixture::new();
     let (cwd, allocation) = f.allocate().await;
     std::fs::write(cwd.join("first.txt"), "change\n").unwrap();
@@ -293,12 +260,7 @@ async fn generations_revocation_and_concurrent_capture_do_not_resurrect_old_data
     );
     let id = a.unwrap().unwrap();
     assert_eq!(Some(id.clone()), b.unwrap());
-    let pending = f.review.capture("manager", "worker", "session-ended");
-    tokio::pin!(pending);
-    assert!(futures_util::poll!(&mut pending).is_pending());
-    f.review.forget(&request(&id, None)).unwrap();
-    assert!(pending.await.unwrap().is_none());
-    assert!(f.persisted()["records"].as_array().unwrap().is_empty());
+    assert!(f.record(&id).is_object());
     f.review
         .register("manager", "worker", allocation.clone())
         .unwrap();
@@ -321,9 +283,9 @@ async fn dirty_missing_changed_branch_and_restricted_paths_are_honest_without_pa
         .await
         .unwrap()
         .unwrap();
-    let dirty = f.review.read(&request(&id, None));
-    assert_eq!(dirty["evidence"]["availability"], "dirty");
-    assert_eq!(dirty["evidence"]["files"], json!([]));
+    let dirty = f.record(&id);
+    assert_eq!(dirty["availability"], "dirty");
+    assert_eq!(dirty["files"], json!([]));
     std::fs::remove_file(cwd.join("untracked.txt")).unwrap();
     std::fs::write(cwd.join(".env"), "TOKEN=must-not-be-retained").unwrap();
     commit(&cwd);
@@ -333,10 +295,7 @@ async fn dirty_missing_changed_branch_and_restricted_paths_are_honest_without_pa
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        f.review.read(&request(&id, None))["evidence"]["availability"],
-        "unavailable"
-    );
+    assert_eq!(f.record(&id)["availability"], "unavailable");
     assert!(!f.persisted().to_string().contains("must-not-be-retained"));
     git(
         &cwd,
@@ -353,10 +312,7 @@ async fn dirty_missing_changed_branch_and_restricted_paths_are_honest_without_pa
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        f.review.read(&request(&id, None))["evidence"]["availability"],
-        "unavailable"
-    );
+    assert_eq!(f.record(&id)["availability"], "unavailable");
     let mut missing = allocation;
     missing["allocatedCwd"] = json!(f.root.path().join("missing"));
     f.review
@@ -368,9 +324,7 @@ async fn dirty_missing_changed_branch_and_restricted_paths_are_honest_without_pa
         .await
         .unwrap()
         .unwrap();
-    let mut r = request(&id, None);
-    r["workerSessionId"] = json!("missing-worker");
-    assert_eq!(f.review.read(&r)["evidence"]["availability"], "unavailable");
+    assert_eq!(f.record(&id)["availability"], "unavailable");
     assert!(
         f.review
             .capture("manager", "in-place-worker", "turn-ended")
@@ -401,10 +355,7 @@ async fn literal_rename_binary_mode_and_symlink_text_are_captured_without_follow
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        f.review.read(&request(&id, None))["evidence"]["availability"],
-        "captured"
-    );
+    assert_eq!(f.record(&id)["availability"], "captured");
     for file in [
         "renamed name.txt",
         "delete.txt",
@@ -413,14 +364,9 @@ async fn literal_rename_binary_mode_and_symlink_text_are_captured_without_follow
         "run.sh",
         "link",
     ] {
-        assert!(
-            f.review.read(&request(&id, Some(file)))["evidence"]["files"][0]["diff"].is_string()
-        );
+        assert!(f.file(&id, file)["diff"].is_string(), "{file}");
     }
-    assert_eq!(
-        f.review.read(&request(&id, Some("renamed name.txt")))["evidence"]["files"][0]["oldPath"],
-        "first.txt"
-    );
+    assert_eq!(f.file(&id, "renamed name.txt")["oldPath"], "first.txt");
     assert!(!f.persisted().to_string().contains("secret-target-body"));
     assert_eq!(
         std::fs::metadata(cwd.join("run.sh"))
@@ -452,12 +398,12 @@ async fn oversize_file_diff_and_record_retention_never_publish_partial_ranges() 
         .await
         .unwrap()
         .unwrap();
-    let large = f.review.read(&request(&id, None));
+    let large = f.record(&id);
     assert_eq!(
-        large["evidence"]["availability"], "oversized",
+        large["availability"], "oversized",
         "complete evidence: {large:#}"
     );
-    assert_eq!(large["evidence"]["files"], json!([]));
+    assert_eq!(large["files"], json!([]));
     let mut state = f.persisted();
     state["records"] = json!(
         (0..64)
@@ -478,8 +424,8 @@ async fn oversize_file_diff_and_record_retention_never_publish_partial_ranges() 
         .await
         .unwrap();
     assert_eq!(f.persisted()["records"].as_array().unwrap().len(), 64);
-    assert_eq!(f.review.read(&request("old-0", None))["ok"], false);
-    assert_eq!(f.review.read(&request("old-1", None))["ok"], true);
+    assert!(f.record("old-0").is_null());
+    assert!(f.record("old-1").is_object());
     git(
         &cwd,
         &[
@@ -498,9 +444,9 @@ async fn oversize_file_diff_and_record_retention_never_publish_partial_ranges() 
         .await
         .unwrap()
         .unwrap();
-    let many = f.review.read(&request(&id, None));
-    assert_eq!(many["evidence"]["availability"], "oversized");
-    assert_eq!(many["evidence"]["files"], json!([]));
+    let many = f.record(&id);
+    assert_eq!(many["availability"], "oversized");
+    assert_eq!(many["files"], json!([]));
 }
 #[tokio::test]
 async fn adoption_after_removal_reuses_authorized_immutable_evidence() {
@@ -522,9 +468,7 @@ async fn adoption_after_removal_reuses_authorized_immutable_evidence() {
             .unwrap(),
         Some(id.clone())
     );
-    let mut r = request(&id, Some("first.txt"));
-    r["ownerSessionId"] = json!("successor");
-    assert_eq!(f.review.read(&r)["evidence"]["availability"], "captured");
+    assert_eq!(f.record(&id)["availability"], "captured");
 }
 #[cfg(unix)]
 #[tokio::test]
@@ -546,66 +490,9 @@ async fn allocation_base_precedes_setup_commits_and_survives_root_alias() {
         .unwrap()
         .unwrap();
     assert!(
-        f.review.read(&request(&id, Some("setup.txt")))["evidence"]["files"][0]["diff"]
+        f.file(&id, "setup.txt")["diff"]
             .as_str()
             .unwrap()
             .contains("+setup")
     );
-}
-#[tokio::test]
-async fn public_review_requests_require_actual_host_and_never_accept_raw_git_selectors() {
-    use workspacer_hub::{
-        Hub, Options,
-        auth::{self, Scope},
-        client::Client,
-    };
-    let f = Fixture::new();
-    let (cwd, _) = f.allocate().await;
-    std::fs::write(cwd.join("first.txt"), "host-only\n").unwrap();
-    commit(&cwd);
-    let id = f
-        .review
-        .capture("manager", "worker", "turn-ended")
-        .await
-        .unwrap()
-        .unwrap();
-    let tokens = f.root.path().join("tokens.json");
-    let token = auth::mint(&tokens, Scope::Operator, "not-host").unwrap();
-    let mut options = Options::default();
-    options.config_dir = Some(f.root.path().join("config"));
-    options.home_dir = Some(f.home.clone());
-    options.scoped_tokens = Some(tokens);
-    let hub = Hub::start(options).unwrap();
-    hub.ready().await.unwrap();
-    let owner = Client::connect(&hub.handle()).await.unwrap();
-    let scoped = Client::from_connection(
-        hub.handle()
-            .connect_authenticated(token.token, false)
-            .await
-            .unwrap(),
-    );
-    let params = json!({"request":request(&id,Some("first.txt"))});
-    assert_eq!(
-        owner
-            .call("desktop.fleetReviewRead", params.clone())
-            .await
-            .unwrap()["ok"],
-        true
-    );
-    assert!(
-        scoped
-            .call("desktop.fleetReviewRead", params.clone())
-            .await
-            .is_err()
-    );
-    assert!(
-        scoped
-            .call("desktop.fleetReviewForget", params)
-            .await
-            .is_err()
-    );
-    assert_eq!(owner.call("desktop.fleetReviewRead",json!({"request":{"ownerSessionId":"manager","workerSessionId":"worker","evidenceId":id,"revision":"HEAD"}})).await.unwrap()["ok"],false);
-    owner.close();
-    scoped.close();
-    hub.shutdown().unwrap();
 }

@@ -24,12 +24,9 @@ fn install_with_git(mut options: Options, home: PathBuf, git: GitCommand) -> Opt
         "fs.listEntries",
         "fs.read",
         "fs.readImage",
-        "desktop.readFileBytes",
-        "desktop.filePickerList",
         "fs.write",
         "fs.compareWrite",
         "app.getCwd",
-        "app.supervisorHome",
     ] {
         let home = home.clone();
         let git = git.clone();
@@ -75,19 +72,8 @@ fn install_with_git(mut options: Options, home: PathBuf, git: GitCommand) -> Opt
     options
 }
 pub fn call(method: &str, params: Value, home: &Path) -> Result<Value> {
-    if method == "desktop.filePickerList" {
-        return picker(&params, home);
-    }
     if method == "app.getCwd" {
         return Ok(json!(std::env::current_dir()?));
-    }
-    if method == "app.supervisorHome" {
-        if home.as_os_str().is_empty() {
-            return Ok(json!(""));
-        }
-        let path = home.join(".workspacer");
-        create_directory_tree(&path)?;
-        return Ok(json!(path));
     }
     let requested = path_parameter(&params)?;
     let requested = if method == "fs.listDir"
@@ -103,13 +89,6 @@ pub fn call(method: &str, params: Value, home: &Path) -> Result<Value> {
     match method {
         "fs.read" => read(&path),
         "fs.readImage" => super::image_preview::read(&path),
-        "desktop.readFileBytes" => {
-            use base64::Engine;
-            let bytes = bounded_bytes(&path, 16 * 1024 * 1024)?;
-            Ok(
-                json!({"name":path.file_name().unwrap_or_default().to_string_lossy(),"dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes)}),
-            )
-        }
         "fs.write" | "fs.compareWrite" => write(&path, &params, method == "fs.compareWrite"),
         "fs.listDir" => {
             let mut dirs = Vec::new();
@@ -578,58 +557,11 @@ pub(crate) fn file_identity(file: &std::fs::File) -> Result<(u64, u64)> {
 pub(crate) fn file_identity(_: &std::fs::File) -> Result<(u64, u64)> {
     bail!("file identity unavailable on this platform")
 }
-fn picker(params: &Value, home: &Path) -> Result<Value> {
-    let raw = match params.get("path") {
-        None => "",
-        Some(v) => v.as_str().ok_or_else(|| anyhow!("Invalid directory"))?,
-    };
-    let requested = if raw.is_empty() || raw == "~" {
-        home.into()
-    } else if raw.starts_with("~/") || raw.starts_with("~\\") {
-        home.join(&raw[2..])
-    } else {
-        PathBuf::from(raw)
-    };
-    let resolved = std::fs::canonicalize(requested)?;
-    let directory = if resolved.is_dir() {
-        resolved
-    } else {
-        resolved
-            .parent()
-            .ok_or_else(|| anyhow!("file has no parent"))?
-            .to_path_buf()
-    };
-    let mut entries = Vec::new();
-    for item in std::fs::read_dir(&directory)? {
-        let item = item?;
-        if entries.len() == 10000 {
-            bail!("Directory has too many entries; choose a narrower path");
-        }
-        entries.push(json!({"name":item.file_name().to_string_lossy(),"path":item.path(),"isDir":item.path().is_dir()}));
-    }
-    entries.sort_by(|a, b| {
-        b["isDir"]
-            .as_bool()
-            .cmp(&a["isDir"].as_bool())
-            .then_with(|| {
-                a["name"]
-                    .as_str()
-                    .unwrap()
-                    .to_lowercase()
-                    .cmp(&b["name"].as_str().unwrap().to_lowercase())
-            })
-            .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
-    });
-    Ok(
-        json!({"path":directory,"parent":directory.parent().unwrap_or(&directory),"home":home,"entries":entries}),
-    )
-}
-
 #[cfg(all(test, unix))]
 mod read_tests {
     use super::*;
     #[test]
-    fn file_creation_permissions_and_missing_home_are_checked_in_an_isolated_process() {
+    fn file_creation_permissions_are_checked_in_an_isolated_process() {
         use std::os::unix::fs::PermissionsExt;
         const CHILD: &str = "WKS_FS_MODE_TEST_ROOT";
         if let Some(root) = std::env::var_os(CHILD) {
@@ -638,19 +570,9 @@ mod read_tests {
             unsafe {
                 libc::umask(0);
             }
-            assert_eq!(
-                call("app.supervisorHome", Value::Null, Path::new("")).unwrap(),
-                json!("")
-            );
-            assert!(!root.join(".workspacer").exists());
-            call("app.supervisorHome", Value::Null, &root).unwrap();
             let file = root.join("new/child/file");
             call("fs.write", json!({"path":file,"contents":"first"}), &root).unwrap();
-            for directory in [
-                root.join(".workspacer"),
-                root.join("new"),
-                root.join("new/child"),
-            ] {
+            for directory in [root.join("new"), root.join("new/child")] {
                 assert_eq!(
                     std::fs::metadata(directory).unwrap().permissions().mode() & 0o777,
                     0o755
@@ -670,7 +592,7 @@ mod read_tests {
         }
         let root = tempfile::tempdir().unwrap();
         let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "services::files::read_tests::file_creation_permissions_and_missing_home_are_checked_in_an_isolated_process", "--nocapture"])
+            .args(["--exact", "services::files::read_tests::file_creation_permissions_are_checked_in_an_isolated_process", "--nocapture"])
             .env(CHILD, root.path()).output().unwrap();
         assert!(
             result.status.success(),
