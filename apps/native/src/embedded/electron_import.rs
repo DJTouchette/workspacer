@@ -376,7 +376,7 @@ fn import_analytics(electron_config: &Path, staging: &Path) -> Result<usize> {
     let result = (|| -> Result<usize> {
         let db = rusqlite::Connection::open(staging.join("config/headless-analytics.sqlite"))?;
         db.execute_batch(include_str!(
-            "../../../../services/hub-rs/src/services/analytics/schema.sql"
+            "../../../../services/hub-rs/src/services/usage/analytics/schema.sql"
         ))?;
         // The hub adds this column when it first opens the store; adding it
         // here keeps each imported row's provider.

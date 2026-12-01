@@ -85,7 +85,7 @@ mod contract_tests {
             json!([
                 "services/claudemon/src/providers/codex.rs::cumulativeCodex",
                 "apps/desktop/src/main/services/thresholdWatch.test.ts::cumulativeCodex",
-                "services/hub-rs/src/services/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"
+                "services/hub-rs/src/services/fleet/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"
             ]),
             "every active Rust/TypeScript cumulativeCodex consumer must stay declared"
         );
