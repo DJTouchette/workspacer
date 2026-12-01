@@ -576,11 +576,7 @@ impl Workspace {
             }
         }
         if !page.searching && self.history_next().is_some() {
-            let loading_more = self
-                .view
-                .requests
-                .get("recent-more")
-                .is_some_and(|s| s.loading);
+            let loading_more = self.view.loading("recent-more");
             let enabled = self.view.shell.connected && !loading_more;
             items.push(
                 div()
@@ -1159,11 +1155,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
         let stopped = s.stopped();
-        let forgetting = self
-            .view
-            .requests
-            .get("session-forget")
-            .is_some_and(|state| state.loading);
+        let forgetting = self.view.loading("session-forget");
         let enabled = stopped && self.view.shell.connected && !forgetting;
         let id = s.id.clone();
         if confirming {

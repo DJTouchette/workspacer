@@ -956,11 +956,13 @@ impl Workspace {
 
     fn child_access_parts(&self, cx: &mut Context<Self>) -> (Div, Div) {
         let p = self.palette();
-        let state = self.view.requests.get("child-access");
+        let state = self.view.shell.child_access.status();
         let pending = state.is_some_and(|s| s.loading);
         let can_write = self.view.shell.connected && !self.demo && !pending;
         let current = self.extras.child_access;
-        let error = state.filter(|s| !s.loading).and_then(|s| s.error.clone());
+        let error = state
+            .filter(|s| !s.loading)
+            .and_then(|s| s.error.map(str::to_owned));
         let (status, tone) = match (current, &error) {
             (_, Some(error)) => (
                 format!("Couldn't reach the hub's setting: {error}"),
@@ -1008,11 +1010,13 @@ impl Workspace {
 
     fn job_access_parts(&self, cx: &mut Context<Self>) -> (Div, Div) {
         let p = self.palette();
-        let state = self.view.requests.get("job-access");
+        let state = self.view.shell.job_access.status();
         let pending = state.is_some_and(|s| s.loading);
         let can_write = self.view.shell.connected && !self.demo && !pending;
         let current = self.extras.job_access;
-        let error = state.filter(|s| !s.loading).and_then(|s| s.error.clone());
+        let error = state
+            .filter(|s| !s.loading)
+            .and_then(|s| s.error.map(str::to_owned));
         let (status, tone) = match (current, &error) {
             (_, Some(error)) => (
                 format!("Couldn't reach the hub's setting: {error}"),
@@ -1058,11 +1062,13 @@ impl Workspace {
 
     fn external_mcp_parts(&self, cx: &mut Context<Self>) -> (Div, Div) {
         let p = self.palette();
-        let state = self.view.requests.get("external-mcp");
+        let state = self.view.shell.external_mcp.status();
         let pending = state.is_some_and(|s| s.loading);
         let can_write = self.view.shell.connected && !self.demo && !pending;
         let current = self.extras.external_mcp;
-        let error = state.filter(|s| !s.loading).and_then(|s| s.error.clone());
+        let error = state
+            .filter(|s| !s.loading)
+            .and_then(|s| s.error.map(str::to_owned));
         let (status, tone) = match (current, &error) {
             (_, Some(error)) => (
                 format!("Couldn't reach the hub's setting: {error}"),

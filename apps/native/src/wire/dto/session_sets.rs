@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::kernel::SessionId;
 use crate::sessions::sets::{ArchiveSet, OpenSet, UnseenSet};
+use crate::sessions::state::{HiddenSessions, Uploaded};
 
 /// `{id: ms}` as a map. A value that is not an integer still lists the id
 /// (membership is what the sets mean) and reads as 0.
@@ -71,4 +72,29 @@ pub fn unseen_set(value: &Value) -> Result<UnseenSet> {
             .filter_map(|(id, at)| Some((SessionId::from(id.as_str()), at.as_i64()?)))
             .collect(),
     })
+}
+
+/// `sessionOpen.cleanup`: the ids it hid.
+impl crate::features::Reply for HiddenSessions {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(HiddenSessions(
+            reply["hidden"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect(),
+        ))
+    }
+}
+
+/// `files.upload`; no answer without the stored path.
+impl crate::features::Reply for Uploaded {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Uploaded {
+            name: reply["name"].as_str().map(str::to_owned),
+            path: reply["path"].as_str()?.to_owned(),
+            size: reply["size"].as_u64(),
+        })
+    }
 }

@@ -100,7 +100,7 @@ impl Workspace {
         if self.demo || !self.view.shell.connected {
             return;
         }
-        if !self.view.requests.get("titles").is_some_and(|s| s.loading) {
+        if !self.view.loading("titles") {
             self.request(Request::Titles { set: None }, cx);
         }
         self.load_title_models(false, cx);
@@ -191,7 +191,7 @@ impl Workspace {
         self.view.shell.connected
             && !self.demo
             && self.extras.titles.is_some()
-            && !self.view.requests.get("titles").is_some_and(|s| s.loading)
+            && !self.view.loading("titles")
     }
 
     fn titles_status(&self) -> Option<(String, chrome::Tone)> {

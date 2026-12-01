@@ -672,14 +672,7 @@ impl Workspace {
     /// Read the downloaded icons the listed projects name and the client has
     /// not read yet (bounded batches; a failure is cached as unavailable).
     pub(in crate::ui) fn ensure_project_icons(&mut self, cx: &mut Context<Self>) {
-        if self.demo
-            || !self.view.shell.connected
-            || self
-                .view
-                .requests
-                .get("project-icons")
-                .is_some_and(|s| s.loading)
-        {
+        if self.demo || !self.view.shell.connected || self.view.loading("project-icons") {
             return;
         }
         let files: Vec<String> = self

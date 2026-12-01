@@ -147,10 +147,7 @@ impl Workspace {
     }
 
     fn git_busy(&self) -> bool {
-        self.view
-            .requests
-            .get("git-action")
-            .is_some_and(|s| s.loading)
+        self.view.loading("git-action")
     }
 
     fn git_action(&mut self, action: GitAction, cx: &mut Context<Self>) {
@@ -1270,7 +1267,7 @@ impl Workspace {
         let (ahead, behind) = status.map_or((0, 0), |s| (s.ahead, s.behind));
         let unpublished = status.is_some_and(|s| s.upstream.is_none() && s.branch.is_some());
         let cwd = self.review_paths().map(|(cwd, _)| cwd).unwrap_or_default();
-        let loading = self.view.requests.get("changes").is_some_and(|s| s.loading);
+        let loading = self.view.loading("changes");
         let list: AnyElement = if changes.is_empty() {
             div()
                 .flex_1()

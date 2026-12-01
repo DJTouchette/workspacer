@@ -181,22 +181,14 @@ impl Workspace {
         if screen == Screen::Settings
             && !self.demo
             && self.view.shell.connected
-            && !self
-                .view
-                .requests
-                .get("child-access")
-                .is_some_and(|s| s.loading)
+            && !self.view.shell.child_access.is_loading()
         {
             self.request(wks_native::features::Request::ChildAccess { set: None }, cx);
         }
         if screen == Screen::Settings
             && !self.demo
             && self.view.shell.connected
-            && !self
-                .view
-                .requests
-                .get("job-access")
-                .is_some_and(|s| s.loading)
+            && !self.view.shell.job_access.is_loading()
         {
             self.request(wks_native::features::Request::JobAccess { set: None }, cx);
         }
@@ -204,22 +196,14 @@ impl Workspace {
         if matches!(screen, Screen::Settings | Screen::Session)
             && !self.demo
             && self.view.shell.connected
-            && !self
-                .view
-                .requests
-                .get("external-mcp")
-                .is_some_and(|s| s.loading)
+            && !self.view.shell.external_mcp.is_loading()
         {
             self.request(wks_native::features::Request::ExternalMcp { set: None }, cx);
         }
         if screen == Screen::Settings
             && !self.demo
             && self.view.shell.connected
-            && !self
-                .view
-                .requests
-                .get("hub-settings")
-                .is_some_and(|s| s.loading)
+            && !self.view.loading("hub-settings")
         {
             self.request(wks_native::features::Request::HubSettings { set: None }, cx);
         }

@@ -25,11 +25,7 @@ impl Workspace {
                 wait = RECHECK;
                 let gone = this
                     .update(cx, |this, cx| {
-                        let downloading = this
-                            .view
-                            .requests
-                            .get("update-download")
-                            .is_some_and(|s| s.loading);
+                        let downloading = this.view.loading("update-download");
                         if !downloading {
                             this.request(Request::Updates, cx);
                         }
@@ -176,12 +172,8 @@ impl Workspace {
         let p = self.palette();
         let installed = wks_native::features::installed_version();
         let channel = wks_native::shell::updates::Channel::of(&installed);
-        let checking = self.view.requests.get("updates").is_some_and(|s| s.loading);
-        let downloading = self
-            .view
-            .requests
-            .get("update-download")
-            .is_some_and(|s| s.loading);
+        let checking = self.view.loading("updates");
+        let downloading = self.view.loading("update-download");
         let handing_off = self.extras.update_handing_off;
         let status = self.update_status().cloned();
         let available = status

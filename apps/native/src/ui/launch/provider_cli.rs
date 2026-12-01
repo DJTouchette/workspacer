@@ -13,14 +13,7 @@ use wks_native::{
 impl Workspace {
     /// Read each provider CLI's binary (and, on this machine, its version).
     pub(in crate::ui) fn load_provider_clis(&mut self, cx: &mut Context<Self>) {
-        if self.demo
-            || !self.view.shell.connected
-            || self
-                .view
-                .requests
-                .get("provider-clis")
-                .is_some_and(|s| s.loading)
-        {
+        if self.demo || !self.view.shell.connected || self.view.loading("provider-clis") {
             return;
         }
         self.request(Request::ProviderClis { set: None }, cx);
@@ -39,11 +32,7 @@ impl Workspace {
         self.view.shell.connected
             && !self.demo
             && self.extras.provider_clis.is_some()
-            && !self
-                .view
-                .requests
-                .get("provider-clis")
-                .is_some_and(|s| s.loading)
+            && !self.view.loading("provider-clis")
     }
 
     fn binary_input(&self, provider: &str) -> Option<&Entity<InputState>> {
@@ -157,12 +146,7 @@ impl Workspace {
                     .provider_cli_update_seen
                     .insert(key, state.number);
                 // Read the versions again after an update.
-                if !self
-                    .view
-                    .requests
-                    .get("provider-clis")
-                    .is_some_and(|s| s.loading)
-                {
+                if !self.view.loading("provider-clis") {
                     self.request(Request::ProviderClis { set: None }, cx);
                 }
             }

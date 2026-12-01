@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::controller::Action;
+use crate::features::Slot;
 use crate::kernel::{AgentId, SessionId};
 use crate::sessions::{
     session::Session,
@@ -43,9 +44,30 @@ pub struct SessionsState {
     pub terminals: BTreeMap<SessionId, terminal::Terminal>,
     /// Shell output waiting for the window (shared, not snapshotted).
     pub terminal_feed: Arc<terminal::Feed>,
+    /// The latest "hide ended sessions": which sessions the hub hid.
+    pub cleanup: Slot<HiddenSessions>,
+    /// The latest attachment upload; its request names the session.
+    pub upload: Slot<Uploaded>,
 }
 
-crate::typed_slots!(SessionsState {});
+/// The sessions a cleanup hid (`sessionOpen.cleanup`'s `hidden`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HiddenSessions(pub Vec<String>);
+
+/// A file `files.upload` stored on the hub for an attachment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Uploaded {
+    /// The file's name; an attachment needs one.
+    pub name: Option<String>,
+    /// Where the hub stored it; the path the provider is handed.
+    pub path: String,
+    pub size: Option<u64>,
+}
+
+crate::typed_slots!(SessionsState {
+    "session-cleanup" => cleanup,
+    "upload" => upload,
+});
 
 impl SessionsState {
     /// The hub's shared archive, once read (and when the hub keeps one).

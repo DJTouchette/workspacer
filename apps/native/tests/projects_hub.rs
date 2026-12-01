@@ -41,6 +41,29 @@ async fn run(controller: &Controller, request: Request) -> RequestState {
     settle(controller, key, before).await
 }
 
+/// Send `request` and return the first view in which it has settled, for a
+/// request whose answer is a typed slot.
+async fn run_view(controller: &Controller, request: Request) -> Arc<View> {
+    let key = request.key();
+    let mut views = controller.views.clone();
+    let before = views.borrow().status(key).map_or(0, |s| s.number);
+    controller.command(Command::Request(request)).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let view: Arc<View> = views.borrow_and_update().clone();
+            if view
+                .status(key)
+                .is_some_and(|s| !s.loading && s.number > before)
+            {
+                return view;
+            }
+            views.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{key} never completed"))
+}
+
 fn git(dir: &Path, args: &[&str]) {
     let status = std::process::Command::new("git")
         .args(args)
@@ -594,31 +617,39 @@ async fn child_access_setting_round_trips_through_the_hub() {
     })
     .await
     .unwrap();
-    let read = run(&controller, Request::ChildAccess { set: None }).await;
+    let child = |view: &View| view.shell.child_access.clone();
+    let read = child(&*run_view(&controller, Request::ChildAccess { set: None }).await);
     assert!(read.error.is_none(), "{:?}", read.error);
-    assert_eq!(read.value["childFullAccess"], false, "off unless chosen");
-    let on = run(&controller, Request::ChildAccess { set: Some(true) }).await;
+    assert!(
+        !read.ready().unwrap().child_full_access,
+        "off unless chosen"
+    );
+    let on = child(&*run_view(&controller, Request::ChildAccess { set: Some(true) }).await);
     assert!(on.error.is_none(), "{:?}", on.error);
-    assert_eq!(on.value["childFullAccess"], true);
+    assert!(on.ready().unwrap().child_full_access);
     let text = std::fs::read_to_string(&config_file).unwrap();
     assert!(text.contains("childFullAccess: true"), "{text}");
-    let reread = run(&controller, Request::ChildAccess { set: None }).await;
-    assert_eq!(reread.value["childFullAccess"], true);
-    assert_eq!(reread.value["fleetFullAccess"], false);
-    let jobs = run(&controller, Request::JobAccess { set: Some(true) }).await;
-    assert_eq!(jobs.value["jobFullAccess"], true);
-    let jobs = run(&controller, Request::JobAccess { set: None }).await;
+    let reread = child(&*run_view(&controller, Request::ChildAccess { set: None }).await);
+    let reread = reread.ready().unwrap();
+    assert!(reread.child_full_access);
+    assert!(!reread.fleet_full_access);
+    let job_access = |view: &View| view.shell.job_access.ready().map(|a| a.full_access);
+    let jobs = run_view(&controller, Request::JobAccess { set: Some(true) }).await;
+    assert_eq!(job_access(&jobs), Some(true));
+    let jobs = run_view(&controller, Request::JobAccess { set: None }).await;
     assert_eq!(
-        jobs.value["jobFullAccess"], true,
+        job_access(&jobs),
+        Some(true),
         "persisted beside childFullAccess"
     );
-    let mcp = run(&controller, Request::ExternalMcp { set: Some(true) }).await;
-    assert_eq!(mcp.value["ignoreExternalMcp"], true);
-    let mcp = run(&controller, Request::ExternalMcp { set: None }).await;
-    assert_eq!(mcp.value["ignoreExternalMcp"], true, "persisted in agents");
-    let off = run(&controller, Request::ChildAccess { set: Some(false) }).await;
+    let ignore = |view: &View| view.shell.external_mcp.ready().map(|m| m.ignore);
+    let mcp = run_view(&controller, Request::ExternalMcp { set: Some(true) }).await;
+    assert_eq!(ignore(&mcp), Some(true));
+    let mcp = run_view(&controller, Request::ExternalMcp { set: None }).await;
+    assert_eq!(ignore(&mcp), Some(true), "persisted in agents");
+    let off = child(&*run_view(&controller, Request::ChildAccess { set: Some(false) }).await);
     assert!(off.error.is_none(), "{:?}", off.error);
-    assert_eq!(off.value["childFullAccess"], false);
+    assert!(!off.ready().unwrap().child_full_access);
 
     // Settings → Background: every path a bus `config.save` must keep (none
     // is host-trusted), each verified on readback and persisted.
@@ -667,8 +698,8 @@ async fn child_access_setting_round_trips_through_the_hub() {
         "{text}"
     );
     // Siblings in `agents` survived the nested patches.
-    let still = run(&controller, Request::JobAccess { set: None }).await;
-    assert_eq!(still.value["jobFullAccess"], true);
+    let still = run_view(&controller, Request::JobAccess { set: None }).await;
+    assert_eq!(job_access(&still), Some(true));
     drop(views);
     drop(controller);
     host.shutdown().await.unwrap();

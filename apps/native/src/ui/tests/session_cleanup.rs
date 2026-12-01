@@ -249,18 +249,16 @@ fn a_failed_cleanup_says_so_and_keeps_the_prompt(cx: &mut TestAppContext) {
     // Connected first: the failure arrives on a running connection.
     show(&workspace, &mut visual, base(suggested(23)));
     let mut view = base(suggested(23));
-    view.requests.insert(
-        "session-cleanup",
-        RequestState {
-            number: 1,
-            request: Request::CleanupSessions {
-                older_than_ms: None,
-            },
-            loading: false,
-            value: Arc::new(Value::Null),
-            error: Some("hub unavailable".into()),
+    view.sessions.cleanup = (RequestState {
+        number: 1,
+        request: Request::CleanupSessions {
+            older_than_ms: None,
         },
-    );
+        loading: false,
+        value: Arc::new(Value::Null),
+        error: Some("hub unavailable".into()),
+    })
+    .into();
     show(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| {
         assert!(

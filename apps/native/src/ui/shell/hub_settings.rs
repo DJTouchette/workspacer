@@ -54,11 +54,7 @@ impl Workspace {
         self.view.shell.connected
             && !self.demo
             && self.hub_value().is_some()
-            && !self
-                .view
-                .requests
-                .get("hub-settings")
-                .is_some_and(|s| s.loading)
+            && !self.view.loading("hub-settings")
     }
 
     fn change_hub(&mut self, change: HubChange, cx: &mut Context<Self>) {

@@ -10,14 +10,7 @@ use wks_native::{features::Request, sessions::terminal::ShellChoice};
 impl Workspace {
     /// Read the hub's setting and its host's shells for Settings.
     pub(in crate::ui) fn load_terminal_shell(&mut self, cx: &mut Context<Self>) {
-        if self.demo
-            || !self.view.shell.connected
-            || self
-                .view
-                .requests
-                .get("terminal-shell")
-                .is_some_and(|s| s.loading)
-        {
+        if self.demo || !self.view.shell.connected || self.view.loading("terminal-shell") {
             return;
         }
         self.request(Request::TerminalShell { set: None }, cx);
@@ -27,11 +20,7 @@ impl Workspace {
         self.view.shell.connected
             && !self.demo
             && self.extras.terminal_shell.is_some()
-            && !self
-                .view
-                .requests
-                .get("terminal-shell")
-                .is_some_and(|s| s.loading)
+            && !self.view.loading("terminal-shell")
     }
 
     pub(in crate::ui) fn choose_terminal_shell(&mut self, path: String, cx: &mut Context<Self>) {

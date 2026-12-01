@@ -1875,14 +1875,14 @@ async fn attachment_upload_is_bound_to_original_session_and_checks_limits() {
         .result(json!({"path":"/remote/uploads/abc.png"}))
         .await;
     let result = view(&controller, |v| {
-        v.requests.get("upload").is_some_and(|s| !s.loading)
+        v.sessions.upload.status().is_some_and(|s| !s.loading)
     })
     .await;
     assert!(
-        matches!(&result.requests["upload"].request, Request::Upload { session, .. } if session == "a")
+        matches!(&result.sessions.upload.request, Some(Request::Upload { session, .. }) if session == "a")
     );
     assert_eq!(
-        result.requests["upload"].value["path"],
+        result.sessions.upload.ready().unwrap().path,
         "/remote/uploads/abc.png"
     );
 }
@@ -3918,15 +3918,10 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
     assert_eq!(call.value["params"], json!({"olderThanMs":86_400_000}));
     call.result(json!({"hidden":["x","y"]})).await;
     let v = view(&controller, |v| {
-        v.requests
-            .get("session-cleanup")
-            .is_some_and(|s| !s.loading)
+        v.sessions.cleanup.status().is_some_and(|s| !s.loading)
     })
     .await;
-    assert_eq!(
-        v.requests["session-cleanup"].value["hidden"],
-        json!(["x", "y"])
-    );
+    assert_eq!(v.sessions.cleanup.ready().unwrap().0, ["x", "y"]);
 
     request(Request::CleanupSessions {
         older_than_ms: None,
@@ -3935,8 +3930,9 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
     assert_eq!(call.value["params"], json!({}));
     call.result(json!({"ok":true})).await;
     view(&controller, |v| {
-        v.requests
-            .get("session-cleanup")
+        v.sessions
+            .cleanup
+            .status()
             .is_some_and(|s| !s.loading && s.error.is_some())
     })
     .await;

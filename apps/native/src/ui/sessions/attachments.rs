@@ -17,25 +17,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(state) = next.requests.get("upload")
-            && !state.loading
-            && state.number > self.extras.upload_receipt
-        {
+        let state = &next.sessions.upload;
+        if state.request.is_some() && !state.loading && state.number > self.extras.upload_receipt {
             self.extras.upload_receipt = state.number;
             if let Some(error) = &state.error {
                 self.extras.notice = format!("Attachment failed: {error}");
-            } else if let Request::Upload { session, .. } = &state.request
-                && let (Some(name), Some(path)) =
-                    (state.value["name"].as_str(), state.value["path"].as_str())
+            } else if let Some(Request::Upload { session, .. }) = &state.request
+                && let Some(file) = state.value.as_deref()
+                && let Some(name) = &file.name
             {
-                if let Some(size) = state.value["size"].as_u64() {
-                    self.extras.attachment_sizes.insert(path.into(), size);
+                if let Some(size) = file.size {
+                    self.extras.attachment_sizes.insert(file.path.clone(), size);
                 }
                 self.extras
                     .attachments
                     .entry(session.clone())
                     .or_default()
-                    .push((name.into(), path.into()));
+                    .push((name.clone(), file.path.clone()));
             }
         }
         if let Some(receipt) = &next.sessions.receipt
@@ -210,10 +208,8 @@ impl Workspace {
             })
         };
         let uploading = self.uploading()
-            && self.view.requests.get("upload").is_some_and(|state| {
-                matches!(&state.request, Request::Upload { session, .. }
-                    if self.view.is_selected(session))
-            });
+            && matches!(&self.view.sessions.upload.request, Some(Request::Upload { session, .. })
+                    if self.view.is_selected(session));
         div()
             .flex()
             .flex_wrap()
@@ -323,7 +319,7 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn uploading(&self) -> bool {
-        self.view.requests.get("upload").is_some_and(|s| s.loading)
+        self.view.sessions.upload.is_loading()
     }
 
     /// The draft's attachments the hub hands the provider as real images:

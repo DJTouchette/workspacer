@@ -5,6 +5,7 @@
 pub mod fleet;
 pub mod session;
 pub mod session_sets;
+pub mod shell;
 pub mod topology;
 pub mod usage;
 pub mod workspace;

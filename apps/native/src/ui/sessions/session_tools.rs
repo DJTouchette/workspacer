@@ -661,7 +661,7 @@ impl Workspace {
             }
             MessageActionKind::Fork => {
                 let (session, uuid) = (action.session.clone(), action.uuid.clone());
-                let forking = self.view.requests.get("fork").is_some_and(|s| s.loading);
+                let forking = self.view.loading("fork");
                 card.child(
                     div()
                         .font_weight(FontWeight::MEDIUM)

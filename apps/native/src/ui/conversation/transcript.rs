@@ -261,11 +261,7 @@ impl Workspace {
         if self.chat.preview_inflight
             || self.chat.preview_scheduled
             || self.chat.wanted.is_empty()
-            || self
-                .view
-                .requests
-                .get("previews")
-                .is_some_and(|s| s.loading)
+            || self.view.loading("previews")
             || !self.view.shell.connected
         {
             return;
@@ -275,12 +271,7 @@ impl Workspace {
         cx.defer(move |cx| {
             let _ = entity.update(cx, |this, _cx| {
                 this.chat.preview_scheduled = false;
-                if this
-                    .view
-                    .requests
-                    .get("previews")
-                    .is_some_and(|s| s.loading)
-                {
+                if this.view.loading("previews") {
                     return;
                 }
                 let paths = this.chat.wanted.iter().take(8).cloned().collect::<Vec<_>>();

@@ -30,11 +30,7 @@ impl Workspace {
         !self.demo
             && self.view.shell.connected
             && self.view.sessions.archive().is_none()
-            && self
-                .view
-                .requests
-                .get("archive")
-                .is_some_and(|request| request.loading)
+            && self.view.loading("archive")
     }
 
     fn send_archive(&mut self, id: &str, archived: bool) {

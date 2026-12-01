@@ -26,16 +26,14 @@ fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestApp
         assert_eq!(this.extras.child_access, None)
     });
     let mut next = state("a");
-    next.requests.insert(
-        "child-access",
-        RequestState {
-            number: 1,
-            request: Request::ChildAccess { set: None },
-            loading: false,
-            value: Arc::new(serde_json::json!({"childFullAccess":false,"fleetFullAccess":true})),
-            error: None,
-        },
-    );
+    next.shell.child_access = (RequestState {
+        number: 1,
+        request: Request::ChildAccess { set: None },
+        loading: false,
+        value: Arc::new(serde_json::json!({"childFullAccess":false,"fleetFullAccess":true})),
+        error: None,
+    })
+    .into();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(next), window, cx))
     });
@@ -56,16 +54,14 @@ fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestApp
     assert_eq!(set, Some(Some(true)));
     // A refused save leaves the last confirmed value in place.
     let mut refused = state("a");
-    refused.requests.insert(
-        "child-access",
-        RequestState {
-            number: 2,
-            request: Request::ChildAccess { set: Some(true) },
-            loading: false,
-            value: Arc::new(serde_json::Value::Null),
-            error: Some("operator scope required".into()),
-        },
-    );
+    refused.shell.child_access = (RequestState {
+        number: 2,
+        request: Request::ChildAccess { set: Some(true) },
+        loading: false,
+        value: Arc::new(serde_json::Value::Null),
+        error: Some("operator scope required".into()),
+    })
+    .into();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(refused), window, cx);
@@ -95,16 +91,14 @@ fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext)
     visual.run_until_parked();
     assert!(visual.debug_bounds("setting-job-access").is_some());
     let mut next = state("a");
-    next.requests.insert(
-        "job-access",
-        RequestState {
-            number: 1,
-            request: Request::JobAccess { set: None },
-            loading: false,
-            value: Arc::new(serde_json::json!({"jobFullAccess":false})),
-            error: None,
-        },
-    );
+    next.shell.job_access = (RequestState {
+        number: 1,
+        request: Request::JobAccess { set: None },
+        loading: false,
+        value: Arc::new(serde_json::json!({"jobFullAccess":false})),
+        error: None,
+    })
+    .into();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(next), window, cx))
     });
@@ -124,16 +118,14 @@ fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext)
     });
     assert_eq!(set, Some(Some(true)));
     let mut refused = state("a");
-    refused.requests.insert(
-        "job-access",
-        RequestState {
-            number: 2,
-            request: Request::JobAccess { set: Some(true) },
-            loading: false,
-            value: Arc::new(serde_json::Value::Null),
-            error: Some("operator scope required".into()),
-        },
-    );
+    refused.shell.job_access = (RequestState {
+        number: 2,
+        request: Request::JobAccess { set: Some(true) },
+        loading: false,
+        value: Arc::new(serde_json::Value::Null),
+        error: Some("operator scope required".into()),
+    })
+    .into();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(refused), window, cx);
@@ -168,16 +160,14 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
     visual.run_until_parked();
     assert!(visual.debug_bounds("setting-external-mcp").is_some());
     let mut next = state("a");
-    next.requests.insert(
-        "external-mcp",
-        RequestState {
-            number: 1,
-            request: Request::ExternalMcp { set: None },
-            loading: false,
-            value: Arc::new(serde_json::json!({"ignoreExternalMcp":false})),
-            error: None,
-        },
-    );
+    next.shell.external_mcp = (RequestState {
+        number: 1,
+        request: Request::ExternalMcp { set: None },
+        loading: false,
+        value: Arc::new(serde_json::json!({"ignoreExternalMcp":false})),
+        error: None,
+    })
+    .into();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(next), window, cx))
     });
@@ -197,16 +187,14 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
     });
     assert_eq!(set, Some(Some(true)));
     let mut refused = state("a");
-    refused.requests.insert(
-        "external-mcp",
-        RequestState {
-            number: 2,
-            request: Request::ExternalMcp { set: Some(true) },
-            loading: false,
-            value: Arc::new(serde_json::Value::Null),
-            error: Some("operator scope required".into()),
-        },
-    );
+    refused.shell.external_mcp = (RequestState {
+        number: 2,
+        request: Request::ExternalMcp { set: Some(true) },
+        loading: false,
+        value: Arc::new(serde_json::Value::Null),
+        error: Some("operator scope required".into()),
+    })
+    .into();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(refused), window, cx);

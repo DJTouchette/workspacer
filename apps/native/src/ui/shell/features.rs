@@ -730,34 +730,29 @@ impl Workspace {
         if approval_of(&self.view) != approval_of(next) {
             self.extras.deny_open = false;
         }
-        if let Some(state) = next.requests.get("child-access")
-            && !state.loading
-            && state.number > self.extras.child_access_receipt
+        let child = &next.shell.child_access;
+        if child.request.is_some()
+            && !child.loading
+            && child.number > self.extras.child_access_receipt
         {
-            self.extras.child_access_receipt = state.number;
-            if state.error.is_none() {
-                self.extras.child_access = Some((
-                    state.value["childFullAccess"] == true,
-                    state.value["fleetFullAccess"] == true,
-                ));
+            self.extras.child_access_receipt = child.number;
+            if let Some(access) = child.ready() {
+                self.extras.child_access =
+                    Some((access.child_full_access, access.fleet_full_access));
             }
         }
-        if let Some(state) = next.requests.get("job-access")
-            && !state.loading
-            && state.number > self.extras.job_access_receipt
-        {
-            self.extras.job_access_receipt = state.number;
-            if state.error.is_none() {
-                self.extras.job_access = Some(state.value["jobFullAccess"] == true);
+        let jobs = &next.shell.job_access;
+        if jobs.request.is_some() && !jobs.loading && jobs.number > self.extras.job_access_receipt {
+            self.extras.job_access_receipt = jobs.number;
+            if let Some(access) = jobs.ready() {
+                self.extras.job_access = Some(access.full_access);
             }
         }
-        if let Some(state) = next.requests.get("external-mcp")
-            && !state.loading
-            && state.number > self.extras.external_mcp_receipt
-        {
-            self.extras.external_mcp_receipt = state.number;
-            if state.error.is_none() {
-                self.extras.external_mcp = Some(state.value["ignoreExternalMcp"] == true);
+        let mcp = &next.shell.external_mcp;
+        if mcp.request.is_some() && !mcp.loading && mcp.number > self.extras.external_mcp_receipt {
+            self.extras.external_mcp_receipt = mcp.number;
+            if let Some(setting) = mcp.ready() {
+                self.extras.external_mcp = Some(setting.ignore);
             }
         }
         if let Some(state) = next.requests.get("hub-settings")
@@ -940,8 +935,7 @@ impl Workspace {
                 .into_any_element(),
             ),
             Screen::Setup => {
-                let can_check = self.view.shell.connected
-                    && !self.view.requests.get("setup").is_some_and(|s| s.loading);
+                let can_check = self.view.shell.connected && !self.view.loading("setup");
                 Some(
                     self.quiet_button("setup-refresh", "Recheck", IconName::Redo, can_check)
                         .debug_selector(|| "setup-refresh".into())
