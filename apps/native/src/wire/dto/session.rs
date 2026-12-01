@@ -558,3 +558,10 @@ impl crate::requests::Reply for crate::sessions::terminal::ShellSettings {
         })
     }
 }
+
+/// `claude.rewindFiles` (a preview or a real rewind).
+impl crate::requests::Reply for crate::sessions::session_controls::Rewind {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Self::parse(reply))
+    }
+}

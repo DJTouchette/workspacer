@@ -77,6 +77,7 @@ impl View {
             .or_else(|| self.sessions.slot(key))
             .or_else(|| self.launch.slot(key))
             .or_else(|| self.shell.slot(key))
+            .or_else(|| self.conversation.slot(key))
     }
 
     /// [`Self::slot`], to drive.
@@ -87,6 +88,7 @@ impl View {
             .or(self.sessions.slot_mut(key))
             .or(self.launch.slot_mut(key))
             .or(self.shell.slot_mut(key))
+            .or(self.conversation.slot_mut(key))
     }
 
     /// Every typed slot's key.
@@ -98,6 +100,7 @@ impl View {
             crate::sessions::state::SessionsState::SLOT_KEYS,
             crate::launch::state::LaunchState::SLOT_KEYS,
             crate::shell::state::ShellState::SLOT_KEYS,
+            crate::conversation::state::ConversationState::SLOT_KEYS,
         ]
         .into_iter()
         .flatten()

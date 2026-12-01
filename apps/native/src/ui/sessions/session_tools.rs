@@ -9,13 +9,12 @@ use crate::ui::workspace::pull_request;
 use gpui::AnyElement;
 use gpui_component::tooltip::Tooltip;
 use wks_native::kernel::methods;
-use wks_native::requests::ContextRequest;
 use wks_native::{
     conversation::transcript::Row,
     requests::LaunchRequest,
     requests::SessionsRequest,
     sessions::codex_extras::{GoalChange, ReviewTarget},
-    sessions::session_controls::{GoBack, Rewind, refusal, usable_uuid},
+    sessions::session_controls::{GoBack, refusal, usable_uuid},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -439,11 +438,7 @@ impl Workspace {
             self.tools.message_action = None;
             return;
         }
-        let state = |view: &View| {
-            view.requests
-                .get("rewind-files")
-                .map(|s| (s.number, s.loading))
-        };
+        let state = |view: &View| view.sessions.rewind.status().map(|s| (s.number, s.loading));
         if state(&self.view) != state(next) {
             let count = next
                 .conversation
@@ -479,11 +474,13 @@ impl Workspace {
         let card = panel(p).debug_selector(|| "message-action-panel".into());
         Some(match action.kind {
             MessageActionKind::Rewind => {
-                let state = self.view.requests.get("rewind-files").filter(|s| {
-                    matches!(&s.request, ContextRequest::Sessions(SessionsRequest::RewindFiles { session, message, preview })
+                let rewind = &self.view.sessions.rewind;
+                let state = rewind.status().filter(|s| {
+                    matches!(s.request, SessionsRequest::RewindFiles { session, message, preview }
                         if *session == action.session && *message == action.uuid
                             && *preview != action.applied)
                 });
+                let answer = rewind.value.as_deref().cloned().unwrap_or_default();
                 let line = |text: String, tone: chrome::Tone| {
                     chrome::notice_line(text, tone, p)
                         .debug_selector(|| "message-action-status".into())
@@ -498,14 +495,11 @@ impl Workspace {
                         })
                 };
                 let late = action.asked_at.elapsed() >= REWIND_WAIT;
-                let other_real = self.view.requests.get("rewind-files").is_some_and(|s| {
+                let other_real = rewind.status().is_some_and(|s| {
                     s.loading
                         && matches!(
-                            &s.request,
-                            ContextRequest::Sessions(SessionsRequest::RewindFiles {
-                                preview: false,
-                                ..
-                            })
+                            s.request,
+                            SessionsRequest::RewindFiles { preview: false, .. }
                         )
                 });
                 let buttons = |retry_too: bool, close: &'static str| {
@@ -553,12 +547,12 @@ impl Workspace {
                         )),
                     Some(s) if s.error.is_some() => card
                         .child(line(
-                            refusal(s.error.as_deref().unwrap_or_default()),
+                            refusal(s.error.unwrap_or_default()),
                             chrome::Tone::Error,
                         ))
                         .child(buttons(true, "Close")),
-                    Some(s) if action.applied => {
-                        let result = Rewind::parse(&s.value);
+                    Some(_) if action.applied => {
+                        let result = answer;
                         let (text, tone) = match result.error {
                             Some(error) => (error, chrome::Tone::Error),
                             None => (
@@ -569,8 +563,8 @@ impl Workspace {
                         card.child(line(text, tone))
                             .child(div().flex().justify_end().child(cancel("Close")))
                     }
-                    Some(s) => {
-                        let preview = Rewind::parse(&s.value);
+                    Some(_) => {
+                        let preview = answer;
                         let can = preview.can_rewind && preview.error.is_none();
                         let more = preview.files.len().saturating_sub(8);
                         card.child(

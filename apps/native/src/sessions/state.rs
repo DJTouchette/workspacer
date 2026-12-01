@@ -8,12 +8,15 @@ use std::{
 
 use crate::controller::Action;
 use crate::kernel::{AgentId, SessionId};
-use crate::requests::{SessionsRequest, Slot};
+use crate::requests::{Done, SessionsRequest, Slot};
 use serde_json::Value;
 
 use crate::sessions::{
+    attachments::Thumbnails,
+    background_tasks::TaskChunk,
     history::HistoryList,
     session::Session,
+    session_controls::Rewind,
     sets::{ArchiveSet, OpenSet, UnseenSet},
     terminal,
     terminal::ShellSettings,
@@ -64,6 +67,14 @@ pub struct SessionsState {
     pub titles: Slot<TitleSettings, SessionsRequest>,
     /// The hub's default shell for new terminals and the shells it has.
     pub terminal_shell: Slot<ShellSettings, SessionsRequest>,
+    /// A read of a background task's log; its request names the task.
+    pub task_output: Slot<TaskChunk, SessionsRequest>,
+    /// A stop of one background task.
+    pub task_stop: Slot<Done, SessionsRequest>,
+    /// A rewind of files to a message, or its preview.
+    pub rewind: Slot<Rewind, SessionsRequest>,
+    /// The composer's attachment thumbnails.
+    pub previews: Slot<Thumbnails, SessionsRequest>,
     /// Which shared sets were adopted since this connection came up: until
     /// then the next document is adopted whatever its version, since a
     /// restarted hub may count versions from zero again.
@@ -99,6 +110,10 @@ crate::typed_slots!(SessionsState {
     "recent-search" => recent_search,
     "titles" => titles,
     "terminal-shell" => terminal_shell,
+    "task-output" => task_output,
+    "task-stop" => task_stop,
+    "rewind-files" => rewind,
+    "previews" => previews,
 });
 
 impl SessionsState {

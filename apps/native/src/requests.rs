@@ -336,6 +336,17 @@ impl<T, R> Slot<T, R> {
     }
 }
 
+/// The answer of a request whose views only need to know that it settled
+/// (and why it failed): every reply parses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Done;
+
+impl Reply for Done {
+    fn parse(_: &Value) -> Option<Self> {
+        Some(Done)
+    }
+}
+
 /// A slot answer's parse from the hub's reply. `None` is "no answer", as a
 /// view would read a reply that is not the expected shape.
 pub trait Reply: Sized {

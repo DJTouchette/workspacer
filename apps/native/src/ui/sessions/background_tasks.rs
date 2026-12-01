@@ -251,28 +251,32 @@ impl Workspace {
             Some(_) => {}
         }
         let mut read_more = false;
-        if let Some(state) = view.requests.get("task-output")
+        let output = &view.sessions.task_output;
+        if let Some(state) = output.status()
             && !state.loading
             && state.number > self.tasks.applied
         {
             self.tasks.applied = state.number;
             if let (
                 Some(log),
-                ContextRequest::Sessions(SessionsRequest::TaskOutput {
+                SessionsRequest::TaskOutput {
                     session,
                     task,
                     source,
                     ..
-                }),
-            ) = (&mut self.tasks.log, &state.request)
+                },
+            ) = (&mut self.tasks.log, state.request)
                 && log.session == *session
                 && log.task == *task
                 && log.source == *source
             {
-                match &state.error {
-                    Some(error) => self.tasks.failed = Some(error.clone()),
+                match state.error {
+                    Some(error) => self.tasks.failed = Some(error.to_owned()),
                     None => {
-                        let changed = log.apply(&state.value);
+                        let changed = output
+                            .value
+                            .as_deref()
+                            .is_some_and(|chunk| log.apply_chunk(chunk));
                         read_more = log.behind();
                         if changed {
                             self.refresh_log_lines();
@@ -281,14 +285,14 @@ impl Workspace {
                 }
             }
         }
-        if let Some(state) = view.requests.get("task-stop")
+        if let Some(state) = view.sessions.task_stop.status()
             && !state.loading
             && state.number > self.tasks.stop_seen
         {
             self.tasks.stop_seen = state.number;
-            if matches!(&state.request, ContextRequest::Sessions(SessionsRequest::TaskStop { session, .. }) if *session == self.tasks.session)
+            if matches!(state.request, SessionsRequest::TaskStop { session, .. } if *session == self.tasks.session)
             {
-                self.tasks.notice = Some(match &state.error {
+                self.tasks.notice = Some(match state.error {
                     Some(error) => (
                         format!("Could not stop the task: {error}").into(),
                         Tone::Error,

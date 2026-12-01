@@ -866,9 +866,9 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
         .result(json!({"ok":true,"result":{"canRewind":true,"filesChanged":["/w/a"]}}))
         .await;
     view(&controller, |v| {
-        v.requests.get("rewind-files").is_some_and(|s| {
+        v.sessions.rewind.status().is_some_and(|s| {
             !s.loading
-                && matches!(&s.request, ContextRequest::Sessions(SessionsRequest::RewindFiles { message, .. }) if message == "u-2")
+                && matches!(s.request, SessionsRequest::RewindFiles { message, .. } if message == "u-2")
         })
     })
     .await;
@@ -877,18 +877,15 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
     let real = hub.frame("call", Some("claude.rewindFiles")).await;
     assert_eq!(real.value["params"]["preview"], false);
     controller.command(rewind("u-1", true)).unwrap();
-    let v = view(&controller, |v| {
-        v.requests.get("rewind-files").is_some_and(|s| s.loading)
-    })
-    .await;
+    let v = view(&controller, |v| v.sessions.rewind.is_loading()).await;
     assert!(matches!(
-        &v.requests["rewind-files"].request,
-        ContextRequest::Sessions(SessionsRequest::RewindFiles { preview: false, .. })
+        &v.sessions.rewind.request,
+        Some(SessionsRequest::RewindFiles { preview: false, .. })
     ));
     real.result(json!({"ok":true,"result":{"canRewind":true}}))
         .await;
     view(&controller, |v| {
-        v.requests.get("rewind-files").is_some_and(|s| !s.loading)
+        v.sessions.rewind.status().is_some_and(|s| !s.loading)
     })
     .await;
 }
@@ -1652,19 +1649,19 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
         .await;
     old.result(snapshot(1, "stale child")).await;
     let loaded = view(&controller, |v| {
-        v.requests
-            .get("subagent-history")
-            .is_some_and(|state| !state.loading && state.value["agent_id"] == "native-child")
+        v.conversation.subagent_history.status().is_some_and(|state| {
+            !state.loading
+                && state.error.is_none()
+                && matches!(state.request, ConversationRequest::SubagentHistory { agent, .. } if agent == "native-child")
+        })
     })
     .await;
     assert_eq!(loaded.selected_id(), Some("a"));
     assert_eq!(loaded.conversation.transcript.rows[0].text, "parent");
-    let rows = loaded.requests["subagent-history"].value["rows"]
-        .as_array()
-        .unwrap();
+    let rows = &loaded.conversation.subagent_history.ready().unwrap().rows;
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[1]["tool"]["output"], "/test");
-    assert_eq!(rows[2]["text"], "child done");
+    assert_eq!(rows[1].row.tool.as_ref().unwrap().output, "/test");
+    assert_eq!(rows[2].row.text, "child done");
 
     controller.command(request("unavailable")).unwrap();
     hub.frame("call", Some("sessions.subagentConversation"))
@@ -1672,9 +1669,8 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
         .result(Value::Null)
         .await;
     view(&controller, |v| {
-        v.requests.get("subagent-history").is_some_and(|state| {
-            state.error.as_deref() == Some("Child transcript is not available yet")
-        })
+        v.conversation.subagent_history.error.as_deref()
+            == Some("Child transcript is not available yet")
     })
     .await;
     controller.command(request("pending-child")).unwrap();
@@ -3723,9 +3719,10 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
     )
     .await;
     view(&controller, |v| {
-        v.requests
-            .get("task-output")
-            .is_some_and(|s| !s.loading && s.value["text"] == "ready\n")
+        v.sessions
+            .task_output
+            .ready()
+            .is_some_and(|chunk| chunk.text() == "ready\n")
     })
     .await;
     // A follow-up continues from an offset; an answer for another task is
@@ -3745,9 +3742,7 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
     )
     .await;
     view(&controller, |v| {
-        v.requests
-            .get("task-output")
-            .is_some_and(|s| s.error.as_deref() == Some("The log belongs to another task"))
+        v.sessions.task_output.error.as_deref() == Some("The log belongs to another task")
     })
     .await;
     // The redirected file is asked for by name of source, never by path.
@@ -3773,9 +3768,10 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
     )
     .await;
     view(&controller, |v| {
-        v.requests
-            .get("task-output")
-            .is_some_and(|s| !s.loading && s.value["text"] == "step 1\n")
+        v.sessions
+            .task_output
+            .ready()
+            .is_some_and(|chunk| chunk.text() == "step 1\n")
     })
     .await;
 
@@ -3791,8 +3787,9 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
     assert_eq!(call.value["params"], json!({"sessionId":"a","taskId":"t1"}));
     call.result(json!({"ok":true,"task_id":"t1"})).await;
     view(&controller, |v| {
-        v.requests
-            .get("task-stop")
+        v.sessions
+            .task_stop
+            .status()
             .is_some_and(|s| !s.loading && s.error.is_none())
     })
     .await;

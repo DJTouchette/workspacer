@@ -2,7 +2,6 @@
 use super::*;
 use crate::ui::sessions::async_questions;
 use crate::ui::workspace::file_viewer;
-use base64::Engine;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use wks_native::{
@@ -88,25 +87,26 @@ impl Workspace {
         self.chat.restored = true;
     }
     pub(in crate::ui) fn receive_chat_requests(&mut self, view: &View, cx: &mut Context<Self>) {
-        if let Some(state) = view
-            .requests
-            .get("previews")
+        let previews = &view.sessions.previews;
+        if let Some(state) = previews
+            .status()
             .filter(|s| !s.loading && s.number > self.chat.preview_number)
         {
             self.chat.preview_number = state.number;
             self.chat.preview_inflight = false;
-            if let ContextRequest::Sessions(SessionsRequest::Previews { paths }) = &state.request {
+            if let SessionsRequest::Previews { paths } = state.request {
                 for path in paths {
-                    let value = &state.value[path];
-                    let image = value["dataUrl"].as_str().and_then(|url| {
-                        let (mime, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
-                        let format = gpui::ImageFormat::from_mime_type(mime)?;
-                        if format == gpui::ImageFormat::Svg || data.len() > 3 * 1024 * 1024 {
+                    let thumbnail = previews
+                        .value
+                        .as_deref()
+                        .and_then(|t| t.0.get(path))
+                        .and_then(Option::as_ref);
+                    let image = thumbnail.and_then(|thumbnail| {
+                        let format = gpui::ImageFormat::from_mime_type(&thumbnail.mime)?;
+                        if format == gpui::ImageFormat::Svg {
                             return None;
                         }
-                        let bytes = base64::engine::general_purpose::STANDARD
-                            .decode(data)
-                            .ok()?;
+                        let bytes = thumbnail.bytes.as_ref().clone();
                         Some((
                             bytes.len(),
                             Arc::new(gpui::Image::from_bytes(format, bytes)),

@@ -1571,9 +1571,9 @@ impl Workspace {
     }
     fn render_history(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let history = self.view.requests.get("history").cloned();
-        let state = history.as_ref();
-        let items = state.and_then(|s| s.value["rows"].as_array());
+        let history = self.view.conversation.history.value.clone();
+        let state = history.as_deref();
+        let items = state.map(|s| &s.rows);
         let count = items.map(Vec::len).unwrap_or(0);
         let pages = count.div_ceil(50).max(1);
         let page = self.extras.history_page.min(pages - 1);
@@ -1630,12 +1630,17 @@ impl Workspace {
                         }),
                     ),
             )
+            .when(state.is_some_and(|s| s.first_seq > 1), |d| {
+                d.child(chrome::notice_line(HISTORY_TRIMMED, chrome::Tone::Info, p))
+            })
             .when(
-                state.is_some_and(|s| s.value["first_seq"].as_u64().unwrap_or(0) > 1),
-                |d| d.child(chrome::notice_line(HISTORY_TRIMMED, chrome::Tone::Info, p)),
-            )
-            .when(
-                count == 0 && state.is_some_and(|s| !s.loading && s.error.is_none()),
+                count == 0
+                    && self
+                        .view
+                        .conversation
+                        .history
+                        .status()
+                        .is_some_and(|s| !s.loading && s.error.is_none()),
                 |d| {
                     d.child(empty_note(
                         "No retained messages are available for this session.",
@@ -1649,33 +1654,30 @@ impl Workspace {
                     .max_h(px(600.))
                     .overflow_y_scroll()
                     .track_scroll(&self.extras.history_scroll)
-                    .children(items.into_iter().flatten().skip(start).take(50).filter_map(
-                        |value| {
-                            let row = serde_json::from_value::<
-                                wks_native::conversation::transcript::Row,
-                            >(value.clone())
-                            .ok()?;
-                            Some(
+                    .children(
+                        items
+                            .into_iter()
+                            .flatten()
+                            .skip(start)
+                            .take(50)
+                            .map(|part| {
+                                let row = &part.row;
                                 div()
-                                    .when(value["continued"] == true, |d| {
+                                    .when_some(part.part, |d, number| {
                                         d.child(overline(
-                                            format!(
-                                                "Long message · part {} · literal text",
-                                                value["part"]
-                                            ),
+                                            format!("Long message · part {number} · literal text"),
                                             p,
                                         ))
                                     })
                                     .child(self.render_message(
-                                        &row,
+                                        row,
                                         "history",
-                                        value["continued"] == true,
+                                        part.part.is_some(),
                                         window,
                                         cx,
-                                    )),
-                            )
-                        },
-                    )),
+                                    ))
+                            }),
+                    ),
             )
     }
     fn render_setup(&self, cx: &mut Context<Self>) -> Div {

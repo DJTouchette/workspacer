@@ -30,6 +30,47 @@ pub enum AttachmentSource {
     WindowsClipboard,
 }
 
+/// The composer's thumbnails, by attachment path; `None` where the image
+/// could not be read or shown.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Thumbnails(pub std::collections::BTreeMap<String, Option<Thumbnail>>);
+
+/// One decoded thumbnail: its media type and bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thumbnail {
+    pub mime: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+impl crate::requests::Reply for Thumbnails {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Thumbnails(
+            reply
+                .as_object()?
+                .iter()
+                .map(|(path, preview)| (path.clone(), thumbnail_bytes(preview)))
+                .collect(),
+        ))
+    }
+}
+
+/// A preview's data URL decoded; SVG and anything over 3 MiB of base64 are
+/// refused, as the composer only draws bounded raster images.
+fn thumbnail_bytes(preview: &Value) -> Option<Thumbnail> {
+    let url = preview["dataUrl"].as_str()?;
+    let (mime, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+    if mime == "image/svg+xml" || data.len() > 3 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    Some(Thumbnail {
+        mime: mime.to_owned(),
+        bytes: Arc::new(bytes),
+    })
+}
+
 /// A composer thumbnail: the image at most 640x320, as a PNG data URL.
 pub(crate) fn thumbnail(value: Value) -> Result<Value> {
     let image = decode_preview(&value)?.thumbnail(640, 320);

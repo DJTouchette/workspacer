@@ -824,7 +824,7 @@ fn a_new_rewind_preview_supersedes_and_a_late_one_offers_retry(cx: &mut TestAppC
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.get_mut("rewind-files").unwrap().loading = true;
+            view.sessions.rewind.loading = true;
             if let Some(action) = this.tools.message_action.as_mut() {
                 action.asked_at = std::time::Instant::now() - session_tools::REWIND_WAIT;
             }

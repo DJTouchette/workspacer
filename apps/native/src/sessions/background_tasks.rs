@@ -326,6 +326,11 @@ impl Log {
         self.next_offset.is_some_and(|next| next < self.size)
     }
 
+    /// [`Self::apply`] for a reply as the `task-output` slot holds it.
+    pub fn apply_chunk(&mut self, chunk: &TaskChunk) -> bool {
+        self.apply(&chunk.0)
+    }
+
     /// Fold one `sessions.taskOutput` reply in. A reply for another task, or
     /// one that does not continue from where this log stands (a stale or
     /// duplicated read), changes nothing; the next read resumes from
@@ -415,6 +420,32 @@ pub fn bytes_label(bytes: u64) -> String {
         format!("{bytes} B")
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// One `sessions.taskOutput` reply as the `task-output` slot holds it: the
+/// log folds it in with [`TaskLog::apply_chunk`], which checks it belongs to
+/// the log's task and continues where the log stands.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TaskChunk(Value);
+
+impl TaskChunk {
+    /// The task this chunk is from.
+    pub fn task(&self) -> &str {
+        self.0["task_id"].as_str().unwrap_or("")
+    }
+
+    /// The log text it carries.
+    pub fn text(&self) -> &str {
+        self.0["text"].as_str().unwrap_or("")
+    }
+}
+
+impl crate::requests::Reply for TaskChunk {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply["task_id"]
+            .is_string()
+            .then(|| TaskChunk(reply.clone()))
     }
 }
 
