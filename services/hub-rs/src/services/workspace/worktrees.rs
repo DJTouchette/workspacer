@@ -1,7 +1,7 @@
 //! Host-owned worktree allocation and dependency linking. Nothing in the hub
 //! removes a worktree; artifact cleanup only prunes build output inside one.
 use crate::services::{
-    files::GIT_NO_EXEC, platform::atomic_json, platform::paths, shell::config::Config,
+    platform::atomic_json, platform::paths, shell::config::Config, workspace::files::GIT_NO_EXEC,
 };
 use anyhow::{Result, anyhow, bail};
 use claudemon::daemon::{WorktreeAdmission, WorktreeMaintenance};
@@ -313,7 +313,7 @@ fn lookup<'a>(map: &'a Value, dir: &Path) -> Option<&'a Value> {
     map.as_object()?
         .iter()
         .find(|(candidate, _)| {
-            super::task_store::project::same_cwd(candidate, dir.to_str().unwrap_or(""))
+            crate::services::task_store::project::same_cwd(candidate, dir.to_str().unwrap_or(""))
         })
         .map(|(_, value)| value)
 }

@@ -1,8 +1,9 @@
 use base64::Engine;
 use serde_json::json;
 use workspacer_hub::services::{
-    files, image_preview,
+    image_preview,
     shell::ui_assets::{Assets, family},
+    workspace::files,
 };
 #[test]
 fn managed_fonts_keep_family_identity_and_confine_view_assets() {

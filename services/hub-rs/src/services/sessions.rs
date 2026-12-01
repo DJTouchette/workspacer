@@ -53,7 +53,7 @@ struct Sessions {
     /// Held across the resume; maps ids resumed this way to when.
     idle_resumes: tokio::sync::Mutex<BTreeMap<String, std::time::Instant>>,
     /// Pull request links (see `pull_requests`).
-    pull_requests: Option<Arc<super::pull_requests::Service>>,
+    pull_requests: Option<Arc<crate::services::workspace::pull_requests::Service>>,
     /// Sidebar sessions claudemon evicted from memory (see `sidebar_fill`).
     evicted: sidebar_fill::Evicted,
 }

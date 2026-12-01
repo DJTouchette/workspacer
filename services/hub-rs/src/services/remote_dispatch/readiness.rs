@@ -4,8 +4,8 @@ use super::{Capabilities, Directory, Execution, PROTOCOL, Provider, RemoteAdmiss
 use crate::{
     Caller,
     services::{
-        agent_lifecycle::Operation, files::GIT_NO_EXEC, models, platform::paths,
-        shell::config::Config,
+        agent_lifecycle::Operation, models, platform::paths, shell::config::Config,
+        workspace::files::GIT_NO_EXEC,
     },
 };
 use anyhow::{Result, anyhow, bail};

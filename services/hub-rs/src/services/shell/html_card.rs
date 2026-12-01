@@ -1,6 +1,6 @@
 //! Model-authored card targets stay within their owning project's selected file.
 use crate::Options;
-use crate::services::{files, platform::paths};
+use crate::services::{platform::paths, workspace::files};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::{

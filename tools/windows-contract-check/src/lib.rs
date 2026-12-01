@@ -32,7 +32,7 @@ mod plugin_windows_command;
 
 mod services;
 
-#[path = "../../../services/hub-rs/src/services/filewatch/sample.rs"]
+#[path = "../../../services/hub-rs/src/services/workspace/filewatch/sample.rs"]
 mod filewatch_sample;
 
 #[path = "../../../services/hub-rs/src/services/platform/atomic_persist.rs"]

@@ -4,7 +4,7 @@
       "status": "ported",
       "sha256": "68eeb64360b20bf08e84a885d9eea64b4ac6e5487e386426307afb17dc352542",
       "replacement": [
-        "services/hub-rs/src/services/search.rs",
+        "services/hub-rs/src/services/workspace/search.rs",
         "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
@@ -27,7 +27,7 @@
       "status": "ported",
       "sha256": "6f8244cf2ff6d564c4a2404c0628106e6dc01a6b9950df0ab335c83e18787490",
       "replacement": [
-        "services/hub-rs/src/services/search.rs",
+        "services/hub-rs/src/services/workspace/search.rs",
         "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [

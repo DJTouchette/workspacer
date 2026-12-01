@@ -4,7 +4,7 @@
 use crate::services::{
     shell::config::Config,
     usage::keep_warm::{KeepWarm, OwnedEngine},
-    worktrees::artifact_cleanup_scheduler::{Scheduler, owned_pass, process_in_flight},
+    workspace::worktrees::artifact_cleanup_scheduler::{Scheduler, owned_pass, process_in_flight},
 };
 use claudemon::daemon::embedded::EmbeddedClient;
 use std::{

@@ -17,7 +17,7 @@ use workspacer_hub::services::{
     usage::routing::RoutingService,
     workflow_runtime::WorkflowRuntime,
     workflows::WorkflowStore,
-    worktrees::Worktrees,
+    workspace::worktrees::Worktrees,
 };
 #[derive(Default)]
 struct Fake {
@@ -907,7 +907,7 @@ async fn rendered_receipt_truncates_unicode_codepoints_without_truncating_the_la
             format!("---\ntitle: Unicode\nkind: dispatch\n---\n{body}"),
         )
         .unwrap();
-        let items = workspacer_hub::services::library::Library::new(directory.clone())
+        let items = workspacer_hub::services::workspace::library::Library::new(directory.clone())
             .list(&json!({"cwd":fixture.project,"kind":"dispatch"}))
             .unwrap();
         let template = items

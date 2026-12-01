@@ -8,10 +8,7 @@ pub mod desktop_workflows;
 pub mod discovery;
 pub mod dispatch_templates;
 pub mod external_claudemon;
-pub mod files;
-pub mod filewatch;
 pub mod fleet_messages;
-pub mod git;
 pub mod harness_binaries;
 pub(crate) mod host_chores;
 pub mod host_resources;
@@ -19,8 +16,6 @@ pub mod image_preview;
 pub mod jobs;
 pub mod kept_sessions;
 pub mod launch_instructions;
-pub mod library;
-pub(crate) mod library_watch;
 pub mod live_controls;
 pub mod machine_power;
 pub mod manager_replacements;
@@ -30,14 +25,11 @@ pub mod models;
 pub mod nodes;
 pub mod platform;
 pub mod progress;
-pub mod project_groups;
-pub mod pull_requests;
 pub(crate) mod push;
 pub mod quiescence;
 pub mod remote_admin;
 pub mod remote_dispatch;
 pub mod roster;
-pub mod search;
 pub mod session_archive;
 pub mod session_facade;
 pub mod session_open;
@@ -57,7 +49,7 @@ pub mod worker_results;
 pub mod workflow_artifacts;
 pub mod workflow_runtime;
 pub mod workflows;
-pub mod worktrees;
+pub mod workspace;
 use crate::{Handle, Options};
 use std::{path::PathBuf, sync::Arc};
 
@@ -184,7 +176,7 @@ pub(crate) fn install_config(
             Ok(serde_json::json!({"ok":true}))
         }
     });
-    options = library::install(options, directory.clone(), handle.clone());
+    options = workspace::library::install(options, directory.clone(), handle.clone());
     options = shell::stores::install(options, directory.clone());
     options = accounts::profiles::install(options, directory.clone());
     let config = Arc::new(shell::config::Config::open(directory.join("config.yaml")));
@@ -212,15 +204,15 @@ pub(crate) fn install_config(
         options = shell::ui_assets::install(options, home.clone(), directory.clone());
         options = briefs::install(options, handle.clone());
     }
-    options = worktrees::install(options, config.clone());
-    let pull_requests = Arc::new(pull_requests::Service::new(
+    options = workspace::worktrees::install(options, config.clone());
+    let pull_requests = Arc::new(workspace::pull_requests::Service::new(
         config.clone(),
-        Arc::new(pull_requests::links::Links::open(
+        Arc::new(workspace::pull_requests::links::Links::open(
             directory.join("pr-links.json"),
         )),
     ));
     options.pull_requests = Some(pull_requests.clone());
-    options = pull_requests::install(options, pull_requests);
+    options = workspace::pull_requests::install(options, pull_requests);
     let replacements =
         manager_replacements::ReplacementState::open(directory.join("manager-replacements.json"))?;
     options.message_tracker = Some(manager_replacements::MessageTracker::new(

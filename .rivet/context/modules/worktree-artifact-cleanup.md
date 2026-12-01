@@ -2,8 +2,8 @@
 title: Worktree artifact cleanup and spawn admission fencing
 tags: [worktree, cleanup, artifacts, spawn, maintenance, leases, headless]
 related_paths:
-  - "services/hub-rs/src/services/worktrees/artifact_cleanup.rs"
-  - "services/hub-rs/src/services/worktrees/artifact_cleanup_scheduler.rs"
+  - "services/hub-rs/src/services/workspace/worktrees/artifact_cleanup.rs"
+  - "services/hub-rs/src/services/workspace/worktrees/artifact_cleanup_scheduler.rs"
   - "services/hub-rs/src/services/host_chores.rs"
   - "services/hub-rs/src/backend.rs"
   - "apps/desktop/src/main/services/worktreeArtifactCleanup.ts"
@@ -26,7 +26,7 @@ eligible managed linked worktrees. It does not remove worktrees, branches or
 source edits. This differs from explicit close-time worktree removal.
 
 There are two implementations of the same rules. The one that runs in the
-product is Rust: `services/hub-rs/src/services/worktrees/artifact_cleanup.rs`
+product is Rust: `services/hub-rs/src/services/workspace/worktrees/artifact_cleanup.rs`
 (core) and `artifact_cleanup_scheduler.rs`, started by `HostChores`
 (`services/hub-rs/src/services/host_chores.rs`) from `Backend::initialize`.
 The original TypeScript core, scheduler and CLI remain in `apps/desktop` for

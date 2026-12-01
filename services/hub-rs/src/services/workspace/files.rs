@@ -88,7 +88,7 @@ pub fn call(method: &str, params: Value, home: &Path) -> Result<Value> {
     let path = paths::canonicalize(requested)?;
     match method {
         "fs.read" => read(&path),
-        "fs.readImage" => super::image_preview::read(&path),
+        "fs.readImage" => crate::services::image_preview::read(&path),
         "fs.write" | "fs.compareWrite" => write(&path, &params, method == "fs.compareWrite"),
         "fs.listDir" => {
             let mut dirs = Vec::new();
@@ -592,7 +592,7 @@ mod read_tests {
         }
         let root = tempfile::tempdir().unwrap();
         let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "services::files::read_tests::file_creation_permissions_are_checked_in_an_isolated_process", "--nocapture"])
+            .args(["--exact", "services::workspace::files::read_tests::file_creation_permissions_are_checked_in_an_isolated_process", "--nocapture"])
             .env(CHILD, root.path()).output().unwrap();
         assert!(
             result.status.success(),

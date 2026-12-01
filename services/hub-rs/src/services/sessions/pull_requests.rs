@@ -1,12 +1,12 @@
 //! Linking a session to a pull request: `pr.link {sessionId, url, source?}`,
 //! `pr.unlink {sessionId}` and `pr.session {sessionId}`. A change republishes
 //! the session's snapshot, whose `pullRequest` field carries the link.
-use super::super::pull_requests::{
+use super::{Sessions, segment};
+use crate::protocol::Event;
+use crate::services::workspace::pull_requests::{
     links::{Link, Source},
     remote::Kind,
 };
-use super::{Sessions, segment};
-use crate::protocol::Event;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 

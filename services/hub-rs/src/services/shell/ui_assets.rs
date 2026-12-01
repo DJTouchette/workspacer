@@ -2,7 +2,9 @@
 //! view-scoped, whereas downloading a project icon is an authenticated owner
 //! operation.
 use crate::Options;
-use crate::services::{files::bounded_bytes, platform::paths, shell::config::atomic_bytes};
+use crate::services::{
+    platform::paths, shell::config::atomic_bytes, workspace::files::bounded_bytes,
+};
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use serde_json::{Value, json};

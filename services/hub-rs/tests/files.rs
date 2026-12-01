@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::path::Path;
-use workspacer_hub::services::{files, platform::paths};
+use workspacer_hub::services::{platform::paths, workspace::files};
 #[path = "support/sweepguard.rs"]
 mod sweepguard;
 

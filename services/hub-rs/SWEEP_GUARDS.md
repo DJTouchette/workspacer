@@ -19,7 +19,7 @@ The helper is used by real Rust consumers:
   and five denies. Previously an empty cases array could pass this test.
 - `tests/stores.rs`: all twelve selected session filename cases, at least three
   accepts and nine refusals. Previously only fixture population was checked.
-- `src/services/library.rs`: all seven library directory cases, at least three
+- `src/services/workspace/library.rs`: all seven library directory cases, at least three
   accepts and four refusals. Windows now attempts real directory symlinks;
   unavailable privilege records the affected case and error, then the executed
   refusal floor fails. It no longer silently omits `needsSymlinks` rows.

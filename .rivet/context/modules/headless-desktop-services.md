@@ -11,7 +11,7 @@ related_paths:
   - "services/hub-rs/src/services/mod.rs"
   - "services/hub-rs/src/services/host_chores.rs"
   - "services/hub-rs/src/services/usage/keep_warm.rs"
-  - "services/hub-rs/src/services/worktrees/artifact_cleanup_scheduler.rs"
+  - "services/hub-rs/src/services/workspace/worktrees/artifact_cleanup_scheduler.rs"
   - "services/hub-rs/COMPANION_RETIREMENT.md"
 owner: Damien Touchette
 last_reviewed: 2026-11-14

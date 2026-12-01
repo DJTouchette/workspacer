@@ -208,7 +208,7 @@
           ]
         },
         "loaders": [
-          "services/hub-rs/src/services/library.rs::selected_library_item_directories_match_corpus"
+          "services/hub-rs/src/services/workspace/library.rs::selected_library_item_directories_match_corpus"
         ]
       },
       "projectDirNames.cases": {

@@ -21,7 +21,7 @@ last_reviewed: 2026-09-26
 `services/claudemon/src/session/inventory.rs` (called by the Claude stream
 driver once per init frame) enriches assets reported in an init frame for
 Context inventory. `apps/desktop/src/main/services/libraryService.ts`
-enumerates editable/library assets and slash-picker entries. `services/hub-rs/src/services/library.rs` implements the selected-object bus
+enumerates editable/library assets and slash-picker entries. `services/hub-rs/src/services/workspace/library.rs` implements the selected-object bus
 library; the retained Go source is its migration reference.
 These implementations share layouts, but do not promise identical root sets
 or authority. Test the caller being changed, not an assumed universal resolver.

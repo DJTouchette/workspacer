@@ -1,5 +1,5 @@
 use serde_json::json;
-use workspacer_hub::services::git::{call, format_action_error, numstat, porcelain};
+use workspacer_hub::services::workspace::git::{call, format_action_error, numstat, porcelain};
 
 fn isolated(test: &str) -> bool {
     if std::env::var_os("WKS_GIT_FIXTURE_CHILD").is_some() {
@@ -49,7 +49,7 @@ fn isolated(test: &str) -> bool {
 fn fixture_git(cwd: &std::path::Path, args: &[&str]) -> String {
     let mut command = std::process::Command::new("git");
     command.current_dir(cwd);
-    for pair in workspacer_hub::services::files::GIT_NO_EXEC {
+    for pair in workspacer_hub::services::workspace::files::GIT_NO_EXEC {
         command.args(["-c", pair]);
     }
     let output = command.args(args).output().unwrap();
@@ -499,9 +499,12 @@ fn file_listing_uses_the_fixed_execution_prefix_on_its_actual_git_child() {
     }
     if let Some(repo) = std::env::var_os("WKS_GIT_PREFIX_REPO") {
         let root = std::path::PathBuf::from(repo);
-        let result =
-            workspacer_hub::services::files::call("fs.listEntries", json!({"path":root}), &root)
-                .unwrap();
+        let result = workspacer_hub::services::workspace::files::call(
+            "fs.listEntries",
+            json!({"path":root}),
+            &root,
+        )
+        .unwrap();
         assert!(
             result["entries"]
                 .as_array()
@@ -519,7 +522,7 @@ fn file_listing_uses_the_fixed_execution_prefix_on_its_actual_git_child() {
         let argv =
             std::fs::read_to_string(std::env::var_os("WKS_GIT_PREFIX_ARGS").unwrap()).unwrap();
         let argv: Vec<_> = argv.lines().collect();
-        let expected: Vec<_> = workspacer_hub::services::files::GIT_NO_EXEC
+        let expected: Vec<_> = workspacer_hub::services::workspace::files::GIT_NO_EXEC
             .iter()
             .flat_map(|pair| ["-c", *pair])
             .collect();

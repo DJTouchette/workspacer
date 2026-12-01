@@ -9,11 +9,11 @@
 //!
 //! Comments present when a link is made are taken as read, and comments this
 //! hub posted (the app's or an agent's replies) are never news.
-use super::super::pull_requests::{
+use super::Sessions;
+use crate::services::workspace::pull_requests::{
     links::{Link, Source},
     model::Threads,
 };
-use super::Sessions;
 use claudemon::session::Delivery;
 use serde_json::Value;
 use std::{
@@ -166,8 +166,8 @@ impl Sessions {
                     let settled = link.pull_request.as_ref().is_some_and(|pr| {
                         matches!(
                             pr.state,
-                            super::super::pull_requests::model::State::Merged
-                                | super::super::pull_requests::model::State::Closed
+                            crate::services::workspace::pull_requests::model::State::Merged
+                                | crate::services::workspace::pull_requests::model::State::Closed
                         )
                     });
                     let every = if settled {
@@ -258,7 +258,7 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::pull_requests::model::{Comment, Thread};
+    use crate::services::workspace::pull_requests::model::{Comment, Thread};
     use serde_json::json;
 
     #[test]

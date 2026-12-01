@@ -88,7 +88,7 @@ pub struct Options {
     pub(crate) terminals: Option<Arc<crate::services::terminals::Terminals>>,
     pub machine_power_provider: Option<Arc<dyn crate::services::machine_power::PowerProvider>>,
     pub(crate) analytics_watcher: Option<Arc<crate::services::usage::analytics::Watcher>>,
-    pub(crate) library_watcher: Option<Arc<crate::services::library_watch::Watcher>>,
+    pub(crate) library_watcher: Option<Arc<crate::services::workspace::library_watch::Watcher>>,
     pub federation_peers: Vec<crate::federation::Peer>,
     pub peers_file: Option<std::path::PathBuf>,
     pub plugins_dir: Option<std::path::PathBuf>,
@@ -110,9 +110,9 @@ pub struct Options {
     pub(crate) confirmed_controls: Arc<crate::services::live_controls::ConfirmedControls>,
     pub(crate) workflow_runtime: Option<Arc<crate::services::workflow_runtime::WorkflowRuntime>>,
     pub(crate) replacements: Option<Arc<crate::services::manager_replacements::ReplacementState>>,
-    pub(crate) worktrees: Option<Arc<crate::services::worktrees::Worktrees>>,
-    /// Pull request providers and session links (see `services::pull_requests`).
-    pub(crate) pull_requests: Option<Arc<crate::services::pull_requests::Service>>,
+    pub(crate) worktrees: Option<Arc<crate::services::workspace::worktrees::Worktrees>>,
+    /// Pull request providers and session links (see `services::workspace::pull_requests`).
+    pub(crate) pull_requests: Option<Arc<crate::services::workspace::pull_requests::Service>>,
     pub(crate) paired_target: Option<crate::services::remote_dispatch::paired::Target>,
     pub(crate) paired_dispatch: Option<Arc<crate::services::remote_dispatch::paired::Paired>>,
     pub(crate) remote_proxy_snapshots: Arc<std::sync::RwLock<BTreeMap<String, Value>>>,
@@ -2316,16 +2316,17 @@ async fn run(
     // Project groups are hub-owned on every host, including the Electron
     // `--hub-only` control plane: desktop never writes project-groups.json.
     if let Some(directory) = options.config_dir.clone() {
-        options = crate::services::project_groups::install(options, directory, handle.clone());
+        options =
+            crate::services::workspace::project_groups::install(options, directory, handle.clone());
     }
     if let Some(home) = options
         .home_dir
         .clone()
         .filter(|_| !options.control_plane_only)
     {
-        options = crate::services::files::install(options, home);
-        options = crate::services::git::install(options);
-        options = crate::services::search::install(options);
+        options = crate::services::workspace::files::install(options, home);
+        options = crate::services::workspace::git::install(options);
+        options = crate::services::workspace::search::install(options);
     }
     if let Some(execution) = options.remote_dispatch_execution.clone() {
         let directory = options
@@ -2338,7 +2339,7 @@ async fn run(
         options.remote_receiver = Some(receiver);
     }
     let (configured, file_watches, mut filewatch_task) =
-        crate::services::filewatch::install(options, handle.clone());
+        crate::services::workspace::filewatch::install(options, handle.clone());
     options = configured;
     options = crate::services::terminals::install(options, handle.clone());
     let session_open = options.session_open.clone();

@@ -28,7 +28,7 @@
       "status": "ported",
       "sha256": "bf13563c2655291a016dd7d3f3a194c83573f49ef87832b54f8b63c77b048450",
       "replacement": [
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs",
         "contracts/filename-slug-cases.json"
       ],
@@ -52,7 +52,7 @@
       "replacement": [
         "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/shell/stores/yaml_strings.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "apps/desktop/src/main/lib/providerParity.ts",
         "apps/desktop/src/main/services/layoutService.ts",
         "apps/desktop/src/main/services/sessionService.ts",
@@ -104,7 +104,7 @@
     "services/hub-rs/Cargo.lock",
     "services/hub-rs/src/services/shell/stores.rs",
     "services/hub-rs/src/services/shell/stores/yaml_strings.rs",
-    "services/hub-rs/src/services/library.rs",
+    "services/hub-rs/src/services/workspace/library.rs",
     "services/hub-rs/src/services/thresholds.rs",
     "services/hub-rs/tests/provider_parity.rs",
     "services/hub-rs/tests/stores.rs",

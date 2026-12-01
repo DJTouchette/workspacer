@@ -568,7 +568,7 @@
         "services/hub-rs/src/services/briefs/mod.rs",
         "services/hub-rs/src/services/briefs/document.rs",
         "services/hub-rs/src/services/briefs/report.rs",
-        "services/hub-rs/src/services/files.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/image_preview.rs"
       ],
       "review": {
@@ -1463,7 +1463,7 @@
     "services/hub/cmd/brain/dispatchparams.go": {
       "replacement": [
         "services/hub-rs/src/services/dispatch_templates.rs",
-        "services/hub-rs/src/services/library.rs"
+        "services/hub-rs/src/services/workspace/library.rs"
       ],
       "review": {
         "behaviors": [
@@ -1488,7 +1488,7 @@
     "services/hub/cmd/brain/dispatchparams_test.go": {
       "replacement": [
         "services/hub-rs/src/services/dispatch_templates.rs",
-        "services/hub-rs/src/services/library.rs"
+        "services/hub-rs/src/services/workspace/library.rs"
       ],
       "review": {
         "behaviors": [
@@ -1788,8 +1788,8 @@
     },
     "services/hub/cmd/brain/filewatch.go": {
       "replacement": [
-        "services/hub-rs/src/services/filewatch/mod.rs",
-        "services/hub-rs/src/services/filewatch/sample.rs"
+        "services/hub-rs/src/services/workspace/filewatch/mod.rs",
+        "services/hub-rs/src/services/workspace/filewatch/sample.rs"
       ],
       "review": {
         "behaviors": [
@@ -1806,14 +1806,14 @@
       "sha256": "9701d1e18c1e6d947f500b763990c555504ece7d443f294319cdf74f60fcd8da",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/filewatch/mod.rs",
+        "services/hub-rs/src/services/workspace/filewatch/mod.rs",
         "services/hub-rs/tests/filewatch.rs"
       ]
     },
     "services/hub/cmd/brain/filewatch_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/filewatch/mod.rs",
-        "services/hub-rs/src/services/filewatch/sample.rs"
+        "services/hub-rs/src/services/workspace/filewatch/mod.rs",
+        "services/hub-rs/src/services/workspace/filewatch/sample.rs"
       ],
       "review": {
         "behaviors": [
@@ -1828,15 +1828,15 @@
       "sha256": "a411db1b690adba4f05163ec2ec64305a205f402e0118d778b9abe5eab710c7c",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/filewatch/mod.rs",
+        "services/hub-rs/src/services/workspace/filewatch/mod.rs",
         "services/hub-rs/tests/filewatch.rs"
       ]
     },
     "services/hub/cmd/brain/final_test.go": {
       "replacement": [
         "services/hub-rs/src/services/discovery.rs",
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/search.rs"
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/workspace/search.rs"
       ],
       "review": {
         "behaviors": [
@@ -2083,9 +2083,9 @@
     "services/hub/cmd/brain/fsguard.go": {
       "replacement": [
         "services/hub-rs/src/services/platform/paths.rs",
-        "services/hub-rs/src/services/files.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/library_watch.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/src/services/remote_dispatch/readiness.rs"
       ],
       "review": {
@@ -2108,13 +2108,13 @@
         "services/hub-rs/tests/files.rs",
         "services/hub-rs/tests/library.rs",
         "services/hub-rs/tests/git.rs",
-        "services/hub-rs/src/services/library_watch.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/src/services/remote_dispatch/readiness.rs"
       ]
     },
     "services/hub/cmd/brain/fsguard_edges_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/files.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
@@ -2131,12 +2131,12 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/files.rs",
-        "services/hub-rs/src/services/files.rs"
+        "services/hub-rs/src/services/workspace/files.rs"
       ]
     },
     "services/hub/cmd/brain/fsguard_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/files.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
@@ -2154,12 +2154,12 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/files.rs",
-        "services/hub-rs/src/services/files.rs"
+        "services/hub-rs/src/services/workspace/files.rs"
       ]
     },
     "services/hub/cmd/brain/fsops.go": {
       "replacement": [
-        "services/hub-rs/src/services/files.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
@@ -2179,12 +2179,12 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/files.rs",
-        "services/hub-rs/src/services/files.rs"
+        "services/hub-rs/src/services/workspace/files.rs"
       ]
     },
     "services/hub/cmd/brain/git.go": {
       "replacement": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": {
@@ -2204,13 +2204,13 @@
       "sha256": "92fc0dbd541857613bcc6b41bbe9ee6c4b5ba61e07debdd5526cffae77a9aaf9",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/tests/git.rs"
       ]
     },
     "services/hub/cmd/brain/git_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": {
@@ -2225,13 +2225,13 @@
       "sha256": "9e677d2286561bb1cbe755eb9d911d9f42518d2f66ec9953cc02a59cd430ce99",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/tests/git.rs"
       ]
     },
     "services/hub/cmd/brain/gitactions.go": {
       "replacement": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": {
@@ -2248,13 +2248,13 @@
       "sha256": "8a5ae198630b18a96a19b93180edda09f862265f1fffb56389609a1d885d69df",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/tests/git.rs"
       ]
     },
     "services/hub/cmd/brain/gitactions_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": {
@@ -2268,13 +2268,13 @@
       "sha256": "00163d081118e9b03b66479624912fb5fd3ab1e0e1ee30f32ea7714ecf0e3042",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/tests/git.rs"
       ]
     },
     "services/hub/cmd/brain/gitconfinement_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "review": {
@@ -2291,14 +2291,14 @@
       "sha256": "b88be500500a902dd18bd90a407b15b6fabb8ad838235721f1e3c7e561494e46",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/tests/git.rs"
       ]
     },
     "services/hub/cmd/brain/gitexec_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/git.rs",
-        "services/hub-rs/src/services/files.rs"
+        "services/hub-rs/src/services/workspace/git.rs",
+        "services/hub-rs/src/services/workspace/files.rs"
       ],
       "review": {
         "behaviors": [
@@ -2315,7 +2315,7 @@
       "sha256": "62c8f25dfc96efa92e7b0204ec5469d4516b22c201b962c92146e2de5aee5b20",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "services/hub-rs/tests/git.rs"
       ]
     },
@@ -2326,8 +2326,8 @@
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/git.rs"
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/workspace/git.rs"
       ],
       "review": {
         "behaviors": [
@@ -2370,8 +2370,8 @@
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/git.rs"
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/workspace/git.rs"
       ],
       "review": {
         "behaviors": [
@@ -2608,8 +2608,8 @@
     },
     "services/hub/cmd/brain/library.go": {
       "replacement": [
-        "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/library_watch.rs"
+        "services/hub-rs/src/services/workspace/library.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs"
       ],
       "review": {
         "behaviors": [
@@ -2629,14 +2629,14 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/library.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/tests/provider_parity.rs"
       ]
     },
     "services/hub/cmd/brain/library_confinement_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/library_watch.rs"
+        "services/hub-rs/src/services/workspace/library.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs"
       ],
       "review": {
         "behaviors": [
@@ -2654,14 +2654,14 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/library.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/tests/provider_parity.rs"
       ]
     },
     "services/hub/cmd/brain/library_itemdirs_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/library_watch.rs"
+        "services/hub-rs/src/services/workspace/library.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs"
       ],
       "review": {
         "behaviors": [
@@ -2679,14 +2679,14 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/library.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/tests/provider_parity.rs"
       ]
     },
     "services/hub/cmd/brain/library_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/library_watch.rs"
+        "services/hub-rs/src/services/workspace/library.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs"
       ],
       "review": {
         "behaviors": [
@@ -2705,14 +2705,14 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/library.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/tests/provider_parity.rs"
       ]
     },
     "services/hub/cmd/brain/librarywatch.go": {
       "replacement": [
-        "services/hub-rs/src/services/library_watch.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "review": {
@@ -2732,13 +2732,13 @@
       "sha256": "83b26a169af742c77732e3139f8d4992cf6c65755b95ed9d6be8edae301c6f8b",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/library_watch.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/tests/library.rs"
       ]
     },
     "services/hub/cmd/brain/live_workspace_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/library_watch.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/src/services/remote_dispatch/readiness.rs",
         "services/hub-rs/src/services/snapshots.rs"
       ],
@@ -2757,7 +2757,7 @@
       "sha256": "2e219a6f83bb075e19dd6b78434dfe5341c59b3ef5270c21da767654efeb137e",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/library_watch.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/src/services/remote_dispatch/readiness.rs"
       ]
     },
@@ -2998,7 +2998,7 @@
       "replacement": [
         "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/shell/stores/yaml_strings.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "apps/desktop/src/main/lib/providerParity.ts",
         "apps/desktop/src/main/services/layoutService.ts",
         "apps/desktop/src/main/services/sessionService.ts",
@@ -3037,8 +3037,8 @@
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "contracts/spawn-parameter-support.json",
         "tools/capability-source-check/src/spawn_support.rs",
         "apps/desktop/tests/support/spawnSupport.ts"
@@ -3292,9 +3292,9 @@
     },
     "services/hub/cmd/brain/providerparity_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/files.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/discovery.rs",
-        "services/hub-rs/src/services/library.rs"
+        "services/hub-rs/src/services/workspace/library.rs"
       ],
       "review": {
         "behaviors": [
@@ -3314,7 +3314,7 @@
         "services/hub-rs/tests/files.rs",
         "services/hub-rs/src/services/discovery.rs",
         "services/hub-rs/tests/library.rs",
-        "services/hub-rs/src/services/library.rs"
+        "services/hub-rs/src/services/workspace/library.rs"
       ]
     },
     "services/hub/cmd/brain/providers.go": {
@@ -3365,7 +3365,7 @@
     "services/hub/cmd/brain/readimage.go": {
       "replacement": [
         "services/hub-rs/src/services/image_preview.rs",
-        "services/hub-rs/src/services/files.rs"
+        "services/hub-rs/src/services/workspace/files.rs"
       ],
       "review": {
         "behaviors": [
@@ -3383,7 +3383,7 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/ui_assets.rs",
-        "services/hub-rs/src/services/files.rs"
+        "services/hub-rs/src/services/workspace/files.rs"
       ]
     },
     "services/hub/cmd/brain/recent.go": {
@@ -3562,7 +3562,7 @@
     },
     "services/hub/cmd/brain/search.go": {
       "replacement": [
-        "services/hub-rs/src/services/search.rs",
+        "services/hub-rs/src/services/workspace/search.rs",
         "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
@@ -3585,7 +3585,7 @@
     },
     "services/hub/cmd/brain/search_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/search.rs",
+        "services/hub-rs/src/services/workspace/search.rs",
         "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
@@ -3658,7 +3658,7 @@
     },
     "services/hub/cmd/brain/slug_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs",
         "contracts/filename-slug-cases.json"
       ],
@@ -3852,7 +3852,7 @@
         "contracts/spawn-parameter-keys.json",
         "services/hub-rs/src/services/terminals.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs"
       ],
       "review": {
@@ -3886,7 +3886,7 @@
         "contracts/spawn-parameter-keys.json",
         "services/hub-rs/src/services/terminals.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs"
       ],
       "review": {
@@ -4232,7 +4232,7 @@
         "contracts/spawn-parameter-keys.json",
         "services/hub-rs/src/services/terminals.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/services/shell/stores.rs"
       ],
       "review": {
@@ -9026,7 +9026,7 @@
       "replacement": [
         "services/hub-rs/tests/integration_spine.rs",
         "services/hub-rs/src/plugins/mod.rs",
-        "services/hub-rs/src/services/files.rs"
+        "services/hub-rs/src/services/workspace/files.rs"
       ],
       "review": {
         "behaviors": [

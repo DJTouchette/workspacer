@@ -46,7 +46,7 @@ pub fn progress_returns(
 pub async fn git(cwd: &std::path::Path, args: &[&str]) -> Result<Vec<u8>> {
     let mut command = tokio::process::Command::new("git");
     command.current_dir(cwd);
-    for value in crate::services::files::GIT_NO_EXEC {
+    for value in crate::services::workspace::files::GIT_NO_EXEC {
         command.args(["-c", value]);
     }
     command.args(args);

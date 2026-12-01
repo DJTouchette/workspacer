@@ -1,5 +1,5 @@
 use crate::Options;
-use crate::services::{files::GIT_NO_EXEC, platform::paths};
+use crate::services::{platform::paths, workspace::files::GIT_NO_EXEC};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::{
@@ -617,7 +617,7 @@ mod tests {
     }
     #[test]
     fn real_command_prefix_and_diff_family_match_desktop_twin() {
-        let source = include_str!("../../../../apps/desktop/src/main/lib/gitExec.ts");
+        let source = include_str!("../../../../../apps/desktop/src/main/lib/gitExec.ts");
         let strings = |start: &str, end: &str| -> std::collections::BTreeSet<String> {
             source
                 .split_once(start)
@@ -738,8 +738,12 @@ mod tests {
             guarded.stderr
         );
         assert!(
-            super::super::files::call("fs.listEntries", json!({"path":root.path()}), root.path())
-                .is_ok()
+            crate::services::workspace::files::call(
+                "fs.listEntries",
+                json!({"path":root.path()}),
+                root.path()
+            )
+            .is_ok()
         );
     }
 }

@@ -6,7 +6,7 @@
       "replacement": [
         "services/hub-rs/tests/integration_spine.rs",
         "services/hub-rs/src/plugins/mod.rs",
-        "services/hub-rs/src/services/files.rs"
+        "services/hub-rs/src/services/workspace/files.rs"
       ],
       "tests": [
         "services/hub-rs/tests/integration_spine.rs"

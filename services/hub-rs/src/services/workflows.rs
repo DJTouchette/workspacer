@@ -1,9 +1,9 @@
 //! Strict workflow definitions and immutable task pins. Definition changes do
 //! not rewrite an existing task's pinned template, policy, or result contract.
 use crate::services::{
-    library::Library,
     platform::atomic_json,
     shell::config::{Config, SelectionConflict},
+    workspace::library::Library,
 };
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};

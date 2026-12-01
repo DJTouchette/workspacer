@@ -1,5 +1,5 @@
 //! Host-owned previous-run evidence; never infer a clean exit from bad data.
-use crate::services::{files::bounded_bytes, nodes::ExitRecord};
+use crate::services::{nodes::ExitRecord, workspace::files::bounded_bytes};
 use serde_json::Value;
 use std::{
     ffi::OsString,

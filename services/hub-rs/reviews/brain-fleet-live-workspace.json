@@ -36,12 +36,12 @@
       "sha256": "2e219a6f83bb075e19dd6b78434dfe5341c59b3ef5270c21da767654efeb137e",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/library_watch.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/src/services/remote_dispatch/readiness.rs",
         "services/hub-rs/src/services/snapshots.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/library_watch.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/src/services/remote_dispatch/readiness.rs"
       ],
       "review": {

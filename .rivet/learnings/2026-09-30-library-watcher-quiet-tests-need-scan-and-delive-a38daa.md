@@ -4,7 +4,7 @@ date: 2026-09-30
 confidence: high
 suggested_doc: claude-asset-roots
 related_paths:
-  - services/hub-rs/src/services/library_watch.rs
+  - services/hub-rs/src/services/workspace/library_watch.rs
 promoted: false
 ---
 

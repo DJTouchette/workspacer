@@ -75,7 +75,7 @@ fn filename_slug_contract_matches_all_three_existing_variants() {
         "Rust's slug owner must retain every written filename variant"
     );
     assert_eq!(
-        fixture["owners"]["services/hub-rs/src/services/library.rs"],
+        fixture["owners"]["services/hub-rs/src/services/workspace/library.rs"],
         json!(["library"])
     );
     assert!(
@@ -87,7 +87,7 @@ fn filename_slug_contract_matches_all_three_existing_variants() {
         for variant in ["library", "layout", "session"] {
             let implementation = |input: &str| {
                 if variant == "library" {
-                    workspacer_hub::services::library::slug(input)
+                    workspacer_hub::services::workspace::library::slug(input)
                 } else {
                     slug(input, variant)
                 }

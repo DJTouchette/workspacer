@@ -4,12 +4,12 @@
       "sha256": "83b26a169af742c77732e3139f8d4992cf6c65755b95ed9d6be8edae301c6f8b",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/library_watch.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/library_watch.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/tests/library.rs"
       ],
       "review": {
@@ -75,16 +75,16 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/platform/paths.rs",
-        "services/hub-rs/src/services/files.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/library_watch.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/src/services/remote_dispatch/readiness.rs"
       ],
       "tests": [
         "services/hub-rs/tests/files.rs",
         "services/hub-rs/tests/library.rs",
         "services/hub-rs/tests/git.rs",
-        "services/hub-rs/src/services/library_watch.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs",
         "services/hub-rs/src/services/remote_dispatch/readiness.rs"
       ],
       "review": {

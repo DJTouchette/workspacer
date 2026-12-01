@@ -191,7 +191,7 @@ impl LaunchPreparation for SessionFacade {
                 }
                 instructions.push_str(&self.instructions);
             }
-            let library = super::library::Library::new(
+            let library = crate::services::workspace::library::Library::new(
                 self.directory
                     .parent()
                     .ok_or_else(|| anyhow::anyhow!("session MCP directory has no config parent"))?

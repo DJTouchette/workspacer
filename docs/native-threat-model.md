@@ -298,7 +298,7 @@ plane, and its guards do not carry over by default. Specifically not reviewed:
 - Tailscale sharing set up from Settings → Remote.
 - Keep-warm and worktree artifact cleanup in the Rust hub
   (`services/hub-rs/src/services/usage/keep_warm.rs`,
-  `services/hub-rs/src/services/worktrees/artifact_cleanup.rs`), which are new
+  `services/hub-rs/src/services/workspace/worktrees/artifact_cleanup.rs`), which are new
   ports. Cleanup deletes directories.
 
 ## Known gaps

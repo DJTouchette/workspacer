@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 mod sweepguard;
 use workspacer_hub::services::{
     dispatch_templates,
-    library::{Library, parse, slug},
+    workspace::library::{Library, parse, slug},
 };
 
 #[test]

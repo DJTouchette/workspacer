@@ -7,10 +7,10 @@ use crate::{
     services::{
         agent_lifecycle::Operation,
         dispatch_templates,
-        library::Library,
         platform::paths,
         task_store,
         workflow_runtime::{Admission, WorkflowRuntime},
+        workspace::library::Library,
     },
 };
 use anyhow::{Result, anyhow, bail};

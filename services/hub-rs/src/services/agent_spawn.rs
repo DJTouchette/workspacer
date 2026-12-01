@@ -5,14 +5,14 @@ use crate::services::{
     accounts::profiles::Profiles,
     agent_lifecycle::Lifecycle,
     dispatch_templates,
-    library::Library,
     platform::paths,
     shell::config::Config,
     spawn_plan::{self, Plan},
     task_store,
     usage::routing::RoutingService,
     workflow_runtime::{Admission, WorkflowRuntime},
-    worktrees::{Reservation, Worktrees},
+    workspace::library::Library,
+    workspace::worktrees::{Reservation, Worktrees},
 };
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};

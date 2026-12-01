@@ -2,7 +2,7 @@
 title: Skill removal must resolve the selected directory before inspecting its markdown
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/library.rs
+  - services/hub-rs/src/services/workspace/library.rs
   - services/hub-rs/tests/library.rs
 promoted: false
 ---

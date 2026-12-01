@@ -211,12 +211,14 @@ impl Service {
 
     pub(crate) async fn detect(&self, cwd: &Path) -> Result<Detected> {
         let settings = self.project_git(cwd);
-        let names = super::git::read(cwd, &["remote"])
+        let names = crate::services::workspace::git::read(cwd, &["remote"])
             .await?
             .ok_or_else(|| anyhow!("{} is not a git repository", cwd.display()))?;
         let mut remotes = Vec::new();
         for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
-            if let Some(url) = super::git::read(cwd, &["remote", "get-url", name]).await? {
+            if let Some(url) =
+                crate::services::workspace::git::read(cwd, &["remote", "get-url", name]).await?
+            {
                 let repo = remote::parse_remote(&url, settings.provider);
                 remotes.push((name.to_owned(), url, repo));
             }
@@ -245,9 +247,12 @@ impl Service {
             ),
             (Some((_, _, Some(repo))), _) => (Some(repo.clone()), None),
         };
-        let branch = super::git::read(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .await?
-            .filter(|b| !b.is_empty());
+        let branch = crate::services::workspace::git::read(
+            cwd,
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        )
+        .await?
+        .filter(|b| !b.is_empty());
         Ok(Detected {
             settings,
             remotes,

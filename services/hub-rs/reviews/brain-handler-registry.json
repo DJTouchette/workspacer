@@ -9,8 +9,8 @@
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/git.rs"
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/workspace/git.rs"
       ],
       "tests": [
         "services/hub-rs/tests/engine_adapter.rs",
@@ -53,8 +53,8 @@
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/git.rs"
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/workspace/git.rs"
       ],
       "tests": [
         "services/hub-rs/tests/engine_adapter.rs",
@@ -95,8 +95,8 @@
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "contracts/spawn-parameter-support.json",
         "tools/capability-source-check/src/spawn_support.rs",
         "apps/desktop/tests/support/spawnSupport.ts"

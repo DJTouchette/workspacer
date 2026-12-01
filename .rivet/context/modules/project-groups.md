@@ -2,7 +2,7 @@
 title: Project groups
 tags: [projects, groups, hub, config, revision]
 related_paths:
-  - "services/hub-rs/src/services/project_groups.rs"
+  - "services/hub-rs/src/services/workspace/project_groups.rs"
   - "services/hub-rs/src/runtime.rs"
   - "services/hub-rs/tests/project_groups.rs"
   - "docs/features/projects.md"

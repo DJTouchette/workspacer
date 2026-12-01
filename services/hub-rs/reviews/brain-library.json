@@ -4,12 +4,12 @@
       "status": "ported",
       "sha256": "6f2b0d28694630f0a64412996a3d08ed16c805d8b54efbd9ce70ecfa8527107d",
       "replacement": [
-        "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/library_watch.rs"
+        "services/hub-rs/src/services/workspace/library.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs"
       ],
       "tests": [
         "services/hub-rs/tests/library.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/tests/provider_parity.rs"
       ],
       "review": {
@@ -31,12 +31,12 @@
       "status": "ported",
       "sha256": "c07f6407eacf414925f02ca9a903de43b1918585559603ad38206625de5a9333",
       "replacement": [
-        "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/library_watch.rs"
+        "services/hub-rs/src/services/workspace/library.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs"
       ],
       "tests": [
         "services/hub-rs/tests/library.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/tests/provider_parity.rs"
       ],
       "review": {
@@ -57,12 +57,12 @@
       "status": "ported",
       "sha256": "5c6a652eeb47cdd43337c64a1c6c30a26d93957d4a338f535b0d2b7226ded1f6",
       "replacement": [
-        "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/library_watch.rs"
+        "services/hub-rs/src/services/workspace/library.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs"
       ],
       "tests": [
         "services/hub-rs/tests/library.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/tests/provider_parity.rs"
       ],
       "review": {
@@ -82,12 +82,12 @@
       "status": "ported",
       "sha256": "2bd07a7a711bcbc4b6423b3cd5688537a0b030fe56a4b090b1d52e83f5fff4df",
       "replacement": [
-        "services/hub-rs/src/services/library.rs",
-        "services/hub-rs/src/services/library_watch.rs"
+        "services/hub-rs/src/services/workspace/library.rs",
+        "services/hub-rs/src/services/workspace/library_watch.rs"
       ],
       "tests": [
         "services/hub-rs/tests/library.rs",
-        "services/hub-rs/src/services/library.rs",
+        "services/hub-rs/src/services/workspace/library.rs",
         "services/hub-rs/tests/provider_parity.rs"
       ],
       "review": {
@@ -115,7 +115,7 @@
     "platform": "Current20-test run is Linux. Windows/Unix symlink branches require privilege explicitly; no claim that newly added cases already ran in Windows CI."
   },
   "readyToStage": [
-    "services/hub-rs/src/services/library.rs",
+    "services/hub-rs/src/services/workspace/library.rs",
     "services/hub-rs/tests/library.rs",
     ".rivet/context/modules/claude-asset-roots.md",
     ".rivet/learnings/2026-09-29-skill-removal-must-resolve-the-selected-director-3a41d9.md",

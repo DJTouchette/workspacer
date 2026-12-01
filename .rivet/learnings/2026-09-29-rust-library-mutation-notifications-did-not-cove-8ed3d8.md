@@ -4,7 +4,7 @@ date: 2026-09-29
 confidence: high
 suggested_doc: hub-bus-control-plane
 related_paths:
-  - services/hub-rs/src/services/library_watch.rs
+  - services/hub-rs/src/services/workspace/library_watch.rs
 promoted: false
 ---
 

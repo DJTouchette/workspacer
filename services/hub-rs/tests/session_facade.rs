@@ -64,7 +64,7 @@ async fn verified_facade_injects_generation_bound_credentials_and_revokes_only_i
         false,
     )
     .unwrap();
-    workspacer_hub::services::library::Library::new(dir.path().to_owned()).save(&json!({"scope":"global","id":"custom","kind":"mcp","mcp":{"type":"stdio","command":"fixture","env":{"SECRET":"library-secret"}}})).unwrap();
+    workspacer_hub::services::workspace::library::Library::new(dir.path().to_owned()).save(&json!({"scope":"global","id":"custom","kind":"mcp","mcp":{"type":"stdio","command":"fixture","env":{"SECRET":"library-secret"}}})).unwrap();
     claude.mcp_item_ids = vec!["custom".into()];
     facade.prepare(&mut claude, "three").await.unwrap();
     let content: serde_json::Value =
@@ -258,7 +258,7 @@ fn malformed_profile_prompt_pins_cannot_consume_host_flags() {
 
 #[tokio::test]
 async fn deliberately_disabled_facade_keeps_selected_servers_and_contracts_without_credentials() {
-    use workspacer_hub::services::{library::Library, session_facade::Readiness};
+    use workspacer_hub::services::{session_facade::Readiness, workspace::library::Library};
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
     std::fs::create_dir(&project).unwrap();

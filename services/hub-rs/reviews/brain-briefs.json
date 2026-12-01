@@ -127,7 +127,7 @@
         "services/hub-rs/src/services/briefs/mod.rs",
         "services/hub-rs/src/services/briefs/document.rs",
         "services/hub-rs/src/services/briefs/report.rs",
-        "services/hub-rs/src/services/files.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/image_preview.rs"
       ],
       "tests": [

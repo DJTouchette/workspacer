@@ -291,7 +291,7 @@ impl Network {
                 .context("private network credential unavailable")?;
             let token = std::fs::canonicalize(token_file)
                 .ok()
-                .and_then(|path| super::files::bounded_bytes(&path, 4096).ok())
+                .and_then(|path| crate::services::workspace::files::bounded_bytes(&path, 4096).ok())
                 .and_then(|v| String::from_utf8(v).ok())
                 .filter(|v| !v.trim().is_empty())
                 .context("private network credential unavailable")?;

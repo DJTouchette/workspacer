@@ -279,7 +279,10 @@ impl Library {
         if !metadata.is_file() || metadata.len() > 5 * 1024 * 1024 {
             bail!("library item is not a bounded regular file");
         }
-        let raw = String::from_utf8(super::files::bounded_bytes(&path, 5 * 1024 * 1024)?)?;
+        let raw = String::from_utf8(crate::services::workspace::files::bounded_bytes(
+            &path,
+            5 * 1024 * 1024,
+        )?)?;
         let (metadata, body) = parse(&raw);
         Ok((path, metadata, strip_leading_blank(&body)))
     }
@@ -406,7 +409,7 @@ impl Library {
         }
         let before = seeded.clone();
         let starters: Vec<Value> =
-            serde_json::from_str(include_str!("../../assets/library-starters.json"))?;
+            serde_json::from_str(include_str!("../../../assets/library-starters.json"))?;
         std::fs::create_dir_all(self.global())?;
         for starter in starters {
             let id = string(&starter, "id");
@@ -656,7 +659,7 @@ pub(crate) fn install(
     hub: crate::Handle,
 ) -> crate::Options {
     let service = std::sync::Arc::new(Library::new(directory));
-    options.library_watcher = Some(super::library_watch::Watcher::new(
+    options.library_watcher = Some(crate::services::workspace::library_watch::Watcher::new(
         service.clone(),
         options.session_snapshots.clone(),
         options.engine.is_some(),
@@ -696,7 +699,7 @@ pub(crate) fn install(
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/sweepguard.rs"]
+#[path = "../../../tests/support/sweepguard.rs"]
 mod sweepguard;
 
 #[cfg(test)]
@@ -704,7 +707,7 @@ mod selected_directory_contract {
     use super::*;
     fn cases() -> Vec<Value> {
         let corpus: Value = serde_json::from_str(include_str!(
-            "../../../../contracts/path-containment-cases.json"
+            "../../../../../contracts/path-containment-cases.json"
         ))
         .unwrap();
         corpus["libraryItemDirs"]["cases"]

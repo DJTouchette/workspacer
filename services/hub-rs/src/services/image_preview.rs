@@ -82,7 +82,7 @@ pub fn dimensions(data: &[u8]) -> Option<(u32, u32)> {
 }
 pub fn read(path: &Path) -> Result<Value> {
     let mime = mime(path).ok_or_else(|| anyhow::anyhow!("not a previewable browser image"))?;
-    let bytes = super::files::bounded_bytes(path, 2 * 1024 * 1024)?;
+    let bytes = crate::services::workspace::files::bounded_bytes(path, 2 * 1024 * 1024)?;
     let (width, height) = dimensions(&bytes).unwrap_or((0, 0));
     if u64::from(width) * u64::from(height) > 40_000_000 {
         bail!("image exceeds 40,000,000 source pixels");

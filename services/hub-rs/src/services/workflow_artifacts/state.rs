@@ -1,4 +1,6 @@
-use crate::services::{files, fleet_messages::clip, platform::paths, usage::pricing::Pricing};
+use crate::services::{
+    fleet_messages::clip, platform::paths, usage::pricing::Pricing, workspace::files,
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,

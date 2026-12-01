@@ -369,7 +369,7 @@ impl Lifecycle {
     pub async fn launch_reserved(
         self: &Arc<Self>,
         plan: Plan,
-        reservation: super::worktrees::Reservation,
+        reservation: crate::services::workspace::worktrees::Reservation,
     ) -> Result<Value> {
         if plan.request["cwd"].as_str().map(std::path::Path::new) != Some(reservation.cwd.as_path())
         {

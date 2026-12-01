@@ -169,15 +169,15 @@
       "sha256": "21a5131acbf8f2cfb2e09335defdf2b702d0d31c462a9eb9c6996810e891146e",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/files.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/discovery.rs",
-        "services/hub-rs/src/services/library.rs"
+        "services/hub-rs/src/services/workspace/library.rs"
       ],
       "tests": [
         "services/hub-rs/tests/files.rs",
         "services/hub-rs/src/services/discovery.rs",
         "services/hub-rs/tests/library.rs",
-        "services/hub-rs/src/services/library.rs"
+        "services/hub-rs/src/services/workspace/library.rs"
       ],
       "review": {
         "behaviors": [

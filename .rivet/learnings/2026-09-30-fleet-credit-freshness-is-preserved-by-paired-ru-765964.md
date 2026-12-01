@@ -6,7 +6,7 @@ suggested_doc: session-lifecycle
 related_paths:
   - services/hub-rs/src/services/live_streams.rs
   - services/hub-rs/src/services/thresholds.rs
-  - services/hub-rs/src/services/library_watch.rs
+  - services/hub-rs/src/services/workspace/library_watch.rs
 promoted: false
 ---
 

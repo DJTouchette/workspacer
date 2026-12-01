@@ -42,11 +42,11 @@
       "sha256": "9701d1e18c1e6d947f500b763990c555504ece7d443f294319cdf74f60fcd8da",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/filewatch/mod.rs",
-        "services/hub-rs/src/services/filewatch/sample.rs"
+        "services/hub-rs/src/services/workspace/filewatch/mod.rs",
+        "services/hub-rs/src/services/workspace/filewatch/sample.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/filewatch/mod.rs",
+        "services/hub-rs/src/services/workspace/filewatch/mod.rs",
         "services/hub-rs/tests/filewatch.rs"
       ],
       "review": {
@@ -66,11 +66,11 @@
       "sha256": "a411db1b690adba4f05163ec2ec64305a205f402e0118d778b9abe5eab710c7c",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/filewatch/mod.rs",
-        "services/hub-rs/src/services/filewatch/sample.rs"
+        "services/hub-rs/src/services/workspace/filewatch/mod.rs",
+        "services/hub-rs/src/services/workspace/filewatch/sample.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/filewatch/mod.rs",
+        "services/hub-rs/src/services/workspace/filewatch/mod.rs",
         "services/hub-rs/tests/filewatch.rs"
       ],
       "review": {
