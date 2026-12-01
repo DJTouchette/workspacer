@@ -8,8 +8,8 @@
 //! Workspace owns project links and registers `projectLinks.*` over it; the
 //! store moves to Workspace when the work queue is split.
 //!
-//! Bus namespaces: `jobs.*`, `queue.*` (target `workQueue.*`); today also
-//! `host.resources` (see `namespaces`).
+//! Bus namespaces: `jobs.*`, `queue.*` (target `workQueue.*`). The work
+//! queue's host-resource sample answers Topology's `hosts.resources`.
 pub mod host_resources;
 pub mod jobs;
 pub mod work_queue;

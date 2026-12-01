@@ -129,8 +129,6 @@ pub const EXCEPTIONS: &[(&str, Context)] = &[
     ("fleet.dispatchCapabilities", Topology),
     ("fleet.dispatchTargets", Topology),
     ("fleet.quiescence", Topology),
-    // The work queue's admission gate reads host resources.
-    ("host.resources", Scheduling),
     // `desktop.*` (no owner; section 8: no `desktop.*` namespace).
     ("desktop.diagnose", Shell),
     ("desktop.downloadProjectIcon", Shell),

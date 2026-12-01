@@ -162,7 +162,7 @@ fn an_older_hub_says_the_queue_is_not_supported(cx: &mut TestAppContext) {
         &mut visual,
         ContextRequest::Topology(TopologyRequest::Hosts),
         1,
-        json!({"resources": missing("host.resources"), "list": missing("queue.list"),
+        json!({"resources": missing("hosts.resources"), "list": missing("queue.list"),
             "targets": missing("queue.targets"), "config": missing("queue.config")}),
     );
     assert!(visual.debug_bounds("hosts-unsupported").is_some());

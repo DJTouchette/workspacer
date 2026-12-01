@@ -7,10 +7,11 @@
 //! provider relay (`crate::federation`, `crate::provider_relay`) belong here
 //! too and are wired by this context's install.
 //!
-//! Bus namespaces: `hosts.*`, `host.*`, `nodes.*`, `federation.*`,
-//! `remote.*`, `push.*`, `machine.*`, `brain.*`, `providerRelay.*`. Today
-//! also `agents.dispatch*` and `fleet.dispatch*`/`fleet.quiescence` (see
-//! `namespaces`).
+//! Bus namespaces: `hosts.*` (`hosts.resources` over the sample the work
+//! queue's admission gate keeps), `nodes.*`, `federation.*`, `remote.*`,
+//! `push.*`, `machine.*`, `brain.*`, `providerRelay.*`. Also the hub-to-hub
+//! `agents.dispatch*` and `fleet.dispatch*`, and `fleet.quiescence`, which
+//! jobs and the CLI address by name (see `namespaces`).
 pub(crate) mod host_chores;
 pub mod machine_power;
 pub mod nodes;
@@ -69,6 +70,9 @@ pub(crate) async fn install(
     );
     if services.configured_dir().is_some() {
         install_info(registrar, host);
+    }
+    if let Some(queue) = services.work_queue.clone() {
+        crate::services::scheduling::work_queue::install_host_resources(registrar, queue);
     }
     let mut receiver = None;
     if let Some(execution) = services.remote_execution.clone() {

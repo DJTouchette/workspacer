@@ -587,7 +587,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "jobs.history"
             | "library.list"
             | "projectGroups.list"
-            | "host.resources"
+            | "hosts.resources"
             | "queue.list"
             | "queue.config"
             | "queue.targets"

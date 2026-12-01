@@ -545,7 +545,7 @@ mod tests {
                 "queue.*"
             ]
         );
-        for topic in ["host.resources", "queue.changed"] {
+        for topic in ["hosts.resources", "queue.changed"] {
             let forwarded = forward_event("worker", Event::new(topic, "queue", json!({}))).unwrap();
             assert_eq!(
                 forwarded.hub, "worker",

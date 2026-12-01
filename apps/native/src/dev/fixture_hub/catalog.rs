@@ -526,7 +526,7 @@ impl Catalog {
             methods::JOBS_UPSERT => self.jobs_upsert(params),
             methods::JOBS_REMOVE => self.jobs_remove(params),
             methods::JOBS_RUN => self.jobs_run(params),
-            methods::HOST_RESOURCES => Ok(self.resources(LOCAL_HUB)),
+            methods::HOSTS_RESOURCES => Ok(self.resources(LOCAL_HUB)),
             methods::QUEUE_LIST => Ok(self.queue_list(params)),
             methods::QUEUE_TARGETS => Ok(self.queue_targets(params)),
             methods::QUEUE_CONFIG => Ok(self.limits.clone()),
@@ -1630,7 +1630,7 @@ mod tests {
         let mut catalog = Catalog::new(wall_now());
         let mut call = |method: &str, params: Value| catalog.call(method, &params, &[]).unwrap();
         let snapshot = Snapshot::parse(&json!({
-            "resources": call("host.resources", json!({})),
+            "resources": call("hosts.resources", json!({})),
             "list": call("queue.list", json!({"includePeers": true})),
             "targets": call("queue.targets", json!({"kind": "spawn"})),
             "config": call("queue.config", json!({})),
@@ -1661,7 +1661,7 @@ mod tests {
         let limits = call("queue.setConfig", json!({"maxAgents": 6}));
         assert_eq!(limits["maxAgents"], 6);
         assert_eq!(call("queue.setConfig", json!({"nope": 1}))["ok"], false);
-        let resources = hosts::Resources::parse(&call("host.resources", json!({}))).unwrap();
+        let resources = hosts::Resources::parse(&call("hosts.resources", json!({}))).unwrap();
         assert_eq!(resources.agent_line(), "1/6 sessions");
         let targets = hosts::parse_targets(&call("queue.targets", json!({"provider": "codex"})));
         assert!(!targets.unwrap().find(PEER_GPU).unwrap().eligible);

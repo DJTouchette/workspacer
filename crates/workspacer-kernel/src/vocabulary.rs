@@ -61,7 +61,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::GIT_STAGE,
     methods::GIT_STATUS,
     methods::GIT_UNSTAGE,
-    methods::HOST_RESOURCES,
+    methods::HOSTS_RESOURCES,
     methods::JOBS_HISTORY,
     methods::JOBS_LIST,
     methods::JOBS_PROPOSE,
@@ -213,7 +213,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "command.run_action",
     "facade.openTerminal",
     "fs.changed",
-    "host.resources",
+    "hosts.resources",
     "hub.peer.connected",
     "hub.peer.disconnected",
     "layout.changed",
@@ -352,8 +352,8 @@ pub mod methods {
     pub const GIT_STATUS: &str = "git.status";
     /// `git.unstage`
     pub const GIT_UNSTAGE: &str = "git.unstage";
-    /// `host.resources`
-    pub const HOST_RESOURCES: &str = "host.resources";
+    /// `hosts.resources`
+    pub const HOSTS_RESOURCES: &str = "hosts.resources";
     /// `jobs.history`
     pub const JOBS_HISTORY: &str = "jobs.history";
     /// `jobs.list`
@@ -651,8 +651,8 @@ pub mod events {
     pub const FACADE_OPEN_TERMINAL: &str = "facade.openTerminal";
     /// `fs.changed`
     pub const FS_CHANGED: &str = "fs.changed";
-    /// `host.resources`
-    pub const HOST_RESOURCES: &str = "host.resources";
+    /// `hosts.resources`
+    pub const HOSTS_RESOURCES: &str = "hosts.resources";
     /// `hub.peer.connected`
     pub const HUB_PEER_CONNECTED: &str = "hub.peer.connected";
     /// `hub.peer.disconnected`

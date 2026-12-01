@@ -5,7 +5,7 @@
     "federation.peers",
     "files.upload",
     "fleet.quiescence",
-    "host.resources",
+    "hosts.resources",
     "jobs.history",
     "jobs.list",
     "jobs.propose",

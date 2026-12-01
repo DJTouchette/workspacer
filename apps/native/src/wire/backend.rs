@@ -195,9 +195,9 @@ impl Backend {
     }
     // ---- host work queue (docs/host-work-queue.md) ----------------------
 
-    /// This hub's resource sample, slots and gate (`host.resources`).
+    /// This hub's resource sample, slots and gate (`hosts.resources`).
     pub async fn host_resources(&self) -> Result<Value> {
-        self.call(methods::HOST_RESOURCES, json!({})).await
+        self.call(methods::HOSTS_RESOURCES, json!({})).await
     }
     /// This hub's queue, and each peer's when `include_peers` (`queue.list`).
     pub async fn queue_list(&self, include_peers: bool) -> Result<Value> {

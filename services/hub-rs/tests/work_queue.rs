@@ -98,7 +98,7 @@ async fn shell_items_run_to_completion_with_exit_code_and_output_tail() {
         }
     }
     assert_eq!(seen, ["queued", "running", "done"]);
-    let resources = client.call("host.resources", json!({})).await.unwrap();
+    let resources = client.call("hosts.resources", json!({})).await.unwrap();
     assert_eq!(resources["queue"]["shellSlots"], 2);
     assert_eq!(resources["queue"]["shellRunning"], 0);
     assert_eq!(resources["queue"]["gate"]["open"], true);
@@ -141,7 +141,7 @@ async fn shell_slots_hold_the_second_item_until_the_first_exits() {
     let waiting = item(&client, &second["item"]["id"]).await;
     assert_eq!(waiting["state"], "queued");
     assert_eq!(waiting["waitReason"], "no free shell slot (1/1 running)");
-    let resources = client.call("host.resources", json!({})).await.unwrap();
+    let resources = client.call("hosts.resources", json!({})).await.unwrap();
     assert_eq!(resources["queue"]["shellRunning"], 1);
     assert_eq!(resources["queue"]["queued"], 1);
     // A running item cannot be cancelled.
@@ -306,7 +306,7 @@ async fn only_the_owner_submits_shell_work_or_changes_limits() {
     for method in [
         "queue.list",
         "queue.config",
-        "host.resources",
+        "hosts.resources",
         "projectLinks.list",
         "projectLinks.matrix",
     ] {

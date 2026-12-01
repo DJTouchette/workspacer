@@ -150,7 +150,7 @@
     "fleet.dispatchTargets",
     "fleet.dispatches",
     "fleet.quiescence",
-    "host.resources",
+    "hosts.resources",
     "layout.get",
     "machine.power",
     "nodes.list",

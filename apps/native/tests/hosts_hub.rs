@@ -78,7 +78,7 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
         assert_eq!(read.topology.hosts.error, None);
         let snapshot: Snapshot = read.topology.hosts.value.as_deref().cloned().unwrap();
         assert_eq!(snapshot.support(), Support::Supported, "{snapshot:?}");
-        let resources = snapshot.resources.clone().expect("host.resources");
+        let resources = snapshot.resources.clone().expect("hosts.resources");
         if resources.sampled_at.is_some() {
             break (snapshot, resources);
         }

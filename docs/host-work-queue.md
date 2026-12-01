@@ -32,12 +32,12 @@ automatic retry of work whose outcome is unknown, Electron desktop UI.
    `hub:<peer>/queue.submit`, only to peers with `dispatch: true`. Nothing new
    bypasses federation's credential checks.
 
-## Resources: `host.resources`
+## Resources: `hosts.resources`
 
 The hub samples resources every 5 s. Linux PSI comes from `/proc/pressure/*`.
 Elsewhere those fields are `null`, which means unknown, not zero.
 
-`host.resources` RPC (any authenticated caller) and `host.resources` event
+`hosts.resources` RPC (any authenticated caller) and `hosts.resources` event
 (published every 15 s and when gate state changes):
 
 ```json
@@ -163,7 +163,7 @@ Identity (hub implementation notes):
 
 | Method | Auth | Params → Result |
 |---|---|---|
-| `host.resources` | authenticated | `{}` → resources object above |
+| `hosts.resources` | authenticated | `{}` → resources object above |
 | `queue.list` | authenticated | `{ "includePeers"?: bool }` → `{ "host": "...", "items": [...], "peers": [{ "peer": "name", "ok": bool, "error"?: "...", "items": [...] }] }`. Peer fan-out uses a 10 s per-peer budget; a failed peer costs only its rows. |
 | `queue.submit` | spawn: as `launch.spawn`; shell: owner (or host-credential peer) | `{ "host"?: "" \| "local" \| "<peer>" \| "any", "kind", "label"?, "priority"?, "spawn"? \| "shell"?, "source"? }` → `{ "host": "<where it landed>", "item": {...} }`. `host` in the result is this hub's name for a local landing and the **configured peer name** for a remote one. |
 | `queue.cancel` | owner, or the submitter's own peer credential for `source.kind == "remote"`; `host: "<peer>"` is owner only | `{ "id", "host"? }` → `{ "ok": true, "item": {...} }`. Only `queued` items can be cancelled; a running item is refused with a clear error. `host: "<peer>"` forwards to `hub:<peer>/queue.cancel`. |
@@ -186,7 +186,7 @@ the submit result's `host`, and the `hub` field of forwarded `host.*` /
 peer's own hub name). `local` is reserved for this machine in `queue.targets`
 (and `local` / `any` cannot address a peer that happens to be named so).
 
-Peer facts come from `hub:<peer>/host.resources` (cached from forwarded
+Peer facts come from `hub:<peer>/hosts.resources` (cached from forwarded
 events; asked with a 5 s budget when the copy is older than 30 s) and the
 remote-dispatch readiness RPC `hub:<peer>/fleet.dispatchCapabilities`
 (providers and directory choices, 10 s budget), all peers concurrently. This
@@ -325,7 +325,7 @@ gets no peer rows.
 `FORWARD_TOPICS` gains `host.*` and `queue.*`. Forwarded events carry the
 configured peer name in `hub` as today. A peer linked twice (two names, same
 URL) forwards each event once per link. Clients may cache peer resources from those events,
-but placement still asks `hub:<peer>/host.resources` (5 s budget) when its
+but placement still asks `hub:<peer>/hosts.resources` (5 s budget) when its
 cached copy is older than 30 s.
 
 ## Jobs integration

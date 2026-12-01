@@ -24,7 +24,7 @@ use std::{
 };
 use workspacer_kernel::methods;
 
-/// Budget for one peer `host.resources` read.
+/// Budget for one peer `hosts.resources` read.
 pub const RESOURCES_BUDGET: Duration = Duration::from_secs(5);
 /// A cached peer sample younger than this is used instead of asking.
 pub const RESOURCES_FRESH: Duration = Duration::from_secs(30);
@@ -331,7 +331,7 @@ impl WorkQueue {
         list
     }
 
-    /// Remember a peer's `host.resources` (from a forwarded event).
+    /// Remember a peer's `hosts.resources` (from a forwarded event).
     pub(crate) fn note_peer_resources(&self, peer: &str, resources: Value) {
         if peer.is_empty() || !resources.is_object() {
             return;
@@ -350,12 +350,12 @@ impl WorkQueue {
         }
         let value = tokio::time::timeout(
             RESOURCES_BUDGET,
-            routes.forward(peer, methods::HOST_RESOURCES, json!({})),
+            routes.forward(peer, methods::HOSTS_RESOURCES, json!({})),
         )
         .await
         .map_err(|_| anyhow!("no answer within {} s", RESOURCES_BUDGET.as_secs()))??;
         if !value.is_object() {
-            bail!("malformed host.resources answer");
+            bail!("malformed hosts.resources answer");
         }
         self.note_peer_resources(peer, value.clone());
         Ok(value)

@@ -150,7 +150,7 @@ pub struct WorkQueue {
     /// Set once the federation manager has started (it starts after the
     /// queue is installed).
     federation: OnceLock<Routes>,
-    /// The latest `host.resources` each peer published, with when it arrived.
+    /// The latest `hosts.resources` each peer published, with when it arrived.
     peer_resources: Mutex<BTreeMap<String, (Instant, Value)>>,
     /// The owner's saved project links (`project-links.json` beside the
     /// queue file).
@@ -253,7 +253,7 @@ impl WorkQueue {
         let items: Vec<Value> = self.snapshot().iter().map(Item::wire).collect();
         json!({"host": self.host(), "items": items, "peers": []})
     }
-    /// The `host.resources` object: the latest sample, slot usage and gate.
+    /// The `hosts.resources` object: the latest sample, slot usage and gate.
     pub fn resources(&self) -> Value {
         let config = self.limits.get();
         let sample = self.monitor.latest();
@@ -463,7 +463,7 @@ impl WorkQueue {
     fn publish_resources(&self) {
         let _ = self
             .hub
-            .publish(Event::new("host.resources", "queue", self.resources()));
+            .publish(Event::new("hosts.resources", "queue", self.resources()));
     }
     /// Apply `update` to one item, persist and publish. Returns the updated
     /// item (None when the item is gone).
@@ -684,7 +684,7 @@ impl WorkQueue {
         client
             .topics(BTreeSet::from([
                 "sessions.snapshot".to_owned(),
-                "host.resources".to_owned(),
+                "hosts.resources".to_owned(),
             ]))
             .await?;
         let mut tasks = tokio::task::JoinSet::new();
@@ -719,7 +719,7 @@ impl WorkQueue {
                 event = events.recv() => {
                     match event {
                         Ok(event) => {
-                            if event.topic == "host.resources" {
+                            if event.topic == "hosts.resources" {
                                 // A peer's sample, forwarded by federation.
                                 if let Some(value) = event.data {
                                     self.note_peer_resources(&event.hub, value);
@@ -952,9 +952,6 @@ pub(crate) fn install(
     registrar: &mut crate::Registrar,
     queue: Arc<WorkQueue>,
 ) -> tokio::task::JoinHandle<Result<()>> {
-    route(registrar, methods::HOST_RESOURCES, &queue, |q, _, _| {
-        blocking(move || Ok(q.resources()))
-    });
     route(registrar, methods::QUEUE_LIST, &queue, WorkQueue::list_call);
     route(
         registrar,
@@ -984,6 +981,16 @@ pub(crate) fn install(
         |q, caller, params| async move { q.targets(&caller, &params).await },
     );
     tokio::spawn(queue.run())
+}
+
+/// Registers `hosts.resources`: this host's resource sample with the work
+/// queue's slot usage and admission gate. A host's resources are Topology's
+/// (`services::topology::install` calls this); the queue keeps the sampler
+/// because its admission gate reads it.
+pub(crate) fn install_host_resources(registrar: &mut crate::Registrar, queue: Arc<WorkQueue>) {
+    route(registrar, methods::HOSTS_RESOURCES, &queue, |q, _, _| {
+        blocking(move || Ok(q.resources()))
+    });
 }
 
 /// Registers `projectLinks.*` over the link store the work queue opens
