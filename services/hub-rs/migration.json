@@ -8289,7 +8289,7 @@
       "replacement": [
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/federation.rs",
-        "apps/native/src/bus.rs"
+        "apps/native/src/wire/bus.rs"
       ],
       "sha256": "2d87b7b6e9657c35797bccb983b09a37bd75aab0cc841e721240528d640d46e1",
       "status": "ported",
@@ -8304,7 +8304,7 @@
       "replacement": [
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/federation.rs",
-        "apps/native/src/bus.rs"
+        "apps/native/src/wire/bus.rs"
       ],
       "sha256": "3f935892cabe3633567a81093e34167f04600b89fcdffc6a8d31b28ed38e6967",
       "status": "ported",
@@ -8319,7 +8319,7 @@
       "replacement": [
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/federation.rs",
-        "apps/native/src/bus.rs"
+        "apps/native/src/wire/bus.rs"
       ],
       "sha256": "db35cb7811db3a92358df687e7e4c1c9579f7ee60a3d3dc4091519ae1a730f51",
       "status": "ported",
