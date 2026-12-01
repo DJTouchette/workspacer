@@ -542,9 +542,9 @@ pub fn hello_methods(hello: &Value) -> Option<Vec<String>> {
 mod republish_tests {
     use super::*;
 
-    fn worker() -> Worker {
+    fn controller_loop() -> ControllerLoop {
         let config = crate::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
-        Worker::new(Backend::connect(config).0)
+        ControllerLoop::new(Backend::connect(config).0)
     }
 
     fn data(topic: &str, data: Value) -> Event {
@@ -559,39 +559,38 @@ mod republish_tests {
     /// (which wake the window through the feed) leave the view alone.
     #[tokio::test]
     async fn repeated_snapshots_and_terminal_output_do_not_republish() {
-        let mut worker = worker();
+        let mut ctl = controller_loop();
         let snapshot = json!({"sessionId":"a","label":"One","mode":"working"});
-        worker.event(data("agent.snapshot", snapshot.clone())).await;
-        assert!(worker.fleet_dirty);
-        (worker.dirty, worker.fleet_dirty) = (false, false);
+        ctl.event(data("agent.snapshot", snapshot.clone())).await;
+        assert!(ctl.fleet_dirty);
+        (ctl.dirty, ctl.fleet_dirty) = (false, false);
 
-        worker.event(data("agent.snapshot", snapshot)).await;
-        assert!(!worker.dirty && !worker.fleet_dirty, "same snapshot");
+        ctl.event(data("agent.snapshot", snapshot)).await;
+        assert!(!ctl.dirty && !ctl.fleet_dirty, "same snapshot");
 
-        worker
-            .event(data(
-                "agent.snapshot",
-                json!({"sessionId":"a","label":"Two"}),
-            ))
-            .await;
-        assert!(worker.fleet_dirty, "a changed label republishes");
-        (worker.dirty, worker.fleet_dirty) = (false, false);
+        ctl.event(data(
+            "agent.snapshot",
+            json!({"sessionId":"a","label":"Two"}),
+        ))
+        .await;
+        assert!(ctl.fleet_dirty, "a changed label republishes");
+        (ctl.dirty, ctl.fleet_dirty) = (false, false);
 
-        worker.event(data("pty.bytes.shell", json!("aGk="))).await;
-        assert!(!worker.dirty && !worker.fleet_dirty, "terminal output");
+        ctl.event(data("pty.bytes.shell", json!("aGk="))).await;
+        assert!(!ctl.dirty && !ctl.fleet_dirty, "terminal output");
     }
 
     /// The window's wake loop holds the feed from the channel's first view,
-    /// published before any worker exists; the worker must queue into it.
+    /// published before any controller loop exists; the loop must queue into it.
     #[tokio::test]
-    async fn worker_queues_output_into_the_feed_the_window_waits_on() {
+    async fn loop_queues_output_into_the_feed_the_window_waits_on() {
         let (controller, commands, updates) = Controller::channels();
         let waited_on = controller.views.borrow().terminal_feed.clone();
         let config = crate::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
         let (sender, events) = async_channel::unbounded();
         drop(sender);
         // A closed event stream publishes once and stops.
-        Worker::new(Backend::connect(config).0)
+        ControllerLoop::new(Backend::connect(config).0)
             .run(events, commands, updates)
             .await;
         assert!(Arc::ptr_eq(
@@ -604,8 +603,8 @@ mod republish_tests {
     /// a keepalive leave the view alone, and a failed delivery still shows.
     #[tokio::test]
     async fn delivered_terminal_input_does_not_republish() {
-        let mut worker = worker();
-        worker.shells.insert(
+        let mut ctl = controller_loop();
+        ctl.shells.insert(
             "a".into(),
             Shell {
                 id: Some("shell".into()),
@@ -621,45 +620,42 @@ mod republish_tests {
                 last_keepalive: Instant::now(),
             },
         );
-        let epoch = worker.epoch;
+        let epoch = ctl.epoch;
         for step in [
             ShellStep::Input(Ok(json!({"ok":true}))),
             ShellStep::Resized,
             ShellStep::Keepalive(Ok(json!({"ok":true}))),
         ] {
-            worker
-                .complete(Completion::Terminal(epoch, "a".into(), 1, step))
+            ctl.complete(Completion::Terminal(epoch, "a".into(), 1, step))
                 .await;
-            assert!(!worker.dirty && !worker.fleet_dirty);
+            assert!(!ctl.dirty && !ctl.fleet_dirty);
         }
-        assert!(!worker.shells["a"].input_busy && !worker.shells["a"].resize_busy);
+        assert!(!ctl.shells["a"].input_busy && !ctl.shells["a"].resize_busy);
 
-        worker
-            .complete(Completion::Terminal(
-                epoch,
-                "a".into(),
-                1,
-                ShellStep::Input(Err(anyhow!("closed"))),
-            ))
-            .await;
-        assert!(worker.dirty, "a failed delivery is shown");
+        ctl.complete(Completion::Terminal(
+            epoch,
+            "a".into(),
+            1,
+            ShellStep::Input(Err(anyhow!("closed"))),
+        ))
+        .await;
+        assert!(ctl.dirty, "a failed delivery is shown");
         assert!(
-            worker.view.terminals["a"]
+            ctl.view.terminals["a"]
                 .error
                 .as_deref()
                 .is_some_and(|e| e.starts_with("Input was not delivered"))
         );
-        worker.dirty = false;
+        ctl.dirty = false;
         // The next delivered key clears that error, which is a change.
-        worker
-            .complete(Completion::Terminal(
-                epoch,
-                "a".into(),
-                1,
-                ShellStep::Input(Ok(json!({"ok":true}))),
-            ))
-            .await;
-        assert!(worker.dirty && worker.view.terminals["a"].error.is_none());
+        ctl.complete(Completion::Terminal(
+            epoch,
+            "a".into(),
+            1,
+            ShellStep::Input(Ok(json!({"ok":true}))),
+        ))
+        .await;
+        assert!(ctl.dirty && ctl.view.terminals["a"].error.is_none());
     }
 
     /// A hub's alias-version guess lasts as long as that hub's connection:
@@ -670,21 +666,21 @@ mod republish_tests {
         let name = || crate::model::model_display_name("haiku");
         let seed =
             |epoch| Completion::ModelSeed(epoch, Ok(vec![("haiku".into(), "Haiku 7.3".into())]));
-        let mut worker = worker();
-        let left = worker.epoch;
-        worker.complete(seed(left)).await;
+        let mut ctl = controller_loop();
+        let left = ctl.epoch;
+        ctl.complete(seed(left)).await;
         assert_eq!(name(), "Haiku 7.3");
-        worker.disconnected("gone".into(), false);
+        ctl.disconnected("gone".into(), false);
         assert_eq!(name(), "Haiku");
-        worker.complete(seed(left)).await;
+        ctl.complete(seed(left)).await;
         assert_eq!(name(), "Haiku", "a late seed from the hub that was left");
-        worker.event(Event::Connected).await;
-        worker.complete(seed(left)).await;
+        ctl.event(Event::Connected).await;
+        ctl.complete(seed(left)).await;
         assert_eq!(name(), "Haiku", "a late seed after the next connect");
-        worker.complete(seed(worker.epoch)).await;
+        ctl.complete(seed(ctl.epoch)).await;
         assert_eq!(name(), "Haiku 7.3");
         // A reconnect without a disconnect first forgets it as well.
-        worker.event(Event::Connected).await;
+        ctl.event(Event::Connected).await;
         assert_eq!(name(), "Haiku");
     }
 }
@@ -766,7 +762,9 @@ impl Controller {
         incoming: tokio::sync::mpsc::Receiver<Command>,
         updates: tokio::sync::watch::Sender<Arc<View>>,
     ) {
-        Worker::new(backend).run(events, incoming, updates).await;
+        ControllerLoop::new(backend)
+            .run(events, incoming, updates)
+            .await;
     }
 
     pub fn command(&self, command: Command) -> Result<()> {
@@ -820,7 +818,7 @@ enum ShellStep {
     Keepalive(Result<Value>),
 }
 
-/// Worker-side bookkeeping for one agent's shell; the window's projection is
+/// Loop-side bookkeeping for one agent's shell; the window's projection is
 /// `View::terminals`.
 struct Shell {
     id: Option<String>,
@@ -856,11 +854,11 @@ const MAX_HELD_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TERMINAL_INPUT: usize = 1024 * 1024;
 const TERMINAL_KEEPALIVE: Duration = Duration::from_secs(8);
 
-struct Worker {
+struct ControllerLoop {
     backend: Backend,
     view: View,
     sessions: BTreeMap<String, Session>,
-    jobs: FuturesUnordered<BoxFuture<'static, Completion>>,
+    in_flight: FuturesUnordered<BoxFuture<'static, Completion>>,
     epoch: u64,
     archive_resync: bool,
     /// The next `sessionOpen` document is adopted whatever its version: set
@@ -927,7 +925,7 @@ struct Worker {
     first_replies: BTreeSet<&'static str>,
 }
 
-impl Worker {
+impl ControllerLoop {
     fn new(backend: Backend) -> Self {
         let can_resume_power_pause = backend.can_resume_power_pause();
         Self {
@@ -937,7 +935,7 @@ impl Worker {
                 ..Default::default()
             },
             sessions: BTreeMap::new(),
-            jobs: FuturesUnordered::new(),
+            in_flight: FuturesUnordered::new(),
             epoch: 0,
             archive_resync: true,
             open_resync: true,
@@ -1004,7 +1002,7 @@ impl Worker {
         updates: tokio::sync::watch::Sender<Arc<View>>,
     ) {
         // The window waits on the feed it found in the channel, which it may
-        // have read before this worker's first publish (the embedded hub
+        // have read before this loop's first publish (the embedded hub
         // starts after the window opens). Queue output into that same feed,
         // or the window only drains a terminal when something else
         // republishes the view.
@@ -1037,7 +1035,7 @@ impl Worker {
                         break;
                     }
                 },
-                Some(result) = self.jobs.next(), if !self.jobs.is_empty() => {
+                Some(result) = self.in_flight.next(), if !self.in_flight.is_empty() => {
                     let _timer = crate::perf::COMPLETION.time();
                     self.complete(result).await
                 }
@@ -1051,7 +1049,7 @@ impl Worker {
                 }
             }
         }
-        // Dropping jobs and bus closes pending calls and releases subscriptions.
+        // Dropping in-flight calls and the bus closes pending calls and releases subscriptions.
     }
 
     async fn handle_command(&mut self, command: Command) {
@@ -1148,20 +1146,20 @@ impl Worker {
     }
 
     /// Queue a backend call whose completion the loop handles. It is spawned
-    /// so it starts now: the loop polls `jobs` only between events, and the
+    /// so it starts now: the loop polls `in_flight` only between events, and the
     /// connect handler awaits a subscribe and terminal attaches first, which
-    /// held the first fleet and usage reads back. Dropping `jobs` (a
+    /// held the first fleet and usage reads back. Dropping `in_flight` (a
     /// disconnect, the loop ending) still cancels it.
-    fn push_job(&mut self, job: BoxFuture<'static, Completion>) {
+    fn push_in_flight(&mut self, call: BoxFuture<'static, Completion>) {
         struct AbortOnDrop(tokio::task::AbortHandle);
         impl Drop for AbortOnDrop {
             fn drop(&mut self) {
                 self.0.abort();
             }
         }
-        let handle = tokio::spawn(job);
+        let handle = tokio::spawn(call);
         let abort = AbortOnDrop(handle.abort_handle());
-        self.jobs.push(Box::pin(async move {
+        self.in_flight.push(Box::pin(async move {
             let _abort = abort;
             match handle.await {
                 Ok(completion) => completion,
@@ -1208,7 +1206,7 @@ impl Worker {
     fn fetch_model_seed(&mut self) {
         let backend = self.backend.clone();
         let epoch = self.epoch;
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             let key = CatalogKey {
                 provider: "claude".into(),
                 cwd: String::new(),
@@ -1411,7 +1409,7 @@ impl Worker {
         );
         let backend = self.backend.clone();
         let epoch = self.epoch;
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             let result = Abortable::new(request.run(&backend), registration)
                 .await
                 .unwrap_or_else(|_| Err(anyhow!("Request superseded")));
@@ -1484,7 +1482,7 @@ impl Worker {
         let number = self.catalog_number;
         let (abort, registration) = AbortHandle::new_pair();
         self.catalog_abort = Some(abort);
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             let result = Abortable::new(backend.models(&key), registration)
                 .await
                 .unwrap_or_else(|_| Err(anyhow!("Model query superseded")))
@@ -1506,7 +1504,7 @@ impl Worker {
         let epoch = self.epoch;
         // The hub's roster is the whole list: it keeps open (Paused) and
         // recently ended sessions itself, so nothing is read back by id here.
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             Completion::Fleet(epoch, backend.snapshots().await)
         }));
     }
@@ -1522,7 +1520,7 @@ impl Worker {
         self.last_usage = Instant::now();
         let backend = self.backend.clone();
         let epoch = self.epoch;
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             let report = if refresh {
                 backend.usage_refresh().await
             } else {
@@ -1540,7 +1538,7 @@ impl Worker {
         self.last_installed = Instant::now();
         let backend = self.backend.clone();
         let epoch = self.epoch;
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             Completion::Installed(epoch, backend.call("providers.checkAll", json!({})).await)
         }));
     }
@@ -1581,7 +1579,7 @@ impl Worker {
         self.last_child = Instant::now();
         let backend = self.backend.clone();
         let (epoch, selection) = (self.epoch, self.selection);
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             let result = backend
                 .call(
                     "sessions.subagentConversation",
@@ -1707,7 +1705,7 @@ impl Worker {
         let epoch = self.epoch;
         let selection = self.selection;
         self.older_read = Some((epoch, selection));
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             Completion::Older(
                 epoch,
                 selection,
@@ -1738,7 +1736,7 @@ impl Worker {
         // Reconciliation and gap repairs re-read the same window, never the
         // whole retained log.
         let limit = Some(self.conversation_limit);
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             Completion::Conversation(epoch, selection, backend.conversation(&id, limit).await)
         }));
     }
@@ -2380,7 +2378,7 @@ impl Worker {
                 .sessions
                 .get(&session)
                 .is_some_and(|s| s.transport == "stream");
-            self.push_job(Box::pin(async move {
+            self.push_in_flight(Box::pin(async move {
                 let result = backend.action(&session, &action, stream).await;
                 Completion::Action(number, session, action, result)
             }));
@@ -2417,7 +2415,7 @@ impl Worker {
             Ok(params) => {
                 self.view.creating = true;
                 let backend = self.backend.clone();
-                self.push_job(Box::pin(async move {
+                self.push_in_flight(Box::pin(async move {
                     let result = backend.spawn(params).await;
                     Completion::Spawn(number, request, None, result)
                 }));
@@ -2466,7 +2464,7 @@ impl Worker {
             stage: crate::handoff::Stage::Brief(request.brief),
         });
         let backend = self.backend.clone();
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             let result = backend.handoff_brief(&request.source, request.brief).await;
             Completion::HandoffBrief(number, request, result)
         }));
@@ -2707,7 +2705,7 @@ impl Worker {
                             source: request.source.clone(),
                             brief,
                         };
-                        self.push_job(Box::pin(async move {
+                        self.push_in_flight(Box::pin(async move {
                             let result = backend.spawn(params).await;
                             Completion::Spawn(number, request.successor, Some(spawn), result)
                         }));
@@ -3195,7 +3193,7 @@ impl Worker {
 }
 
 /// Agent shells: one hub-owned shell per agent, attached while shown.
-impl Worker {
+impl ControllerLoop {
     fn is_shell(&self, id: &str) -> bool {
         self.retired_shells.contains(id)
             || self.shells.values().any(|s| s.id.as_deref() == Some(id))
@@ -3449,7 +3447,7 @@ impl Worker {
         self.set_terminal(agent, |t| t.cwd = shown);
         let backend = self.backend.clone();
         let (epoch, agent) = (self.epoch, agent.to_owned());
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             // The shared default shell, read fresh: a change in Settings (here
             // or on desktop) applies to the next shell; running ones keep theirs.
             // An unreadable setting fails the start rather than guessing a shell.
@@ -3488,7 +3486,7 @@ impl Worker {
         self.subscribe().await;
         let backend = self.backend.clone();
         let (epoch, agent) = (self.epoch, agent.to_owned());
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             let result = backend
                 .call("sessions.attachTerminal", json!({"sessionId":id}))
                 .await;
@@ -3511,7 +3509,7 @@ impl Worker {
         let generation = shell.generation;
         let backend = self.backend.clone();
         let (epoch, agent) = (self.epoch, agent.to_owned());
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             use base64::Engine;
             let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
             let result = backend
@@ -3540,7 +3538,7 @@ impl Worker {
         let generation = shell.generation;
         let backend = self.backend.clone();
         let (epoch, agent) = (self.epoch, agent.to_owned());
-        self.push_job(Box::pin(async move {
+        self.push_in_flight(Box::pin(async move {
             let result = backend
                 .call(
                     "sessions.terminalResize",
@@ -3567,7 +3565,7 @@ impl Worker {
         for (agent, id, generation) in due {
             let backend = self.backend.clone();
             let epoch = self.epoch;
-            self.push_job(Box::pin(async move {
+            self.push_in_flight(Box::pin(async move {
                 let result = backend
                     .call("sessions.terminalKeepalive", json!({"sessionId":id}))
                     .await;
