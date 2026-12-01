@@ -1567,9 +1567,12 @@ async fn idle_shutdown_stops_the_cli_and_everything_it_started() {
     let pidfile = dir.0.join("server.pid");
     let bin = dir.0.join("stub-claude-idle");
     // Starts a long-lived child (a stand-in MCP server), then reads stdin
-    // until EOF like the real CLI.
+    // until EOF like the real CLI. The driver's `--version` probe runs this
+    // file too: it answers like the real CLI, starting nothing, so the
+    // pidfile only ever names the SESSION's server (the probe's leaked sleep
+    // used to win the pidfile under load, and the test watched the wrong pid).
     let script = format!(
-            "#!/bin/sh\nsleep 600 </dev/null >/dev/null 2>&1 &\necho $! > '{}'\nwhile IFS= read -r line; do :; done\n",
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nsleep 600 </dev/null >/dev/null 2>&1 &\necho $! > '{}'\nwhile IFS= read -r line; do :; done\n",
             pidfile.display()
         );
     std::fs::write(&bin, script).expect("writing the stub CLI");
