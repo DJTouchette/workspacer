@@ -1,11 +1,12 @@
 # Domain Model: Language, Contexts and Split Plan
 
-Status: **proposal**, for discussion. Scope: the native app (`apps/native`)
-and the code it ships with and talks to: the hub (`services/hub-rs`), the
-session engine (`services/claudemon`) and the wire contracts (`contracts/`,
-`services/hub-rs/assets/hub-vocabulary.json`). The Electron app is out of
-scope. The `/app` web client and the TUI matter only as other bus callers,
-which is why the bus renames below keep their aliases.
+Status: **agreed direction** (decisions recorded in §9), roadmap not started.
+Scope: the native app (`apps/native`) and the code it ships with and talks to:
+the hub (`services/hub-rs`), the session engine (`services/claudemon`), the
+TUI (`apps/tui`, which adopts the kernel early) and the wire contracts
+(`contracts/`, `services/hub-rs/assets/hub-vocabulary.json`). The Electron app
+and its renderer (served as `/app`) are being retired. Nothing here keeps a
+bus name alive for them.
 
 This is light DDD. We want two things:
 
@@ -49,14 +50,14 @@ lib module imports `ui`. Native reaches the engine only over the bus; just
 
 Rule: the **canonical term** is the only one used in new code, docs and
 review. Terms in the *avoid* column get renamed when touched, or in the
-dedicated rename PRs listed in §6.
+dedicated rename PRs listed in §7.
 
 ### Core
 
 | Canonical term | Meaning | Avoid / migrate from |
 |---|---|---|
-| **Session** | One conversation run by one Provider CLI, identified by a `SessionId`. The entity everything hangs off. | `agent` as a noun for the entity, `thread` (Codex's name, keep only in the Codex adapter), `rollout` (Codex's on-disk log) |
-| **Agent** | The AI doing the work *inside* a Session. Use in prose and the UI ("the agent is responding"), never as an identifier type. | `agentId` meaning a session id |
+| **Session** | One conversation run by one Provider CLI, identified by a `SessionId`. The entity everything hangs off. **The word in code, bus and UI** ("New session", "Child sessions", "End session"). | `agent` as a noun for the entity, `thread` (Codex's name, keep only in the Codex adapter), `rollout` (Codex's on-disk log) |
+| **Agent** | The AI doing the work *inside* a Session. Only where the actor is meant: "the agent is responding", "Send to agent". Never for the row, the list or an identifier. | `agentId` meaning a session id; "New agent", "Child agents", "stopped agents" in UI copy |
 | **Provider** | The agent family: `claude`, `codex`, `copilot`, `antigravity`, `pi`, `opencode`. One `Provider` enum, shared. | `backend`, `harness`, `engine`, `adapter` used for this; free strings `"claude"` |
 | **Provider CLI** | The installed executable for a Provider, with its resolution, install and update. | `harness`, `harness binary`. The config key `agents.binaries` stays as is. |
 | **Transport** | How the engine drives a Provider CLI: `Pty`, `Stream` (structured stdout), `Rpc` (Codex app-server). Codex "hybrid" becomes an explicit variant. | `managed` as a separate axis (it is a transport property) |
@@ -114,8 +115,9 @@ dedicated rename PRs listed in §6.
 | **Project group** | A named set of Projects. | `group` alone |
 | **Project link** | The same Project on different Hosts. | `projects.*` for links (rename to `projectLinks.*`) |
 | **Worktree** | A git worktree created for a Session. | |
-| **Host** | A machine running a Hub that this Hub can see, `local` or a Peer. | `machine`, `node` (see open question 2) |
-| **Peer** | Another Hub linked by federation. | |
+| **Host** | Any machine that can run Sessions for this Hub. The umbrella term in UI and prose. A Host is `local`, a Peer or a Node. | `machine` (except for power: `machine.power`) |
+| **Peer** | A Host with **its own Hub**, linked by federation (`federation.*`, `hub:<peer>/…`). Symmetric: it has its own clients, sessions and owner. | |
+| **Node** | A Host **without its own Hub**. It runs an engine that attaches to *this* Hub as a capability provider (`provider_relay`), and this Hub supervises it and controls its power (`nodes.wake/sleep`, Fly machines). | `worker`, `worker node`, `brain` |
 | **Pairing** | Granting a remote client (phone, web) a token. | |
 | **Layout** / **Layout preset** | The live window arrangement / a saved one. | `sessions.list/save/load/delete` for presets |
 | **Workspace** | The native window only. | |
@@ -139,7 +141,7 @@ which is how the split is enforced at the Hub.
 | 7 | **Usage & Routing** | Usage windows, pricing, analytics, routing policy, limits, keep-warm | `session/usage*.rs`, `account_usage.rs`, `pricing.rs`, `prompt_cache.rs` | `routing`, `limits`, `usage_prefs`, `pricing`, `analytics`, `keep_warm`, `thresholds`? | `usage`, `model::{Limits,PromptCache,ContextUsage}` | `usage.*`, `routing.*`, `pricing.*`, `analytics.*` |
 | 8 | **Accounts** | Profiles, Accounts, login | — | `profiles`, `profile_accounts`, `account_setup` | (settings views) | `profiles.*` |
 | 9 | **Workspace** | Projects, groups, links, files, git, worktrees, pull requests, search, library | `worktree_admission.rs` | `files`, `filewatch`, `git`, `worktrees`, `pull_requests`, `project_groups`, project links from `work_queue`, `search`, `library*`, `paths` | `projects`, `project_groups`, `project_links`, `pull_requests` | `projects.*`, `projectGroups.*`, `projectLinks.*`, `fs.*`, `git.*`, `worktrees.*`, `pr.*`, `library.*` |
-| 10 | **Topology** | Hosts, Peers, nodes, pairing and remote access, push, machine power, quiescence | — | `nodes`, `machine_power`, `quiescence`, `host_status`, `host_chores`, `remote_admin`, `remote_dispatch`, `push`, `federation`, `provider_relay` | `hosts` (host half), `remote`, `host/` (embedded backend) | `hosts.*`, `federation.*`, `remote.*`, `push.*`, `machine.*` |
+| 10 | **Topology** | Hosts, Peers, nodes, pairing and remote access, push, machine power, quiescence | — | `nodes`, `machine_power`, `quiescence`, `host_status`, `host_chores`, `remote_admin`, `remote_dispatch`, `push`, `federation`, `provider_relay` | `hosts` (host half), `remote`, `host/` (embedded backend) | `hosts.*`, `nodes.*`, `federation.*`, `remote.*`, `push.*`, `machine.*` |
 | — | **App shell** (generic, not a domain) | config, layout and presets, appearance, updates, diagnostics, UI assets | — | `config`, `layout`, `stores`, `ui_assets`, `html_card`, `provider_utilities`, `capability_inventory` | `appearance`, `navigation::Settings`, `updates`, `diagnose`, `instance`, `data_dir`, `perf` | `config.*`, `layout.*`, `layoutPresets.*`, `ui.*`, `app.*` |
 
 **Relationships** (upstream → downstream):
@@ -170,7 +172,16 @@ module proposed below and is the only code allowed to touch
 
 ### Shared kernel crate (small, on purpose)
 
-`crates/workspacer-kernel` (or `services/kernel`) has no I/O and depends only on serde:
+`crates/workspacer-kernel` is its own crate, a path dependency of claudemon,
+hub-rs, native and the TUI. There is no root Cargo workspace today, and none
+is needed for this. It has no I/O, depends only on serde and uses edition
+2021, so claudemon (2021) and the rest (2024) can both take it.
+
+Why its own crate rather than inside hub-rs: claudemon sits *below* hub-rs,
+and the TUI must not link hub-rs. A kernel inside hub-rs would make the
+engine depend on the control plane, or force a copy.
+
+Contents:
 
 - **Ids:** `SessionId`, `AgentId` (subagent within a session),
   `PendingRequestId`, `JobId`, `HostName`, `ProfileId`, `ProjectPath`.
@@ -208,20 +219,7 @@ dev/           fixture_hub.rs + catalog (was harness.rs), live.rs
 ui/            same context folders: ui/sessions/, ui/conversation/, ui/launch/, …
 ```
 
-Controller changes:
-
-- **`View`** becomes a struct of per-context slices: `SessionsState`,
-  `ConversationState`, `LaunchState`, `FleetState`, `UsageState`,
-  `WorkspaceState`, `TopologyState`, `ShellState`. Views take the slice
-  they render.
-- **`features::Request`** (about 75 variants) splits into one request enum
-  per context, each with its own `run` against `wire::`.
-- **`View.requests: BTreeMap<&str, RequestState>`** becomes typed fields in
-  each slice, removing the 65 string-key lookups.
-- **`Worker`** becomes `ControllerLoop`. `complete()` dispatches to
-  `sessions::handle`, `launch::handle`, and so on.
-- **`may_call("claude.compact")`** becomes `view.may(Capability::Compact)`
-  using the kernel consts.
+Controller and `model.rs` refactors are in §6.
 
 ### Hub (`services/hub-rs/src/services`)
 
@@ -238,9 +236,8 @@ wrapper over `Options::handler` and:
 
 - **rejects** a method outside the context's namespace list;
 - **panics** on duplicate registration. Today `Options::handler` silently
-  replaces a handler (`runtime.rs:251`);
-- registers deprecated aliases explicitly, as `alias("desktop.saveConfig" → "config.save")`,
-  so the vocabulary file can mark them.
+  replaces a handler (`runtime.rs:251`).
+- has no alias support, by design (see §5).
 
 Session rows move from `BTreeMap<String, Value>` to a typed `SessionSnapshot`.
 Do this incrementally: start with a typed view over the `Value`, holding
@@ -268,125 +265,258 @@ Do this incrementally: start with a typed view over the `Value`, holding
 
 ---
 
-## 5. Bus namespace migration
+## 5. Bus vocabulary cleanup
 
-Renames are additive: register the new name, keep the old as an alias marked
-`deprecated` in `hub-vocabulary.json`, and switch native first. The `/app`
-web client, TUI and phone move later. Remove an alias only when no client in
-the tree calls it.
+**Rule: one name per method and no aliases.** A rename changes the handler
+and every in-tree caller in the same PR. In-tree callers are:
 
-| Today | Target | Note |
+- native and the TUI;
+- the phone client (`services/hub-rs/assets/web/m-next`, `mobile.html`, `remote.html`);
+- hub-internal `client.call("…")` sites;
+- the MCP method map (`hub-rs/src/mcp.rs`);
+- the example plugins under `plugins/`;
+- `hub-vocabulary.json` and `contracts/`.
+
+The Electron renderer is not updated; it breaks on purpose.
+
+Three exceptions, because the other side can run a different version:
+
+- **Hub-to-hub methods.** These are federation qualified calls
+  (`hub:<peer>/queue.submit`), remote dispatch (`agents.dispatchPrepare`,
+  `agents.dispatchReplay`, `fleet.dispatchCapabilities`) and the Node health
+  probe (`brain.info`, answered by Fly Nodes). A peer or node on an older
+  build calls or answers the old name. Rename these only together with a
+  bump of the hub protocol version in the hello, and refuse mismatched peers
+  with a clear error. Otherwise leave them as they are.
+- **MCP tool names** (`close_session`, `adopt_workers`, …). They are a
+  contract with agents and with prompts already written. Keep the tool names
+  and change only the method each one maps to.
+- **The plugin API** (`fs.watch` and `fs.unwatch`, which
+  `plugins/examples/editor` declares). Rename only with a plugin manifest
+  version.
+
+### 5a. Renames
+
+| Today | Target | Callers to update |
 |---|---|---|
-| `agents.sendMessage/rename/close/review/setGoal/clearGoal/…` | `sessions.*` | parameter is already `sessionId` |
-| `claude.approve/answer/signal/compact/revert/rewindFiles/setModel/setEffort/setPermissionMode/setFastMode/mcpReconnect/gate` | `sessions.*` | provider-agnostic; keep `claude.*` only for real Claude-only features |
-| `agents.spawn/fork`, `claude.handoff*Brief` | `launch.*` | |
+| `agents.sendMessage/rename/close/review/setGoal/clearGoal/windowsSandboxSetup/orphans/reparent/notifyWhen/reportProgress/summarizeStatus/list` | `sessions.*` (`agents.list` merges into `sessions.snapshots`) | native, TUI, phone, MCP |
+| `claude.approve/answer/signal/compact/revert/rewindFiles/setModel/setEffort/setPermissionMode/setFastMode/mcpReconnect/gate/sessionsForDir` | `sessions.*` | native, TUI, phone, MCP |
+| `agents.spawn/fork`, `claude.handoff*Brief` | `launch.*` | native, TUI, phone, MCP, jobs/work queue (hub-internal) |
 | `claude.listModels`, `providers.listModels/checkAll` | `launch.models`, `launch.providers` | collapses a duplicate |
-| `sessions.list/load/save/delete` (presets) | `layoutPresets.*` | frees `sessions.list` |
-| `layouts.*` | `layoutPresets.*` | merge with the above |
-| `claude.profiles.*`, `desktop.claudeProfiles*` | `profiles.*` | collapses a duplicate |
-| `desktop.saveConfig` | `config.save` | duplicate |
-| `desktop.worktree*` | `worktrees.*` | |
-| `desktop.pricing*` | `pricing.*` | |
-| `desktop.fleetReview*`, `desktop.managerReplacement`, `desktop.managerRequest*`, `desktop.dispatchHistoryRead`, `desktop.taskInspector*`, `desktop.fleetWorkflowRequest`, `fleetWorkflows.request` | `fleet.*` / `workflows.*` | |
-| `desktop.loadBriefBoard/moveBriefCard`, `brief.*` | `briefs.*` | |
-| `queue.*` | `workQueue.*` | disambiguates from the message queue |
-| `projects.*` (links, in `work_queue.rs`) | `projectLinks.*` | |
-| events `agent.*`, `agent.state_changed`, `projects.linksChanged` | `sessions.*`, `sessions.stateChanged`, `projectLinks.changed` | events must follow the method namespace |
-| MCP tool names (`adopt_workers` → `agents.reparent`) | keep the tool names, map them to the new methods | MCP names are a contract with agents; rename separately, if at all |
+| `sessions.list/load/save/delete` (layout presets) + `layouts.*` | `layoutPresets.*` | MCP (`list_saved_sessions` → keep the tool name) |
+| `claude.profiles.*`, `desktop.claudeProfilesAdd/Update` | `profiles.*` | MCP, hub-internal |
+| `desktop.fleetWorkflowRequest`, `fleetWorkflows.request`, `desktop.managerRequestSend` | `workflows.request`, `fleet.managerRequestSend` | hub-internal, MCP |
+| `brief.*` | `briefs.*` | MCP, hub-internal |
+| `queue.*` | `workQueue.*` | native, hub-internal; `queue.submit` is hub-to-hub (exception) |
+| `projects.*` (links, in `work_queue.rs`) | `projectLinks.*` | native |
+| `app.getCwd` | `fs.cwd` | MCP |
+| events `agent.*`, `agent.state_changed`, `projects.linksChanged`, `notify.post` | `sessions.*`, `sessions.stateChanged`, `projectLinks.changed`, `notifications.posted` | all subscribers |
+
+### 5b. Deletions (Electron-only)
+
+These 48 methods have no caller in native, the TUI, the phone client, MCP,
+plugins or other hub code. I checked each with a reference sweep over all
+225 vocabulary methods. **Default: delete the method and the service code
+only it reaches.** Strike any row whose feature should be ported to native
+instead. Ported features come back under a context namespace, not
+`desktop.*`.
+
+| Feature lost if deleted | Methods |
+|---|---|
+| Pure Electron plumbing (no loss) | `desktop.filePickerList`, `desktop.readFileBytes`, `desktop.installUiFont`, `ui.fonts`, `app.supervisorHome`, `plugins.prepareLaunch`, `sessionOpen.set` |
+| Already dead: no Rust handler or no caller | `replay.open/read/seek/diff/close` (also remove from `plugins/examples/transcript-timeline`), `push.unsubscribe` |
+| Claude profile accounts UI (add/remove account, login status) | `desktop.claudeProfilesAccounts`, `desktop.claudeProfilesAddAccount`, `desktop.claudeProfilesLoginStatus`, `desktop.claudeProfilesRemove` |
+| Pricing overrides | `desktop.pricingGetRates`, `desktop.pricingSaveOverrides` |
+| Fleet review board | `desktop.fleetReviewRead`, `desktop.fleetReviewForget` |
+| Brief board UI (the `briefs.*` MCP side stays) | `desktop.loadBriefBoard`, `desktop.moveBriefCard` |
+| Manager replacement, request prepare, dispatch history, task inspector | `desktop.managerReplacement`, `desktop.managerRequestPrepare`, `desktop.dispatchHistoryRead`, `desktop.taskInspectorOpen/Edit` |
+| Workflow agent viewer | `desktop.workflowAgentConversation`, `desktop.workflowAgentTranscript` |
+| Worktree management UI | `desktop.worktreeCreate/Info/Remove` |
+| Host status panels | `desktop.agentRuntimeStatus`, `desktop.keepWarmHeartbeats`, `desktop.sessionGrantReconcile`, `desktop.toolsStatus`, `desktop.agentSuggestTitle` |
+| Federation peer config editor | `federation.peersConfig`, `federation.savePeersConfig` |
+| Sharing info, usage pacing, commit numstat | `remote.sharingInfo`, `usage.pacingSchedule`, `usage.setPacingSchedule`, `git.commitNumstat` |
+
+Not deletable, although Electron is their only *client*: `agents.dispatchPrepare`,
+`agents.dispatchReplay` and `fleet.dispatchCapabilities` are hub-to-hub, and
+`fs.watch`/`fs.unwatch` are plugin API.
+
+Several entries above (manager replacement, worktrees, profile accounts,
+pricing) look like real features that native has not built yet, rather than
+Electron leftovers. They need a yes/no each before deletion. After this
+cleanup, `desktop.*` is empty and the namespace is gone.
 
 ---
 
-## 6. Roadmap (PR-sized and ordered)
+## 6. God-object refactors
 
-Each step must leave the build green on its own and change no behaviour
-unless stated. Native leads, because only native has to move fast.
+These are allowed to change structure, not behaviour. Each is a sequence of
+small PRs that keep tests green.
 
-**Phase 0: language (this doc)**
-1. Agree the glossary and the open questions below.
-2. Add `.rivet/context/paradigms/ubiquitous-language.md` (glossary only),
-   link it from `CLAUDE.md`, and make it the review reference.
+### Native
 
-**Phase 1: cheap native renames (mechanical)**
-3. `harness.rs` → `dev/fixture_hub.rs`; `harness_binaries.rs` → `launch/provider_cli.rs`.
-4. `host.rs`/`host/` → `embedded/`; `controller::Worker` → `ControllerLoop`; `Worker.jobs` → `in_flight`.
-5. Disambiguate collisions: `updates::Handoff` → `InstallerHelper`,
-   `hosts::Limits` → `QueueLimits`, `model::Limits` → `UsageWindows`,
-   `controller::Card` → `PendingRequestId`, the six `Receipt`s named by what
-   they receipt.
+- **`controller::View`** (every context's state in one struct) becomes a
+  struct of slices: `sessions`, `conversation`, `launch`, `fleet`, `usage`,
+  `workspace`, `topology`, `shell`. Do it in three steps:
+  1. Move fields into the slices.
+  2. Change views to borrow the slice they render.
+  3. Make each slice's fields private behind query methods. The UI stops
+     reaching into `Arc<Value>` documents (`session_open`, `session_unseen`,
+     `project_registry`, `usage`); each slice exposes typed answers such as
+     `is_paused(id)`, `unseen(id)` and `accounts()`.
+- **`View.requests: BTreeMap<&str, RequestState>`** (65 string lookups)
+  becomes typed `Slot<T>` fields on the owning slice: `Slot<Vec<jobs::Job>>`,
+  `Slot<hosts::Snapshot>` and so on. A slot holds the parsed domain type,
+  not `Value`.
+- **`features::Request`** (about 75 variants) becomes one enum per context
+  (`workspace::Request`, `fleet::Request`, …), each with a `run(&Backend)`
+  next to its own wire calls. `Command::Request` wraps a `ContextRequest`
+  enum of those.
+- **`controller::Worker`** becomes `ControllerLoop`:
+  - The run loop, connection and event fan-out stay.
+  - `complete()` (one match of about 700 lines) becomes a call to the
+    owning context's `apply(completion, &mut slice)`.
+  - Terminal management (lines 3198–3782) moves to `sessions/terminal`.
+  - Event folding (lines 1965–2240) moves per context.
+- **`model.rs`** splits four ways:
+  - the `Session` read model → `sessions/session.rs`, with typed `subagents`,
+    `skills`, `approval` and `questions` in place of `Value`;
+  - transcript paging → `conversation/transcript.rs`;
+  - model naming and alias learning, including the global `ALIAS_VERSIONS`
+    `RwLock` → `launch/model_catalog.rs`, owned by the catalog instead of
+    a global;
+  - the slash menu → `ui/` (composer).
 
-**Phase 2: shared kernel**
-6. Create `workspacer-kernel` with `SessionId`, `Provider`, `Transport`,
-   `SessionStatus`, and adopt it in native `Session`, `NewSession` and
-   `Action`. Serde-transparent, so the wire is unchanged.
-7. Generate method/event consts from `hub-vocabulary.json`, and replace the
-   string literals in native.
+### Hub
 
-**Phase 3: native context folders and ACL**
-8. Move modules into the §4 folders. Each move is its own PR, with
-   `pub use` shims for one release if needed.
-9. Carve `model.rs` into `sessions/session.rs`, `conversation/transcript.rs`
-   and `launch/model_catalog.rs`.
-10. Create `wire/`, and move every `parse(&Value)` and method string there.
-    Add a test (like the existing `tokens.rs` literal check) that fails if
-    `ui/` mentions `serde_json`.
+- **`runtime::Options`** is a builder, a service locator (about 45
+  `Option<Arc<Service>>`) and a handler map. Split it into:
+  - a `Registrar`, which handles registration, namespace ownership and the
+    duplicate check;
+  - a `Services` struct, built once and given to each context's `install`.
+- **`services/sessions.rs`** depends directly on 16 sibling modules.
+  - Its fleet reach-ins (wakes, manager replacements, task store, fleet
+    review, workflow artifacts) go behind a `FleetHooks` trait owned by
+    Fleet, so Sessions no longer depends on the Fleet implementation.
+  - Snapshot enrichment (`snapshots::with_host_metadata`) becomes a list of
+    `SnapshotEnricher`s that each context registers.
+- **String-`match` services** (`fn call(&self, method, params)` in sessions,
+  stores, work_queue, jobs, terminals, remote_admin) become one typed
+  handler per method, with `serde` params structs. This is where most of
+  the ~171 `["sessionId"]` index sites disappear.
 
-**Phase 4: native controller split**
-11. Split `View` into per-context slices.
+### Engine
+
+- **`SessionStore`** (about 35 `DashMap`s) splits into:
+  - `SessionRegistry`, the only writer of `SessionState`, through named
+    methods (it replaces `update_state(FnOnce)`);
+  - `PtyHub` (PTY handles, output ring, paste, screen scraping);
+  - `ManagedChannels` (the 12 per-capability channels);
+  - `AccountUsageCache`.
+- **`daemon/api.rs`** splits by resource (`sessions`, `controls`, `pending`,
+  `conversation`, `tasks`, `usage`, `streams`). Provider branches move behind
+  the `ProviderAdapter` trait.
+- **`providers/codex.rs` and `providers/claude_stream.rs`** become folders
+  split along their existing sections: translate, requests, client, spawn,
+  turns. The Claude context-inventory scanner moves to
+  `session/inventory.rs`.
+
+---
+
+## 7. Roadmap (PR-sized and ordered)
+
+Each step must leave the build green on its own. Native leads. Steps in
+different phases can run in parallel unless they are marked *after*.
+
+**Phase 0: language**
+1. Glossary as `.rivet/context/paradigms/ubiquitous-language.md`, linked
+   from `CLAUDE.md`.
+
+**Phase 1: kernel (TUI included)**
+2. `crates/workspacer-kernel`, with:
+   - the ids `SessionId`, `AgentId`, `PendingRequestId`, `JobId`,
+     `HostName`, `ProfileId`;
+   - the enums `Provider`, `Transport`, `SessionStatus`;
+   - method and event consts generated from `hub-vocabulary.json`, with a
+     check test that fails when the two drift.
+3. Adopt it in native (`Session`, `NewSession`, `Action`) and in the TUI
+   (`types.rs`), using serde-transparent types so the wire is unchanged.
+4. Adopt it in hub-rs at the boundaries (`Caller`, snapshot keys) and in
+   claudemon (`SessionState.provider`, `transport`).
+
+**Phase 2: cheap native renames**
+5. `harness.rs` → `dev/fixture_hub.rs`; `harness_binaries.rs` → `launch/provider_cli.rs`; `host/` → `embedded/`.
+6. Disambiguate the colliding names:
+   - `Worker` → `ControllerLoop`;
+   - `updates::Handoff` → `InstallerHelper`;
+   - `model::Limits` → `UsageWindows`;
+   - `hosts::Limits` → `QueueLimits`;
+   - `controller::Card` → `PendingRequestId`;
+   - the six `Receipt` types, each named for what it acknowledges.
+7. UI copy: agent → session wherever the row or entity is meant (§2).
+   Config keys under `agents.*` in `config.yaml` stay; renaming them would
+   need a migration and buys nothing.
+
+**Phase 3: native folders, ACL and god objects** (§4, §6)
+8. Move modules into the context folders, one context per PR.
+9. Create `wire/`: move all `parse(&Value)` and method strings into it, and
+   add a test that fails if `ui/` uses `serde_json`.
+10. Split `model.rs`.
+11. Split `View` into slices, then convert `requests` to typed slots.
 12. Split `features::Request` per context.
-13. Replace the `requests` string map with typed slots.
-14. Give `complete()` per-context handlers.
+13. Give `complete()` per-context `apply`.
 
-**Phase 5: hub contexts and namespaces**
-15. Add the `Registrar` with the duplicate-method panic and namespace check,
-    without moving anything yet.
-16. Move `services/*` into context folders, one context per PR.
-17. Add the new method names with aliases (§5); move native to them;
-    regenerate `hub-vocabulary.json` with a `deprecated` marker.
-18. Add a typed `SessionSnapshot` view over the session-row map.
+**Phase 4: bus cleanup** (§5)
+14. Delete the Electron-only methods you confirm from §5b, with their
+    service code.
+15. Add the `Registrar`: namespace ownership plus a panic on duplicate
+    registration.
+16. Apply the §5a renames, one namespace per PR, updating every in-tree
+    caller. Regenerate `hub-vocabulary.json` and the kernel consts.
+
+**Phase 5: hub contexts and god objects**
+17. Move `services/*` into context folders, one context per PR.
+18. Split `Options` into `Registrar` and `Services`; add `FleetHooks` and
+    `SnapshotEnricher`.
+19. Convert the string-`match` services to typed per-method handlers.
+20. Add a typed `SessionSnapshot` view over the session-row map, then
+    replace the storage.
 
 **Phase 6: engine**
-19. Add the `SessionSnapshot` DTO and `contracts/session-snapshot.schema.json`,
-    with contract tests in claudemon, hub-rs and native.
-20. Add the `ProviderAdapter` trait; port one provider at a time, starting
-    with the smallest (`pi`, `opencode`), then `copilot`, `antigravity`,
-    `claude_stream`, `codex`.
-21. Split `SessionStore`, and retire `update_state(FnOnce)` in favour of named
-    methods.
-
-Phases 1–4 are native-only and can run in parallel with 5–6.
+21. Separate the `SessionSnapshot` DTO from `SessionState`, and add
+    `contracts/session-snapshot.schema.json` with contract tests in all
+    three crates.
+22. Add the `ProviderAdapter` trait. Port the providers one at a time, in
+    this order: `pi`, `opencode`, `copilot`, `antigravity`, `claude_stream`,
+    `codex`.
+23. Split `SessionStore` and `daemon/api.rs`; retire `update_state(FnOnce)`.
+24. Split `codex.rs` and `claude_stream.rs` into folders.
 
 ---
 
-## 7. Guardrails, so the language does not drift back
+## 8. Guardrails, so the language does not drift back
 
-- **The glossary is the reference in review.** A new type or method that
-  uses an *avoid* term needs a reason.
+- **The glossary is the reference in review.** A new type, method or UI
+  string that uses an *avoid* term needs a reason.
 - **Tests that enforce the boundaries:**
   - `ui/` does not use `serde_json`;
   - every registered method's namespace belongs to its context;
   - no duplicate registration;
-  - every vocabulary entry has a handler;
+  - every vocabulary entry has a handler, and every handler has an entry;
+  - no `desktop.*` namespace;
   - provider string literals stay out of `claudemon/src/daemon` and
     `session/store.rs`.
-- **Rivet context docs per context.** Several already exist (`fleet-manager`,
-  `session-lifecycle`, `usage-accounting`, …). Add a `context:` tag that
-  matches §3 so `rivet.context-recommend` groups them.
+- **Rivet context docs per context.** Add a `context:` tag matching §3 so
+  `rivet.context-recommend` groups them.
 
 ---
 
-## 8. Open questions (decisions for the owner)
+## 9. Decisions
 
-1. **Session vs agent in the product UI.** The plan uses *Session* for the
-   entity and *Agent* for the AI. If the UI says "agents" everywhere, we can
-   keep that word in user-facing text only. Is that acceptable?
-2. **Host vs node.** `nodes.*` (the external worker-node registry) and Hosts
-   (the local hub plus peers) look like the same concept seen from two
-   features. Merge them under *Host*, or keep *Node* as "a Host that only
-   runs work and has no UI"?
-3. **Rename bus methods, or only the code?** §5 is additive and aliased.
-   The cheaper option is to rename only Rust types and modules, and freeze
-   the bus vocabulary until Electron and `/app` are gone.
-4. **Kernel crate.** Is a new workspace crate OK, or should the kernel live
-   in `services/hub-rs` and claudemon depend on it?
-5. **TUI.** Should it adopt the kernel in Phase 2, or stay on its own types
-   until later?
+| # | Question | Decision |
+|---|---|---|
+| 1 | Session vs agent | **Session** everywhere for the entity: code, bus and UI copy. "Agent" only for the AI actor. |
+| 2 | Host vs node | **Not the same mechanism, one vocabulary.** *Host* is the umbrella term. A Host is local, a **Peer** (its own Hub, federated) or a **Node** (no Hub, attaches to ours as a provider, power controlled by us). `nodes.*` keeps its name; "worker node" and `brain` go. Native shows no Nodes today: the TUI and phone client do. Showing them in the native Hosts view is a later feature, not part of this plan. |
+| 3 | Keep old bus names? | **No aliases.** Rename with all in-tree callers in one PR. Delete Electron-only methods (§5b, pending a yes/no per feature row). Exceptions: hub-to-hub methods, MCP tool names, plugin API. |
+| 4 | Kernel crate | **Its own crate**, `crates/workspacer-kernel`. It cannot live in hub-rs: claudemon sits below hub-rs, and the TUI must not link hub-rs. |
+| 5 | TUI | **Early.** It adopts the kernel in Phase 1, together with native. |
+| — | God objects | **In scope** (§6). |
