@@ -316,12 +316,10 @@ Three exceptions, because the other side can run a different version:
 
 These 48 methods have no caller in native, the TUI, the phone client, MCP,
 plugins or other hub code. I checked each with a reference sweep over all
-225 vocabulary methods. **Default: delete the method and the service code
-only it reaches.** Strike any row whose feature should be ported to native
-instead. Ported features come back under a context namespace, not
-`desktop.*`.
+225 vocabulary methods. **Decision: delete all of them.** The features below
+are dropped with Electron and will not be built in native.
 
-| Feature lost if deleted | Methods |
+| Feature dropped | Methods |
 |---|---|
 | Pure Electron plumbing (no loss) | `desktop.filePickerList`, `desktop.readFileBytes`, `desktop.installUiFont`, `ui.fonts`, `app.supervisorHome`, `plugins.prepareLaunch`, `sessionOpen.set` |
 | Already dead: no Rust handler or no caller | `replay.open/read/seek/diff/close` (also remove from `plugins/examples/transcript-timeline`), `push.unsubscribe` |
@@ -340,10 +338,24 @@ Not deletable, although Electron is their only *client*: `agents.dispatchPrepare
 `agents.dispatchReplay` and `fleet.dispatchCapabilities` are hub-to-hub, and
 `fs.watch`/`fs.unwatch` are plugin API.
 
-Several entries above (manager replacement, worktrees, profile accounts,
-pricing) look like real features that native has not built yet, rather than
-Electron leftovers. They need a yes/no each before deletion. After this
-cleanup, `desktop.*` is empty and the namespace is gone.
+**Delete the entry points, not shared services.** Most of these methods
+are thin handlers over services that other contexts still use:
+
+- `worktrees` (spawn, lifecycle, cleanup chores);
+- `manager_replacements` and `manager_requests` (fleet core: wakes,
+  sessions, workflows, remote dispatch);
+- `fleet_review` (sessions, spawn, wakes);
+- `pricing` (analytics);
+- `profile_accounts` (account setup, live controls);
+- `provider_utilities` (titles, spawn plan);
+- `desktop_workflows` (workflow artifacts).
+
+For these, remove the handler and then any function that only the handler
+reached. Modules registered from `services/mod.rs` alone (`host_status`,
+`usage_prefs`, and `ui_assets` once `ui.fonts` and `desktop.installUiFont`
+go) are candidates for deleting whole; confirm with a reference check at
+deletion time. After this cleanup `desktop.*` is empty and the namespace
+is gone.
 
 ---
 
@@ -466,8 +478,8 @@ different phases can run in parallel unless they are marked *after*.
 13. Give `complete()` per-context `apply`.
 
 **Phase 4: bus cleanup** (§5)
-14. Delete the Electron-only methods you confirm from §5b, with their
-    service code.
+14. Delete the 48 Electron-only methods from §5b and the code only they
+    reach. Do it first in Phase 4: it shrinks what the renames touch.
 15. Add the `Registrar`: namespace ownership plus a panic on duplicate
     registration.
 16. Apply the §5a renames, one namespace per PR, updating every in-tree
@@ -516,7 +528,7 @@ different phases can run in parallel unless they are marked *after*.
 |---|---|---|
 | 1 | Session vs agent | **Session** everywhere for the entity: code, bus and UI copy. "Agent" only for the AI actor. |
 | 2 | Host vs node | **Not the same mechanism, one vocabulary.** *Host* is the umbrella term. A Host is local, a **Peer** (its own Hub, federated) or a **Node** (no Hub, attaches to ours as a provider, power controlled by us). `nodes.*` keeps its name; "worker node" and `brain` go. Native shows no Nodes today: the TUI and phone client do. Showing them in the native Hosts view is a later feature, not part of this plan. |
-| 3 | Keep old bus names? | **No aliases.** Rename with all in-tree callers in one PR. Delete Electron-only methods (§5b, pending a yes/no per feature row). Exceptions: hub-to-hub methods, MCP tool names, plugin API. |
+| 3 | Keep old bus names? | **No aliases.** Rename with all in-tree callers in one PR. Delete all 48 Electron-only methods (§5b); those features are dropped, not ported. Exceptions: hub-to-hub methods, MCP tool names, plugin API. |
 | 4 | Kernel crate | **Its own crate**, `crates/workspacer-kernel`. It cannot live in hub-rs: claudemon sits below hub-rs, and the TUI must not link hub-rs. |
 | 5 | TUI | **Early.** It adopts the kernel in Phase 1, together with native. |
 | — | God objects | **In scope** (§6). |
