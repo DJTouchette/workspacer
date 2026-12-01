@@ -67,6 +67,16 @@ impl RustOptions {
     }
 }
 
+/// A notice-only view while the backend starts. It keeps the channel's
+/// terminal feed: the window waits on that feed and the worker adopts it.
+fn placeholder(views: &watch::Sender<Arc<View>>, notice: String) -> View {
+    View {
+        notice,
+        terminal_feed: views.borrow().terminal_feed.clone(),
+        ..Default::default()
+    }
+}
+
 pub(super) async fn run(
     options: RustOptions,
     commands: mpsc::Receiver<Command>,
@@ -78,10 +88,10 @@ pub(super) async fn run(
     if options.electron_import != super::electron_import::ElectronImport::Off
         && let Some(sources) = super::electron_import::Sources::detect()
     {
-        views.send_replace(Arc::new(View {
-            notice: "Importing settings and sessions from the Electron app…".into(),
-            ..Default::default()
-        }));
+        views.send_replace(Arc::new(placeholder(
+            &views,
+            "Importing settings and sessions from the Electron app…".into(),
+        )));
         let (mode, target) = (options.electron_import, options.directory.clone());
         let imported = tokio::task::spawn_blocking(move || {
             super::electron_import::run(mode, &sources, &target)
@@ -104,10 +114,10 @@ pub(super) async fn run(
             Err(error) => tracing::warn!("Electron import failed; starting fresh: {error:#}"),
         }
     }
-    views.send_replace(Arc::new(View {
-        notice: "Starting Rust backend…".into(),
-        ..Default::default()
-    }));
+    views.send_replace(Arc::new(placeholder(
+        &views,
+        "Starting Rust backend…".into(),
+    )));
     let (preferred_hub_port, preferred_mcp_port) =
         (options.preferred_hub_port, options.preferred_mcp_port);
     let mut hub_options = workspacer_hub::Options::default();
@@ -259,6 +269,20 @@ fn listen_address(saved: Option<u16>, name: &str) -> std::net::SocketAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window waits on the feed it saw when it opened; the startup
+    /// notices published before the worker must not swap in another.
+    #[test]
+    fn startup_notices_keep_the_terminal_feed() {
+        let (controller, _commands, views) = crate::controller::Controller::channels();
+        let waited_on = controller.views.borrow().terminal_feed.clone();
+        views.send_replace(Arc::new(placeholder(&views, "Importing…".into())));
+        views.send_replace(Arc::new(placeholder(&views, "Starting…".into())));
+        let view = controller.views.borrow();
+        assert_eq!(view.notice, "Starting…");
+        assert!(Arc::ptr_eq(&view.terminal_feed, &waited_on));
+    }
+
     #[test]
     fn a_stand_in_for_a_busy_preferred_port_is_not_saved() {
         assert!(keeps_port(None, None, 40123));

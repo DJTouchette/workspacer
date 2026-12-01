@@ -941,10 +941,19 @@ impl Workspace {
                 }
             }
         });
-        let feed = controller.views.borrow().terminal_feed.clone();
+        // Follows the feed of the latest view, so a view published with a
+        // feed of its own cannot leave this waiting on one nobody fills.
+        let mut feeds = controller.views.clone();
         let terminal_wake = cx.spawn(async move |this, cx| {
             loop {
-                feed.ready().await;
+                let feed = feeds.borrow_and_update().terminal_feed.clone();
+                let ready = std::pin::pin!(feed.ready());
+                let changed = std::pin::pin!(feeds.changed());
+                if let futures_util::future::Either::Right((Err(_), _)) =
+                    futures_util::future::select(ready, changed).await
+                {
+                    break;
+                }
                 if this
                     .update(cx, |this, cx| this.drain_terminals(cx))
                     .is_err()
