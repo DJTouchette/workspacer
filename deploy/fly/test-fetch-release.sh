@@ -54,7 +54,7 @@ make_bundle() {
   local omit=" $* "
   local root="$TMP/build/$name/workspacer-server"
   rm -rf "$TMP/build/$name"
-  mkdir -p "$root/web/assets"
+  mkdir -p "$root"
   local f
   for f in workspacer-rust claudemon; do
     case "$omit" in *" $f "*) continue ;; esac
@@ -63,10 +63,6 @@ make_bundle() {
     # pipeline and a chmod is one of the things fetch-release.sh owes the image.
     chmod 0644 "$root/$f"
   done
-  case "$omit" in *" web "*) rm -rf "$root/web" ;; *)
-    echo '<!doctype html><title>app</title>' >"$root/web/index.html"
-    echo 'console.log(1)' >"$root/web/assets/index.js" ;;
-  esac
   case "$omit" in *" build-stamp "*) : ;; *)
     WKS_STAMP_COMPONENT=server WKS_STAMP_INSTALL=release \
     WKS_STAMP_VERSION=0.150.0-nightly.202608270800 \
@@ -102,7 +98,7 @@ assert_file "$TMP/out-good/workspacer-rust" "workspacer is installed"
 assert_file "$TMP/out-good/claudemon"        "claudemon hook/diagnostic CLI is installed"
 assert_file "$TMP/out-good/claudemon"  "claudemon is installed"
 assert_file "$TMP/out-good/build-stamp" "the stamp travels with the files"
-assert_file "$TMP/out-good/web/index.html" "the web app comes along"
+assert_no_file "$TMP/out-good/web" "and no web client (the /app bundle is gone)"
 assert_exec "$TMP/out-good/workspacer-rust" "binaries are made executable (the archive's 0644 is not enough)"
 assert_exec "$TMP/out-good/claudemon"        "including claudemon"
 assert_grep "$out" "stamp verified: tag=nightly" "says which stamp it accepted"
@@ -170,15 +166,15 @@ assert_grep "$out" "missing 1 file(s) this image needs: workspacer-rust" "names 
 assert_grep "$out" "Bundle standalone server" "and points at the release step that owes it"
 
 # The hub asks for a different set, and gets its own answer.
-make_bundle noweb nightly "$REAL_SHA" web
-fetch "$TMP/out-noweb" WKS_RELEASE_TAG=nightly \
-  WKS_RELEASE_REQUIRE="workspacer-rust web/index.html build-stamp" WKS_RELEASE_CHMOD=workspacer-rust
-assert_rc "$rc" 1 "the hub's own require-list catches a bundle with no web app"
-assert_grep "$out" "web/index.html" "naming the path it wanted"
+make_bundle nostamp nightly "$REAL_SHA" build-stamp
+fetch "$TMP/out-nostamp" WKS_RELEASE_TAG=nightly \
+  WKS_RELEASE_REQUIRE="workspacer-rust build-stamp" WKS_RELEASE_CHMOD=workspacer-rust
+assert_rc "$rc" 1 "the hub's own require-list catches a bundle with no stamp"
+assert_grep "$out" "build-stamp" "naming the path it wanted"
 
 make_bundle hubok nightly "$REAL_SHA"
 fetch "$TMP/out-hubok" WKS_RELEASE_TAG=nightly \
-  WKS_RELEASE_REQUIRE="workspacer-rust web/index.html build-stamp" WKS_RELEASE_CHMOD=workspacer-rust
+  WKS_RELEASE_REQUIRE="workspacer-rust build-stamp" WKS_RELEASE_CHMOD=workspacer-rust
 assert_rc "$rc" 0 "and passes on a complete one"
 assert_exec "$TMP/out-hubok/workspacer-rust" "chmodding only what it was asked to chmod"
 

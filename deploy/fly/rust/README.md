@@ -39,8 +39,8 @@ docker build -f deploy/fly/rust/Dockerfile \
   -t workspacer-rust-combined:preview .
 ```
 
-`WKS_WITH_WEBAPP=0` skips the web renderer build; compiled `/m` assets remain.
-The final image checks reject Go backend executables, the private Node companion
+The browser and phone clients (`/remote`, `/m`) are compiled into the hub; there
+is no separate web bundle. The final image checks reject Go backend executables, the private Node companion
 and baked account/volume state.
 Builds use the repository root as context. The Dockerfile-specific ignore file
 excludes target directories, node_modules, logs and existing dist output.

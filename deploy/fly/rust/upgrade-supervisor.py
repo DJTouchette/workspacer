@@ -10,7 +10,7 @@ HUB = '''    # Rust backend roles v1: hub UID10002, worker UID10001.
         '--host', '127.0.0.1', '--hub-port', '7895', '--nodes-file', '',
         '--config-dir', hc+'/workspacer', '--data-dir', hc+'/workspacer-hub',
         '--tokens-file', hc+'/workspacer/tokens.json', '--peers-file', hc+'/workspacer/peers.json',
-        '--plugins-dir', hc+'/workspacer/plugins', '--webapp-dir', '/usr/local/share/workspacer/web',
+        '--plugins-dir', hc+'/workspacer/plugins',
         '--push-dir', hc+'/workspacer-hub', '--examples-dir', '/usr/local/share/workspacer/examples',
         '--uploads-to-worker', '--trusted-host', dns, '--plugin-origin', 'https://'+dns+':8443']
     if approval['jobsEnabled'] or approval.get('ownerOnlyJobsEnabled', False):

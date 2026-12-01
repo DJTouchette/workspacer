@@ -187,7 +187,7 @@ def boot():
     hc = home+'/.config'
     hub = spawn(['hub', '--addr', '127.0.0.1:7895', '--nodes-file', '', '--brain-scope', 'off',
         '--tokens-file', hc+'/workspacer/tokens.json', '--peers-file', hc+'/workspacer/peers.json',
-        '--plugins-dir', hc+'/workspacer/plugins', '--webapp-dir', '/usr/local/share/workspacer/web',
+        '--plugins-dir', hc+'/workspacer/plugins',
         '--layout-file', hc+'/workspacer-hub/layout.json', '--push-dir', hc+'/workspacer-hub',
         '--jobs-file', hc+'/workspacer-hub/jobs.json' if (approval['jobsEnabled'] or approval.get('ownerOnlyJobsEnabled', False)) else '',
         '--examples-dir', '/usr/local/share/workspacer/examples',

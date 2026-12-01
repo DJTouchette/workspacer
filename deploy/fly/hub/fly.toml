@@ -96,7 +96,7 @@ kill_timeout = 30
   WKS_HUB_PORT = "7895"
   WKS_HUB_SERVE_ENABLED = "1"
   WKS_HUB_SERVE_PORT    = "443"
-  # A SECOND origin that also routes here, so a browser at /app can frame a
+  # A SECOND origin that also routes here, so a browser client can frame a
   # hub-served plugin cross-origin and that plugin keeps its bus link. Without
   # one the browser must sandbox a same-origin plugin opaque — it could
   # otherwise read the app's host token — and the plugin paints but can talk to
