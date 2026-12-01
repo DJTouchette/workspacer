@@ -318,7 +318,7 @@ mod tests {
             // A session id that merely starts like this one.
             format!("{}\n{SKILLS}\n\nhello", header("s1-x")),
             // The first sentence alone, as a user might quote it.
-            format!("You are running inside Workspacer session s1 with access to the local workspacer MCP facade.\n\nhello"),
+            "You are running inside Workspacer session s1 with access to the local workspacer MCP facade.\n\nhello".to_string(),
             // Prose that starts the same way.
             "You are running inside Workspacer session s1, right? Explain the facade.".into(),
             // The header with no skills line and no separator: cannot be placed.
@@ -330,9 +330,7 @@ mod tests {
             format!("note: {}\n\nhello", manager_launch("s1")),
         ] {
             assert_eq!(none.strip("s1", &text), None, "{text}");
-            if !text.starts_with(&manager_launch("s1")) || !text[manager_launch("s1").len()..].starts_with("\n\n") {
-                assert_eq!(known.strip("s1", &text), None, "{text}");
-            }
+            assert_eq!(known.strip("s1", &text), None, "{text}");
         }
         let mut items = vec![user("You are running inside Workspacer session s1 today")];
         known.strip_items("s1", &mut items);
