@@ -6,11 +6,15 @@
 //! Codex's own verdict. `agents.rename` is the one that is not Codex-only: it
 //! records the Workspacer label on the launch record (so every client shows
 //! it) and, for a live Codex session, also names the Codex thread.
-use super::{Sessions, segment};
+use super::Sessions;
+use super::handlers::{Target, session};
+use crate::runtime::params::{lenient, present};
 use crate::services::sessions::row::SessionRow;
 use anyhow::{Result, anyhow, bail};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use workspacer_kernel::Provider;
+use std::sync::Arc;
+use workspacer_kernel::{Provider, SessionId, methods};
 
 /// Longest label `agents.rename` accepts.
 const MAX_NAME: usize = 200;
@@ -31,11 +35,13 @@ fn daemon_error(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-fn text<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>> {
-    match params.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s)),
-        Some(_) => bail!("{key} must be text"),
+/// An optional text field: absent or `null` is `None`, anything else but
+/// text is refused.
+fn text<'a>(value: &'a Value, key: &str) -> Result<Option<&'a str>> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(s) => Ok(Some(s)),
+        _ => bail!("{key} must be text"),
     }
 }
 
@@ -60,7 +66,7 @@ pub(super) fn review_target(target: &Value) -> Result<Value> {
         }
         Some("commit") => {
             let mut out = json!({"type":"commit","sha":field("sha")?});
-            if let Some(title) = text(target, "title")? {
+            if let Some(title) = text(target.get("title").unwrap_or(&Value::Null), "title")? {
                 out["title"] = json!(title);
             }
             out
@@ -70,69 +76,66 @@ pub(super) fn review_target(target: &Value) -> Result<Value> {
     })
 }
 
+/// `agents.review { sessionId, target, delivery? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Review {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    /// Rebuilt by [`review_target`].
+    target: Value,
+    /// Text, checked here.
+    delivery: Value,
+}
+
+/// `agents.setGoal { sessionId, objective?, status?, tokenBudget? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct SetGoal {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    /// Text, checked here.
+    objective: Value,
+    /// Text, checked here.
+    status: Value,
+    /// Absent leaves the budget alone; `null` clears it.
+    #[serde(deserialize_with = "present")]
+    token_budget: Option<Value>,
+}
+
+/// `agents.windowsSandboxSetup { sessionId, mode? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct WindowsSandboxSetup {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    /// Text, checked here.
+    mode: Value,
+}
+
+/// `agents.rename { sessionId, name }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Rename {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    /// Text, checked here.
+    name: Value,
+}
+
 impl Sessions {
-    pub(super) async fn codex_call(&self, method: &str, params: Value) -> Result<Value> {
-        let id = segment(params["sessionId"].as_str().unwrap_or(""))?.to_owned();
-        if self
-            .remote_proxies
-            .read()
-            .unwrap()
-            .contains_key(id.as_str())
-            || self
-                .rows
-                .read()
-                .unwrap()
-                .get(id.as_str())
-                .is_some_and(|row| SessionRow::new(row).is_remote())
-        {
+    /// The local session a Codex extra names: a remote session's extras run
+    /// on its owning hub.
+    fn codex_session(&self, method: &str, id: &Option<SessionId>) -> Result<String> {
+        let id = session(id)?.to_owned();
+        if self.is_remote(&id) {
             bail!("{method} for a remote session runs on its owning hub");
         }
-        let root = format!("/sessions/{id}");
-        let (path, payload) = match method {
-            "agents.review" => {
-                let target = review_target(params.get("target").unwrap_or(&Value::Null))?;
-                let body = json!({"target":target});
-                // Inline only: detached delivery is deprecated (Codex 0.159)
-                // and runs on a thread whose findings this session never sees.
-                match text(&params, "delivery")? {
-                    None | Some("inline") => {}
-                    Some(_) => {
-                        bail!("delivery must be \"inline\" (detached reviews are not supported)")
-                    }
-                }
-                (format!("{root}/review"), body)
-            }
-            "agents.setGoal" => {
-                let mut body = json!({});
-                for key in ["objective", "status"] {
-                    if let Some(value) = text(&params, key)? {
-                        body[key] = json!(value);
-                    }
-                }
-                match params.get("tokenBudget") {
-                    None => {}
-                    Some(Value::Null) => body["tokenBudget"] = Value::Null,
-                    Some(v) if v.as_i64().is_some_and(|n| n > 0) => body["tokenBudget"] = v.clone(),
-                    Some(_) => bail!("tokenBudget must be a positive integer or null"),
-                }
-                if body.as_object().is_some_and(|b| b.is_empty()) {
-                    bail!("agents.setGoal needs an objective, a status or a tokenBudget");
-                }
-                (format!("{root}/goal"), body)
-            }
-            "agents.clearGoal" => (format!("{root}/goal/clear"), json!({})),
-            "agents.windowsSandboxSetup" => {
-                let mut body = json!({});
-                match text(&params, "mode")? {
-                    None => {}
-                    Some(m @ ("elevated" | "unelevated")) => body["mode"] = json!(m),
-                    Some(_) => bail!("mode must be \"elevated\" or \"unelevated\""),
-                }
-                (format!("{root}/windows-sandbox/setup"), body)
-            }
-            "agents.rename" => return self.rename(&id, &params).await,
-            _ => bail!("unknown codex extra"),
-        };
+        Ok(id)
+    }
+
+    /// Hand one extra to the session's live codex driver.
+    async fn codex_extra(&self, path: String, payload: Value) -> Result<Value> {
         let reply = self
             .request("POST", path, Some(payload))
             .await
@@ -140,11 +143,74 @@ impl Sessions {
         Ok(json!({"ok":true,"result":reply["result"].clone()}))
     }
 
+    /// `agents.review`.
+    pub(super) async fn review(self: Arc<Self>, params: Review) -> Result<Value> {
+        let id = self.codex_session(methods::AGENTS_REVIEW, &params.session_id)?;
+        let target = review_target(&params.target)?;
+        let body = json!({"target":target});
+        // Inline only: detached delivery is deprecated (Codex 0.159)
+        // and runs on a thread whose findings this session never sees.
+        match text(&params.delivery, "delivery")? {
+            None | Some("inline") => {}
+            Some(_) => {
+                bail!("delivery must be \"inline\" (detached reviews are not supported)")
+            }
+        }
+        self.codex_extra(format!("/sessions/{id}/review"), body)
+            .await
+    }
+
+    /// `agents.setGoal`.
+    pub(super) async fn set_goal(self: Arc<Self>, params: SetGoal) -> Result<Value> {
+        let id = self.codex_session(methods::AGENTS_SET_GOAL, &params.session_id)?;
+        let mut body = json!({});
+        for (key, value) in [("objective", &params.objective), ("status", &params.status)] {
+            if let Some(value) = text(value, key)? {
+                body[key] = json!(value);
+            }
+        }
+        match params.token_budget {
+            None => {}
+            Some(Value::Null) => body["tokenBudget"] = Value::Null,
+            Some(v) if v.as_i64().is_some_and(|n| n > 0) => body["tokenBudget"] = v,
+            Some(_) => bail!("tokenBudget must be a positive integer or null"),
+        }
+        if body.as_object().is_some_and(|b| b.is_empty()) {
+            bail!("agents.setGoal needs an objective, a status or a tokenBudget");
+        }
+        self.codex_extra(format!("/sessions/{id}/goal"), body).await
+    }
+
+    /// `agents.clearGoal`.
+    pub(super) async fn clear_goal(self: Arc<Self>, params: Target) -> Result<Value> {
+        let id = self.codex_session(methods::AGENTS_CLEAR_GOAL, &params.session_id)?;
+        self.codex_extra(format!("/sessions/{id}/goal/clear"), json!({}))
+            .await
+    }
+
+    /// `agents.windowsSandboxSetup`.
+    pub(super) async fn windows_sandbox_setup(
+        self: Arc<Self>,
+        params: WindowsSandboxSetup,
+    ) -> Result<Value> {
+        let id = self.codex_session(methods::AGENTS_WINDOWS_SANDBOX_SETUP, &params.session_id)?;
+        let mut body = json!({});
+        match text(&params.mode, "mode")? {
+            None => {}
+            Some(m @ ("elevated" | "unelevated")) => body["mode"] = json!(m),
+            Some(_) => bail!("mode must be \"elevated\" or \"unelevated\""),
+        }
+        self.codex_extra(format!("/sessions/{id}/windows-sandbox/setup"), body)
+            .await
+    }
+
     /// Name a session: the Workspacer label (launch record) and, for a live
     /// Codex session, its thread (`thread/name/set`) — so `codex resume` and
     /// the Codex TUI show the same name.
-    async fn rename(&self, id: &str, params: &Value) -> Result<Value> {
-        let name = text(params, "name")?
+    pub(super) async fn rename(self: Arc<Self>, params: Rename) -> Result<Value> {
+        let id = self.codex_session(methods::AGENTS_RENAME, &params.session_id)?;
+        let id = id.as_str();
+        let name = text(&params.name, "name")?
             .map(str::trim)
             .filter(|n| !n.is_empty())
             .ok_or_else(|| anyhow!("agents.rename requires {{ sessionId, name }}"))?;

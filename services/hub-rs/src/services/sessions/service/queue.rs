@@ -2,14 +2,17 @@
 //! message queue (`services::sessions::message_queue`). Delivery always goes through the
 //! same internal send path as `agents.sendMessage` (`send::send_message`),
 //! as a human's message: the queue only ever holds what a person typed.
-use super::{Sessions, segment, send::MessageOutcome};
+use super::handlers::{Target, session};
+use super::{Sessions, send::MessageOutcome};
 use crate::protocol::Event;
+use crate::runtime::params::lenient;
 use crate::services::sessions::message_queue::{Delivery, Entry, QueueConflict, valid_id};
-use crate::services::sessions::row::SessionRow;
 use anyhow::{Result, anyhow, bail};
 use claudemon::session::Delivery as SendDelivery;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use workspacer_kernel::SessionId;
 
 /// How often queued sessions are re-evaluated without a new row (startup,
 /// and the stale-turn fallback).
@@ -17,20 +20,76 @@ const TICK: Duration = Duration::from_secs(2);
 /// How often queues are pruned against the daemon's FULL inventory.
 const PRUNE_EVERY: Duration = Duration::from_secs(10 * 60);
 
-fn text_param<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
-    match params.get(key) {
-        Some(Value::String(text)) => Ok(text),
-        None | Some(Value::Null) => bail!("{key} is required"),
-        Some(_) => bail!("{key} must be text"),
+/// A required text field: absent or `null` is missing, anything else but
+/// text is refused.
+fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
+    match value {
+        Value::String(text) => Ok(text),
+        Value::Null => bail!("{key} is required"),
+        _ => bail!("{key} must be text"),
     }
 }
 
-fn entry_param(params: &Value) -> Result<&str> {
-    let id = text_param(params, "id")?;
+/// The queued message a method names (`id`).
+fn entry(id: &Value) -> Result<&str> {
+    let id = required(id, "id")?;
     if !valid_id(id) {
         bail!("invalid queued message id");
     }
     Ok(id)
+}
+
+/// `sessions.queueAdd { sessionId, text }`. Images and attachments are
+/// refused: a queued entry is replayed later as plain text.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct QueueAdd {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    text: Value,
+    attachments: Value,
+    images: Value,
+}
+
+/// `sessions.queueUpdate { sessionId, id, text, expectedText? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct QueueUpdate {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    id: Value,
+    text: Value,
+    expected_text: Value,
+}
+
+/// `sessions.queueRemove { sessionId, id }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct QueueEntry {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    id: Value,
+}
+
+/// `sessions.queueMove { sessionId, id, index }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct QueueMove {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    id: Value,
+    #[serde(deserialize_with = "lenient")]
+    index: Option<u64>,
+}
+
+/// `sessions.queueSendNow { sessionId, id, delivery? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct QueueSendNow {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    id: Value,
+    delivery: Value,
 }
 
 /// Sort a send's typed outcome into the queue's vocabulary: a definite
@@ -46,112 +105,165 @@ pub(super) fn classify(outcome: MessageOutcome) -> Delivery {
 }
 
 impl Sessions {
-    /// One queue method. Every mutation for a session runs under that
-    /// session's queue lock, which delivery also holds.
-    pub(super) async fn queue_call(&self, method: &str, params: Value) -> Result<Value> {
-        let id = segment(params["sessionId"].as_str().unwrap_or(""))?.to_owned();
-        if self
-            .remote_proxies
-            .read()
-            .unwrap()
-            .contains_key(id.as_str())
-            || self
-                .rows
-                .read()
-                .unwrap()
-                .get(id.as_str())
-                .is_some_and(|row| SessionRow::new(row).is_remote())
-        {
+    /// The local session a queue method names: a remote session queues on
+    /// its owning hub.
+    fn queue_session(&self, id: &Option<SessionId>) -> Result<String> {
+        let id = session(id)?.to_owned();
+        if self.is_remote(&id) {
             bail!("queue messages for a remote session on its owning hub");
         }
-        let lock = self.queue.session_lock(&id);
+        Ok(id)
+    }
+
+    /// Run one queue mutation for `id` under that session's queue lock,
+    /// which delivery also holds, then publish and answer with the queue.
+    /// `change` is lazy: it runs only once the lock is held, and answers with
+    /// the reply's fields besides `queue`.
+    async fn queue_change(
+        &self,
+        id: &str,
+        change: impl Future<Output = Result<Value>>,
+    ) -> Result<Value> {
+        let lock = self.queue.session_lock(id);
         let _serial = lock.lock().await;
-        let mut reply = json!({});
-        let outcome = match method {
-            "sessions.queueAdd" => {
-                // A queued entry is replayed later as plain text; images ride
-                // only an immediate agents.sendMessage.
-                if params.get("attachments").is_some_and(|a| !a.is_null())
-                    || params.get("images").is_some_and(|a| !a.is_null())
-                {
-                    bail!(
-                        "queued messages cannot carry images or attachments; send them with agents.sendMessage"
-                    );
-                }
-                if !self.rows.read().unwrap().contains_key(id.as_str()) {
-                    bail!("unknown session");
-                }
-                let entry = self.queue.add(&id, text_param(&params, "text")?).await?;
-                reply["id"] = json!(entry);
-                Ok(())
-            }
-            "sessions.queueUpdate" => {
-                // The text the editor started from: a change made elsewhere
-                // since then is refused rather than overwritten.
-                let expected = match params.get("expectedText") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::String(text)) => Some(text.as_str()),
-                    Some(_) => bail!("expectedText must be text"),
-                };
-                self.queue
-                    .update(
-                        &id,
-                        entry_param(&params)?,
-                        text_param(&params, "text")?,
-                        expected,
-                    )
-                    .await
-            }
-            "sessions.queueResume" => self.queue.resume_sending(&id).await,
-            "sessions.queueRemove" => self.queue.remove(&id, entry_param(&params)?).await,
-            "sessions.queueMove" => {
-                let index = params["index"]
-                    .as_u64()
-                    .ok_or_else(|| anyhow!("index must be a non-negative integer"))?;
-                self.queue
-                    .move_to(&id, entry_param(&params)?, index as usize)
-                    .await
-            }
-            "sessions.queueClear" => self.queue.clear(&id).await,
-            "sessions.queueSendNow" => {
-                let delivery = match params.get("delivery") {
-                    None | Some(Value::Null) => SendDelivery::default(),
-                    Some(Value::String(mode)) => match SendDelivery::from_wire(mode) {
-                        Some(delivery) => delivery,
-                        None => bail!("delivery must be 'steer' or 'now'"),
-                    },
-                    Some(_) => bail!("delivery must be 'steer' or 'now'"),
-                };
-                let entry = entry_param(&params)?.to_owned();
-                let row = self.rows.read().unwrap().get(id.as_str()).cloned();
-                self.queue
-                    .send_now(&id, &entry, row.as_ref(), |entry| {
-                        self.deliver(&id, entry, delivery)
-                    })
-                    .await
-            }
-            _ => bail!("unknown queue method"),
-        };
+        let outcome = change.await;
         // Publish whatever was committed, including a send-now's bookkeeping.
-        self.queue_changed(&id).await;
-        if let Err(error) = &outcome
-            && let Some(conflict) = error.downcast_ref::<QueueConflict>()
-        {
-            // A typed refusal: the caller keeps its edit and sees the newer
-            // text, then chooses to overwrite or discard. Nothing changed.
-            return Ok(json!({
-                "ok": false,
-                "error": conflict.to_string(),
-                "conflict": {"currentText": conflict.current},
-                "queue": self.queue.list(&id),
-            }));
-        }
-        outcome?;
+        self.queue_changed(id).await;
+        let mut reply = match outcome {
+            Ok(reply) => reply,
+            Err(error) => {
+                if let Some(conflict) = error.downcast_ref::<QueueConflict>() {
+                    // A typed refusal: the caller keeps its edit and sees the
+                    // newer text, then chooses to overwrite or discard.
+                    // Nothing changed.
+                    return Ok(json!({
+                        "ok": false,
+                        "error": conflict.to_string(),
+                        "conflict": {"currentText": conflict.current},
+                        "queue": self.queue.list(id),
+                    }));
+                }
+                return Err(error);
+            }
+        };
         // A resume (or send-now) may have lifted a pause, and any change may
         // make the head sendable; let the worker look again.
-        self.queue.kick(&id);
-        reply["queue"] = self.queue.list(&id);
+        self.queue.kick(id);
+        reply["queue"] = self.queue.list(id);
         Ok(reply)
+    }
+
+    /// `sessions.queueAdd`.
+    pub(super) async fn queue_add(self: Arc<Self>, params: QueueAdd) -> Result<Value> {
+        let id = self.queue_session(&params.session_id)?;
+        self.queue_change(&id, async {
+            // A queued entry is replayed later as plain text; images ride
+            // only an immediate agents.sendMessage.
+            if !params.attachments.is_null() || !params.images.is_null() {
+                bail!(
+                    "queued messages cannot carry images or attachments; send them with agents.sendMessage"
+                );
+            }
+            if !self.rows.read().unwrap().contains_key(id.as_str()) {
+                bail!("unknown session");
+            }
+            let entry = self.queue.add(&id, required(&params.text, "text")?).await?;
+            Ok(json!({"id": entry}))
+        })
+        .await
+    }
+
+    /// `sessions.queueUpdate`.
+    pub(super) async fn queue_update(self: Arc<Self>, params: QueueUpdate) -> Result<Value> {
+        let id = self.queue_session(&params.session_id)?;
+        self.queue_change(&id, async {
+            // The text the editor started from: a change made elsewhere
+            // since then is refused rather than overwritten.
+            let expected = match &params.expected_text {
+                Value::Null => None,
+                Value::String(text) => Some(text.as_str()),
+                _ => bail!("expectedText must be text"),
+            };
+            self.queue
+                .update(
+                    &id,
+                    entry(&params.id)?,
+                    required(&params.text, "text")?,
+                    expected,
+                )
+                .await?;
+            Ok(json!({}))
+        })
+        .await
+    }
+
+    /// `sessions.queueResume`.
+    pub(super) async fn queue_resume(self: Arc<Self>, params: Target) -> Result<Value> {
+        let id = self.queue_session(&params.session_id)?;
+        self.queue_change(&id, async {
+            self.queue.resume_sending(&id).await?;
+            Ok(json!({}))
+        })
+        .await
+    }
+
+    /// `sessions.queueRemove`.
+    pub(super) async fn queue_remove(self: Arc<Self>, params: QueueEntry) -> Result<Value> {
+        let id = self.queue_session(&params.session_id)?;
+        self.queue_change(&id, async {
+            self.queue.remove(&id, entry(&params.id)?).await?;
+            Ok(json!({}))
+        })
+        .await
+    }
+
+    /// `sessions.queueMove`.
+    pub(super) async fn queue_move(self: Arc<Self>, params: QueueMove) -> Result<Value> {
+        let id = self.queue_session(&params.session_id)?;
+        self.queue_change(&id, async {
+            let index = params
+                .index
+                .ok_or_else(|| anyhow!("index must be a non-negative integer"))?;
+            self.queue
+                .move_to(&id, entry(&params.id)?, index as usize)
+                .await?;
+            Ok(json!({}))
+        })
+        .await
+    }
+
+    /// `sessions.queueClear`.
+    pub(super) async fn queue_clear(self: Arc<Self>, params: Target) -> Result<Value> {
+        let id = self.queue_session(&params.session_id)?;
+        self.queue_change(&id, async {
+            self.queue.clear(&id).await?;
+            Ok(json!({}))
+        })
+        .await
+    }
+
+    /// `sessions.queueSendNow`.
+    pub(super) async fn queue_send_now(self: Arc<Self>, params: QueueSendNow) -> Result<Value> {
+        let id = self.queue_session(&params.session_id)?;
+        self.queue_change(&id, async {
+            let delivery = match &params.delivery {
+                Value::Null => SendDelivery::default(),
+                Value::String(mode) => match SendDelivery::from_wire(mode) {
+                    Some(delivery) => delivery,
+                    None => bail!("delivery must be 'steer' or 'now'"),
+                },
+                _ => bail!("delivery must be 'steer' or 'now'"),
+            };
+            let entry = entry(&params.id)?.to_owned();
+            let row = self.rows.read().unwrap().get(id.as_str()).cloned();
+            self.queue
+                .send_now(&id, &entry, row.as_ref(), |entry| {
+                    self.deliver(&id, entry, delivery)
+                })
+                .await?;
+            Ok(json!({}))
+        })
+        .await
     }
 
     /// Deliver one entry through the `agents.sendMessage` send path, as the

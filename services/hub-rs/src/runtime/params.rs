@@ -38,6 +38,16 @@ where
     Ok(serde_json::from_value(value).ok())
 }
 
+/// `deserialize_with` for an `Option<Value>` field that tells a missing field
+/// (`None`, with `#[serde(default)]`) from an explicit `null`
+/// (`Some(Value::Null)`), as `params.get("x")` does.
+pub fn present<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

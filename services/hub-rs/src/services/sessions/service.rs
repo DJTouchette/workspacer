@@ -147,41 +147,6 @@ pub(crate) async fn install(
         }));
     }
     handlers::install(registrar, &service);
-    for method in [
-        "agents.review",
-        "agents.setGoal",
-        "agents.clearGoal",
-        "agents.windowsSandboxSetup",
-        "agents.rename",
-    ] {
-        let service = service.clone();
-        registrar.handler(method, move |_, params| {
-            let service = service.clone();
-            async move { service.codex_call(method, params).await }
-        });
-    }
-    for method in ["pr.link", "pr.unlink", "pr.session"] {
-        let service = service.clone();
-        registrar.handler(method, move |_, params| {
-            let service = service.clone();
-            async move { service.pull_request_call(method, params).await }
-        });
-    }
-    for method in [
-        "sessions.queueAdd",
-        "sessions.queueUpdate",
-        "sessions.queueRemove",
-        "sessions.queueMove",
-        "sessions.queueSendNow",
-        "sessions.queueClear",
-        "sessions.queueResume",
-    ] {
-        let service = service.clone();
-        registrar.handler(method, move |_, params| {
-            let service = service.clone();
-            async move { service.queue_call(method, params).await }
-        });
-    }
     // The titler shares the observer's task, so stopping the session service
     // (or dropping the runtime) also cancels any title call in flight.
     let titles =
@@ -300,6 +265,17 @@ fn segment(raw: &str) -> Result<&str> {
     Ok(raw)
 }
 impl Sessions {
+    /// Whether `id` is a remote hub's session: a proxied row, or a local row
+    /// marked remote. Its mutations run on its owning hub.
+    fn is_remote(&self, id: &str) -> bool {
+        self.remote_proxies.read().unwrap().contains_key(id)
+            || self
+                .rows
+                .read()
+                .unwrap()
+                .get(id)
+                .is_some_and(|row| SessionRow::new(row).is_remote())
+    }
     async fn request(&self, method: &str, path: String, payload: Option<Value>) -> Result<Value> {
         self.engine
             .request(Command::Request {
