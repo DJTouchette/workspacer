@@ -53,6 +53,7 @@ type Handler = Arc<dyn Fn(Caller, Value) -> BoxFuture<'static, Result<Value>> + 
 #[cfg(any(test, feature = "test-support"))]
 pub type AfterServices = Arc<dyn Fn(&mut Registrar, &mut crate::services::Services) + Send + Sync>;
 
+pub(crate) mod params;
 mod registrar;
 pub use registrar::Registrar;
 

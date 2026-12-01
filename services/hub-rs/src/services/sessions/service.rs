@@ -1,5 +1,6 @@
 //! Session service over claudemon's in-process API and typed update stream.
 mod codex;
+mod handlers;
 mod params;
 mod pull_request_watch;
 mod pull_requests;
@@ -146,36 +147,7 @@ pub(crate) async fn install(
             })
         }));
     }
-    for method in [
-        "agents.close",
-        "agents.orphans",
-        "agents.reparent",
-        "agents.list",
-        "sessions.snapshots",
-        "sessions.snapshot",
-        "sessions.transcript",
-        "sessions.conversation",
-        "sessions.subagentConversation",
-        "sessions.taskOutput",
-        "sessions.taskStop",
-        "agents.sendMessage",
-        "claude.approve",
-        "claude.answer",
-        "claude.signal",
-        "claude.gate",
-        "claude.compact",
-        "claude.rewindFiles",
-        "claude.revert",
-        "sessions.mcpStatus",
-        "claude.mcpReconnect",
-        "claude.setFastMode",
-    ] {
-        let service = service.clone();
-        registrar.handler(method, move |_, params| {
-            let service = service.clone();
-            async move { service.call(method, params).await }
-        });
-    }
+    handlers::install(registrar, &service);
     for method in [
         "agents.review",
         "agents.setGoal",
@@ -709,8 +681,8 @@ impl Sessions {
         self.publish(row).await?;
         Ok(true)
     }
-    async fn close_agent(&self, params: Value) -> Result<Value> {
-        let id = segment(params["sessionId"].as_str().unwrap_or(""))?;
+    async fn close_agent(&self, params: &handlers::Target) -> Result<Value> {
+        let id = handlers::session(&params.session_id)?;
         let _mutation = self.mutations.lock().await;
         let _lineage = self
             .lineage
@@ -805,9 +777,9 @@ impl Sessions {
         }
         Ok(result)
     }
-    async fn reparent(&self, params: Value) -> Result<Value> {
-        let from = segment(params["fromSessionId"].as_str().unwrap_or(""))?;
-        let to = segment(params["toSessionId"].as_str().unwrap_or(""))?;
+    async fn reparent(&self, params: &handlers::Reparent) -> Result<Value> {
+        let from = handlers::session(&params.from_session_id)?;
+        let to = handlers::session(&params.to_session_id)?;
         if from == to {
             bail!("successor is already the parent");
         }
@@ -904,363 +876,39 @@ impl Sessions {
             json!({"moved":moved,"pending":pending,"note":"Task ownership and local worker parentage transferred to the successor."}),
         )
     }
-    async fn call(&self, method: &str, mut params: Value) -> Result<Value> {
-        params::validate(method, &mut params)?;
-        if method == "agents.orphans" {
-            let mut rows: Vec<_> = self
-                .rows
-                .read()
-                .unwrap()
-                .values()
-                .cloned()
-                .map(|r| self.enrich(r))
-                .collect();
-            rows.extend(self.dismissals.tombstones());
-            return Ok(crate::services::sessions::agent_ops::orphans(&rows));
-        }
-        if method == "agents.close" {
-            return self.close_agent(params).await;
-        }
-        if method == "agents.reparent" {
-            return self.reparent(params).await;
-        }
-
-        if matches!(method, "agents.list" | "sessions.snapshots") {
-            let ctx = self.roster.ctx();
-            let now = time::OffsetDateTime::now_utc();
-            let (mut rows, resident): (Vec<Value>, std::collections::BTreeSet<String>) = {
-                let held = self.rows.read().unwrap();
-                (
-                    held.values()
-                        .filter(|row| crate::services::sessions::roster::listed(row, &ctx, now))
-                        .cloned()
-                        .collect(),
-                    held.keys().cloned().collect(),
-                )
-            };
-            // Sidebar sessions the engine no longer holds in memory.
-            rows.extend(
-                self.evicted
-                    .listed(&resident)
-                    .into_iter()
+    /// `agents.list` / `sessions.snapshots`: every listed row, enriched, then
+    /// the remote proxy rows.
+    fn listed_rows(&self) -> Value {
+        let ctx = self.roster.ctx();
+        let now = time::OffsetDateTime::now_utc();
+        let (mut rows, resident): (Vec<Value>, std::collections::BTreeSet<String>) = {
+            let held = self.rows.read().unwrap();
+            (
+                held.values()
                     .filter(|row| crate::services::sessions::roster::listed(row, &ctx, now))
-                    // A closed (dismissed) session is never resurrected.
-                    .filter(|row| {
-                        row["session_id"]
-                            .as_str()
-                            .or_else(|| row["sessionId"].as_str())
-                            .is_some_and(|id| self.dismissals.allows(id, &self.generation(id)))
-                    }),
-            );
-            let mut rows: Vec<Value> = rows.into_iter().map(|row| self.enrich(row)).collect();
-            rows.extend(self.remote_proxies.read().unwrap().values().cloned());
-            return Ok(Value::Array(rows));
-        }
-        if method == "sessions.snapshot" {
-            if let Some(row) = self
-                .remote_proxies
-                .read()
-                .unwrap()
-                .get(params["sessionId"].as_str().unwrap_or(""))
-                .cloned()
-            {
-                return Ok(row);
-            }
-        }
-        let id = segment(params["sessionId"].as_str().unwrap_or(""))?;
-        let root = format!("/sessions/{id}");
-        match method {
-            "sessions.snapshot" => {
-                if let Some(row) = self.remote_proxies.read().unwrap().get(id).cloned() {
-                    return Ok(row);
-                }
-                if let Some(row) = self.rows.read().unwrap().get(id).cloned() {
-                    return Ok(self.enrich(row));
-                }
-                Ok(self.enrich(snapshots::compat(self.request("GET", root, None).await?)))
-            }
-            "sessions.transcript" => {
-                let mut path = format!("{root}/transcript");
-                if let Some(cwd) = params["cwd"].as_str().filter(|s| !s.is_empty()) {
-                    path.push('?');
-                    path.push_str(
-                        &url::form_urlencoded::Serializer::new(String::new())
-                            .append_pair("cwd", cwd)
-                            .finish(),
-                    );
-                }
-                self.request("GET", path, None).await
-            }
-            "sessions.conversation" => {
-                let path = format!("{root}/conversation{}", conversation_query(&params));
-                self.request("GET", path, None).await
-            }
-            "sessions.subagentConversation" => {
-                self.request(
-                    "GET",
-                    format!(
-                        "{root}/subagents/{}/conversation",
-                        segment(params["agentId"].as_str().unwrap_or(""))?
-                    ),
-                    None,
-                )
-                .await
-            }
-            // A background task's log, read by claudemon from the CLI-named
-            // output file of THAT task on THAT session. The caller names ids
-            // only; claudemon resolves (and confines) the path.
-            "sessions.taskOutput" => {
-                let task = task_segment(&params)?;
-                self.request(
-                    "GET",
-                    format!("{root}/tasks/{task}/output{}", task_output_query(&params)),
-                    None,
-                )
-                .await
-            }
-            // Stop one background task through the CLI's own `stop_task`
-            // control request; claudemon returns the CLI's verdict.
-            "sessions.taskStop" => {
-                let task = task_segment(&params)?;
-                self.request("POST", format!("{root}/tasks/{task}/stop"), Some(json!({})))
-                    .await
-            }
-            "agents.sendMessage" => {
-                // Validated in `params`; absent (or null) is a plain steer.
-                let delivery = params["delivery"]
-                    .as_str()
-                    .and_then(claudemon::session::Delivery::from_wire)
-                    .unwrap_or_default();
-                // Uploads only: anything else is refused before a send.
-                let images = send::confined_images_off_thread(&params["images"]).await?;
-                self.send_message(
-                    id,
-                    params["text"].as_str(),
-                    delivery,
-                    params["fromSessionId"].as_str(),
-                    None,
-                    &images,
-                )
-                .await
-                .into_result()
-            }
-            "claude.approve" => {
-                let decision = params["decision"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        anyhow!(
-                            "claude.approve requires {{ sessionId, decision: 'yes'|'no'|'always' }}"
-                        )
-                    })?;
-                let mut payload = json!({"decision":decision});
-                if let Some(reason) = params["reason"]
-                    .as_str()
-                    .filter(|reason| !reason.is_empty())
-                {
-                    payload["reason"] = reason.into();
-                }
-                // `alwaysOption`: the `pendingApproval.alwaysOptions[].id` the
-                // user picked — only with `decision:"yes"`, so the legacy
-                // `"always"` can never be widened into a session grant.
-                // `requestId`: the card the user saw (`pendingRequestId`).
-                // claudemon refuses either when the card on screen differs.
-                if let Some(option) = params["alwaysOption"]
-                    .as_str()
-                    .filter(|option| !option.is_empty())
-                {
-                    if decision != "yes" {
-                        bail!("claude.approve alwaysOption requires decision 'yes'");
-                    }
-                    payload["alwaysOption"] = option.into();
-                }
-                if let Some(request) = params["requestId"]
-                    .as_str()
-                    .filter(|request| !request.is_empty())
-                {
-                    payload["requestId"] = request.into();
-                }
-                self.request("POST", format!("{root}/approve"), Some(payload))
-                    .await?;
-                Ok(json!({"ok":true}))
-            }
-            "claude.signal" => {
-                let signal = params["signal"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| anyhow!("claude.signal requires {{ sessionId, signal }}"))?;
-                let reply = self
-                    .request(
-                        "POST",
-                        format!("{root}/signal"),
-                        Some(json!({"signal":signal})),
-                    )
-                    .await?;
-                Ok(signal_result(&reply))
-            }
-            // Refresh the session's MCP server list from the provider (Claude
-            // `mcp_status`, Codex `mcpServerStatus/list`); the snapshot's
-            // `mcpServers` follows.
-            "sessions.mcpStatus" => {
-                let reply = self
-                    .request("POST", format!("{root}/mcp-status"), Some(json!({})))
-                    .await?;
-                Ok(json!({"ok":true,"mcpServers":reply["mcp_servers"]}))
-            }
-            "claude.mcpReconnect" => {
-                let server = params["server"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        anyhow!("claude.mcpReconnect requires {{ sessionId, server }}")
-                    })?;
-                self.request(
-                    "POST",
-                    format!("{root}/mcp-reconnect"),
-                    Some(json!({"server":server})),
-                )
-                .await?;
-                Ok(json!({"ok":true,"server":server}))
-            }
-            // `ok` is the CLI accepting the setting; whether fast mode is ON
-            // is the snapshot's `fastMode`, as the CLI reports it.
-            "claude.setFastMode" => {
-                let enabled = params["enabled"].as_bool().ok_or_else(|| {
-                    anyhow!("claude.setFastMode requires {{ sessionId, enabled }}")
-                })?;
-                self.request(
-                    "POST",
-                    format!("{root}/fast-mode"),
-                    Some(json!({"enabled":enabled})),
-                )
-                .await?;
-                Ok(json!({"ok":true,"enabled":enabled}))
-            }
-            "claude.gate" => {
-                self.request(
-                    "POST",
-                    format!("{root}/gate"),
-                    Some(json!({"on":params["on"].as_bool().unwrap_or(false)})),
-                )
-                .await
-            }
-            // Conversation-history controls, carried out by the session's own
-            // driver through its provider's protocol; claudemon answers
-            // `{ok, result}` with the provider's own result object. The two
-            // "go back" actions are distinct on purpose: rewindFiles restores
-            // FILES to a user message (Claude), revert drops TURNS (Codex).
-            "claude.compact" => {
-                let mut payload = json!({});
-                if let Some(text) = params["instructions"].as_str().filter(|t| !t.is_empty()) {
-                    payload["instructions"] = json!(text);
-                }
-                self.request("POST", format!("{root}/compact"), Some(payload))
-                    .await
-            }
-            "claude.rewindFiles" => {
-                self.request(
-                    "POST",
-                    format!("{root}/rewind-files"),
-                    Some(json!({
-                        "user_message_id": params["userMessageId"],
-                        "dry_run": params["preview"].as_bool().unwrap_or(false),
-                    })),
-                )
-                .await
-            }
-            "claude.revert" => {
-                let mut payload = json!({});
-                for (wire, key) in [
-                    ("user_message_id", "userMessageId"),
-                    ("before_turn_id", "beforeTurnId"),
-                ] {
-                    if let Some(id) = params[key].as_str().filter(|id| !id.is_empty()) {
-                        payload[wire] = json!(id);
-                    }
-                }
-                self.request("POST", format!("{root}/revert"), Some(payload))
-                    .await
-            }
-            "claude.answer" => {
-                let option = params["option"].as_i64();
-                let text = params["text"].as_str();
-                let answers = params["answers"].as_array();
-                if option.is_none() && text.is_none() && answers.is_none_or(Vec::is_empty) {
-                    bail!("claude.answer requires one of {{ option, text, answers }}");
-                }
-                let row = self.request("GET", root.clone(), None).await?;
-                // An MCP server's question on a PTY session is parked by the
-                // engine itself (it holds the CLI's `Elicitation` hook open
-                // and answers through it), so it is answered structurally
-                // like a stream card. Typing the answers into the terminal
-                // instead submitted them as prompts and left the MCP server
-                // waiting. Only the engine sets the per-question mark.
-                let elicitation = row["pending"]["questions"]
-                    .as_array()
-                    .is_some_and(|questions| {
-                        !questions.is_empty()
-                            && questions
-                                .iter()
-                                .all(|q| q["elicitation"].as_str().is_some_and(|s| !s.is_empty()))
-                    });
-                if row["transport"] == "stream" || elicitation {
-                    let mut payload = params.clone();
-                    payload.as_object_mut().unwrap().remove("sessionId");
-                    self.request("POST", format!("{root}/answer"), Some(payload))
-                        .await?;
-                } else {
-                    let texts = if let Some(option) = option {
-                        vec![option.to_string()]
-                    } else if let Some(text) = text {
-                        vec![text.into()]
-                    } else {
-                        answers
-                            .unwrap()
-                            .iter()
-                            .map(|v| {
-                                v.as_str()
-                                    .map(str::to_owned)
-                                    .ok_or_else(|| anyhow!("answer must be text"))
-                            })
-                            .collect::<Result<Vec<_>>>()?
-                    };
-                    for text in texts {
-                        self.request(
-                            "POST",
-                            format!("{root}/input"),
-                            Some(json!({"text":format!("{text}\r"), "newline": false})),
-                        )
-                        .await?;
-                    }
-                }
-                Ok(json!({"ok":true}))
-            }
-            _ => bail!("unknown session method"),
-        }
+                    .cloned()
+                    .collect(),
+                held.keys().cloned().collect(),
+            )
+        };
+        // Sidebar sessions the engine no longer holds in memory.
+        rows.extend(
+            self.evicted
+                .listed(&resident)
+                .into_iter()
+                .filter(|row| crate::services::sessions::roster::listed(row, &ctx, now))
+                // A closed (dismissed) session is never resurrected.
+                .filter(|row| {
+                    row["session_id"]
+                        .as_str()
+                        .or_else(|| row["sessionId"].as_str())
+                        .is_some_and(|id| self.dismissals.allows(id, &self.generation(id)))
+                }),
+        );
+        let mut rows: Vec<Value> = rows.into_iter().map(|row| self.enrich(row)).collect();
+        rows.extend(self.remote_proxies.read().unwrap().values().cloned());
+        Value::Array(rows)
     }
-}
-
-/// `claude.signal`'s result: `{ok}`, plus the interrupt receipt a Claude
-/// stream SIGINT reports — `interrupt: {supported, stillQueued, cancelled}`
-/// (uuids of OUR messages; `stillQueued` ones run after the interrupt and must
-/// never be resent), or `interrupt: null` when the CLI sent none in time.
-fn signal_result(reply: &Value) -> Value {
-    let mut result = json!({"ok":true});
-    match reply.get("interrupt") {
-        Some(Value::Object(receipt)) => {
-            result["interrupt"] = json!({
-                "supported": receipt.get("supported").cloned().unwrap_or(json!(false)),
-                "stillQueued": receipt.get("still_queued").cloned().unwrap_or(json!([])),
-                "cancelled": receipt.get("cancelled").cloned().unwrap_or(json!([])),
-            });
-        }
-        Some(Value::Null) => result["interrupt"] = Value::Null,
-        _ => {}
-    }
-    if let Some(error) = reply.get("interrupt_error").filter(|e| !e.is_null()) {
-        result["interruptError"] = error.clone();
-    }
-    result
 }
 
 #[cfg(test)]
@@ -1311,29 +959,6 @@ mod deferred_history_tests {
         assert!(!deferred.urgent(&row("active", 4)));
         assert!(deferred.urgent(&row("ended", 4)), "transition deferred");
         assert!(deferred.pending.is_empty());
-    }
-}
-
-#[cfg(test)]
-mod signal_tests {
-    use super::*;
-
-    #[test]
-    fn signal_results_carry_the_interrupt_receipt_in_camel_case() {
-        assert_eq!(
-            signal_result(&json!({"ok":true,"signal":"SIGTERM"})),
-            json!({"ok":true})
-        );
-        assert_eq!(
-            signal_result(
-                &json!({"ok":true,"interrupt":{"supported":true,"still_queued":["u1"],"cancelled":[]}})
-            ),
-            json!({"ok":true,"interrupt":{"supported":true,"stillQueued":["u1"],"cancelled":[]}})
-        );
-        assert_eq!(
-            signal_result(&json!({"ok":true,"interrupt":null,"interrupt_error":"no"})),
-            json!({"ok":true,"interrupt":null,"interruptError":"no"})
-        );
     }
 }
 
@@ -1729,7 +1354,7 @@ mod projection_tests {
             .await;
         // The real engine answers the unknown id with a 404.
         service.fill_evicted().await;
-        let listed = service.call("sessions.snapshots", json!({})).await?;
+        let listed = service.listed_rows();
         let ids: Vec<&str> = listed
             .as_array()
             .unwrap()
@@ -1748,145 +1373,5 @@ mod projection_tests {
         hub.shutdown()?;
         engine.shutdown().await?;
         Ok(())
-    }
-}
-
-/// A background-task id as claudemon mints them (short alphanumerics). It
-/// becomes one URL path segment, so anything else is refused here.
-fn task_segment(params: &Value) -> Result<&str> {
-    let id = params["taskId"].as_str().unwrap_or("");
-    if id.is_empty()
-        || id.len() > 64
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        bail!("invalid task identifier");
-    }
-    Ok(id)
-}
-
-/// claudemon task-output query for `offset` (resume a follow) / `maxBytes` /
-/// `source` (`redirect`: the file the command redirects into).
-fn task_output_query(params: &Value) -> String {
-    let query: Vec<String> = [
-        params["source"]
-            .as_str()
-            .filter(|s| *s == "redirect")
-            .map(|s| format!("source={s}")),
-        params["offset"].as_u64().map(|o| format!("offset={o}")),
-        params["maxBytes"]
-            .as_u64()
-            .filter(|m| *m > 0)
-            .map(|m| format!("max={m}")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if query.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", query.join("&"))
-    }
-}
-
-#[cfg(test)]
-mod task_query_tests {
-    use super::{task_output_query, task_segment};
-    use serde_json::json;
-
-    #[test]
-    fn task_ids_are_one_plain_segment() {
-        assert_eq!(
-            task_segment(&json!({"taskId":"bgznz35pp"})).unwrap(),
-            "bgznz35pp"
-        );
-        for bad in [
-            json!({}),
-            json!({"taskId":""}),
-            json!({"taskId":"../x"}),
-            json!({"taskId":"a/b"}),
-            json!({"taskId":"a.b"}),
-            json!({"taskId":7}),
-            json!({"taskId":"a".repeat(65)}),
-        ] {
-            assert!(task_segment(&bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn forwards_offset_and_max() {
-        assert_eq!(task_output_query(&json!({})), "");
-        assert_eq!(task_output_query(&json!({"offset":0})), "?offset=0");
-        assert_eq!(
-            task_output_query(&json!({"offset":9,"maxBytes":4096})),
-            "?offset=9&max=4096"
-        );
-        assert_eq!(task_output_query(&json!({"maxBytes":0})), "");
-        assert_eq!(
-            task_output_query(&json!({"source":"redirect","offset":4})),
-            "?source=redirect&offset=4"
-        );
-        assert_eq!(task_output_query(&json!({"source":"task"})), "");
-    }
-}
-
-/// claudemon `/conversation` query for `sinceSeq` / `limit`. `limit` asks for
-/// the newest N items; the reply's `window_first_seq` says whether older
-/// retained items remain.
-/// `beforeSeq` pages back: the `limit` items older than that sequence.
-/// `resultChars` clips each tool result and command output in the reply, for
-/// a client that would only discard the rest.
-fn conversation_query(params: &Value) -> String {
-    let query: Vec<String> = [
-        params["sinceSeq"]
-            .as_i64()
-            .map(|since| format!("since={since}")),
-        params["limit"]
-            .as_u64()
-            .filter(|limit| *limit > 0)
-            .map(|limit| format!("limit={limit}")),
-        params["beforeSeq"]
-            .as_u64()
-            .map(|before| format!("before={before}")),
-        params["resultChars"]
-            .as_u64()
-            .filter(|chars| *chars > 0)
-            .map(|chars| format!("result_chars={chars}")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if query.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", query.join("&"))
-    }
-}
-
-#[cfg(test)]
-mod conversation_query_tests {
-    use super::conversation_query;
-    use serde_json::json;
-
-    #[test]
-    fn forwards_since_and_limit() {
-        assert_eq!(conversation_query(&json!({})), "");
-        assert_eq!(conversation_query(&json!({"sinceSeq":4})), "?since=4");
-        assert_eq!(conversation_query(&json!({"limit":200})), "?limit=200");
-        assert_eq!(
-            conversation_query(&json!({"sinceSeq":4,"limit":200})),
-            "?since=4&limit=200"
-        );
-        assert_eq!(conversation_query(&json!({"limit":0})), "");
-        assert_eq!(
-            conversation_query(&json!({"limit":200,"resultChars":4000})),
-            "?limit=200&result_chars=4000"
-        );
-        assert_eq!(conversation_query(&json!({"resultChars":0})), "");
-        assert_eq!(
-            conversation_query(&json!({"beforeSeq":41,"limit":200,"resultChars":4000})),
-            "?limit=200&before=41&result_chars=4000"
-        );
     }
 }

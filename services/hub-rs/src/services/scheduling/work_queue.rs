@@ -53,6 +53,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
+use workspacer_kernel::{events, methods};
 
 const PUBLISH_EVERY: Duration = Duration::from_secs(15);
 const RECHECK_EVERY: Duration = Duration::from_secs(60);
@@ -384,86 +385,45 @@ impl WorkQueue {
         Ok(config)
     }
 
-    /// One RPC. Blocking (file writes); run off the async workers.
-    pub fn call(&self, caller: &Caller, method: &str, params: Value) -> Result<Value> {
-        let params = if params.is_null() { json!({}) } else { params };
-        match method {
-            "host.resources" => Ok(self.resources()),
-            "queue.list" => {
-                if !params["includePeers"].is_null() && !params["includePeers"].is_boolean() {
-                    bail!("includePeers must be a boolean");
-                }
-                Ok(self.list())
-            }
-            "queue.config" => Ok(self.config().wire()),
-            "projects.links" => Ok(project_links::Links::wire(&self.links.list())),
-            "projects.setLink" | "projects.removeLink" => {
-                if !is_owner(caller) {
-                    bail!("{method} requires the server owner");
-                }
-                let (changed, links) = if method == "projects.setLink" {
-                    self.links.set(&params, now())?
-                } else {
-                    self.links.remove(&params)?
-                };
-                let links = project_links::Links::wire(&links);
-                if changed {
-                    let _ = self.hub.publish(Event::new(
-                        "projects.linksChanged",
-                        "queue",
-                        links.clone(),
-                    ));
-                }
-                Ok(links)
-            }
-            "queue.setConfig" => Ok(self.set_config(caller, &params)?.wire()),
-            "queue.submit" => {
-                if parse_host(&params)? != Host::Local {
-                    bail!("host routing needs the async dispatcher (WorkQueue::dispatch)");
-                }
-                let item = self.submit_local(caller, &params)?;
-                Ok(json!({"host": self.host(), "item": item.wire()}))
-            }
-            "queue.cancel" => {
-                let id = params["id"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .ok_or_else(|| anyhow!("queue.cancel requires {{id}}"))?;
-                if parse_host(&params)? != Host::Local {
-                    bail!("host routing needs the async dispatcher (WorkQueue::dispatch)");
-                }
-                Ok(json!({"ok": true, "item": self.cancel(caller, id)?.wire()}))
-            }
-            _ => bail!("unknown queue method {method}"),
+    /// `projects.setLink` / `projects.removeLink` (owner only): change one
+    /// project link and publish the new set when it changed. Blocking.
+    fn change_link(&self, caller: &Caller, method: &str, params: &Value) -> Result<Value> {
+        if !is_owner(caller) {
+            bail!("{method} requires the server owner");
         }
+        let (changed, links) = if method == methods::PROJECTS_SET_LINK {
+            self.links.set(params, now())?
+        } else {
+            self.links.remove(params)?
+        };
+        let links = project_links::Links::wire(&links);
+        if changed {
+            let _ = self.hub.publish(Event::new(
+                events::PROJECTS_LINKS_CHANGED,
+                "queue",
+                links.clone(),
+            ));
+        }
+        Ok(links)
     }
-    /// One RPC as the bus handlers run it: host routing and peer fan-out are
-    /// async; everything else is the blocking `call` off the async workers.
-    pub async fn dispatch(
-        self: Arc<Self>,
-        caller: Caller,
-        method: &str,
-        params: Value,
-    ) -> Result<Value> {
-        let params = if params.is_null() { json!({}) } else { params };
-        match method {
-            "queue.submit" => self.submit_routed(&caller, params).await,
-            "queue.cancel" => self.cancel_routed(&caller, params).await,
-            "queue.targets" => self.targets(&caller, &params).await,
-            "projects.linkMatrix" => {
-                if !params.as_object().is_some_and(|m| m.is_empty()) {
-                    bail!("projects.linkMatrix takes no parameters");
-                }
-                Ok(self.link_matrix(&caller).await)
-            }
-            "queue.list" if params["includePeers"] == true => {
-                Ok(self.list_with_peers(&caller).await)
-            }
-            _ => {
-                let method = method.to_owned();
-                tokio::task::spawn_blocking(move || self.call(&caller, &method, params)).await?
-            }
+    /// `queue.list { includePeers? }`: this hub's list, plus each peer's
+    /// when `includePeers` is true.
+    async fn list_call(self: Arc<Self>, caller: Caller, params: Value) -> Result<Value> {
+        let peers = &params["includePeers"];
+        if *peers == true {
+            return Ok(self.list_with_peers(&caller).await);
         }
+        if !peers.is_null() && !peers.is_boolean() {
+            bail!("includePeers must be a boolean");
+        }
+        blocking(move || Ok(self.list())).await
+    }
+    /// `projects.linkMatrix` (no parameters).
+    async fn link_matrix_call(self: Arc<Self>, caller: Caller, params: Value) -> Result<Value> {
+        if !params.as_object().is_some_and(|m| m.is_empty()) {
+            bail!("projects.linkMatrix takes no parameters");
+        }
+        Ok(self.link_matrix(&caller).await)
     }
     /// `submit_routed` with the server owner's authority, for the job
     /// scheduler (only the owner can store or approve a job). Returns where it
@@ -961,27 +921,80 @@ pub(crate) fn open(
     Ok(Some(WorkQueue::open(path, hub, monitor, limits, wiring)?))
 }
 
+async fn blocking<F>(run: F) -> Result<Value>
+where
+    F: FnOnce() -> Result<Value> + Send + 'static,
+{
+    tokio::task::spawn_blocking(run).await?
+}
+
+/// Register one queue method. `null` parameters read as `{}`; each handler
+/// keeps the domain validation (and its messages) of its own parameters.
+#[track_caller]
+fn route<F, Fut>(
+    registrar: &mut crate::Registrar,
+    method: &'static str,
+    queue: &Arc<WorkQueue>,
+    handler: F,
+) where
+    F: Fn(Arc<WorkQueue>, Caller, Value) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value>> + Send + 'static,
+{
+    let queue = queue.clone();
+    registrar.handler(method, move |caller, params: Value| {
+        let params = if params.is_null() { json!({}) } else { params };
+        handler(queue.clone(), caller, params)
+    });
+}
+
 /// Registers the work queue (and today's project links) and starts it.
 pub(crate) fn install(
     registrar: &mut crate::Registrar,
     queue: Arc<WorkQueue>,
 ) -> tokio::task::JoinHandle<Result<()>> {
-    for method in [
-        "host.resources",
-        "queue.list",
-        "queue.submit",
-        "queue.cancel",
-        "queue.config",
-        "queue.setConfig",
-        "queue.targets",
-        "projects.links",
-        "projects.linkMatrix",
-        "projects.setLink",
-        "projects.removeLink",
-    ] {
-        let queue = queue.clone();
-        registrar.handler(method, move |caller, params| {
-            queue.clone().dispatch(caller, method, params)
+    route(registrar, methods::HOST_RESOURCES, &queue, |q, _, _| {
+        blocking(move || Ok(q.resources()))
+    });
+    route(registrar, methods::QUEUE_LIST, &queue, WorkQueue::list_call);
+    route(
+        registrar,
+        methods::QUEUE_SUBMIT,
+        &queue,
+        |q, caller, params| async move { q.submit_routed(&caller, params).await },
+    );
+    route(
+        registrar,
+        methods::QUEUE_CANCEL,
+        &queue,
+        |q, caller, params| async move { q.cancel_routed(&caller, params).await },
+    );
+    route(registrar, methods::QUEUE_CONFIG, &queue, |q, _, _| {
+        blocking(move || Ok(q.config().wire()))
+    });
+    route(
+        registrar,
+        methods::QUEUE_SET_CONFIG,
+        &queue,
+        |q, caller, params| blocking(move || Ok(q.set_config(&caller, &params)?.wire())),
+    );
+    route(
+        registrar,
+        methods::QUEUE_TARGETS,
+        &queue,
+        |q, caller, params| async move { q.targets(&caller, &params).await },
+    );
+    route(registrar, methods::PROJECTS_LINKS, &queue, |q, _, _| {
+        blocking(move || Ok(project_links::Links::wire(&q.links.list())))
+    });
+    route(
+        registrar,
+        methods::PROJECTS_LINK_MATRIX,
+        &queue,
+        WorkQueue::link_matrix_call,
+    );
+    for method in [methods::PROJECTS_SET_LINK, methods::PROJECTS_REMOVE_LINK] {
+        route(registrar, method, &queue, move |q, caller, params| {
+            blocking(move || q.change_link(&caller, method, &params))
         });
     }
     tokio::spawn(queue.run())

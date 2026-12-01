@@ -403,30 +403,18 @@ async fn submit_stamps_identity_and_cancel_honours_the_submitter() {
             .is_err(),
         "already cancelled"
     );
-    // Routing lives in the async dispatcher; a peer never routes onward.
+    // A peer never routes onward.
     let mut elsewhere = shell.clone();
     elsewhere["host"] = json!("laptop");
-    assert!(
-        queue
-            .call(
-                &caller(true, false, "operator"),
-                "queue.submit",
-                elsewhere.clone()
-            )
-            .is_err()
-    );
     let onward = queue
-        .clone()
-        .dispatch(paired.clone(), "queue.submit", elsewhere)
+        .submit_routed(&paired, elsewhere)
         .await
         .unwrap_err()
         .to_string();
     assert!(onward.contains("second hop"), "{onward}");
     let unknown = queue
-        .clone()
-        .dispatch(
-            caller(true, false, "operator"),
-            "queue.submit",
+        .submit_routed(
+            &caller(true, false, "operator"),
             json!({"host":"nowhere","kind":"shell","shell":{"command":"true"}}),
         )
         .await

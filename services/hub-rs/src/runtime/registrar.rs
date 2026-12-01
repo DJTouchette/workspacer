@@ -10,6 +10,7 @@
 use super::{Caller, Handler};
 use crate::services::namespaces::Context;
 use anyhow::Result;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{collections::BTreeMap, panic::Location, sync::Arc};
 
@@ -54,6 +55,23 @@ impl Registrar {
             panic!("bus method {method} registered twice: first at {first}, again at {site}");
         }
         self.install(method, site, handler)
+    }
+    /// Register the owner of `method` as a typed handler: the call's
+    /// parameters parse into `P` (see `runtime::params` for the leniency
+    /// rules) and its result `R` serializes back. Duplicates panic as with
+    /// [`Registrar::handler`].
+    #[track_caller]
+    pub fn typed<P, R, F, Fut>(&mut self, method: impl Into<String>, handler: F) -> &mut Self
+    where
+        P: DeserializeOwned + Send + 'static,
+        R: Serialize,
+        F: Fn(Caller, P) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<R>> + Send + 'static,
+    {
+        self.handler(method, move |caller, params| {
+            let call = super::params::parse::<P>(params).map(|params| handler(caller, params));
+            async move { Ok(serde_json::to_value(call?.await?)?) }
+        })
     }
     /// Install `handler` only when no owner registered `method` already: a
     /// default that a more specific owner (an embedding host, a configured

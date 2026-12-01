@@ -6,6 +6,7 @@ mod execution_tests;
 mod go_regex;
 #[cfg(test)]
 mod reference_tests;
+use crate::runtime::params::{lenient, parse};
 use crate::{Caller, Handle, client::Client, protocol::Event};
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Datelike, Days, Local, NaiveTime, Offset, TimeZone, Timelike, Utc};
@@ -20,6 +21,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
+use workspacer_kernel::{JobId, methods};
 
 const ACTION_FIELDS: &[&str] = &["kind", "spawn", "call", "shell"];
 const SPAWN_FIELDS: &[&str] = &[
@@ -458,6 +460,20 @@ struct State {
     /// re-read and re-hashed on every tick.
     stamp: Option<(u64, std::time::SystemTime)>,
 }
+/// `jobs.remove`, `jobs.run` and `jobs.history { id? }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct JobRef {
+    #[serde(deserialize_with = "lenient")]
+    pub id: Option<JobId>,
+}
+/// The id a `jobs.remove` / `jobs.run` names; refused when empty.
+fn required<'a>(method: &str, params: &'a JobRef) -> Result<&'a str> {
+    match params.id.as_ref().map_or("", JobId::as_str) {
+        "" => bail!("{method} requires {{id}}"),
+        id => Ok(id),
+    }
+}
 pub struct Service {
     path: PathBuf,
     history_path: PathBuf,
@@ -645,176 +661,210 @@ impl Service {
         }
         Ok(rows)
     }
+    /// In-process dispatch by bus method name (tests and tools). The bus
+    /// registers each typed handler directly (see [`install`]).
     pub fn call(&self, caller: &Caller, method: &str, params: Value) -> Result<Value> {
+        match method {
+            methods::JOBS_LIST => self.list(caller),
+            methods::JOBS_UPSERT | methods::JOBS_PROPOSE => self.upsert(caller, method, params),
+            methods::JOBS_REMOVE => self.remove(caller, parse(params)?),
+            methods::JOBS_RUN => self.run_now(caller, parse(params)?),
+            methods::JOBS_HISTORY => self.history(caller, parse(params)?),
+            _ => {
+                self.owner(caller, method)?;
+                bail!("unknown job method")
+            }
+        }
+    }
+    /// The owner check every `jobs.*` method makes first, then the state
+    /// (reloaded from disk unless only history is read).
+    fn owner(&self, caller: &Caller, method: &str) -> Result<()> {
         if !caller.authenticated_host || !caller.trusted || caller.scope != "operator" {
             bail!("{method} requires the server owner");
         }
+        Ok(())
+    }
+    fn state(&self, method: &str, now: DateTime<Utc>) -> std::sync::MutexGuard<'_, State> {
         let mut state = self.state.lock().unwrap();
-        let now = Utc::now();
-        if method != "jobs.history" {
+        if method != methods::JOBS_HISTORY {
             self.reload(&mut state, now);
         }
-        match method {
-            "jobs.list" => {
-                let jobs: Vec<_> = state
-                    .jobs
-                    .iter()
-                    .map(|j| {
-                        let mut v = json!(j);
-                        if let Some(at) = state.next.get(&j.id) {
-                            v["nextRunAt"] = json!(at.timestamp_millis());
-                        }
-                        if state.running.contains(&j.id) {
-                            v["running"] = json!(true);
-                        }
-                        if let Some(run) = state.history.get(&j.id).and_then(|r| r.first()) {
-                            v["lastRun"] = json!(run);
-                        }
-                        v
-                    })
-                    .collect();
-                Ok(json!({"jobs":jobs}))
+        state
+    }
+    /// `jobs.list`: every job with its next run, running flag and last run.
+    pub fn list(&self, caller: &Caller) -> Result<Value> {
+        self.owner(caller, methods::JOBS_LIST)?;
+        let now = Utc::now();
+        let state = self.state(methods::JOBS_LIST, now);
+        let jobs: Vec<_> = state
+            .jobs
+            .iter()
+            .map(|j| {
+                let mut v = json!(j);
+                if let Some(at) = state.next.get(&j.id) {
+                    v["nextRunAt"] = json!(at.timestamp_millis());
+                }
+                if state.running.contains(&j.id) {
+                    v["running"] = json!(true);
+                }
+                if let Some(run) = state.history.get(&j.id).and_then(|r| r.first()) {
+                    v["lastRun"] = json!(run);
+                }
+                v
+            })
+            .collect();
+        Ok(json!({"jobs":jobs}))
+    }
+    /// `jobs.upsert` (the owner's edit or approval) and `jobs.propose` (an
+    /// agent's suggestion, stored disabled until approved). The parameters
+    /// are the `Job` itself.
+    pub fn upsert(&self, caller: &Caller, method: &str, params: Value) -> Result<Value> {
+        self.owner(caller, method)?;
+        let now = Utc::now();
+        let mut state = self.state(method, now);
+        let params = decode_stringified(params);
+        check_job_keys(&params)?;
+        let mut job: Job = serde_json::from_value(params)?;
+        let proposal = method == methods::JOBS_PROPOSE;
+        job.replaces = job.replaces.trim().to_owned();
+        if proposal {
+            job.enabled = false;
+            job.id.clear();
+            if job.proposed_by.trim().is_empty() {
+                job.proposed_by = "an agent".into();
             }
-            "jobs.upsert" | "jobs.propose" => {
-                let params = decode_stringified(params);
-                check_job_keys(&params)?;
-                let mut job: Job = serde_json::from_value(params)?;
-                let proposal = method == "jobs.propose";
-                job.replaces = job.replaces.trim().to_owned();
-                if proposal {
-                    job.enabled = false;
-                    job.id.clear();
-                    if job.proposed_by.trim().is_empty() {
-                        job.proposed_by = "an agent".into();
-                    }
-                    if state.jobs.iter().filter(|j| j.is_proposal()).count() >= 20 {
-                        bail!(
-                            "20 job proposals are already waiting for review — approve or remove some first"
-                        );
-                    }
-                    if !job.replaces.is_empty() {
-                        live_target(&state.jobs, &job.replaces)?;
-                    }
-                }
-                validate(&job)?;
-                job.updated_at = now.timestamp_millis();
-                // Approving a proposed change: the owner clears the stamp on a
-                // row that names the job it replaces. Only the spec moves; the
-                // target keeps its id, history, createdAt and on/off state, so
-                // approving an edit never resumes a job the user paused.
-                if !proposal && !job.is_proposal() && !job.replaces.is_empty() {
-                    let from = state
-                        .jobs
-                        .iter()
-                        .position(|j| j.id == job.id && j.is_proposal())
-                        .ok_or_else(|| anyhow!("no proposal {:?}", job.id))?;
-                    let target = live_target(&state.jobs, &job.replaces)?;
-                    let mut updated = state.jobs[target].clone();
-                    updated.name = job.name;
-                    updated.trigger = job.trigger;
-                    updated.action = job.action;
-                    updated.host = job.host;
-                    updated.priority = job.priority;
-                    updated.updated_at = job.updated_at;
-                    state.jobs[target] = updated.clone();
-                    state.jobs.remove(from);
-                    state.next.remove(&job.id);
-                    reschedule(&mut state, &updated, now);
-                    self.persist(&mut state);
-                    return Ok(json!(updated));
-                }
-                if !job.is_proposal() {
-                    job.replaces.clear();
-                }
-                if job.id.is_empty() {
-                    job.id = uuid::Uuid::new_v4().simple().to_string()[..24].into();
-                    job.created_at = job.updated_at;
-                    state.jobs.push(job.clone());
-                } else {
-                    let index = state
-                        .jobs
-                        .iter()
-                        .position(|j| j.id == job.id)
-                        .ok_or_else(|| anyhow!("no job {:?}", job.id))?;
-                    job.created_at = state.jobs[index].created_at;
-                    state.jobs[index] = job.clone();
-                }
-                reschedule(&mut state, &job, now);
-                self.persist(&mut state);
-                if proposal {
-                    let (title, body) = if job.replaces.is_empty() {
-                        (
-                            format!("Job proposed: {}", job.name),
-                            format!(
-                                "{} suggested a job. It won't run until you approve it — click to read the trigger and the action.",
-                                job.proposed_by
-                            ),
-                        )
-                    } else {
-                        (
-                            format!("Job change proposed: {}", job.name),
-                            format!(
-                                "{} suggested a change to a job. Nothing changes until you approve it — click to compare it with the current one.",
-                                job.proposed_by
-                            ),
-                        )
-                    };
-                    let _=self.hub.publish(Event::new("notify.post","jobs",json!({"title":title,"body":body,"level":"info","key":format!("job-proposal-{}",job.id),"paneType":"settings","paneSection":"jobs"})));
-                }
-                Ok(json!(job))
+            if state.jobs.iter().filter(|j| j.is_proposal()).count() >= 20 {
+                bail!(
+                    "20 job proposals are already waiting for review — approve or remove some first"
+                );
             }
-            "jobs.remove" | "jobs.run" | "jobs.history" => {
-                let id = string(&params, "id");
-                // Without an id, history is every job's runs, newest first.
-                if method == "jobs.history" && id.is_empty() {
-                    let mut runs: Vec<_> = state.history.values().flatten().cloned().collect();
-                    runs.sort_by_key(|run| std::cmp::Reverse(run.started_at));
-                    return Ok(json!({"runs":runs}));
-                }
-                if id.is_empty() {
-                    bail!("{method} requires {{id}}");
-                }
-                if method == "jobs.history" {
-                    return Ok(json!({"runs":state.history.get(id).cloned().unwrap_or_default()}));
-                }
-                if method == "jobs.remove" {
-                    // Pending changes to a removed job have nothing left to change.
-                    state
-                        .jobs
-                        .retain(|j| j.id != id && !(j.is_proposal() && j.replaces == id));
-                    state.next.remove(id);
-                    state.history.remove(id);
-                    self.persist(&mut state);
-                    let _ = crate::services::platform::atomic_json(
-                        &self.history_path,
-                        &json!({"runs":state.history}),
-                        true,
-                    );
-                    return Ok(json!({"ok":true}));
-                }
-                let job = state
-                    .jobs
-                    .iter()
-                    .find(|j| j.id == id)
-                    .cloned()
-                    .ok_or_else(|| anyhow!("no job {id:?}"))?;
-                if job.is_proposal() {
-                    bail!(
-                        "job {:?} is an unapproved proposal — the user approves it in Jobs first",
-                        job.name
-                    );
-                }
-                if !state.running.insert(id.into()) {
-                    return Ok(json!({"started":false,"reason":"already running"}));
-                }
-                if self.queue.send(job).is_err() {
-                    state.running.remove(id);
-                    bail!("job executor is stopped; run was not started");
-                }
-                Ok(json!({"started":true}))
+            if !job.replaces.is_empty() {
+                live_target(&state.jobs, &job.replaces)?;
             }
-            _ => bail!("unknown job method"),
         }
+        validate(&job)?;
+        job.updated_at = now.timestamp_millis();
+        // Approving a proposed change: the owner clears the stamp on a
+        // row that names the job it replaces. Only the spec moves; the
+        // target keeps its id, history, createdAt and on/off state, so
+        // approving an edit never resumes a job the user paused.
+        if !proposal && !job.is_proposal() && !job.replaces.is_empty() {
+            let from = state
+                .jobs
+                .iter()
+                .position(|j| j.id == job.id && j.is_proposal())
+                .ok_or_else(|| anyhow!("no proposal {:?}", job.id))?;
+            let target = live_target(&state.jobs, &job.replaces)?;
+            let mut updated = state.jobs[target].clone();
+            updated.name = job.name;
+            updated.trigger = job.trigger;
+            updated.action = job.action;
+            updated.host = job.host;
+            updated.priority = job.priority;
+            updated.updated_at = job.updated_at;
+            state.jobs[target] = updated.clone();
+            state.jobs.remove(from);
+            state.next.remove(&job.id);
+            reschedule(&mut state, &updated, now);
+            self.persist(&mut state);
+            return Ok(json!(updated));
+        }
+        if !job.is_proposal() {
+            job.replaces.clear();
+        }
+        if job.id.is_empty() {
+            job.id = uuid::Uuid::new_v4().simple().to_string()[..24].into();
+            job.created_at = job.updated_at;
+            state.jobs.push(job.clone());
+        } else {
+            let index = state
+                .jobs
+                .iter()
+                .position(|j| j.id == job.id)
+                .ok_or_else(|| anyhow!("no job {:?}", job.id))?;
+            job.created_at = state.jobs[index].created_at;
+            state.jobs[index] = job.clone();
+        }
+        reschedule(&mut state, &job, now);
+        self.persist(&mut state);
+        if proposal {
+            let (title, body) = if job.replaces.is_empty() {
+                (
+                    format!("Job proposed: {}", job.name),
+                    format!(
+                        "{} suggested a job. It won't run until you approve it — click to read the trigger and the action.",
+                        job.proposed_by
+                    ),
+                )
+            } else {
+                (
+                    format!("Job change proposed: {}", job.name),
+                    format!(
+                        "{} suggested a change to a job. Nothing changes until you approve it — click to compare it with the current one.",
+                        job.proposed_by
+                    ),
+                )
+            };
+            let _=self.hub.publish(Event::new("notify.post","jobs",json!({"title":title,"body":body,"level":"info","key":format!("job-proposal-{}",job.id),"paneType":"settings","paneSection":"jobs"})));
+        }
+        Ok(json!(job))
+    }
+    /// `jobs.history { id? }`: one job's runs, or every job's newest first.
+    pub fn history(&self, caller: &Caller, params: JobRef) -> Result<Value> {
+        self.owner(caller, methods::JOBS_HISTORY)?;
+        let state = self.state(methods::JOBS_HISTORY, Utc::now());
+        let id = params.id.as_ref().map_or("", JobId::as_str);
+        if id.is_empty() {
+            let mut runs: Vec<_> = state.history.values().flatten().cloned().collect();
+            runs.sort_by_key(|run| std::cmp::Reverse(run.started_at));
+            return Ok(json!({"runs":runs}));
+        }
+        Ok(json!({"runs":state.history.get(id).cloned().unwrap_or_default()}))
+    }
+    /// `jobs.remove { id }`, with any pending change proposed for it.
+    pub fn remove(&self, caller: &Caller, params: JobRef) -> Result<Value> {
+        self.owner(caller, methods::JOBS_REMOVE)?;
+        let mut state = self.state(methods::JOBS_REMOVE, Utc::now());
+        let id = required(methods::JOBS_REMOVE, &params)?;
+        // Pending changes to a removed job have nothing left to change.
+        state
+            .jobs
+            .retain(|j| j.id != id && !(j.is_proposal() && j.replaces == id));
+        state.next.remove(id);
+        state.history.remove(id);
+        self.persist(&mut state);
+        let _ = crate::services::platform::atomic_json(
+            &self.history_path,
+            &json!({"runs":state.history}),
+            true,
+        );
+        Ok(json!({"ok":true}))
+    }
+    /// `jobs.run { id }`: start a run now.
+    pub fn run_now(&self, caller: &Caller, params: JobRef) -> Result<Value> {
+        self.owner(caller, methods::JOBS_RUN)?;
+        let mut state = self.state(methods::JOBS_RUN, Utc::now());
+        let id = required(methods::JOBS_RUN, &params)?;
+        let job = state
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .cloned()
+            .ok_or_else(|| anyhow!("no job {id:?}"))?;
+        if job.is_proposal() {
+            bail!(
+                "job {:?} is an unapproved proposal — the user approves it in Jobs first",
+                job.name
+            );
+        }
+        if !state.running.insert(id.into()) {
+            return Ok(json!({"started":false,"reason":"already running"}));
+        }
+        if self.queue.send(job).is_err() {
+            state.running.remove(id);
+            bail!("job executor is stopped; run was not started");
+        }
+        Ok(json!({"started":true}))
     }
     fn due(&self, now: DateTime<Utc>) -> Vec<Job> {
         let mut state = self.state.lock().unwrap();
@@ -1245,22 +1295,31 @@ pub(crate) fn install(
     service: Arc<Service>,
     receiver: mpsc::UnboundedReceiver<Job>,
 ) -> tokio::task::JoinHandle<Result<()>> {
-    for method in [
-        "jobs.list",
-        "jobs.upsert",
-        "jobs.propose",
-        "jobs.remove",
-        "jobs.run",
-        "jobs.history",
-    ] {
-        let service = service.clone();
-        registrar.handler(method, move |caller, params| {
+    let blocking =
+        |registrar: &mut crate::Registrar,
+         method: &'static str,
+         run: fn(&Service, &Caller, &'static str, Value) -> Result<Value>| {
             let service = service.clone();
-            async move {
-                tokio::task::spawn_blocking(move || service.call(&caller, method, params)).await?
-            }
-        });
-    }
+            registrar.handler(method, move |caller, params| {
+                let service = service.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || run(&service, &caller, method, params))
+                        .await?
+                }
+            });
+        };
+    blocking(registrar, methods::JOBS_LIST, |s, c, _, _| s.list(c));
+    blocking(registrar, methods::JOBS_UPSERT, Service::upsert);
+    blocking(registrar, methods::JOBS_PROPOSE, Service::upsert);
+    blocking(registrar, methods::JOBS_REMOVE, |s, c, _, p| {
+        s.remove(c, parse(p)?)
+    });
+    blocking(registrar, methods::JOBS_RUN, |s, c, _, p| {
+        s.run_now(c, parse(p)?)
+    });
+    blocking(registrar, methods::JOBS_HISTORY, |s, c, _, p| {
+        s.history(c, parse(p)?)
+    });
     tokio::spawn(service.run(receiver))
 }
 
