@@ -1344,7 +1344,12 @@ mod tests {
         assert_eq!(
             formula.argv,
             Some(vec![
-                "/opt/homebrew/bin/brew".into(),
+                // That prefix's brew, joined the way this OS joins paths.
+                Path::new("/opt/homebrew")
+                    .join("bin")
+                    .join("brew")
+                    .to_string_lossy()
+                    .into_owned(),
                 "upgrade".into(),
                 "codex".into()
             ])
