@@ -10,7 +10,6 @@ on:
       - "crates/workspacer-kernel/**"
       - "vendor/portable-pty/**"
       - "contracts/**"
-      - "apps/desktop/src/renderer/**"
       - ".github/workflows/rust-container-contract.yml"
   pull_request:
     paths:
@@ -20,7 +19,6 @@ on:
       - "crates/workspacer-kernel/**"
       - "vendor/portable-pty/**"
       - "contracts/**"
-      - "apps/desktop/src/renderer/**"
       - ".github/workflows/rust-container-contract.yml"
 permissions:
   contents: read
