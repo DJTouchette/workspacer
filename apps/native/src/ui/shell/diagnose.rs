@@ -5,12 +5,13 @@ use super::*;
 use chrome::Tone;
 use gpui::{AnyElement, ClipboardItem, FontWeight, relative};
 use wks_native::features::Request;
+use wks_native::kernel::methods;
 use wks_native::shell::diagnose::{self, Subject};
 
 impl Workspace {
     /// Whether this connection can ask for a diagnosis at all.
     pub(in crate::ui) fn can_diagnose(&self) -> bool {
-        self.view.connected && !self.demo && self.view.may_call("desktop.diagnose")
+        self.view.connected && !self.demo && self.view.may_call(methods::DESKTOP_DIAGNOSE)
     }
 
     /// Open the panel on `subject` and ask the hub. A repeat of the subject

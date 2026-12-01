@@ -7,6 +7,7 @@
 //! retried; it is reported as `queueUncertain` until a person dismisses it.
 //! Every client (native, web, phone) edits the same queue, so this module
 //! only mirrors the row and names the calls; it keeps no queue of its own.
+use crate::kernel::methods;
 use serde_json::{Value, json};
 
 /// Entries shown per session (the hub holds at most 50).
@@ -177,7 +178,7 @@ impl Op {
     pub fn wire(&self, session: &str) -> (&'static str, Value) {
         match self {
             Self::Add(text) | Self::Resend { text, .. } => (
-                "sessions.queueAdd",
+                methods::SESSIONS_QUEUE_ADD,
                 json!({"sessionId":session,"text":text}),
             ),
             Self::Update { id, text, expected } => {
@@ -185,19 +186,22 @@ impl Op {
                 if let Some(expected) = expected {
                     params["expectedText"] = json!(expected);
                 }
-                ("sessions.queueUpdate", params)
+                (methods::SESSIONS_QUEUE_UPDATE, params)
             }
-            Self::Remove(id) => ("sessions.queueRemove", json!({"sessionId":session,"id":id})),
+            Self::Remove(id) => (
+                methods::SESSIONS_QUEUE_REMOVE,
+                json!({"sessionId":session,"id":id}),
+            ),
             Self::Move { id, index } => (
-                "sessions.queueMove",
+                methods::SESSIONS_QUEUE_MOVE,
                 json!({"sessionId":session,"id":id,"index":index}),
             ),
             Self::SendNow(id) => (
-                "sessions.queueSendNow",
+                methods::SESSIONS_QUEUE_SEND_NOW,
                 json!({"sessionId":session,"id":id,"delivery":"now"}),
             ),
-            Self::Clear => ("sessions.queueClear", json!({"sessionId":session})),
-            Self::Resume => ("sessions.queueResume", json!({"sessionId":session})),
+            Self::Clear => (methods::SESSIONS_QUEUE_CLEAR, json!({"sessionId":session})),
+            Self::Resume => (methods::SESSIONS_QUEUE_RESUME, json!({"sessionId":session})),
         }
     }
 

@@ -1,16 +1,17 @@
 //! Bounded, display-only bus intents. A controller is also used headlessly, so
 //! receiving an event must never create a process or pretend a pane is visible.
+use crate::kernel::events;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 pub const TOPICS: &[&str] = &[
-    "facade.openTerminal",
-    "command.focus_agent",
-    "command.open_pane",
-    "command.open_spawn_dialog",
-    "command.open_guide",
-    "command.run_action",
-    "command.open_plugin",
-    "notify.post",
+    events::FACADE_OPEN_TERMINAL,
+    events::COMMAND_FOCUS_AGENT,
+    events::COMMAND_OPEN_PANE,
+    events::COMMAND_OPEN_SPAWN_DIALOG,
+    events::COMMAND_OPEN_GUIDE,
+    events::COMMAND_RUN_ACTION,
+    events::COMMAND_OPEN_PLUGIN,
+    events::NOTIFY_POST,
 ];
 pub const MAX_PENDING: usize = 32;
 pub const MAX_BYTES: usize = 64 * 1024;
@@ -86,7 +87,7 @@ pub fn parse(topic: &str, data: &Value) -> Result<Option<(Intent, Value)>> {
         bail!("UI request exceeds 64 KiB");
     }
     let (intent, keys) = match topic {
-        "facade.openTerminal" => (
+        events::FACADE_OPEN_TERMINAL => (
             Intent::Terminal {
                 cwd: string(data, "cwd")?,
                 command: string(data, "command")?,
@@ -95,7 +96,7 @@ pub fn parse(topic: &str, data: &Value) -> Result<Option<(Intent, Value)>> {
             },
             vec!["cwd", "command", "label", "parentSessionId"],
         ),
-        "command.focus_agent" => {
+        events::COMMAND_FOCUS_AGENT => {
             let id = string(data, "agentId")?;
             let id = if id.is_empty() {
                 string(data, "sessionId")?
@@ -107,7 +108,7 @@ pub fn parse(topic: &str, data: &Value) -> Result<Option<(Intent, Value)>> {
             }
             (Intent::FocusAgent(id), vec!["agentId", "sessionId"])
         }
-        "command.open_pane" => (
+        events::COMMAND_OPEN_PANE => (
             Intent::OpenPane {
                 pane_type: string(data, "paneType")?,
                 cwd: string(data, "cwd")?,
@@ -115,13 +116,13 @@ pub fn parse(topic: &str, data: &Value) -> Result<Option<(Intent, Value)>> {
             },
             vec!["paneType", "cwd", "url"],
         ),
-        "command.open_spawn_dialog" => (
+        events::COMMAND_OPEN_SPAWN_DIALOG => (
             Intent::OpenSpawnDialog {
                 cwd: string(data, "cwd")?,
             },
             vec!["cwd"],
         ),
-        "notify.post" => {
+        events::NOTIFY_POST => {
             let flag = |key: &str| match data.get(key) {
                 None | Some(Value::Null) => Ok(false),
                 Some(Value::Bool(flag)) => Ok(*flag),
@@ -141,9 +142,9 @@ pub fn parse(topic: &str, data: &Value) -> Result<Option<(Intent, Value)>> {
                 vec!["title", "body", "sessionId", "level", "url"],
             )
         }
-        "command.open_guide" => (Intent::OpenGuide, vec![]),
-        "command.open_plugin" => (Intent::OpenPlugin(string(data, "type")?), vec!["type"]),
-        "command.run_action" => {
+        events::COMMAND_OPEN_GUIDE => (Intent::OpenGuide, vec![]),
+        events::COMMAND_OPEN_PLUGIN => (Intent::OpenPlugin(string(data, "type")?), vec!["type"]),
+        events::COMMAND_RUN_ACTION => {
             let digit = match data.get("digit") {
                 None | Some(Value::Null) => None,
                 Some(v) => {

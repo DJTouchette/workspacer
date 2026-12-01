@@ -1,5 +1,6 @@
 //! A single background reducer owns network state. The UI receives coalesced,
 //! immutable views; it never parses JSON or waits for I/O during rendering.
+use crate::kernel::{events, methods};
 use anyhow::{Result, anyhow};
 use futures_util::{
     StreamExt,
@@ -138,16 +139,19 @@ impl Action {
     /// The bus call this action makes for session `id`.
     pub fn wire(&self, id: &str) -> (&'static str, Value) {
         match self {
-            Self::Terminate => ("claude.signal", json!({"sessionId":id,"signal":"SIGTERM"})),
+            Self::Terminate => (
+                methods::CLAUDE_SIGNAL,
+                json!({"sessionId":id,"signal":"SIGTERM"}),
+            ),
             Self::Answers(answers, card) => (
-                "claude.answer",
+                methods::CLAUDE_ANSWER,
                 bound(
                     json!({"sessionId":id,"answers":answers,"answerKinds":vec!["text"; answers.len()]}),
                     card,
                 ),
             ),
             Self::AlwaysAllow { option, card, .. } => (
-                "claude.approve",
+                methods::CLAUDE_APPROVE,
                 json!({"sessionId":id,"decision":"yes","alwaysOption":option,"requestId":card}),
             ),
             Self::Compact(instructions) => {
@@ -155,30 +159,36 @@ impl Action {
                 if !instructions.trim().is_empty() {
                     params["instructions"] = json!(instructions.trim());
                 }
-                ("claude.compact", params)
+                (methods::CLAUDE_COMPACT, params)
             }
             Self::Revert(uuid) => (
-                "claude.revert",
+                methods::CLAUDE_REVERT,
                 json!({"sessionId":id,"userMessageId":uuid}),
             ),
             Self::SetPlanMode { plan, posture } => (
-                "claude.setPermissionMode",
+                methods::CLAUDE_SET_PERMISSION_MODE,
                 json!({"sessionId":id,"mode":if *plan { "plan" } else { posture.as_str() }}),
             ),
             Self::Review(target) => (
-                "agents.review",
+                methods::AGENTS_REVIEW,
                 json!({"sessionId":id,"target":target.wire().unwrap_or(Value::Null)}),
             ),
             Self::Goal(change) => change.wire(id),
-            Self::SandboxSetup => ("agents.windowsSandboxSetup", json!({"sessionId":id})),
-            Self::Rename(name) => ("agents.rename", json!({"sessionId":id,"name":name.trim()})),
-            Self::McpStatus => ("sessions.mcpStatus", json!({"sessionId":id})),
+            Self::SandboxSetup => (
+                methods::AGENTS_WINDOWS_SANDBOX_SETUP,
+                json!({"sessionId":id}),
+            ),
+            Self::Rename(name) => (
+                methods::AGENTS_RENAME,
+                json!({"sessionId":id,"name":name.trim()}),
+            ),
+            Self::McpStatus => (methods::SESSIONS_MCP_STATUS, json!({"sessionId":id})),
             Self::McpReconnect(server) => (
-                "claude.mcpReconnect",
+                methods::CLAUDE_MCP_RECONNECT,
                 json!({"sessionId":id,"server":server}),
             ),
             Self::SetFastMode(enabled) => (
-                "claude.setFastMode",
+                methods::CLAUDE_SET_FAST_MODE,
                 json!({"sessionId":id,"enabled":enabled}),
             ),
             Self::SetModel {
@@ -186,19 +196,23 @@ impl Action {
                 context_window,
                 ..
             } => (
-                "claude.setModel",
+                methods::CLAUDE_SET_MODEL,
                 json!({"sessionId":id,"model":model,"modelIdentity":model,"contextWindow":context_window}),
             ),
-            Self::SetEffort(effort) => {
-                ("claude.setEffort", json!({"sessionId":id,"effort":effort}))
-            }
+            Self::SetEffort(effort) => (
+                methods::CLAUDE_SET_EFFORT,
+                json!({"sessionId":id,"effort":effort}),
+            ),
             Self::SetPermission { mode, .. } => (
-                "claude.setPermissionMode",
+                methods::CLAUDE_SET_PERMISSION_MODE,
                 json!({"sessionId":id,"mode":mode}),
             ),
-            Self::Send(text) => ("agents.sendMessage", json!({"sessionId":id, "text":text})),
+            Self::Send(text) => (
+                methods::AGENTS_SEND_MESSAGE,
+                json!({"sessionId":id, "text":text}),
+            ),
             Self::SendNow(text) => (
-                "agents.sendMessage",
+                methods::AGENTS_SEND_MESSAGE,
                 json!({"sessionId":id, "text":text, "delivery":"now"}),
             ),
             Self::SendImages { text, images, now } => {
@@ -207,26 +221,29 @@ impl Action {
                 if *now {
                     params["delivery"] = json!("now");
                 }
-                ("agents.sendMessage", params)
+                (methods::AGENTS_SEND_MESSAGE, params)
             }
             Self::Queue(op) => op.wire(id),
             Self::DenyWithNote(reason, card) => (
-                "claude.approve",
+                methods::CLAUDE_APPROVE,
                 bound(
                     json!({"sessionId":id, "decision":"no", "reason":reason}),
                     card,
                 ),
             ),
             Self::Approve(yes, card) => (
-                "claude.approve",
+                methods::CLAUDE_APPROVE,
                 bound(
                     json!({"sessionId":id, "decision":if *yes {"yes"} else {"no"}}),
                     card,
                 ),
             ),
-            Self::Stop => ("claude.signal", json!({"sessionId":id, "signal":"SIGINT"})),
+            Self::Stop => (
+                methods::CLAUDE_SIGNAL,
+                json!({"sessionId":id, "signal":"SIGINT"}),
+            ),
             Self::Answer(text, card) => (
-                "claude.answer",
+                methods::CLAUDE_ANSWER,
                 bound(
                     json!({"sessionId":id, "text":text,"answers":[text],"answerKinds":["text"]}),
                     card,
@@ -1075,7 +1092,7 @@ impl ControllerLoop {
                 use crate::features::Request as R;
                 let groups = !self.groups_watch
                     && matches!(request, R::ProjectGroups)
-                    && self.view.may_call("projectGroups.list");
+                    && self.view.may_call(methods::PROJECT_GROUPS_LIST);
                 self.request(request);
                 self.groups_watch |= groups;
                 if groups {
@@ -1543,7 +1560,10 @@ impl ControllerLoop {
         let backend = self.backend.clone();
         let epoch = self.epoch;
         self.push_in_flight(Box::pin(async move {
-            Completion::Installed(epoch, backend.call("providers.checkAll", json!({})).await)
+            Completion::Installed(
+                epoch,
+                backend.call(methods::PROVIDERS_CHECK_ALL, json!({})).await,
+            )
         }));
     }
 
@@ -1586,7 +1606,7 @@ impl ControllerLoop {
         self.push_in_flight(Box::pin(async move {
             let result = backend
                 .call(
-                    "sessions.subagentConversation",
+                    methods::SESSIONS_SUBAGENT_CONVERSATION,
                     json!({"sessionId":target.parent,"agentId":target.agent}),
                 )
                 .await;
@@ -2025,7 +2045,7 @@ impl ControllerLoop {
                 }
                 // Saved project links changed on this hub (a forwarded peer's
                 // links are about its own projects): re-read the matrix.
-                if topic == "projects.linksChanged" {
+                if topic == events::PROJECTS_LINKS_CHANGED {
                     if self.hosts_watch && hub.as_deref().is_none_or(str::is_empty) {
                         self.request(crate::features::Request::ProjectLinks);
                     }
@@ -2041,40 +2061,38 @@ impl ControllerLoop {
                 {
                     return;
                 }
-                if let Some(shell) = topic.strip_prefix("pty.bytes.") {
+                if let Some(shell) = topic.strip_prefix(events::PTY_BYTES_PREFIX) {
                     // Output reaches the window through the feed's own wake.
                     self.terminal_bytes(shell, &data).await;
                     return;
                 }
-                if topic == "agent.snapshot" {
+                if topic == events::AGENT_SNAPSHOT {
                     // Snapshots repeat what is already held; only a change
                     // republishes (upsert marks the fleet).
                     self.upsert(&data);
                     self.overlay_snapshot(&data);
                     return;
                 }
-                if topic == "pty.exit" || topic == "pty.desync" {
+                if topic == events::PTY_EXIT || topic == events::PTY_DESYNC {
                     if let Some(shell) = data["sessionId"].as_str() {
-                        self.terminal_signal(shell, topic == "pty.exit").await;
+                        self.terminal_signal(shell, topic == events::PTY_EXIT).await;
                     }
                 } else if crate::shell::ui_requests::TOPICS.contains(&topic.as_str()) {
                     self.queue_ui_request(&topic, &data);
-                } else if topic == "sessionArchive.changed" {
+                } else if topic == events::SESSION_ARCHIVE_CHANGED {
                     self.apply_archive(&data);
-                } else if topic == "projectGroups.changed" {
+                } else if topic == events::PROJECT_GROUPS_CHANGED {
                     if self.view.requests.contains_key("project-groups") {
                         self.request(crate::features::Request::ProjectGroups);
                     }
-                } else if topic == "sessionOpen.changed" {
+                } else if topic == events::SESSION_OPEN_CHANGED {
                     self.apply_open(&data);
-                } else if topic == "sessionSeen.changed" {
+                } else if topic == events::SESSION_SEEN_CHANGED {
                     self.apply_unseen(&data);
                 } else if self.view.child.is_none()
-                    && self
-                        .view
-                        .selected
-                        .as_ref()
-                        .is_some_and(|id| topic == format!("agent.conversation.{id}"))
+                    && self.view.selected.as_ref().is_some_and(|id| {
+                        topic == format!("{}{id}", events::AGENT_CONVERSATION_PREFIX)
+                    })
                 {
                     self.conversation_event(data);
                 }
@@ -3227,10 +3245,10 @@ impl ControllerLoop {
     /// Selected conversation, UI commands, and every shell being streamed.
     async fn subscribe(&mut self) {
         let mut topics = BTreeSet::from([
-            "agent.snapshot".into(),
-            "sessionArchive.changed".into(),
-            "sessionOpen.changed".into(),
-            "sessionSeen.changed".into(),
+            events::AGENT_SNAPSHOT.into(),
+            events::SESSION_ARCHIVE_CHANGED.into(),
+            events::SESSION_OPEN_CHANGED.into(),
+            events::SESSION_SEEN_CHANGED.into(),
         ]);
         topics.extend(
             crate::shell::ui_requests::TOPICS
@@ -3238,7 +3256,7 @@ impl ControllerLoop {
                 .map(|s| s.to_string()),
         );
         if self.groups_watch {
-            topics.insert("projectGroups.changed".into());
+            topics.insert(events::PROJECT_GROUPS_CHANGED.into());
         }
         if self.hosts_watch {
             topics.insert("host.*".into());
@@ -3246,18 +3264,18 @@ impl ControllerLoop {
             topics.insert("projects.*".into());
         }
         if let Some(id) = &self.view.selected {
-            topics.insert(format!("agent.conversation.{id}"));
+            topics.insert(format!("{}{id}", events::AGENT_CONVERSATION_PREFIX));
         }
         let mut streaming = false;
         for shell in self.shells.values().filter(|s| s.wanted) {
             if let Some(id) = &shell.id {
-                topics.insert(format!("pty.bytes.{id}"));
+                topics.insert(format!("{}{id}", events::PTY_BYTES_PREFIX));
                 streaming = true;
             }
         }
         if streaming {
-            topics.insert("pty.exit".into());
-            topics.insert("pty.desync".into());
+            topics.insert(events::PTY_EXIT.into());
+            topics.insert(events::PTY_DESYNC.into());
         }
         let _ = self.backend.topics(topics).await;
     }
@@ -3374,7 +3392,7 @@ impl ControllerLoop {
                     // Fire and forget: the lease also lapses on its own.
                     tokio::spawn(async move {
                         let _ = backend
-                            .call("sessions.detachTerminal", json!({"sessionId":id}))
+                            .call(methods::SESSIONS_DETACH_TERMINAL, json!({"sessionId":id}))
                             .await;
                     });
                     self.set_terminal(&agent, |t| {
@@ -3424,7 +3442,10 @@ impl ControllerLoop {
                         let backend = self.backend.clone();
                         tokio::spawn(async move {
                             let _ = backend
-                                .call("claude.signal", json!({"sessionId":id,"signal":"SIGKILL"}))
+                                .call(
+                                    methods::CLAUDE_SIGNAL,
+                                    json!({"sessionId":id,"signal":"SIGKILL"}),
+                                )
                                 .await;
                         });
                     }
@@ -3477,11 +3498,11 @@ impl ControllerLoop {
             // The shared default shell, read fresh: a change in Settings (here
             // or on desktop) applies to the next shell; running ones keep theirs.
             // An unreadable setting fails the start rather than guessing a shell.
-            let result = match backend.call("config.get", json!({})).await {
+            let result = match backend.call(methods::CONFIG_GET, json!({})).await {
                 Ok(config) => {
                     let shell = crate::sessions::terminal::configured_shell(&config);
                     let params = crate::sessions::terminal::create_params(&cwd, cols, rows, &shell);
-                    backend.call("terminals.create", params).await
+                    backend.call(methods::TERMINALS_CREATE, params).await
                 }
                 Err(error) => Err(error),
             };
@@ -3514,7 +3535,7 @@ impl ControllerLoop {
         let (epoch, agent) = (self.epoch, agent.to_owned());
         self.push_in_flight(Box::pin(async move {
             let result = backend
-                .call("sessions.attachTerminal", json!({"sessionId":id}))
+                .call(methods::SESSIONS_ATTACH_TERMINAL, json!({"sessionId":id}))
                 .await;
             Completion::Terminal(epoch, agent, generation, ShellStep::Attached(result))
         }));
@@ -3540,7 +3561,7 @@ impl ControllerLoop {
             let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
             let result = backend
                 .call(
-                    "sessions.terminalInput",
+                    methods::SESSIONS_TERMINAL_INPUT,
                     json!({"sessionId":id,"bytesB64":encoded}),
                 )
                 .await;
@@ -3567,7 +3588,7 @@ impl ControllerLoop {
         self.push_in_flight(Box::pin(async move {
             let result = backend
                 .call(
-                    "sessions.terminalResize",
+                    methods::SESSIONS_TERMINAL_RESIZE,
                     json!({"sessionId":id,"cols":cols,"rows":rows}),
                 )
                 .await;
@@ -3593,7 +3614,10 @@ impl ControllerLoop {
             let epoch = self.epoch;
             self.push_in_flight(Box::pin(async move {
                 let result = backend
-                    .call("sessions.terminalKeepalive", json!({"sessionId":id}))
+                    .call(
+                        methods::SESSIONS_TERMINAL_KEEPALIVE,
+                        json!({"sessionId":id}),
+                    )
                     .await;
                 Completion::Terminal(epoch, agent, generation, ShellStep::Keepalive(result))
             }));

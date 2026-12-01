@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::{hint::black_box, time::Instant};
+use wks_native::kernel::methods;
 use wks_native::{
     conversation::transcript::ConversationSnapshot, conversation::transcript::Delta,
     conversation::transcript::Item, conversation::transcript::MAX_ROWS,
@@ -154,7 +155,7 @@ async fn main() -> Result<()> {
                 anyhow::Ok(())
             })
             .await??;
-            let rows = client.call("sessions.snapshots", json!({})).await?;
+            let rows = client.call(methods::SESSIONS_SNAPSHOTS, json!({})).await?;
             let rows = rows
                 .as_array()
                 .ok_or_else(|| anyhow::anyhow!("Expected session array"))?;
@@ -169,7 +170,7 @@ async fn main() -> Result<()> {
                 .find_map(Session::id_of)
             {
                 let wire = client
-                    .call("sessions.conversation", json!({"sessionId":id}))
+                    .call(methods::SESSIONS_CONVERSATION, json!({"sessionId":id}))
                     .await?;
                 let conversation: ConversationSnapshot = serde_json::from_value(wire)?;
                 let mut transcript = Transcript::default();

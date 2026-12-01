@@ -1,4 +1,5 @@
 //! Explicit live-provider exercise for the `native-harness` CLI. Never used by demo or tests.
+use crate::kernel::methods;
 use crate::{
     controller::{Action, Command, Controller, View},
     wire::bus::{Client, Config, Event},
@@ -80,7 +81,7 @@ pub async fn run(
     })
     .await??;
     let started = Instant::now();
-    let spawn = bus.call("agents.spawn",json!({"provider":provider,"transport":"stream","cwd":cwd,
+    let spawn = bus.call(methods::AGENTS_SPAWN,json!({"provider":provider,"transport":"stream","cwd":cwd,
         "label":"Native client live test","skipPermissions":false,
         "message":"This is a disposable native-client integration test. Do not use tools or modify files. Reply with exactly NATIVE_TEST_READY."})).await?;
     let id = spawn["sessionId"]
@@ -114,7 +115,10 @@ pub async fn run(
     }.await;
     if !keep_open || result.is_err() {
         let cleanup = bus
-            .call("claude.signal", json!({"sessionId":id,"signal":"SIGTERM"}))
+            .call(
+                methods::CLAUDE_SIGNAL,
+                json!({"sessionId":id,"signal":"SIGTERM"}),
+            )
             .await;
         if let Err(error) = cleanup {
             return Err(anyhow!(

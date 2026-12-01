@@ -9,6 +9,7 @@
 use super::chrome::interactive_control;
 use super::*;
 use wks_native::features::Request;
+use wks_native::kernel::methods;
 use wks_native::workspace::project_groups::{self, Draft, Group, Groups};
 
 const GROUP_FILTER: &str = "group:";
@@ -316,7 +317,7 @@ impl Workspace {
         let groups = self.project_groups();
         let can_write = self.view.connected
             && !self.demo
-            && self.view.may_call("projectGroups.save")
+            && self.view.may_call(methods::PROJECT_GROUPS_SAVE)
             && !self.extras.group_save_sent;
         let counts = self.group_sessions(&groups);
         let editing_new = self

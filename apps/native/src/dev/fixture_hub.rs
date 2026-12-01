@@ -1,4 +1,5 @@
 //! Local protocol fixture for repeatable development. Never starts an agent.
+use crate::kernel::{events, methods};
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -281,7 +282,7 @@ impl Fixture {
             self.finished_parent = Some(row);
         }
         if let Some(row) = &self.finished_parent {
-            send(socket, event("agent.snapshot", row.clone())).await?;
+            send(socket, event(events::AGENT_SNAPSHOT, row.clone())).await?;
         }
         Ok(())
     }
@@ -317,7 +318,7 @@ impl Fixture {
                 row["autoTitle"] = record;
             }
             let row = row.clone();
-            send(socket, event("agent.snapshot", row)).await?;
+            send(socket, event(events::AGENT_SNAPSHOT, row)).await?;
         }
         Ok(())
     }
@@ -329,7 +330,7 @@ impl Fixture {
             let text = format!("{}{fragment}", last["text"].as_str().unwrap_or_default());
             last["text"] = json!(text);
         }
-        let topic = format!("agent.conversation.{}", self.active_id);
+        let topic = format!("{}{}", events::AGENT_CONVERSATION_PREFIX, self.active_id);
         let delta = json!({
             "session_id": self.active_id,
             "seq": self.seq,
@@ -343,7 +344,7 @@ impl Fixture {
         if self.remaining == 0 {
             self.streaming = false;
             let done = json!({"sessionId": self.active_id, "mode": "input"});
-            let _ = socket.send(event("agent.snapshot", done)).await;
+            let _ = socket.send(event(events::AGENT_SNAPSHOT, done)).await;
         }
         Ok(())
     }
@@ -358,11 +359,12 @@ impl Fixture {
                         continue;
                     }
                     self.topics.insert(topic.into());
-                    if self.options.missing_session_request && topic == "command.focus_agent" {
+                    if self.options.missing_session_request && topic == events::COMMAND_FOCUS_AGENT
+                    {
                         let missing = json!({"sessionId": "missing-feedback-session"});
                         send(socket, event(topic, missing)).await?;
                     }
-                    if topic.starts_with("agent.conversation.") {
+                    if topic.starts_with(events::AGENT_CONVERSATION_PREFIX) {
                         send(socket, event(topic, json!({"ready": true}))).await?;
                     }
                 }
@@ -387,7 +389,7 @@ impl Fixture {
         let method = frame["method"].as_str().unwrap_or_default();
         if self.catalog.is_some() {
             let live = match method {
-                "sessions.history" | "sessions.forget" => self.snapshots(),
+                methods::SESSIONS_HISTORY | methods::SESSIONS_FORGET => self.snapshots(),
                 _ => Value::Null,
             };
             let live = live.as_array().map(Vec::as_slice).unwrap_or_default();
@@ -398,16 +400,16 @@ impl Fixture {
             }
         }
         Ok(match method {
-            "config.get" => self.config.clone(),
-            "config.save" => self.save_config(params),
-            "desktop.saveConfig" => {
+            methods::CONFIG_GET => self.config.clone(),
+            methods::CONFIG_SAVE => self.save_config(params),
+            methods::DESKTOP_SAVE_CONFIG => {
                 let partial = &params["partial"];
                 if let Some(shell) = partial.pointer("/terminal/shell") {
                     self.config["terminal"]["shell"] = shell.clone();
                 }
                 self.save_config(partial)
             }
-            "terminals.shells" => json!({
+            methods::TERMINALS_SHELLS => json!({
                 "platform": "unix",
                 "default": "/bin/bash",
                 "shells": [
@@ -416,19 +418,19 @@ impl Fixture {
                     {"name": "zsh", "path": "/bin/zsh", "label": "Zsh"},
                 ],
             }),
-            "agents.spawn" => self.spawn(socket, params).await?,
+            methods::AGENTS_SPAWN => self.spawn(socket, params).await?,
             // Labelled like the hub's catalog: each alias with the version of
             // the newest model of its family the hub has seen run, the family
             // alone when none. The app names aliases from these at connect,
             // before any session reports.
-            "claude.listModels" => json!({"aliases": [
+            methods::CLAUDE_LIST_MODELS => json!({"aliases": [
                 {"model": "sonnet", "label": "Sonnet 5.5"},
                 {"model": "sonnet[1m]", "label": "Sonnet 5.5"},
                 {"model": "opus", "label": "Opus 5.5"},
                 {"model": "opus[1m]", "label": "Opus 5.5"},
                 {"model": "haiku", "label": "Haiku"},
             ]}),
-            "providers.listModels" => json!([
+            methods::PROVIDERS_LIST_MODELS => json!([
                 {
                     "id": "gpt-6-astra",
                     "label": "GPT-6 Astra",
@@ -443,18 +445,18 @@ impl Fixture {
                     "defaultEffort": "low",
                 },
             ]),
-            "claude.setEffort" => json!({"ok": true, "disposition": "queued"}),
-            "desktop.downloadProjectIcon" => {
+            methods::CLAUDE_SET_EFFORT => json!({"ok": true, "disposition": "queued"}),
+            methods::DESKTOP_DOWNLOAD_PROJECT_ICON => {
                 json!({"ok": true, "file": "fixture-project-icon.png"})
             }
-            "files.upload" => {
+            methods::FILES_UPLOAD => {
                 let name = params["name"].as_str().unwrap_or("image.png");
                 json!({"path": format!("/fixture/uploads/{name}")})
             }
-            "fs.listDir" => json!({"path": params["path"], "dirs": ["src", "docs"]}),
-            "sessions.recent" => self.recent(),
-            "fs.readImage" => preview_image(),
-            "fs.read" => {
+            methods::FS_LIST_DIR => json!({"path": params["path"], "dirs": ["src", "docs"]}),
+            methods::SESSIONS_RECENT => self.recent(),
+            methods::FS_READ_IMAGE => preview_image(),
+            methods::FS_READ => {
                 let path = params["path"].as_str().unwrap_or_default();
                 let contents = self.contents(path);
                 json!({"path": path, "contents": contents, "size": contents.len()})
@@ -470,14 +472,16 @@ impl Fixture {
                     json!({"saved": true, "contents": contents, "size": contents.len()})
                 }
             }
-            "fs.write" => {
+            methods::FS_WRITE => {
                 let path = params["path"].as_str().unwrap_or_default().to_owned();
                 let contents = params["contents"].as_str().unwrap_or_default().to_owned();
                 self.written.insert(path, contents);
                 json!({"ok": true})
             }
-            "fs.listEntries" => fixture_listing(params["path"].as_str().unwrap_or_default()),
-            "terminals.create" => {
+            methods::FS_LIST_ENTRIES => {
+                fixture_listing(params["path"].as_str().unwrap_or_default())
+            }
+            methods::TERMINALS_CREATE => {
                 let shell = format!("fixture-shell-{}", self.shells.len() + 1);
                 let cwd = params["cwd"].as_str().unwrap_or_default().to_owned();
                 let program = params["shell"].as_str().unwrap_or("default shell");
@@ -489,9 +493,9 @@ impl Fixture {
                     .insert(shell.clone(), (cwd, String::new(), banner));
                 json!({"sessionId": shell})
             }
-            "sessions.attachTerminal" => match self.shells.get(id) {
+            methods::SESSIONS_ATTACH_TERMINAL => match self.shells.get(id) {
                 Some((_, _, replay)) => {
-                    let topic = format!("pty.bytes.{id}");
+                    let topic = format!("{}{id}", events::PTY_BYTES_PREFIX);
                     if self.topics.contains(&topic) {
                         send(socket, event(&topic, json!(base64_bytes(replay)))).await?;
                     }
@@ -499,7 +503,7 @@ impl Fixture {
                 }
                 None => json!({"ok": false, "error": "no PTY buffer for that session"}),
             },
-            "sessions.terminalInput" => {
+            methods::SESSIONS_TERMINAL_INPUT => {
                 use base64::Engine;
                 let bytes = params["bytesB64"]
                     .as_str()
@@ -511,23 +515,27 @@ impl Fixture {
                     if replay.len() > 1024 * 1024 {
                         replay.drain(..replay.len() - 1024 * 1024);
                     }
-                    let topic = format!("pty.bytes.{id}");
+                    let topic = format!("{}{id}", events::PTY_BYTES_PREFIX);
                     if self.topics.contains(&topic) {
                         send(socket, event(&topic, json!(base64_bytes(&output)))).await?;
                     }
                 }
                 json!({"ok": true})
             }
-            "sessions.terminalKeepalive" => json!({"ok": self.shells.contains_key(id)}),
-            "sessions.detachTerminal" | "sessions.terminalResize" => json!({"ok": true}),
-            "desktop.htmlCardReadDiff" => json!({
+            methods::SESSIONS_TERMINAL_KEEPALIVE => json!({"ok": self.shells.contains_key(id)}),
+            methods::SESSIONS_DETACH_TERMINAL | methods::SESSIONS_TERMINAL_RESIZE => {
+                json!({"ok": true})
+            }
+            methods::DESKTOP_HTML_CARD_READ_DIFF => json!({
                 "ok": true,
                 "path": params["target"],
                 "before": "start();",
                 "after": "restore_workspace();\nstart();",
             }),
-            "git.numstat" => json!({"files": [{"path": "src/main.rs", "added": 2, "deleted": 1}]}),
-            "git.status" => json!({
+            methods::GIT_NUMSTAT => {
+                json!({"files": [{"path": "src/main.rs", "added": 2, "deleted": 1}]})
+            }
+            methods::GIT_STATUS => json!({
                 "branch": "feature/native-basics",
                 "upstream": "origin/feature/native-basics",
                 "ahead": 1,
@@ -539,25 +547,29 @@ impl Fixture {
                     {"path": "tests/session.rs", "staged": "?", "unstaged": "?"},
                 ],
             }),
-            "git.stage" | "git.unstage" => json!({"ok": true, "output": ""}),
-            "git.commit" => {
+            methods::GIT_STAGE | methods::GIT_UNSTAGE => json!({"ok": true, "output": ""}),
+            methods::GIT_COMMIT => {
                 json!({"ok": true, "output": "[feature/native-basics 1a2b3c4] fixture commit"})
             }
-            "git.push" | "git.pull" | "git.discard" => json!({"ok": true, "output": ""}),
-            "git.log" => json!({"commits": [
+            methods::GIT_PUSH | methods::GIT_PULL | methods::GIT_DISCARD => {
+                json!({"ok": true, "output": ""})
+            }
+            methods::GIT_LOG => json!({"commits": [
                 {"hash": "1a2b3c4", "subject": "Restore the workspace on start", "authoredAt": 1_791_000_000},
                 {"hash": "5d6e7f8", "subject": "Native basics", "authoredAt": 1_790_000_000},
             ]}),
-            "git.commitDiff" => {
+            methods::GIT_COMMIT_DIFF => {
                 json!({"diff": "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,4 @@\n fn main() {\n-    start();\n+    restore_workspace();\n+    start();\n }"})
             }
-            "claude.setPermissionMode" => json!({"ok": true, "mode": params["mode"]}),
-            "git.diff" => {
+            methods::CLAUDE_SET_PERMISSION_MODE => json!({"ok": true, "mode": params["mode"]}),
+            methods::GIT_DIFF => {
                 json!({"diff": "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,4 @@\n fn main() {\n-    start();\n+    restore_workspace();\n+    start();\n }"})
             }
             // A fixture brief path: nothing is written and no provider runs;
             // the successor is the fake spawn above.
-            "claude.handoffBrief" | "claude.handoffAgentBrief" | "claude.handoffSummaryBrief" => {
+            methods::CLAUDE_HANDOFF_BRIEF
+            | methods::CLAUDE_HANDOFF_AGENT_BRIEF
+            | "claude.handoffSummaryBrief" => {
                 json!({
                     "ok": true,
                     "path": "/fixture/home/.workspacer/handoffs/20261005-120000-fixture.md",
@@ -565,7 +577,7 @@ impl Fixture {
             }
             // Overrides saved from Settings → Providers read back as the hub's
             // `customBin`, so a typed path round-trips.
-            "providers.checkAll" => {
+            methods::PROVIDERS_CHECK_ALL => {
                 let bin = |provider: &str| {
                     self.config["agents"]["binaries"][provider]
                         .as_str()
@@ -581,29 +593,29 @@ impl Fixture {
                     {"provider": "codex", "found": false, "customBin": bin("codex")},
                 ])
             }
-            "desktop.providerReadiness" => json!({"state": "unchecked"}),
-            "claude.setModel" => json!({"ok": true, "disposition": "queued"}),
-            "sessions.snapshots" => self.snapshots(),
-            "sessionSeen.get" => self.unseen(),
-            "sessionSeen.mark" => {
+            methods::DESKTOP_PROVIDER_READINESS => json!({"state": "unchecked"}),
+            methods::CLAUDE_SET_MODEL => json!({"ok": true, "disposition": "queued"}),
+            methods::SESSIONS_SNAPSHOTS => self.snapshots(),
+            methods::SESSION_SEEN_GET => self.unseen(),
+            methods::SESSION_SEEN_MARK => {
                 let id = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 if self.unseen()["unseen"].get(&id).is_some() {
                     self.opened.insert(id);
                     self.seen_version += 1;
                     let _ = socket
-                        .send(event("sessionSeen.changed", self.unseen()))
+                        .send(event(events::SESSION_SEEN_CHANGED, self.unseen()))
                         .await;
                 }
                 self.unseen()
             }
-            "sessions.subagentConversation" if self.options.rich => {
+            methods::SESSIONS_SUBAGENT_CONVERSATION if self.options.rich => {
                 rich_subagent_conversation(id, params["agentId"].as_str().unwrap_or_default())
             }
-            "sessions.taskOutput" if self.options.rich => rich_task_output(id, params),
-            "sessions.taskStop" if self.options.rich => {
+            methods::SESSIONS_TASK_OUTPUT if self.options.rich => rich_task_output(id, params),
+            methods::SESSIONS_TASK_STOP if self.options.rich => {
                 json!({"ok": true, "task_id": params["taskId"]})
             }
-            "sessions.conversation" => {
+            methods::SESSIONS_CONVERSATION => {
                 let limit = params["limit"].as_u64().map(|l| l as usize);
                 let before = params["beforeSeq"].as_u64();
                 if id == self.active_id {
@@ -614,25 +626,25 @@ impl Fixture {
                     page(&self.seed, self.seed.len() as u64, limit, before)
                 }
             }
-            "usage.report" | "usage.refresh" => usage_report(),
-            "agents.sendMessage" => {
+            methods::USAGE_REPORT | "usage.refresh" => usage_report(),
+            methods::AGENTS_SEND_MESSAGE => {
                 self.send_message(socket, id, &params["text"]).await;
                 json!({"ok": true})
             }
-            "claude.approve" => {
+            methods::CLAUDE_APPROVE => {
                 self.pending = false;
                 json!({"ok": true})
             }
-            "claude.signal" => {
+            methods::CLAUDE_SIGNAL => {
                 self.streaming = false;
                 json!({"ok": true})
             }
-            "claude.answer" => {
+            methods::CLAUDE_ANSWER => {
                 eprintln!("fixture claude.answer {params}");
                 self.answered.insert(id.to_owned());
                 let resolved = json!({"sessionId": id, "mode": "input", "pendingQuestions": null});
-                if self.topics.contains("agent.snapshot") {
-                    send(socket, event("agent.snapshot", resolved)).await?;
+                if self.topics.contains(events::AGENT_SNAPSHOT) {
+                    send(socket, event(events::AGENT_SNAPSHOT, resolved)).await?;
                 }
                 json!({"ok": true})
             }
@@ -726,7 +738,7 @@ impl Fixture {
         self.history.insert(id.clone(), (opening, 2));
         self.openings.insert(id.clone(), message.clone());
         self.spawned.push(row.clone());
-        send(socket, event("agent.snapshot", row)).await?;
+        send(socket, event(events::AGENT_SNAPSHOT, row)).await?;
         let finish = Instant::now() + Duration::from_millis(1200);
         self.due
             .push((finish, id.clone(), json!({"mode": "input"})));
@@ -992,7 +1004,7 @@ impl Fixture {
         self.streaming = true;
         self.remaining = 30;
         self.restart_stream = true;
-        let topic = format!("agent.conversation.{}", self.active_id);
+        let topic = format!("{}{}", events::AGENT_CONVERSATION_PREFIX, self.active_id);
         if self.topics.contains(&topic) {
             let delta = json!({"seq": self.seq, "items": &self.items[self.items.len() - 2..]});
             let _ = socket.send(event(&topic, delta)).await;
@@ -1446,11 +1458,11 @@ pub async fn ui_intent_probe() -> Result<Value> {
              message=socket.next()=>{let Some(message)=message else{return anyhow::Ok(published)};let message=message?;
               let Message::Text(text)=message else{continue};let frame:Value=serde_json::from_str(&text)?;
               match frame["op"].as_str(){
-               Some("subscribe")=>{if !published&&frame["topics"].as_array().is_some_and(|a|a.iter().any(|v|v=="facade.openTerminal")){
-                socket.send(event("facade.openTerminal",json!({"cwd":"/fixture/project","command":"echo request-only","label":"Fixture","parentSessionId":"fixture-parent"}))).await?;
-                socket.send(event("command.open_spawn_dialog",json!({"cwd":"/fixture/project"}))).await?;published=true;
+               Some("subscribe")=>{if !published&&frame["topics"].as_array().is_some_and(|a|a.iter().any(|v|v==events::FACADE_OPEN_TERMINAL)){
+                socket.send(event(events::FACADE_OPEN_TERMINAL,json!({"cwd":"/fixture/project","command":"echo request-only","label":"Fixture","parentSessionId":"fixture-parent"}))).await?;
+                socket.send(event(events::COMMAND_OPEN_SPAWN_DIALOG,json!({"cwd":"/fixture/project"}))).await?;published=true;
                }},
-               Some("call")=>{anyhow::ensure!(frame["method"]=="sessions.snapshots","Headless UI intent unexpectedly issued a backend mutation");socket.send(Message::Text(json!({"op":"result","id":frame["id"],"result":[]}).to_string())).await?;},
+               Some("call")=>{anyhow::ensure!(frame["method"]==methods::SESSIONS_SNAPSHOTS,"Headless UI intent unexpectedly issued a backend mutation");socket.send(Message::Text(json!({"op":"result","id":frame["id"],"result":[]}).to_string())).await?;},
                _=>(),
               }
              }
@@ -1551,7 +1563,7 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
                     for topic in frame["topics"].as_array().into_iter().flatten() {
                         if let Some(topic) = topic
                             .as_str()
-                            .filter(|t| t.starts_with("agent.conversation."))
+                            .filter(|t| t.starts_with(events::AGENT_CONVERSATION_PREFIX))
                         {
                             socket.send(event(topic, json!({"ready":true}))).await?;
                         }
@@ -1562,14 +1574,14 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
                     *counter.lock().unwrap().entry(method.into()).or_default() += 1;
                     let params = &frame["params"];
                     let result = match method {
-                        "sessions.snapshots" => json!([row]),
-                        "sessions.conversation" => page(
+                        methods::SESSIONS_SNAPSHOTS => json!([row]),
+                        methods::SESSIONS_CONVERSATION => page(
                             &parent,
                             parent.len() as u64,
                             params["limit"].as_u64().map(|l| l as usize),
                             params["beforeSeq"].as_u64(),
                         ),
-                        "sessions.subagentConversation" => {
+                        methods::SESSIONS_SUBAGENT_CONVERSATION => {
                             let agent = params["agentId"].as_str().unwrap_or_default();
                             match children.get(agent) {
                                 Some(items) => {
@@ -1578,7 +1590,7 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
                                 None => json!({"ok":false,"error":"unknown child"}),
                             }
                         }
-                        "usage.report" => json!({"providers":[]}),
+                        methods::USAGE_REPORT => json!({"providers":[]}),
                         _ => Value::Null,
                     };
                     socket

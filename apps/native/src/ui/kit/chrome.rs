@@ -5,6 +5,7 @@ use super::*;
 use crate::ui::usage::cache;
 use gpui::AnyElement;
 use gpui_component::tooltip::Tooltip;
+use wks_native::kernel::methods;
 
 /// GPUI 0.2.2 replaces the entire text refinement in interaction styles.
 /// Seed it from the base style so a color change preserves size, weight and font.
@@ -571,7 +572,7 @@ impl Workspace {
         if let Some(context) = context {
             let can_compact = self.view.connected
                 && !self.view.busy
-                && self.view.may_call("claude.compact")
+                && self.view.may_call(methods::CLAUDE_COMPACT)
                 && self.selected_session().is_some_and(|s| {
                     !s.stopped()
                         && !s.compacting
@@ -613,7 +614,7 @@ impl Workspace {
         {
             let can = !sandbox.setting_up()
                 && !self.view.busy
-                && self.view.may_call("agents.windowsSandboxSetup");
+                && self.view.may_call(methods::AGENTS_WINDOWS_SANDBOX_SETUP);
             let action = can.then(|| {
                 self.quiet_button(
                     "sandbox-setup-notice",

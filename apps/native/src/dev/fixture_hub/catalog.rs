@@ -7,6 +7,7 @@
 //! `jobs.rs`, `live_controls.rs` for `sessions.history`), and writes
 //! (`projectGroups.save/remove`, `jobs.upsert/remove/run`,
 //! `sessions.forget`) land in memory for the connection's lifetime.
+use crate::kernel::methods;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -517,27 +518,27 @@ impl Catalog {
     /// `live` is the fixture's `sessions.snapshots` rows.
     pub fn call(&mut self, method: &str, params: &Value, live: &[Value]) -> Option<Value> {
         let result = match method {
-            "projectGroups.list" => Ok(self.list_groups()),
-            "projectGroups.save" => self.save_group(params),
-            "projectGroups.remove" => self.remove_group(params),
-            "jobs.list" => Ok(self.jobs_list()),
-            "jobs.history" => Ok(self.jobs_history(params)),
-            "jobs.upsert" => self.jobs_upsert(params),
-            "jobs.remove" => self.jobs_remove(params),
-            "jobs.run" => self.jobs_run(params),
-            "host.resources" => Ok(self.resources(LOCAL_HUB)),
-            "queue.list" => Ok(self.queue_list(params)),
-            "queue.targets" => Ok(self.queue_targets(params)),
-            "queue.config" => Ok(self.limits.clone()),
-            "queue.setConfig" => self.queue_set_config(params),
-            "queue.submit" => self.queue_submit(params),
-            "queue.cancel" => self.queue_cancel(params),
-            "projects.links" => Ok(json!({"links": self.links})),
-            "projects.linkMatrix" => Ok(self.link_matrix()),
-            "projects.setLink" => self.set_link(params),
-            "projects.removeLink" => self.remove_link(params),
-            "sessions.history" => self.history(params, live),
-            "sessions.forget" => self.forget(params, live),
+            methods::PROJECT_GROUPS_LIST => Ok(self.list_groups()),
+            methods::PROJECT_GROUPS_SAVE => self.save_group(params),
+            methods::PROJECT_GROUPS_REMOVE => self.remove_group(params),
+            methods::JOBS_LIST => Ok(self.jobs_list()),
+            methods::JOBS_HISTORY => Ok(self.jobs_history(params)),
+            methods::JOBS_UPSERT => self.jobs_upsert(params),
+            methods::JOBS_REMOVE => self.jobs_remove(params),
+            methods::JOBS_RUN => self.jobs_run(params),
+            methods::HOST_RESOURCES => Ok(self.resources(LOCAL_HUB)),
+            methods::QUEUE_LIST => Ok(self.queue_list(params)),
+            methods::QUEUE_TARGETS => Ok(self.queue_targets(params)),
+            methods::QUEUE_CONFIG => Ok(self.limits.clone()),
+            methods::QUEUE_SET_CONFIG => self.queue_set_config(params),
+            methods::QUEUE_SUBMIT => self.queue_submit(params),
+            methods::QUEUE_CANCEL => self.queue_cancel(params),
+            methods::PROJECTS_LINKS => Ok(json!({"links": self.links})),
+            methods::PROJECTS_LINK_MATRIX => Ok(self.link_matrix()),
+            methods::PROJECTS_SET_LINK => self.set_link(params),
+            methods::PROJECTS_REMOVE_LINK => self.remove_link(params),
+            methods::SESSIONS_HISTORY => self.history(params, live),
+            methods::SESSIONS_FORGET => self.forget(params, live),
             _ => return None,
         };
         Some(result.unwrap_or_else(|error| json!({"ok": false, "error": error})))

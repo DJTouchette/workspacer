@@ -10,6 +10,7 @@ use crate::ui::workspace::pull_request;
 use gpui::AnyElement;
 use serde_json::Value;
 use wks_native::features::{Request, attention_transition};
+use wks_native::kernel::methods;
 
 const HANDOFF_DESCRIPTION: &str = "Start a new session in this session’s folder with a brief of its work. The handoff message waits in the new session’s composer for you to review and send.";
 const MODEL_DESCRIPTION: &str = "Choose the model, reasoning effort and access for this session.";
@@ -1108,7 +1109,7 @@ impl Workspace {
             // where the hub offers it; the device name above stays either way.
             if !name.is_empty()
                 && self.view.connected
-                && self.view.may_call("agents.rename")
+                && self.view.may_call(methods::AGENTS_RENAME)
                 && self.selected_session().is_some_and(|s| s.label != name)
             {
                 self.act(Action::Rename(name), cx);

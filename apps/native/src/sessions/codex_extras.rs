@@ -5,6 +5,7 @@
 //!
 //! Each field is shown only when the row carries it: an older hub or a
 //! provider without the feature simply never shows the control.
+use crate::kernel::methods;
 use serde_json::{Value, json};
 
 /// The thread's persisted goal.
@@ -204,13 +205,13 @@ impl GoalChange {
                 if let Some(budget) = token_budget {
                     params["tokenBudget"] = json!(budget);
                 }
-                ("agents.setGoal", params)
+                (methods::AGENTS_SET_GOAL, params)
             }
             Self::Status(status) => (
-                "agents.setGoal",
+                methods::AGENTS_SET_GOAL,
                 json!({"sessionId":session,"status":status}),
             ),
-            Self::Clear => ("agents.clearGoal", json!({"sessionId":session})),
+            Self::Clear => (methods::AGENTS_CLEAR_GOAL, json!({"sessionId":session})),
         }
     }
 

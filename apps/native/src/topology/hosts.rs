@@ -12,6 +12,7 @@
 //! are folded into [`Live`], an overlay over the last snapshot: a resource
 //! sample replaces an older one, and an item replaces the listed one unless
 //! the list already shows it in a later state (queued → running → finished).
+use crate::kernel::events;
 use crate::workspace::project_links::{Directory, Suggestion, Via};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -938,7 +939,7 @@ impl Live {
             .unwrap_or(LOCAL)
             .to_owned();
         match topic {
-            "host.resources" => {
+            events::HOST_RESOURCES => {
                 let Some(sample) = Resources::parse(data) else {
                     return false;
                 };
@@ -952,7 +953,7 @@ impl Live {
                 self.resources.insert(host, sample);
                 true
             }
-            "queue.changed" => {
+            events::QUEUE_CHANGED => {
                 let Some(item) = Item::parse(&data["item"]) else {
                     return false;
                 };

@@ -14,6 +14,7 @@
 //! A handoff is a new agent reading a file: it does not move the provider
 //! session, its private context or a Fleet Manager's role, and it never stops
 //! or rewrites the source.
+use crate::kernel::methods;
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
 
@@ -37,9 +38,9 @@ pub enum Brief {
 impl Brief {
     pub fn method(self) -> &'static str {
         match self {
-            Self::Agent => "claude.handoffAgentBrief",
+            Self::Agent => methods::CLAUDE_HANDOFF_AGENT_BRIEF,
             Self::Summary => "claude.handoffSummaryBrief",
-            Self::Mechanical => "claude.handoffBrief",
+            Self::Mechanical => methods::CLAUDE_HANDOFF_BRIEF,
         }
     }
 

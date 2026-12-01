@@ -14,6 +14,7 @@
 //!   `claude.revert` drops TURNS from one (Codex), `agents.fork` starts a new
 //!   session from the source, optionally before a message. Each needs that
 //!   message's provider `uuid`, which steered messages never carry.
+use crate::kernel::methods;
 use serde_json::Value;
 
 /// The claudemon text of a 409 for a card that is no longer shown.
@@ -208,8 +209,8 @@ impl GoBack {
     }
     pub fn method(self) -> &'static str {
         match self {
-            Self::RewindFiles => "claude.rewindFiles",
-            Self::Revert => "claude.revert",
+            Self::RewindFiles => methods::CLAUDE_REWIND_FILES,
+            Self::Revert => methods::CLAUDE_REVERT,
         }
     }
     pub fn label(self) -> &'static str {

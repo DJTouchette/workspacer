@@ -8,6 +8,7 @@ use crate::ui::shell::features;
 use crate::ui::workspace::pull_request;
 use gpui::AnyElement;
 use gpui_component::tooltip::Tooltip;
+use wks_native::kernel::methods;
 use wks_native::{
     conversation::transcript::Row,
     features::Request,
@@ -340,7 +341,7 @@ impl Workspace {
         // stopped Codex session forks only as a whole (Session details).
         if matches!(session.provider_id(), "claude" | "codex")
             && !(session.provider_id() == "codex" && session.stopped())
-            && self.view.may_call("agents.fork")
+            && self.view.may_call(methods::AGENTS_FORK)
         {
             push(
                 MessageActionKind::Fork,
@@ -706,9 +707,9 @@ impl Workspace {
     ) -> Option<Div> {
         let p = self.palette();
         let compact = matches!(s.provider_id(), "claude" | "codex" | "antigravity")
-            && self.view.may_call("claude.compact");
-        let fork =
-            matches!(s.provider_id(), "claude" | "codex") && self.view.may_call("agents.fork");
+            && self.view.may_call(methods::CLAUDE_COMPACT);
+        let fork = matches!(s.provider_id(), "claude" | "codex")
+            && self.view.may_call(methods::AGENTS_FORK);
         if !compact && !fork {
             return None;
         }
@@ -853,8 +854,8 @@ impl Workspace {
         let servers = s.status.mcp_servers.as_ref()?;
         let p = self.palette();
         let live = self.view.connected && !s.stopped() && !self.view.busy;
-        let reconnect = live && self.view.may_call("claude.mcpReconnect");
-        let refresh = live && self.view.may_call("sessions.mcpStatus");
+        let reconnect = live && self.view.may_call(methods::CLAUDE_MCP_RECONNECT);
+        let refresh = live && self.view.may_call(methods::SESSIONS_MCP_STATUS);
         let failed = servers.iter().filter(|m| m.failed()).count();
         let summary = match (servers.len(), failed) {
             (0, _) => Some("This session has no MCP servers.".to_owned()),
@@ -994,12 +995,12 @@ impl Workspace {
         }
         let p = self.palette();
         let live = self.view.connected && !s.stopped() && !self.view.busy;
-        let goals = self.view.may_call("agents.setGoal");
-        let review = self.view.may_call("agents.review");
+        let goals = self.view.may_call(methods::AGENTS_SET_GOAL);
+        let review = self.view.may_call(methods::AGENTS_REVIEW);
         let sandbox = s
             .windows_sandbox
             .as_ref()
-            .filter(|_| self.view.may_call("agents.windowsSandboxSetup"));
+            .filter(|_| self.view.may_call(methods::AGENTS_WINDOWS_SANDBOX_SETUP));
         if !goals && !review && sandbox.is_none() {
             return None;
         }
@@ -1390,7 +1391,7 @@ impl Workspace {
             let toggle = self.view.connected
                 && !session.stopped()
                 && !self.view.busy
-                && self.view.may_call("claude.setFastMode")
+                && self.view.may_call(methods::CLAUDE_SET_FAST_MODE)
                 && (on || reason.is_none());
             let tip = SharedString::from(match &reason {
                 Some(reason) => format!("Fast mode unavailable: {reason}"),
