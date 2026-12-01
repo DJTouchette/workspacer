@@ -52,12 +52,12 @@ pub enum Action {
     /// A change to the session's hub-owned message queue.
     Queue(crate::queue::Op),
     /// Allow once or deny, for the card the user saw (its `requestId`; see
-    /// [`Card`]).
-    Approve(bool, Card),
+    /// [`PendingRequestId`]).
+    Approve(bool, PendingRequestId),
     /// Deny the pending tool with a note the agent reads, so it can change
     /// course instead of guessing why. Codex also gets the note as a user
     /// message ("Denied …: note").
-    DenyWithNote(String, Card),
+    DenyWithNote(String, PendingRequestId),
     /// Allow, and grant exactly one of the card's session-scoped "Always
     /// allow" options (`alwaysOption`). `label` is what the button said.
     AlwaysAllow {
@@ -66,8 +66,8 @@ pub enum Action {
         card: String,
     },
     Stop,
-    Answer(String, Card),
-    Answers(Vec<String>, Card),
+    Answer(String, PendingRequestId),
+    Answers(Vec<String>, PendingRequestId),
     Terminate,
     /// Summarise the conversation out of the context window now
     /// (`claude.compact`), optionally steering what the summary keeps.
@@ -120,10 +120,10 @@ pub enum Action {
 /// `pendingRequestId` as the user saw it). `None` when the card has none
 /// (hook approvals, older daemons): the hub then binds it to the card shown
 /// when it arrives.
-pub type Card = Option<String>;
+pub type PendingRequestId = Option<String>;
 
 /// Stamp a card binding on decision and answer params.
-fn bound(mut params: Value, card: &Card) -> Value {
+fn bound(mut params: Value, card: &PendingRequestId) -> Value {
     if let Some(card) = card {
         params["requestId"] = json!(card);
     }
