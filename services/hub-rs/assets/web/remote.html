@@ -997,7 +997,7 @@
       backoff = 500;
       lastActivity = Date.now();
       setConnected(true);
-      ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.stateChanged', 'workflow.*', 'sessionArchive.changed', 'sessionOpen.changed'] }));
+      ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.snapshot', 'workflow.*', 'sessionArchive.changed', 'sessionOpen.changed'] }));
       refresh();
       // Changes made while away have no replay: re-read the shared state.
       loadShared();
@@ -1030,8 +1030,6 @@
           writePty(evt.data);
           return;
         }
-        // Any agent state change → re-pull the authoritative list, and the
-        // transcript too if we're looking at a chat (but not the terminal).
         if (evt.type === 'sessionArchive.changed' || evt.type === 'sessionOpen.changed') {
           const key = evt.type === 'sessionArchive.changed' ? 'archived' : 'open';
           if (key === 'archived') archived = adopt(archived, evt.data, key);
@@ -1039,9 +1037,18 @@
           if (view.name === 'list') render();
           return;
         }
-        if (evt.type === 'sessions.stateChanged') {
-          refresh();
-          if (view.name === 'chat' && !termMode) loadTranscript();
+        // A session's row changed. The pushed row is the same one
+        // sessions.snapshots returns, so patch it in place; a session we have
+        // not seen, or one that ended, re-pulls the authoritative list. Reload
+        // the transcript too if we're looking at that chat (not the terminal).
+        if (evt.type === 'sessions.snapshot') {
+          const snap = evt.data;
+          if (!snap || !snap.sessionId) return;
+          if (sessions.has(snap.sessionId) && !isStopped(snap)) {
+            sessions.set(snap.sessionId, snap);
+            render();
+          } else refresh();
+          if (view.name === 'chat' && view.sessionId === snap.sessionId && !termMode) loadTranscript();
         }
       }
     };

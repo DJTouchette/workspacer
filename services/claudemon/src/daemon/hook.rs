@@ -353,9 +353,9 @@ mod tests {
         (status, bytes.to_vec())
     }
 
-    /// The hook port forges `sessions.stateChanged` / `sessions.snapshot` for free —
-    /// on the bus, `mayPublish` refuses a non-trusted connection those exact
-    /// topics (they are host-owned). A cross-site page must not be the exception
+    /// The hook port forges the facts behind `sessions.snapshot` for free —
+    /// on the bus, a non-trusted connection may not publish that topic (it is
+    /// host-owned). A cross-site page must not be the exception
     /// that walks in through the ingress port, so the same origin door is on
     /// this router too, and this test is what notices if the layer is dropped.
     #[tokio::test]
