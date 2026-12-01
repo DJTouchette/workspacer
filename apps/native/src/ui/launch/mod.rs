@@ -1698,7 +1698,7 @@ impl Workspace {
     /// The local folder the latest `queue.targets` read asked about, while
     /// it runs too (so a choice does not ask twice).
     fn targets_asked_cwd(&self) -> Option<String> {
-        match &self.view.requests.get("queue-targets")?.request {
+        match self.view.topology.targets.request.as_ref()? {
             wks_native::features::Request::QueueTargets { cwd, .. } => cwd.clone(),
             _ => None,
         }
@@ -1710,8 +1710,9 @@ impl Workspace {
         !self.projects.cwd.is_empty()
             && self
                 .view
-                .requests
-                .get("queue-targets")
+                .topology
+                .targets
+                .status()
                 .is_some_and(|s| !s.loading && s.error.is_none())
             && self.targets_asked_cwd().as_deref() == Some(self.projects.cwd.as_str())
     }
@@ -1764,11 +1765,7 @@ impl Workspace {
         if local_path.is_empty() || self.extras.link_use.is_some() {
             return;
         }
-        let after = self
-            .view
-            .requests
-            .get("link-action")
-            .map_or(0, |s| s.number);
+        let after = self.view.status("link-action").map_or(0, |s| s.number);
         self.extras.link_use = Some((after, peer.clone(), path.clone()));
         self.spawn_error.clear();
         self.command(

@@ -876,16 +876,14 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
             this.show_screen(Screen::Settings, window, cx);
             this.enter_settings_section(settings::SettingsSection::Remote, cx);
             let mut next = state("a");
-            next.requests.insert(
-                "remote",
-                remote(serde_json::json!({
-                    "tailscale":{"available":true,"magicName":"node.tailnet.ts.net",
-                        "serveActive":true,"canServe":true},
-                    "pairing":{"scope":"operator","canManageTokens":true},
-                    "tokens":[{"token":"t-view","scope":"view",
-                        "label":"Remote Control: view","created":"2026-10-02T10:00:00Z"}]
-                })),
-            );
+            next.topology.remote = (remote(serde_json::json!({
+                "tailscale":{"available":true,"magicName":"node.tailnet.ts.net",
+                    "serveActive":true,"canServe":true},
+                "pairing":{"scope":"operator","canManageTokens":true},
+                "tokens":[{"token":"t-view","scope":"view",
+                    "label":"Remote Control: view","created":"2026-10-02T10:00:00Z"}]
+            })))
+            .into();
             this.update_view(Arc::new(next), window, cx)
         })
     });

@@ -117,16 +117,14 @@ fn hosts_page_lists_each_host_and_cancels_queued_work(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "host-action",
-                wks_native::features::RequestState {
-                    request: Request::HostAction(HostAction::SetConfig(patch.clone())),
-                    number: 9,
-                    loading: false,
-                    error: Some("queue.setConfig requires the server owner".into()),
-                    value: Arc::new(serde_json::Value::Null),
-                },
-            );
+            view.topology.host_action = (wks_native::features::RequestState {
+                request: Request::HostAction(HostAction::SetConfig(patch.clone())),
+                number: 9,
+                loading: false,
+                error: Some("queue.setConfig requires the server owner".into()),
+                value: Arc::new(serde_json::Value::Null),
+            })
+            .into();
             this.update_view(Arc::new(view), window, cx);
         })
     });

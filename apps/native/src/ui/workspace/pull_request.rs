@@ -113,37 +113,29 @@ impl Workspace {
     /// The newest discussion for `url`: a plain refresh or the answer to a
     /// reply or resolution, whichever came last.
     fn pr_threads(&self, url: &str) -> (Option<Threads>, bool, Option<String>) {
-        let read = self
-            .view
-            .requests
-            .get("pr-threads")
-            .filter(|s| matches!(&s.request, Request::PrThreads { url: u } if u == url));
-        let wrote = self
-            .view
-            .requests
-            .get("pr-action")
-            .filter(|s| matches!(&s.request, Request::PrAction(a) if a.url() == url));
+        let read = Some(&self.view.workspace.pr_threads)
+            .filter(|s| matches!(&s.request, Some(Request::PrThreads { url: u }) if u == url));
+        let wrote = Some(&self.view.workspace.pr_action)
+            .filter(|s| matches!(&s.request, Some(Request::PrAction(a)) if a.url() == url));
         let newest = match (read, wrote) {
             (Some(r), Some(w)) if w.number > r.number && !w.loading && w.error.is_none() => Some(w),
             (Some(r), _) => Some(r),
             (None, w) => w.filter(|w| !w.loading && w.error.is_none()),
         };
         let loading = read.is_some_and(|r| r.loading);
-        let threads = newest
-            .filter(|s| !s.value.is_null())
-            .map(|s| Threads::parse(&s.value));
+        let threads = newest.and_then(|s| s.value.as_deref().cloned());
         let error = read.and_then(|r| r.error.clone());
         (threads, loading, error)
     }
 
     /// A finished request's error line under the control that made it.
     fn request_error(&self, key: &str, p: Palette) -> Option<Div> {
-        let error = self.view.requests.get(key)?.error.clone()?;
+        let error = self.view.status(key)?.error?.to_owned();
         Some(chrome::notice_line(error, chrome::Tone::Error, p))
     }
 
     fn pr_busy(&self, key: &str) -> bool {
-        self.view.requests.get(key).is_some_and(|s| s.loading)
+        self.view.loading(key)
     }
 
     fn link_pull_request(&mut self, url: String, cx: &mut Context<Self>) {

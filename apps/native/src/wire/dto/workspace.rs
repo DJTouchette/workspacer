@@ -2,9 +2,13 @@
 //! [`crate::workspace::projects::Registry`].
 use serde_json::Value;
 
+use crate::features::Reply;
+use crate::workspace::project_groups::{self, Groups};
+use crate::workspace::project_links;
 use crate::workspace::projects::{
     GitSettings, IDENTITY_ONLY, Registry, RegistryEntry, parse_color,
 };
+use crate::workspace::pull_requests::Threads;
 
 fn strings(value: &Value) -> Vec<String> {
     value
@@ -58,5 +62,29 @@ pub fn registry(snapshot: &Value) -> Registry {
         recent: strings(&snapshot["recent"]),
         configured: strings(&snapshot["configured"]),
         worktree_root: snapshot["worktreeRoot"].as_str().unwrap_or("").to_owned(),
+    }
+}
+
+/// `projectGroups.list` (or a save/remove's refreshed list); no answer
+/// without a `groups` array.
+impl Reply for Groups {
+    fn parse(reply: &Value) -> Option<Self> {
+        project_groups::parse(reply)
+    }
+}
+
+/// Project links and their matrix; no answer unless an object.
+impl Reply for project_links::Snapshot {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply
+            .is_object()
+            .then(|| project_links::Snapshot::parse(reply))
+    }
+}
+
+/// `pr.threads` (or an action's refreshed threads); no answer for `null`.
+impl Reply for Threads {
+    fn parse(reply: &Value) -> Option<Self> {
+        (!reply.is_null()).then(|| Threads::parse(reply))
     }
 }

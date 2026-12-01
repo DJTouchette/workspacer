@@ -161,16 +161,14 @@ fn a_refused_save_keeps_the_editor_open_and_deleting_asks_twice(cx: &mut TestApp
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "project-group-save",
-                wks_native::features::RequestState {
-                    request: Request::SaveProjectGroup { params },
-                    number: 6,
-                    loading: false,
-                    error: Some("conflict: revision 1 is not 3".into()),
-                    value: Arc::new(serde_json::Value::Null),
-                },
-            );
+            view.workspace.group_save = (wks_native::features::RequestState {
+                request: Request::SaveProjectGroup { params },
+                number: 6,
+                loading: false,
+                error: Some("conflict: revision 1 is not 3".into()),
+                value: Arc::new(serde_json::Value::Null),
+            })
+            .into();
             this.update_view(Arc::new(view), window, cx);
         })
     });

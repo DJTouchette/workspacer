@@ -50,7 +50,7 @@ impl Workspace {
                             this.extras.hosts_poll = None;
                             this.command(Command::WatchHosts(false), cx);
                         } else if this.view.shell.connected
-                            && !this.view.requests.get("hosts").is_some_and(|s| s.loading)
+                            && !this.view.topology.hosts.is_loading()
                         {
                             // Not `request`: that clears the page's notice
                             // (a launch's confirmation).
@@ -68,24 +68,14 @@ impl Workspace {
 
     /// The newest snapshot the hub returned, from a read or a write.
     pub(in crate::ui) fn host_snapshot(&self) -> Option<Snapshot> {
-        ["hosts", "host-action"]
-            .iter()
-            .filter_map(|key| self.view.requests.get(*key))
-            .filter(|s| !s.loading && s.error.is_none() && s.value.is_object())
-            .max_by_key(|s| s.number)
-            .map(|s| Snapshot::parse(&s.value))
+        self.view.topology.host_snapshot().cloned()
     }
 
     /// Where a launch could run, for the New Agent host picker: the latest
     /// `queue.targets` read, else the Hosts snapshot's. `None` when this hub
     /// has not answered one (older hubs), which hides the picker.
     pub(in crate::ui) fn launch_targets(&self) -> Option<hosts::Targets> {
-        let read = self
-            .view
-            .requests
-            .get("queue-targets")
-            .filter(|s| !s.loading && s.error.is_none())
-            .and_then(|s| hosts::parse_targets(&s.value));
+        let read = self.view.topology.targets.ready().cloned();
         read.or_else(|| self.host_snapshot().and_then(|s| s.targets.ok()))
     }
 
@@ -98,18 +88,18 @@ impl Workspace {
     ) {
         // A targets read for the form's local project preselects that
         // project's folder on the chosen peer, unless the user picked one.
-        if let Some(state) = next.requests.get("queue-targets")
-            && !state.loading
-            && state.number > self.extras.targets_seen
-        {
+        let state = &next.topology.targets;
+        if state.request.is_some() && !state.loading && state.number > self.extras.targets_seen {
             self.extras.targets_seen = state.number;
             if state.error.is_none()
                 && !self.extras.launch_host_cwd_picked
                 && let HostChoice::Peer(peer) = &self.extras.launch_host
-                && let Request::QueueTargets { cwd: Some(cwd), .. } = &state.request
+                && let Some(Request::QueueTargets { cwd: Some(cwd), .. }) = &state.request
                 && !cwd.is_empty()
                 && *cwd == self.projects.cwd
-                && let Some(resolved) = hosts::parse_targets(&state.value)
+                && let Some(resolved) = state
+                    .value
+                    .as_deref()
                     .and_then(|t| t.find(peer).and_then(|t| t.resolved_cwd.clone()))
             {
                 self.extras.launch_host_cwd = resolved;
@@ -118,13 +108,13 @@ impl Workspace {
         // "Link & use" landed: use the folder, and re-read the targets so
         // the peer reports it as linked.
         if let Some((after, peer, path)) = self.extras.link_use.clone()
-            && let Some(state) = next.requests.get("link-action")
+            && let Some(state) = next.status("link-action")
             && !state.loading
             && state.number > after
         {
             self.extras.link_use = None;
-            match &state.error {
-                Some(error) => self.spawn_error = error.clone(),
+            match state.error {
+                Some(error) => self.spawn_error = error.to_owned(),
                 None => {
                     if self.extras.launch_host == HostChoice::Peer(peer) {
                         self.extras.launch_host_cwd = path;
@@ -136,14 +126,14 @@ impl Workspace {
             }
         }
         if self.extras.limits_sent
-            && let Some(state) = next.requests.get("host-action")
+            && let Some(state) = next.topology.host_action.status()
             && !state.loading
             && state.number > self.extras.limits_after
             && matches!(state.request, Request::HostAction(HostAction::SetConfig(_)))
         {
             self.extras.limits_sent = false;
-            match &state.error {
-                Some(error) => self.extras.limits_error = error.clone(),
+            match state.error {
+                Some(error) => self.extras.limits_error = error.to_owned(),
                 None => {
                     self.extras.limits_open = false;
                     self.extras.limits_error.clear();
@@ -151,7 +141,7 @@ impl Workspace {
             }
         }
         if self.extras.queue_sent
-            && let Some(state) = next.requests.get("queue-submit")
+            && let Some(state) = Some(&next.topology.submit).filter(|s| s.request.is_some())
             && !state.loading
             && state.number > self.extras.queue_receipt
         {
@@ -161,9 +151,11 @@ impl Workspace {
                 Some(error) => self.spawn_error = error.clone(),
                 None => {
                     let best = matches!(&state.request,
-                        Request::QueueSubmit(params) if params["host"] == "any");
-                    let line = hosts::parse_submitted(&state.value)
-                        .map(|(host, item)| hosts::submitted_line(&host, &item, best))
+                        Some(Request::QueueSubmit(params)) if params["host"] == "any");
+                    let line = state
+                        .value
+                        .as_deref()
+                        .map(|placed| hosts::submitted_line(&placed.host, &placed.item, best))
                         .unwrap_or_else(|| "Submitted to the queue.".into());
                     self.prompt
                         .update(cx, |input, cx| input.set_value("", window, cx));
@@ -178,13 +170,7 @@ impl Workspace {
     pub(in crate::ui) fn render_hosts(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let page = div().flex().flex_col().gap_3();
-        let read_error = self
-            .view
-            .requests
-            .get("hosts")
-            .filter(|s| !s.loading)
-            .and_then(|s| s.error.clone())
-            .filter(|e| !e.is_empty());
+        let read_error = self.view.topology.hosts.failure().map(str::to_owned);
         let Some(snapshot) = self.host_snapshot() else {
             return page.child(match read_error {
                 Some(error) => jobs::jobs_state(
@@ -219,11 +205,13 @@ impl Workspace {
         }
         // A failed cancel says why above the cards; a refused limits change
         // says so in the editor.
-        let cancel_error = self
-            .view
-            .requests
-            .get("host-action")
-            .filter(|s| matches!(s.request, Request::HostAction(HostAction::Cancel { .. })))
+        let cancel_error = Some(&self.view.topology.host_action)
+            .filter(|s| {
+                matches!(
+                    s.request,
+                    Some(Request::HostAction(HostAction::Cancel { .. }))
+                )
+            })
             .filter(|s| !s.loading)
             .and_then(|s| s.error.clone());
         let limits = snapshot.limits.as_ref().ok().cloned();
@@ -464,11 +452,7 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let color = state_color(&item.state, p);
-        let busy = self
-            .view
-            .requests
-            .get("host-action")
-            .is_some_and(|s| s.loading);
+        let busy = self.view.topology.host_action.is_loading();
         let can_cancel = item.cancellable() && self.view.shell.connected && !busy;
         let note = item.note();
         let (id, host) = (item.id.clone(), host.to_owned());
@@ -586,11 +570,7 @@ impl Workspace {
             Ok(Some(patch)) => {
                 self.extras.limits_error.clear();
                 self.extras.limits_sent = true;
-                self.extras.limits_after = self
-                    .view
-                    .requests
-                    .get("host-action")
-                    .map_or(0, |s| s.number);
+                self.extras.limits_after = self.view.topology.host_action.number;
                 self.request(Request::HostAction(HostAction::SetConfig(patch)), cx);
             }
             Ok(None) => {

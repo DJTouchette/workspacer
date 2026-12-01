@@ -4115,7 +4115,7 @@ async fn project_groups_list_watch_save_and_remove() {
     let list = list.unwrap();
     list.result(listed(1, &["acme"])).await;
     view(&controller, |v| {
-        v.requests.get("project-groups").is_some_and(|s| !s.loading)
+        v.workspace.groups.status().is_some_and(|s| !s.loading)
     })
     .await;
 
@@ -4125,13 +4125,10 @@ async fn project_groups_list_watch_save_and_remove() {
     let again = hub.frame("call", Some("projectGroups.list")).await;
     again.result(listed(2, &["acme", "mono"])).await;
     let v = view(&controller, |v| {
-        v.requests["project-groups"].value["revision"] == 2
+        v.workspace.groups.ready().is_some_and(|g| g.revision == 2)
     })
     .await;
-    assert_eq!(
-        v.requests["project-groups"].value["groups"][1]["name"],
-        "mono"
-    );
+    assert_eq!(v.workspace.groups.ready().unwrap().groups[1].name, "mono");
 
     let params = json!({"name":"web","folders":["/w/web"],"revision":2});
     request(Request::SaveProjectGroup {
@@ -4144,13 +4141,12 @@ async fn project_groups_list_watch_save_and_remove() {
     let relist = hub.frame("call", Some("projectGroups.list")).await;
     relist.result(listed(3, &["acme", "mono", "web"])).await;
     let v = view(&controller, |v| {
-        v.requests
-            .get("project-group-save")
-            .is_some_and(|s| !s.loading)
+        v.workspace.group_save.status().is_some_and(|s| !s.loading)
     })
     .await;
-    assert_eq!(v.requests["project-group-save"].value["saved"], "p_9");
-    assert_eq!(v.requests["project-group-save"].value["revision"], 3);
+    let saved = v.workspace.group_save.ready().unwrap();
+    assert_eq!(saved.saved.as_deref(), Some("p_9"));
+    assert_eq!(saved.revision, 3);
 
     request(Request::RemoveProjectGroup {
         id: "p_9".into(),
@@ -4162,8 +4158,9 @@ async fn project_groups_list_watch_save_and_remove() {
     let relist = hub.frame("call", Some("projectGroups.list")).await;
     relist.result(listed(4, &["acme", "mono"])).await;
     view(&controller, |v| {
-        v.requests
-            .get("project-group-remove")
+        v.workspace
+            .group_remove
+            .status()
             .is_some_and(|s| !s.loading)
     })
     .await;
