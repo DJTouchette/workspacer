@@ -505,7 +505,7 @@ async fn diagnose_asks_the_errors_harness_and_strips_the_markers() {
         Ok("## What happened\nThe log stayed empty.\n## Likely cause\nThe command wrote elsewhere.\n## What to try\n1. Tail the file.\nWORKSPACER_BUG: yes\nISSUE_TITLE: Blank task log".into()),
     );
     let reply = service
-        .diagnose(&json!({"subject":"Task log is blank","details":"cmd: npm test > out.log","provider":"codex"}))
+        .diagnose(&crate::runtime::params::parse(json!({"subject":"Task log is blank","details":"cmd: npm test > out.log","provider":"codex"})).unwrap())
         .await
         .unwrap();
     assert_eq!(reply["ok"], true);
@@ -518,7 +518,10 @@ async fn diagnose_asks_the_errors_harness_and_strips_the_markers() {
     assert!(calls[0].2.contains("npm test > out.log"));
 
     let (_root, service, _) = titled(json!({}), Err(text::Failure::Limited));
-    let failed = service.diagnose(&json!({"subject":"x"})).await.unwrap();
+    let failed = service
+        .diagnose(&crate::runtime::params::parse(json!({"subject":"x"})).unwrap())
+        .await
+        .unwrap();
     assert_eq!(
         (
             failed["ok"].clone(),
@@ -527,5 +530,10 @@ async fn diagnose_asks_the_errors_harness_and_strips_the_markers() {
         ),
         (json!(false), json!("limited"), json!("sonnet"))
     );
-    assert!(service.diagnose(&json!({})).await.is_err());
+    assert!(
+        service
+            .diagnose(&crate::runtime::params::parse(json!({})).unwrap())
+            .await
+            .is_err()
+    );
 }

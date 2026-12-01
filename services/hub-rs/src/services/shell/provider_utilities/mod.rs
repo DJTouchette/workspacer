@@ -4,12 +4,14 @@ mod completion;
 pub(crate) mod diagnose;
 mod text;
 pub(crate) mod tools;
+use crate::runtime::params::lenient;
 use crate::{
     Registrar,
     services::{launch::agent_lifecycle::Operation, shell::config::Config},
 };
 use anyhow::Result;
 use claudemon::daemon::embedded::EmbeddedClient;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -21,6 +23,7 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
     time::Instant,
 };
+use workspacer_kernel::methods;
 #[derive(Clone)]
 struct Context {
     key: String,
@@ -480,15 +483,16 @@ impl Service {
     /// Explain an error the user is looking at (see [`diagnose`]). Shares
     /// the briefs' two slots and tool-less limits; the reply always names the
     /// harness and model that were asked, so the client can say who answered.
-    pub async fn diagnose(&self, params: &Value) -> Result<Value> {
-        let subject = params["subject"].as_str().unwrap_or("").trim();
-        let details = params["details"].as_str().unwrap_or("").trim();
+    /// `desktop.diagnose`: a cheap model's reading of a problem report.
+    pub(crate) async fn diagnose(&self, params: &Diagnose) -> Result<Value> {
+        let subject = params.subject.as_deref().unwrap_or("").trim();
+        let details = params.details.as_deref().unwrap_or("").trim();
         anyhow::ensure!(
             !subject.is_empty() || !details.is_empty(),
             "nothing to diagnose"
         );
         let config = self.config.get();
-        let target = diagnose::target(&config, params["provider"].as_str());
+        let target = diagnose::target(&config, params.provider.as_deref());
         let reply = |fields: Value| {
             let mut value = json!({"provider":target.provider,"model":target.model});
             if let (Some(value), Some(fields)) = (value.as_object_mut(), fields.as_object()) {
@@ -522,32 +526,64 @@ impl Service {
     }
 }
 pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
-    for method in ["desktop.diagnose", "desktop.providerReadiness"] {
-        let service = service.clone();
-        registrar.handler(method, move |caller, params| {
+    let utilities = service.clone();
+    registrar.typed(
+        methods::DESKTOP_DIAGNOSE,
+        move |caller: crate::Caller, params: Diagnose| {
+            let service = utilities.clone();
+            async move {
+                owner(&caller)?;
+                service.diagnose(&params).await
+            }
+        },
+    );
+    registrar.typed(
+        methods::DESKTOP_PROVIDER_READINESS,
+        move |caller: crate::Caller, params: Readiness| {
             let service = service.clone();
             async move {
-                anyhow::ensure!(
-                    caller.authenticated_host,
-                    "desktop services require the authenticated server owner's connection"
-                );
-                match method {
-                    "desktop.diagnose" => service.diagnose(&params).await,
-                    _ => {
-                        let provider = params["provider"]
-                            .as_str()
-                            .filter(|s| !s.is_empty() && s.len() <= 64)
-                            .ok_or_else(|| anyhow::anyhow!("provider required"))?;
-                        Ok(if params["check"] == true {
-                            service.check(provider).await
-                        } else {
-                            service.read(provider)
-                        })
-                    }
-                }
+                owner(&caller)?;
+                let provider = params
+                    .provider
+                    .as_deref()
+                    .filter(|s| !s.is_empty() && s.len() <= 64)
+                    .ok_or_else(|| anyhow::anyhow!("provider required"))?;
+                Ok(if params.check == Some(true) {
+                    service.check(provider).await
+                } else {
+                    service.read(provider)
+                })
             }
-        });
-    }
+        },
+    );
+}
+/// Desktop services answer only the authenticated server owner.
+fn owner(caller: &crate::Caller) -> Result<()> {
+    anyhow::ensure!(
+        caller.authenticated_host,
+        "desktop services require the authenticated server owner's connection"
+    );
+    Ok(())
+}
+/// `desktop.diagnose { subject?, details?, provider? }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct Diagnose {
+    #[serde(deserialize_with = "lenient")]
+    subject: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    details: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    provider: Option<String>,
+}
+/// `desktop.providerReadiness { provider, check? }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Readiness {
+    #[serde(deserialize_with = "lenient")]
+    provider: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    check: Option<bool>,
 }
 #[cfg(test)]
 mod tests;
