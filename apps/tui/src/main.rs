@@ -134,7 +134,7 @@ async fn main() -> Result<()> {
         if daemons::loopback_bus_unreachable(&url, bus_token.as_deref()) {
             eprintln!(
                 "[wks-tui] hub bus not usable at {url}; using claudemon directly \
-                 (build the Rust backend with `make build-rust-cli`, or run with --direct to silence this)"
+                 (build the Rust backend with `make build-rust-backend`, or run with --direct to silence this)"
             );
             bus_url = None;
         }

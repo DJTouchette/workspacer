@@ -126,7 +126,7 @@ fn ensure_rust_backend(daemons: &mut Daemons, bus_url: &str, claudemon_url: &str
     }
     let Some(bin) = rust_backend_bin() else {
         eprintln!(
-            "[wks-tui] Rust backend not found; build services/hub-rs or set WKS_RUST_BACKEND_BIN"
+            "[wks-tui] Rust backend not found; run `make build-rust-backend` or set WKS_RUST_BACKEND_BIN"
         );
         return;
     };
