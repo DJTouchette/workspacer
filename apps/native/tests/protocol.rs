@@ -9,6 +9,7 @@ use wks_native::{
     dev::fixture_hub::event,
     wire::bus::{Client, Config, Event},
 };
+use workspacer_kernel::HUB_PROTOCOL;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -102,7 +103,9 @@ async fn serve_connection(stream: tokio::net::TcpStream, send: mpsc::Sender<Fram
         return;
     };
     socket
-        .send(Message::Text(json!({"op":"hello"}).to_string()))
+        .send(Message::Text(
+            json!({"op":"hello","hubProtocol":HUB_PROTOCOL}).to_string(),
+        ))
         .await
         .unwrap();
     let (tx, mut rx) = mpsc::channel(128);
@@ -1091,9 +1094,11 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
             let mutations = mutations.clone();
             tokio::spawn(async move {
                 let mut ws = accept_async(stream).await.unwrap();
-                ws.send(Message::Text(json!({"op":"hello"}).to_string()))
-                    .await
-                    .unwrap();
+                ws.send(Message::Text(
+                    json!({"op":"hello","hubProtocol":HUB_PROTOCOL}).to_string(),
+                ))
+                .await
+                .unwrap();
                 while let Some(Ok(Message::Text(text))) = ws.next().await {
                     let f: Value = serde_json::from_str(&text).unwrap();
                     if f["op"] != "call" {
@@ -2290,7 +2295,9 @@ async fn power_close_before_and_after_hello_requires_explicit_resume_and_never_r
         let mut socket = accept_async(stream).await.unwrap();
         let pending = if hello {
             socket
-                .send(Message::Text(json!({"op":"hello"}).to_string()))
+                .send(Message::Text(
+                    json!({"op":"hello","hubProtocol":HUB_PROTOCOL}).to_string(),
+                ))
                 .await
                 .unwrap();
             connected(&events).await;
@@ -2357,7 +2364,9 @@ async fn power_close_before_and_after_hello_requires_explicit_resume_and_never_r
         let (stream, _) = timeout(DEADLINE, listener.accept()).await.unwrap().unwrap();
         let mut socket = accept_async(stream).await.unwrap();
         socket
-            .send(Message::Text(json!({"op":"hello"}).to_string()))
+            .send(Message::Text(
+                json!({"op":"hello","hubProtocol":HUB_PROTOCOL}).to_string(),
+            ))
             .await
             .unwrap();
         connected(&events).await;
@@ -4251,4 +4260,62 @@ async fn project_groups_list_watch_save_and_remove() {
             .is_some_and(|s| !s.loading)
     })
     .await;
+}
+
+/// A hub of another hub protocol (absent: a build from before the number)
+/// is named as such once, and no call reaches it: each is refused with the
+/// same reason instead of the hub's per-method "unknown method".
+#[tokio::test]
+async fn a_hub_of_another_protocol_is_named_and_gets_no_calls() {
+    for (hello, words) in [
+        (
+            json!({"op":"hello","scope":"operator"}),
+            "older Workspacer (hub protocol 1, this app speaks",
+        ),
+        (
+            json!({"op":"hello","scope":"operator","hubProtocol":HUB_PROTOCOL + 1}),
+            "newer Workspacer",
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config =
+            Config::new(format!("ws://{}/bus", listener.local_addr().unwrap()), None).unwrap();
+        let (seen, mut frames) = mpsc::channel::<Value>(16);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            socket.send(Message::Text(hello.to_string())).await.unwrap();
+            while let Some(Ok(message)) = socket.next().await {
+                if let Message::Text(text) = message {
+                    let _ = seen.send(serde_json::from_str(&text).unwrap()).await;
+                }
+            }
+        });
+        let (client, events) = Client::start(config);
+        let reason = timeout(DEADLINE, async {
+            loop {
+                match events.recv().await.unwrap() {
+                    Event::Disconnected(reason) => return reason,
+                    Event::Connected => panic!("a mismatched hub must not read as connected"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(reason.contains(words), "{reason}");
+        let error = client
+            .call("sessions.snapshots", Value::Null)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(words), "{error}");
+        // Nothing was sent: no subscribe, no call.
+        assert!(
+            timeout(Duration::from_millis(200), frames.recv())
+                .await
+                .is_err()
+        );
+        server.abort();
+    }
 }

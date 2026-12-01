@@ -233,7 +233,7 @@ impl Fixture {
     }
 
     async fn run(mut self, socket: &mut Socket) -> Result<(), Closed> {
-        let hello = json!({"op": "hello", "scope": "operator"});
+        let hello = json!({"op": "hello", "scope": "operator", "hubProtocol": workspacer_kernel::HUB_PROTOCOL});
         send(socket, Message::Text(hello.to_string())).await?;
         let mut stream = interval(Duration::from_millis(100));
         stream.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -1456,7 +1456,7 @@ pub async fn ui_intent_probe() -> Result<Value> {
         let mut socket = accept_async(stream).await?;
         socket
             .send(Message::Text(
-                json!({"op":"hello","scope":"operator"}).to_string(),
+                json!({"op":"hello","scope":"operator","hubProtocol":workspacer_kernel::HUB_PROTOCOL}).to_string(),
             ))
             .await?;
         let mut published = false;
@@ -1558,7 +1558,7 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
         let mut socket = accept_async(stream).await?;
         socket
             .send(Message::Text(
-                json!({"op":"hello","scope":"operator"}).to_string(),
+                json!({"op":"hello","scope":"operator","hubProtocol":workspacer_kernel::HUB_PROTOCOL}).to_string(),
             ))
             .await?;
         while let Some(message) = socket.next().await {
