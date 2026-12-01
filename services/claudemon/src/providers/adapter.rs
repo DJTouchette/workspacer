@@ -248,6 +248,7 @@ pub fn session_adapter(state: &SessionState) -> &'static dyn ProviderAdapter {
 /// through `/sessions/spawn`).
 pub fn managed_adapter(provider: &Provider) -> Option<&'static dyn ProviderAdapter> {
     Some(match provider {
+        Provider::Copilot => &super::copilot::ADAPTER,
         Provider::OpenCode => &super::opencode::ADAPTER,
         Provider::Pi => &super::pi::ADAPTER,
         _ => return None,
@@ -260,12 +261,13 @@ mod tests {
 
     #[test]
     fn lookup_matches_provider() {
-        for provider in [Provider::Pi, Provider::OpenCode] {
+        for provider in [Provider::Pi, Provider::OpenCode, Provider::Copilot] {
             let adapter = managed_adapter(&provider).expect("ported");
             assert_eq!(adapter.provider(), provider);
             assert!(adapter.lists_models());
-            assert!(!adapter.honours_spawn_env() && !adapter.stops_when_idle());
+            assert!(!adapter.stops_when_idle());
             assert_eq!(adapter.image_use(), ImageUse::Markers);
+            assert_eq!(adapter.honours_spawn_env(), provider == Provider::Copilot);
         }
         assert!(managed_adapter(&Provider::from("gemini")).is_none());
         let unknown = adapter_for(&Provider::from("gemini"), &Transport::Stream);

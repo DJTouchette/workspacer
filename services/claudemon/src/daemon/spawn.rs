@@ -1220,29 +1220,6 @@ pub(crate) fn start_native_managed(
                     },
                 )
             }
-            // GitHub Copilot CLI. One `copilot -p` process per TURN (not per
-            // session): `--session-id <uuid>` both creates and resumes, so the
-            // conversation survives across processes and across daemon restarts
-            // without a sidecar. See providers/copilot.rs for why `-p` over `--acp`.
-            "copilot" => crate::providers::copilot::spawn_session(
-                store.clone(),
-                conv.clone(),
-                crate::providers::copilot::SpawnConfig {
-                    session_id: session_id.clone(),
-                    cwd: payload.cwd.clone(),
-                    bin,
-                    model: payload.model.clone(),
-                    effort: payload.effort.clone(),
-                    yolo: payload.yolo,
-                    facade,
-                    extras: crate::providers::SpawnExtras {
-                        env: payload.env.clone(),
-                        extra_args: payload.extra_args.clone(),
-                        skill_roots: payload.skill_roots.clone(),
-                        ..Default::default()
-                    },
-                },
-            ),
             "antigravity" => {
                 store.set_transport(&session_id, crate::session::state::Transport::Stream);
                 crate::providers::antigravity::spawn_session(
@@ -1380,7 +1357,6 @@ async fn provider_models(
     let cwd = q.cwd.unwrap_or_else(|| ".".to_string());
     let result = match provider.as_str() {
         "codex" => crate::providers::codex::list_models(&bin, &cwd).await,
-        "copilot" => crate::providers::copilot::list_models(&bin, &cwd).await,
         "antigravity" => crate::providers::antigravity::list_models(&bin, &cwd).await,
         _ => {
             crate::providers::adapter::managed_adapter(&Provider::from(provider.as_str()))
