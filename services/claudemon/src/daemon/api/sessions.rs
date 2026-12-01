@@ -206,6 +206,91 @@ mod tests {
     // for `oneshot`
     use crate::daemon::api::test_support::{get, request, test_state};
 
+    /// The published snapshot, per surface, for every case in
+    /// `session::snapshot_cases`, pinned byte-for-byte by
+    /// `contracts/session-snapshot-cases.json`. Set
+    /// `WKS_UPDATE_SNAPSHOT_GOLDEN=1` to rewrite the file, and only when the
+    /// wire is meant to change.
+    #[test]
+    fn published_snapshots_match_the_golden_cases() {
+        use crate::session::snapshot_cases::{self, Surface};
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../contracts/session-snapshot-cases.json"
+        );
+        let published: Vec<(String, &str, Value)> = snapshot_cases::all()
+            .into_iter()
+            .map(|case| {
+                let value = match case.surface {
+                    Surface::Get => {
+                        let mut v = published_session_value(&case.state, &case.usage);
+                        let obj = v.as_object_mut().unwrap();
+                        obj.insert("usage".into(), serde_json::to_value(&case.usage).unwrap());
+                        obj.insert("archived".into(), Value::Bool(case.archived));
+                        v
+                    }
+                    Surface::StateOnly => {
+                        let mut v = serde_json::to_value(&case.state).unwrap();
+                        let obj = v.as_object_mut().unwrap();
+                        obj.insert("archived".into(), Value::Bool(case.archived));
+                        v
+                    }
+                    Surface::Update => serde_json::from_str(
+                        &serialize_session_update(crate::session::store::SessionUpdate {
+                            session_id: case.state.session_id.clone(),
+                            event: "PostToolUse".into(),
+                            state: case.state,
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap(),
+                };
+                (case.name.to_string(), case.surface.as_str(), value)
+            })
+            .collect();
+        if std::env::var_os("WKS_UPDATE_SNAPSHOT_GOLDEN").is_some() {
+            let cases: Vec<Value> = published
+                .iter()
+                .map(|(name, surface, value)| {
+                    json!({
+                        "name": name,
+                        "surface": surface,
+                        "body": serde_json::to_string(value).unwrap(),
+                        "published": value,
+                    })
+                })
+                .collect();
+            let file = json!({
+                "$comment": "Published claudemon session snapshots, one per case in services/claudemon/src/session/snapshot_cases.rs. Each is validated against session-snapshot.schema.json. Regenerate with WKS_UPDATE_SNAPSHOT_GOLDEN=1 only when the wire is meant to change.",
+                "schema": "session-snapshot.schema.json",
+                "cases": cases,
+            });
+            std::fs::write(path, serde_json::to_string_pretty(&file).unwrap() + "\n").unwrap();
+        }
+        let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let golden = golden["cases"].as_array().unwrap();
+        assert_eq!(golden.len(), published.len(), "case count");
+        for ((name, surface, value), expected) in published.iter().zip(golden) {
+            assert_eq!(expected["name"], name.as_str());
+            assert_eq!(expected["surface"], *surface, "{name}");
+            // Byte identity: every publishing route serializes through a
+            // `Value`, so equal compact strings are equal response bodies.
+            // `body` holds them verbatim because serde_json's float parser
+            // does not round-trip every f64; `published` is the same JSON,
+            // readable, for reviewers and the schema test.
+            assert_eq!(
+                serde_json::to_string(value).unwrap(),
+                expected["body"].as_str().unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                serde_json::from_str::<Value>(expected["body"].as_str().unwrap()).unwrap(),
+                expected["published"],
+                "{name}: body and published disagree"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn list_sessions_empty_is_empty_array() {
         let (status, body) = request(test_state(), get("/sessions")).await;

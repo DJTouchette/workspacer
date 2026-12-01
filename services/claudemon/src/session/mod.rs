@@ -11,6 +11,8 @@ pub mod pricing;
 pub mod prompt_cache;
 pub mod provider_status;
 pub mod slash_commands;
+#[cfg(test)]
+pub(crate) mod snapshot_cases;
 pub mod state;
 pub mod store;
 pub mod summary_source;
