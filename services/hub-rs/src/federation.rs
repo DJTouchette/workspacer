@@ -22,7 +22,7 @@ pub const FORWARD_TOPICS: [&str; 5] = [
     "sessions.*",
     "agent.dispatch.*",
     "workflow.*",
-    "host.*",
+    "hosts.*",
     "queue.*",
 ];
 
@@ -541,7 +541,7 @@ mod tests {
                 "sessions.*",
                 "agent.dispatch.*",
                 "workflow.*",
-                "host.*",
+                "hosts.*",
                 "queue.*"
             ]
         );

@@ -181,7 +181,7 @@ dispatch-enabled. `any` runs placement (same scoring as `queue.targets`) and
 then behaves as local or `<peer>`.
 
 Peer naming: `queue.list` → `peers[].peer`, `queue.targets` → `targets[].host`,
-the submit result's `host`, and the `hub` field of forwarded `host.*` /
+the submit result's `host`, and the `hub` field of forwarded `hosts.*` /
 `queue.*` events all use the peer name as configured on *this* hub (never the
 peer's own hub name). `local` is reserved for this machine in `queue.targets`
 (and `local` / `any` cannot address a peer that happens to be named so).
@@ -322,7 +322,7 @@ gets no peer rows.
 
 ## Federation
 
-`FORWARD_TOPICS` gains `host.*` and `queue.*`. Forwarded events carry the
+`FORWARD_TOPICS` gains `hosts.*` and `queue.*`. Forwarded events carry the
 configured peer name in `hub` as today. A peer linked twice (two names, same
 URL) forwards each event once per link. Clients may cache peer resources from those events,
 but placement still asks `hub:<peer>/hosts.resources` (5 s budget) when its

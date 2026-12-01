@@ -236,7 +236,7 @@ footer) shows one card per host, this hub first and then federation peers from
 meters (filled as a share of the gate's limit), available memory, free disk,
 slots, gate state and reasons, connected/dispatch badges, and that host's queue
 with Cancel on queued items. The owner edits the six `queue.*` limits inline;
-a refusal shows in the editor. `host.*`/`queue.*` events are watched only while
+a refusal shows in the editor. `hosts.*`/`queue.*` events are watched only while
 the page is open and folded into a live overlay; a 10s re-read is the fallback.
 Unknown metrics render as "—", never 0, and a hub without the methods reads as
 "Not supported by this hub". New Agent gains a Run on picker (This machine with

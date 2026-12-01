@@ -79,7 +79,7 @@ re-check as backstop). Every stored change bumps `updatedAt`.
 
 ## Placement and federation
 
-`FORWARD_TOPICS` includes `host.*` and `queue.*`; the queue's run loop caches
+`FORWARD_TOPICS` includes `hosts.*` and `queue.*`; the queue's run loop caches
 forwarded peer `hosts.resources` by the configured peer name (`event.hub`).
 `place` uses the cache when younger than 30 s, else `hub:<peer>/hosts.resources`
 (5 s), and `hub:<peer>/fleet.dispatchCapabilities` (the remote-dispatch

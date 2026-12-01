@@ -80,7 +80,7 @@ pub enum Command {
     },
     /// An agent's interactive shell; see [`crate::sessions::terminal`].
     Terminal(crate::sessions::terminal::Command),
-    /// The Hosts view opened (`true`) or closed: while open, `host.*` and
+    /// The Hosts view opened (`true`) or closed: while open, `hosts.*` and
     /// `queue.*` events are watched and folded into `TopologyState::hosts_live`, and
     /// a reconnect re-reads the snapshot. The view reads it itself.
     WatchHosts(bool),
@@ -201,7 +201,7 @@ pub(crate) struct ControllerLoop {
     pub(crate) action_number: u64,
     /// Projects have been read: `projectGroups.changed` is subscribed.
     pub(crate) groups_watch: bool,
-    /// The Hosts view is open: `host.*` and `queue.*` are subscribed.
+    /// The Hosts view is open: `hosts.*` and `queue.*` are subscribed.
     pub(crate) hosts_watch: bool,
     pub(crate) catalog_number: u64,
     pub(crate) catalog_abort: Option<AbortHandle>,
@@ -1036,9 +1036,9 @@ impl ControllerLoop {
             topics.insert(events::PROJECT_GROUPS_CHANGED.into());
         }
         if self.hosts_watch {
-            topics.insert("host.*".into());
+            topics.insert("hosts.*".into());
             topics.insert("queue.*".into());
-            topics.insert("projects.*".into());
+            topics.insert("projectLinks.*".into());
         }
         if let Some(id) = &self.view.sessions.selected {
             topics.insert(format!("{}{id}", events::SESSIONS_CONVERSATION_PREFIX));

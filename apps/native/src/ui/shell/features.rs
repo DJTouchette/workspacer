@@ -76,7 +76,7 @@ pub(in crate::ui) struct Extras {
     /// The Jobs row showing its spec and runs.
     pub job_expanded: Option<String>,
     /// Re-reads the Hosts view every 10s while it is open; ends itself
-    /// (and the `host.*`/`queue.*` watch) once the view closes.
+    /// (and the `hosts.*`/`queue.*` watch) once the view closes.
     pub hosts_poll: Option<Task<()>>,
     /// The local limits editor is open.
     pub limits_open: bool,
