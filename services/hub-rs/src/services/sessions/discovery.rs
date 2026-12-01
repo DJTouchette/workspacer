@@ -3,7 +3,7 @@ use claudemon::session::transcript::project_dir_name as directory_name;
 use serde_json::{Value, json};
 use std::{io::Read, path::Path};
 use workspacer_kernel::methods;
-fn summary(bytes: &[u8]) -> String {
+fn summary(session: &str, bytes: &[u8]) -> String {
     let mut first = String::new();
     for line in bytes.split(|byte| *byte == b'\n') {
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
@@ -26,6 +26,11 @@ fn summary(bytes: &[u8]) -> String {
                     .collect::<Vec<_>>()
                     .join("\n")
             });
+            // An older Claude stream session's first message starts with
+            // Workspacer's private launch preamble; name it by what the
+            // user typed instead.
+            let text =
+                claudemon::session::launch_preamble::strip_guarded(session, &text).unwrap_or(&text);
             first = text
                 .chars()
                 .take(100)
@@ -74,7 +79,7 @@ pub fn list(home: &Path, cwd: &str) -> Value {
             let file=options.open(path)?;if !file.metadata()?.is_file(){return Ok(Vec::new());}
             let mut bytes=Vec::new();file.take(8192).read_to_end(&mut bytes)?;Ok(bytes)
         };
-        let text=summary(&read().unwrap_or_default());let timestamp:chrono::DateTime<chrono::Utc>=modified.into();
+        let text=summary(&id,&read().unwrap_or_default());let timestamp:chrono::DateTime<chrono::Utc>=modified.into();
         json!({"sessionId":id,"timestamp":timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis,true),"summary":if text.is_empty(){id}else{text}})
     }).collect();
     json!(rows)
@@ -129,17 +134,64 @@ mod tests {
     #[test]
     fn summary_names_win_and_unicode_clipping_preserves_scalar_boundaries() {
         let first=json!({"type":"user","message":{"content":[{"type":"text","text":"🦀".repeat(99)},{"type":"image"},{"type":"text","text":"end"}]}}).to_string();
-        let result = summary(first.as_bytes());
+        let result = summary("s", first.as_bytes());
         assert_eq!(result.chars().count(), 100);
         assert!(result.ends_with(' '));
         assert_eq!(
             summary(
+                "s",
                 format!("{first}\n{{\"type\":\"summary\",\"summary\":\"Actual title\"}}\n{{broken")
                     .as_bytes()
             ),
             "Actual title"
         );
     }
+    /// The resume picker names an older Claude stream session by what the
+    /// user typed, not by the launch preamble its transcript recorded first;
+    /// another session's look-alike text is left alone. Also the contract
+    /// between the hub's launch text and claudemon's guarded fallback: every
+    /// launch that writes a skills line (all but Pi's) strips, manager
+    /// doctrine and its blank lines included.
+    #[test]
+    fn summaries_skip_the_launch_preamble() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let launch = |id: &str, provider: &str, manager: bool| {
+            crate::services::launch::launch_instructions::launch(
+                id,
+                provider,
+                project.path(),
+                home.path(),
+                manager,
+            )
+            .text
+        };
+        let row = |text: String| json!({"type":"user","message":{"content":text}}).to_string();
+        for provider in ["claude", "codex", "copilot", "opencode"] {
+            for manager in [false, true] {
+                let text = launch("abc", provider, manager);
+                assert_eq!(
+                    text.contains("\n\n"),
+                    manager,
+                    "the doctrine has blank lines"
+                );
+                assert_eq!(
+                    summary("abc", row(format!("{text}\n\nsay hi")).as_bytes()),
+                    "say hi",
+                    "{provider} manager={manager}"
+                );
+            }
+        }
+        // Pi writes no skills line: only its header-only launch is placeable.
+        let pi = launch("abc", "pi", false);
+        assert_eq!(
+            summary("abc", row(format!("{pi}\n\nsay hi")).as_bytes()),
+            "say hi"
+        );
+        let other = row(format!("{}\n\nsay hi", launch("other", "claude", false)));
+        assert!(summary("abc", other.as_bytes()).starts_with("You are running inside"));
+    }
+
     #[test]
     fn legacy_clip_vectors_count_scalars_for_both_user_text_and_summary() {
         for (text, expected) in [
@@ -157,7 +209,7 @@ mod tests {
                 json!({"type":"summary","summary":text}),
                 json!({"type":"user","message":{"content":text}}),
             ] {
-                let actual = summary(entry.to_string().as_bytes());
+                let actual = summary("s", entry.to_string().as_bytes());
                 assert_eq!(actual, expected);
                 assert_eq!(actual.chars().count(), 100);
             }
