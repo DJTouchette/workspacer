@@ -439,3 +439,87 @@ fn registration_helpers_and_typed_handlers_bind_their_parameter_types() {
         "{report:?}"
     );
 }
+#[test]
+fn a_constant_that_resolves_back_to_itself_reads_as_unknown_instead_of_recursing() {
+    // `workspacer_kernel::protocol` is not indexed, so suffix resolution of
+    // the kernel path finds this same constant.
+    let report = fixture(
+        r#"
+    pub const HUB_PROTOCOL: u32 = workspacer_kernel::HUB_PROTOCOL;
+    struct Request { cwd: String }
+    fn install(options:Options){options.handler("sessions.terminalInput",|_,params|async move {
+       let protocol = HUB_PROTOCOL;
+       let request: Request = serde_json::from_value(params)?;
+       Ok(request)
+    });}
+    "#,
+    );
+    let bound = &report.methods["sessions.terminalInput"];
+    assert_eq!(
+        bound.fields.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["cwd"]
+    );
+}
+#[test]
+fn a_call_on_a_port_follows_its_one_implementation() {
+    // Launch holds Fleet behind `Arc<dyn Admission>`; the fields Fleet's
+    // implementation reads are still the method's.
+    let report = scan(BTreeMap::from([
+        ("services/hub-rs/src/lib.rs".into(), "mod launch; mod fleet;".into()),
+        (
+            "services/hub-rs/src/launch.rs".into(),
+            r#"pub trait Admission: Send + Sync { fn claim(&self, p: &Value) -> Result<()>; }
+ pub struct Coordinator { workflow: Arc<dyn Admission> }
+ impl Coordinator { fn spawn(&self, p: &Value) { let _ = p["cwd"].as_str(); self.workflow.claim(p); } }
+ fn install(o: Options, c: Arc<Coordinator>) { o.handler("launch.spawn", move |_, p| async move { c.spawn(&p) }); }"#
+                .into(),
+        ),
+        (
+            "services/hub-rs/src/fleet.rs".into(),
+            r#"use crate::launch::Admission;
+ pub struct Runtime {}
+ impl Admission for Runtime { fn claim(&self, p: &Value) -> Result<()> { let _ = p["intents"].as_array(); Ok(()) } }"#
+                .into(),
+        ),
+    ]))
+    .unwrap();
+    let b = &report.methods["launch.spawn"];
+    assert!(b.fields.contains("cwd"), "{b:?}");
+    assert!(b.fields.contains("intents"), "{b:?}");
+    assert!(!b.unresolved.iter().any(|s| s.contains("claim")), "{b:?}");
+}
+#[test]
+fn a_let_chain_binds_for_the_rest_of_its_condition_and_the_branch() {
+    let report = fixture(
+        r#"
+    fn install(o:Options){o.handler("sessions.answer",|_,p|async move {
+       let integer = if true { Some("option") } else { None };
+       if let Some(key) = integer
+           && p.get(key).is_some_and(|value| !value.is_null() && value.as_i64().is_none())
+       {
+           return Err(anyhow!("{key} must be an integer"));
+       }
+       if let Some(text) = p.get("text") && text.is_string() { let _ = p["answers"].as_array(); }
+       Ok(p)
+    });}
+    "#,
+    );
+    let bound = &report.methods["sessions.answer"];
+    assert!(bound.fields.contains("option"), "{bound:?}");
+    assert!(bound.fields.contains("text"), "{bound:?}");
+    assert!(bound.fields.contains("answers"), "{bound:?}");
+    assert!(bound.unresolved.is_empty(), "{bound:?}");
+    // A `let` known not to match short-circuits the chain: what it would
+    // have bound is never read as a field name.
+    let report = fixture(
+        r#"
+    fn install(o:Options){o.handler("sessions.close",|_,p|async move {
+       let integer: Option<&str> = None;
+       if let Some(key) = integer && p.get(key).is_some() { return Err(anyhow!("no")); }
+       Ok(p)
+    });}
+    "#,
+    );
+    let bound = &report.methods["sessions.close"];
+    assert!(bound.unresolved.is_empty(), "{bound:?}");
+}

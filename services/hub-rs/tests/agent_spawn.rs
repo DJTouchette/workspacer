@@ -595,6 +595,7 @@ async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_auth
         scope: "operator".into(),
         plugin_id: String::new(),
         token_id: "paired-fingerprint".into(),
+        relay_scope: None,
     };
     let origin =
         json!({"protocol":2,"dispatchId":"abcdefghijklmnop","ownerKey":"paired-fingerprint"});
@@ -1011,6 +1012,7 @@ async fn owned_routing_audit_is_once_across_both_resolutions_and_records_refusal
             plugin_id: String::new(),
             token_id: "fixture-fingerprint".into(),
             federated: false,
+            relay_scope: None,
         };
         let result = fixture.coordinator.spawn_for(caller, params).await;
         if expected == "refused" {

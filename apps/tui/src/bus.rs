@@ -14,6 +14,7 @@
 //! re-sent on reconnect.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
@@ -68,6 +69,17 @@ enum Command {
 #[derive(Clone)]
 pub struct BusClient {
     cmd_tx: mpsc::UnboundedSender<Command>,
+    /// Why the connected hub cannot be used: its hello stated another hub
+    /// protocol. Calls are refused with this instead of reaching a hub that
+    /// would answer each with "unknown method".
+    incompatible: Arc<Mutex<Option<String>>>,
+}
+
+/// Why this TUI cannot drive the hub whose `hello` this is: it states another
+/// hub protocol (`hubProtocol`; absent is 1, a build from before the
+/// number). `None` when both speak this build's protocol.
+pub fn hello_protocol_mismatch(hello: &Value) -> Option<String> {
+    workspacer_kernel::app_protocol_mismatch(hello.get("hubProtocol").and_then(Value::as_u64))
 }
 
 impl BusClient {
@@ -79,12 +91,27 @@ impl BusClient {
     ) -> (BusClient, mpsc::UnboundedReceiver<BusEvent>) {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
-        tokio::spawn(run(url, token, cmd_rx, event_tx));
-        (BusClient { cmd_tx }, event_rx)
+        let incompatible = Arc::new(Mutex::new(None));
+        tokio::spawn(run(url, token, cmd_rx, event_tx, incompatible.clone()));
+        (
+            BusClient {
+                cmd_tx,
+                incompatible,
+            },
+            event_rx,
+        )
     }
 
     /// Invoke a capability and await its result.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        if let Some(reason) = self
+            .incompatible
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Err(anyhow!("{reason}; request was not sent"));
+        }
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
             .send(Command::Call {
@@ -122,6 +149,7 @@ async fn run(
     token: Option<String>,
     mut cmd_rx: mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::UnboundedSender<BusEvent>,
+    incompatible: Arc<Mutex<Option<String>>>,
 ) {
     let dial = dial_url(&url, &token);
     let mut topics: Vec<String> = Vec::new();
@@ -184,6 +212,15 @@ async fn run(
                     Some(Ok(m)) if !m.is_close() => {
                         if let Message::Text(txt) = m {
                             if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                                if v.get("op").and_then(Value::as_str) == Some("hello") {
+                                    let mismatch = hello_protocol_mismatch(&v);
+                                    if let Some(reason) = &mismatch {
+                                        for (_, tx) in pending.drain() {
+                                            let _ = tx.send(Err(anyhow!("{reason}")));
+                                        }
+                                    }
+                                    *incompatible.lock().unwrap_or_else(|e| e.into_inner()) = mismatch;
+                                }
                                 handle_frame(v, &mut pending, &event_tx);
                             }
                         }
@@ -653,7 +690,10 @@ mod tests {
         let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
         let (mut write, mut read) = ws.split();
         let _ = write
-            .send(Message::Text(json!({ "op": "hello" }).to_string()))
+            .send(Message::Text(
+                json!({ "op": "hello", "hubProtocol": workspacer_kernel::HUB_PROTOCOL })
+                    .to_string(),
+            ))
             .await;
         while let Some(Ok(msg)) = read.next().await {
             if let Message::Text(txt) = msg {
@@ -729,7 +769,7 @@ mod tests {
             let (mut write, _read) = ws.split();
             let _ = write
                 .send(Message::Text(
-                    json!({ "op": "hello", "scope": "triage", "methods": ["sessions.snapshots"] })
+                    json!({ "op": "hello", "scope": "triage", "methods": ["sessions.snapshots"], "hubProtocol": workspacer_kernel::HUB_PROTOCOL })
                         .to_string(),
                 ))
                 .await;
@@ -743,6 +783,54 @@ mod tests {
         assert_eq!(ev.topic, TOPIC_BUS_HELLO);
         assert_eq!(ev.data["scope"], json!("triage"));
         assert_eq!(ev.hub, None, "the greeting is never a peer's");
+    }
+
+    /// A hub of another hub protocol (absent: a build from before the
+    /// number) gets no call: each is refused with the mismatch, which the
+    /// republished greeting also carries for the app to show.
+    #[tokio::test]
+    async fn a_hub_of_another_protocol_gets_no_calls() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (seen_tx, mut seen) = mpsc::unbounded_channel::<Value>();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut write, mut read) = ws.split();
+            let _ = write
+                .send(Message::Text(
+                    json!({ "op": "hello", "scope": "operator" }).to_string(),
+                ))
+                .await;
+            while let Some(Ok(Message::Text(txt))) = read.next().await {
+                let _ = seen_tx.send(serde_json::from_str(&txt).unwrap());
+            }
+        });
+        let (client, mut events) = BusClient::connect(format!("ws://{addr}/bus"), None);
+        assert_eq!(next_event(&mut events).await.topic, TOPIC_BUS_CONNECTED);
+        let hello = next_event(&mut events).await;
+        assert_eq!(hello.topic, TOPIC_BUS_HELLO);
+        let mismatch = hello_protocol_mismatch(&hello.data).expect("protocol 1 is another");
+        assert!(
+            mismatch.contains("older Workspacer (hub protocol 1"),
+            "{mismatch}"
+        );
+        let error = client
+            .call("sessions.snapshots", Value::Null)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("older Workspacer"), "{error}");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), seen.recv())
+                .await
+                .is_err(),
+            "no call reached the hub"
+        );
+        assert_eq!(
+            hello_protocol_mismatch(&json!({"hubProtocol": workspacer_kernel::HUB_PROTOCOL})),
+            None
+        );
     }
 
     // A fake hub that answers every call with `result` and records (method,

@@ -20,6 +20,7 @@ fn owner() -> Caller {
         scope: "operator".into(),
         plugin_id: String::new(),
         token_id: "owner".into(),
+        relay_scope: None,
     }
 }
 fn spec() -> Value {

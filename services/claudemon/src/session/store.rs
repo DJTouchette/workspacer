@@ -203,6 +203,8 @@ pub struct SessionStore {
     /// When set, the host's live source for that threshold, read on every
     /// idle sweep (so a config edit by any writer applies within a minute).
     idle_shutdown_source: Arc<std::sync::RwLock<Option<IdleShutdownSource>>>,
+    /// The Claude stream driver's pid-proof retries, per session.
+    proof_retries: Arc<super::background_tasks::ProofRetries>,
 }
 
 impl SessionStore {
@@ -236,7 +238,12 @@ impl SessionStore {
             activity_seq: Arc::new(AtomicU64::new(0)),
             idle_shutdown_secs: Arc::new(AtomicU64::new(0)),
             idle_shutdown_source: Arc::new(std::sync::RwLock::new(None)),
+            proof_retries: Arc::default(),
         }
+    }
+    /// The pid-proof retries in flight for this store's sessions.
+    pub(crate) fn proof_retries(&self) -> &super::background_tasks::ProofRetries {
+        &self.proof_retries
     }
 }
 

@@ -91,10 +91,16 @@ pub struct Client {
     call_timeout: Duration,
     /// The methods the hub's latest hello allowed this connection.
     methods: Methods,
+    /// Why the hub cannot be used, when its hello stated another hub
+    /// protocol: every call is refused with it until a hub that matches
+    /// says hello.
+    incompatible: Incompatible,
 }
 
 /// The `methods` of the hub's hello, `None` until one lists them.
 type Methods = Arc<std::sync::Mutex<Option<Vec<String>>>>;
+/// The hub-protocol mismatch of the latest hello, if any.
+type Incompatible = Arc<std::sync::Mutex<Option<String>>>;
 
 impl Client {
     /// Must be called within a Tokio runtime. Dropping all handles stops the
@@ -105,14 +111,24 @@ impl Client {
         let connected = Arc::new(AtomicBool::new(false));
         let power_paused = Arc::new(AtomicBool::new(false));
         let methods = Methods::default();
+        let incompatible = Incompatible::default();
         let client = Self {
             methods: methods.clone(),
+            incompatible: incompatible.clone(),
             commands,
             connected: connected.clone(),
             power_paused: power_paused.clone(),
             call_timeout: config.call_timeout,
         };
-        tokio::spawn(run(config, rx, events, connected, power_paused, methods));
+        tokio::spawn(run(
+            config,
+            rx,
+            events,
+            connected,
+            power_paused,
+            methods,
+            incompatible,
+        ));
         (client, incoming)
     }
 
@@ -158,6 +174,14 @@ impl Client {
     }
 
     async fn call_inner(&self, method: &str, params: Value, deadline: Duration) -> Result<Value> {
+        if let Some(reason) = self
+            .incompatible
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            bail!("{reason}; request was not sent");
+        }
         if !self.connected.load(Ordering::Acquire) {
             bail!("Hub disconnected; request was not sent");
         }
@@ -230,6 +254,7 @@ async fn run(
     connected: Arc<AtomicBool>,
     power_paused: Arc<AtomicBool>,
     methods: Methods,
+    incompatible: Incompatible,
 ) {
     let mut topics = BTreeSet::new();
     let mut counter = 0u64;
@@ -278,7 +303,7 @@ async fn run(
                 _ = events.closed() => return,
             }
         };
-        let (connection, reason) = match result {
+        let (connection, mut reason) = match result {
             Ok(Ok(connection)) => (
                 Some(connection),
                 "Connection closed; displayed state may be stale".to_owned(),
@@ -304,6 +329,11 @@ async fn run(
             let mut pending = Pending::new();
             let mut sent_topics = BTreeSet::new();
             let mut ready = false;
+            // Set when the hub's hello states another hub protocol: the link
+            // stays open (no reconnect loop) but carries no call; each one
+            // is refused with the reason instead of the hub's per-method
+            // "unknown method".
+            let mut mismatched = false;
             let mut last_received = Instant::now();
             let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
             heartbeat.tick().await;
@@ -378,7 +408,16 @@ async fn run(
                                 };
                                 let op = v["op"].as_str().map(str::to_owned);
                                 match op.as_deref() {
-                                    Some("hello") if !ready => {
+                                    Some("hello") if !ready && !mismatched => {
+                                        let mismatch = hello_protocol_mismatch(&v);
+                                        *incompatible.lock().unwrap_or_else(|e| e.into_inner()) = mismatch.clone();
+                                        if let Some(mismatch) = mismatch {
+                                            reason = mismatch.clone();
+                                            mismatched = true;
+                                            backoff = Duration::from_secs(8);
+                                            if events.try_send(Event::Disconnected(mismatch)).is_err() { break; }
+                                            continue;
+                                        }
                                         ready = true;
                                         *methods.lock().unwrap_or_else(|e| e.into_inner()) = hello_methods(&v);
                                         backoff = Duration::from_millis(250);
@@ -462,6 +501,13 @@ async fn run(
         }
         backoff = (backoff * 2).min(Duration::from_secs(8));
     }
+}
+
+/// Why this app cannot use the hub whose `hello` this is: it states another
+/// hub protocol (`hubProtocol`; absent is 1, a build from before the
+/// number). `None` when both speak this build's protocol.
+pub fn hello_protocol_mismatch(hello: &Value) -> Option<String> {
+    workspacer_kernel::app_protocol_mismatch(hello["hubProtocol"].as_u64())
 }
 
 /// One entry of a hello's method list: `*` (everything), an exact method, or

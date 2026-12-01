@@ -46,6 +46,11 @@ pub struct Surface {
     /// against the live topic registry by [`check_dropped_events`].
     #[serde(default)]
     pub dropped_events: BTreeMap<String, serde_json::Value>,
+    /// Bus events renamed, old topic pattern to new. The hub reserves the
+    /// old ones (and the dropped ones) from plugin publishers; checked by
+    /// [`check_dropped_events`].
+    #[serde(default)]
+    pub renamed_events: BTreeMap<String, String>,
 }
 #[derive(Debug, Serialize)]
 pub struct Check {
@@ -409,7 +414,9 @@ impl Policy {
 
 /// Each `droppedEvents` entry needs a reason and is no longer a live topic in
 /// the hub vocabulary (`topics[].Pattern`); an event whose facts moved to
-/// another says so with `mergedInto`, which must be a live topic.
+/// another says so with `mergedInto`, which must be a live topic. Each
+/// `renamedEvents` old name is no longer live either, and its new name is a
+/// live topic or itself a dropped event.
 pub fn check_dropped_events(surface: &Surface, hub_vocabulary: &serde_json::Value) -> Vec<String> {
     let topics: BTreeSet<_> = hub_vocabulary["topics"]
         .as_array()
@@ -435,6 +442,16 @@ pub fn check_dropped_events(surface: &Surface, hub_vocabulary: &serde_json::Valu
             && !into.as_str().is_some_and(|into| topics.contains(into))
         {
             errors.push(format!("merged event's target is not a live topic {event}"))
+        }
+    }
+    for (old, new) in &surface.renamed_events {
+        if topics.contains(old.as_str()) {
+            errors.push(format!("renamed event is still a live topic {old}"))
+        }
+        if !topics.contains(new.as_str()) && !surface.dropped_events.contains_key(new) {
+            errors.push(format!(
+                "renamed event's target is neither live nor dropped {old}"
+            ))
         }
     }
     errors

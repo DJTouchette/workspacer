@@ -6,6 +6,7 @@ mod execution_tests;
 mod go_regex;
 #[cfg(test)]
 mod reference_tests;
+use crate::retired::{self, Retired};
 use crate::runtime::params::{lenient, parse};
 use crate::{Caller, Handle, client::Client, protocol::Event};
 use anyhow::{Result, anyhow, bail};
@@ -249,6 +250,102 @@ fn live_target(jobs: &[Job], id: &str) -> Result<usize> {
     jobs.iter()
         .position(|j| j.id == id && !j.is_proposal())
         .ok_or_else(|| anyhow!("replaces {id:?}, which is not an existing approved job"))
+}
+/// The `call` objects a job invokes: a call action's own, or a spawn's
+/// call context steps'.
+fn calls(action: &Value) -> Vec<&Value> {
+    match string(action, "kind") {
+        "call" => action.get("call").into_iter().collect(),
+        "spawn" => action["spawn"]["context"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|step| string(step, "kind") == "call")
+            .filter_map(|step| step.get("call"))
+            .collect(),
+        _ => vec![],
+    }
+}
+fn calls_mut(action: &mut Value) -> Vec<&mut Value> {
+    match string(action, "kind") {
+        "call" => action.get_mut("call").into_iter().collect(),
+        "spawn" => action
+            .get_mut("spawn")
+            .and_then(|spawn| spawn.get_mut("context"))
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter(|step| string(step, "kind") == "call")
+            .filter_map(|step| step.get_mut("call"))
+            .collect(),
+        _ => vec![],
+    }
+}
+/// Rewrite each method the job calls that a later release renamed or merged
+/// (contracts/backend-capabilities.json, compiled in) to the name the hub
+/// answers now. True when one changed, so the caller persists it once.
+fn upgrade_methods(job: &mut Job) -> bool {
+    let mut changed = false;
+    for call in calls_mut(&mut job.action) {
+        let Some(method) = call.get("method").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(Retired::Replaced(new)) = retired::lookup(method) {
+            eprintln!(
+                "jobs: job {:?} calls {method}, now named {new}; rewritten",
+                job.name
+            );
+            call["method"] = json!(new);
+            changed = true;
+        }
+    }
+    changed
+}
+/// What is wrong with the methods a stored job calls: each one this release
+/// removed with no replacement. The job stays (the owner edits or removes
+/// it); its runs fail with the same words.
+fn method_problems(action: &Value) -> Vec<String> {
+    calls(action)
+        .into_iter()
+        .filter_map(|call| {
+            let method = string(call, "method");
+            match retired::lookup(method)? {
+                Retired::Dropped(reason) => Some(dropped(method, reason)),
+                Retired::Replaced(_) => None,
+            }
+        })
+        .collect()
+}
+fn dropped(method: &str, reason: &str) -> String {
+    format!("{method} is no longer a hub method, so this job cannot call it: {reason}")
+}
+/// A job being proposed or saved may call only a method some hub answers:
+/// one in the vocabulary, or a name outside every core namespace (a plugin
+/// registers its own at runtime, so those are not refused).
+fn check_methods(action: &Value) -> Result<()> {
+    for call in calls(action) {
+        let method = string(call, "method");
+        if let Some(Retired::Dropped(reason)) = retired::lookup(method) {
+            bail!("{}", dropped(method, reason));
+        }
+        let namespace = method.split('.').next().unwrap_or("");
+        let core = workspacer_kernel::vocabulary::ALL_METHODS
+            .iter()
+            .any(|known| known.split('.').next() == Some(namespace));
+        if core && !retired::is_current(method) {
+            bail!("{method} is not a hub method");
+        }
+    }
+    Ok(())
+}
+/// The name a run calls: renamed methods are followed even if the spec on
+/// disk has not been rewritten yet; a dropped one fails the run.
+fn runnable(method: &str) -> Result<&str> {
+    match retired::lookup(method) {
+        None => Ok(method),
+        Some(Retired::Replaced(new)) => Ok(new),
+        Some(Retired::Dropped(reason)) => bail!("{}", dropped(method, reason)),
+    }
 }
 fn validate_step(action: &Value) -> Result<()> {
     match string(action, "kind") {
@@ -575,6 +672,12 @@ impl Service {
                 eprintln!("jobs: invalid row {:?} skipped: {error}", job.name);
                 continue;
             }
+            if upgrade_methods(&mut job) {
+                filled = true;
+            }
+            for problem in method_problems(&job.action) {
+                eprintln!("jobs: job {:?}: {problem}", job.name);
+            }
             if job.id.is_empty() || ids.contains(&job.id) {
                 job.id = uuid::Uuid::new_v4().simple().to_string()[..24].into();
                 filled = true;
@@ -711,6 +814,10 @@ impl Service {
                 if let Some(run) = state.history.get(&j.id).and_then(|r| r.first()) {
                     v["lastRun"] = json!(run);
                 }
+                let problems = method_problems(&j.action);
+                if !problems.is_empty() {
+                    v["problems"] = json!(problems);
+                }
                 v
             })
             .collect();
@@ -733,6 +840,8 @@ impl Service {
         let params = decode_stringified(params);
         check_job_keys(&params)?;
         let mut job: Job = serde_json::from_value(params)?;
+        upgrade_methods(&mut job);
+        check_methods(&job.action)?;
         let proposal = method == methods::JOBS_PROPOSE;
         job.replaces = job.replaces.trim().to_owned();
         if proposal {
@@ -1086,7 +1195,7 @@ async fn perform(job: &Job, client: &impl Runner) -> Result<String> {
         }
         "call" => Ok(client
             .invoke(
-                string(&action["call"], "method"),
+                runnable(string(&action["call"], "method"))?,
                 action["call"].get("params").cloned().unwrap_or(json!({})),
             )
             .await?
@@ -1224,7 +1333,7 @@ async fn context_outputs(spawn: &Value, client: &impl Runner) -> Result<Vec<Stri
                     }
                     "call" => client
                         .invoke(
-                            string(&step["call"], "method"),
+                            runnable(string(&step["call"], "method"))?,
                             step["call"].get("params").cloned().unwrap_or(json!({})),
                         )
                         .await?
@@ -1614,6 +1723,7 @@ mod tests {
             scope: "operator".into(),
             plugin_id: String::new(),
             token_id: String::new(),
+            relay_scope: None,
         }
     }
     #[tokio::test]
@@ -1699,6 +1809,128 @@ mod tests {
             .map(|run| run["jobId"].as_str().unwrap())
             .collect();
         assert_eq!(ids, ["later", interval["id"].as_str().unwrap()]);
+        hub.shutdown().unwrap();
+    }
+    #[tokio::test]
+    async fn persisted_calls_to_renamed_methods_are_rewritten_once_and_dropped_ones_surface() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("jobs.json");
+        let hub = crate::Hub::start(Options::default()).unwrap();
+        hub.ready().await.unwrap();
+        std::fs::write(
+            &path,
+            json!({"jobs":[
+                {"id":"list","name":"list","enabled":true,"createdAt":1,"updatedAt":1,
+                 "trigger":{"kind":"interval","everyMinutes":5},
+                 "action":{"kind":"call","call":{"method":"agents.list"}}},
+                {"id":"spawn","name":"spawn","enabled":true,"createdAt":1,"updatedAt":1,
+                 "trigger":{"kind":"manual"},
+                 "action":{"kind":"spawn","spawn":{"cwd":"/p","prompt":"go {{output}}",
+                   "context":[{"kind":"call","call":{"method":"claude.listModels"}},
+                              {"kind":"shell","shell":{"command":"true"}}]}}},
+                {"id":"gone","name":"gone","enabled":true,"createdAt":1,"updatedAt":1,
+                 "trigger":{"kind":"manual"},
+                 "action":{"kind":"call","call":{"method":"usage.pacingSchedule"}}},
+                {"id":"plugin","name":"plugin","enabled":true,"createdAt":1,"updatedAt":1,
+                 "trigger":{"kind":"manual"},
+                 "action":{"kind":"call","call":{"method":"myplugin.refresh"}}}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let (service, _) = Service::open(path.clone(), hub.handle());
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            on_disk["jobs"][0]["action"]["call"]["method"],
+            "sessions.snapshots"
+        );
+        assert_eq!(
+            on_disk["jobs"][1]["action"]["spawn"]["context"][0]["call"]["method"],
+            "launch.models"
+        );
+        assert_eq!(
+            on_disk["jobs"][2]["action"]["call"]["method"],
+            "usage.pacingSchedule"
+        );
+        assert_eq!(
+            on_disk["jobs"][3]["action"]["call"]["method"],
+            "myplugin.refresh"
+        );
+        // Rewritten once: reopening reads the new names and writes nothing.
+        let stamp = std::fs::read(&path).unwrap();
+        drop(service);
+        let (service, _) = Service::open(path.clone(), hub.handle());
+        assert_eq!(std::fs::read(&path).unwrap(), stamp);
+        let jobs = service.list(&owner()).unwrap()["jobs"].clone();
+        assert!(jobs[0].get("problems").is_none());
+        assert!(
+            jobs[2]["problems"][0]
+                .as_str()
+                .unwrap()
+                .contains("usage.pacingSchedule is no longer a hub method")
+        );
+        // The dropped call fails its run with the same words instead of
+        // reaching the bus as an unknown method.
+        let runner = Recording {
+            calls: Mutex::new(vec![]),
+            output: String::new(),
+            config: json!({}),
+        };
+        let gone = service.state.lock().unwrap().jobs[2].clone();
+        let error = perform(&gone, &runner).await.unwrap_err().to_string();
+        assert!(error.contains("no longer a hub method"), "{error}");
+        assert!(runner.calls.lock().unwrap().is_empty());
+        hub.shutdown().unwrap();
+    }
+    #[test]
+    fn a_run_follows_a_rename_the_spec_has_not_caught_up_with() {
+        let runner = Recording {
+            calls: Mutex::new(vec![]),
+            output: String::new(),
+            config: json!({}),
+        };
+        let job: Job = serde_json::from_value(json!({"name":"old","trigger":{"kind":"manual"},
+            "action":{"kind":"call","call":{"method":"host.resources"}}}))
+        .unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(perform(&job, &runner))
+            .unwrap();
+        assert_eq!(runner.calls.lock().unwrap()[0].0, "hosts.resources");
+    }
+    #[tokio::test]
+    async fn proposals_get_current_names_and_refuse_methods_no_hub_answers() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = crate::Hub::start(Options::default()).unwrap();
+        hub.ready().await.unwrap();
+        let (service, _) = Service::open(directory.path().join("jobs.json"), hub.handle());
+        let job = |method: &str| {
+            json!({"name":"j","trigger":{"kind":"manual"},
+                "action":{"kind":"call","call":{"method":method}}})
+        };
+        let stored = service
+            .call(&owner(), "jobs.propose", job("agents.list"))
+            .unwrap();
+        assert_eq!(stored["action"]["call"]["method"], "sessions.snapshots");
+        let stored = service
+            .call(&owner(), "jobs.upsert", job("myplugin.refresh"))
+            .unwrap();
+        assert_eq!(stored["action"]["call"]["method"], "myplugin.refresh");
+        for (method, words) in [
+            ("replay.open", "no longer a hub method"),
+            ("sessions.nonsense", "not a hub method"),
+        ] {
+            let error = service
+                .call(&owner(), "jobs.propose", job(method))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(words), "{method}: {error}");
+        }
+        let spawn = json!({"name":"s","trigger":{"kind":"manual"},
+            "action":{"kind":"spawn","spawn":{"cwd":"/p","prompt":"x",
+              "context":[{"kind":"call","call":{"method":"desktop.toolsStatus"}}]}}});
+        assert!(service.call(&owner(), "jobs.propose", spawn).is_err());
         hub.shutdown().unwrap();
     }
 }

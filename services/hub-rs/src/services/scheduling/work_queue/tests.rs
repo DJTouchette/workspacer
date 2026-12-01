@@ -308,6 +308,7 @@ fn caller(owner: bool, federated: bool, scope: &str) -> Caller {
         } else {
             "local".into()
         },
+        relay_scope: None,
     }
 }
 

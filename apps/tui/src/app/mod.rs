@@ -681,6 +681,11 @@ impl App {
             // the wake does, because it is host-authority only and offering it
             // to a scoped token would be a control that dies on press.
             crate::bus::TOPIC_BUS_HELLO => {
+                // A hub of another release answers this TUI's calls with
+                // "unknown method"; the bus refuses them, and this says why.
+                if let Some(mismatch) = crate::bus::hello_protocol_mismatch(&ev.data) {
+                    self.set_toast(mismatch);
+                }
                 self.bus_scope = ev
                     .data
                     .get("scope")

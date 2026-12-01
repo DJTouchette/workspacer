@@ -19,7 +19,7 @@ fn peer(core: &mut Core, id: u64, identity: Identity, capacity: usize) -> Mailbo
         id,
         Peer {
             facade_access: None,
-            delegated: false,
+            delegated: None,
             wants_caller_context: false,
             close_code: Arc::new(AtomicU16::new(0)),
             network: Arc::new(AtomicBool::new(false)),
@@ -487,6 +487,23 @@ fn every_registered_topic_has_the_reference_identity_policy() {
             allowed,
             "{name}"
         );
+        // A topic an earlier release published is not unclassified: only
+        // a trusted connection may publish it, never a plugin.
+        for retired in [
+            "sessions.stateChanged",
+            "agent.state_changed",
+            "agent.snapshot",
+            "agent.conversation.s1",
+            "host.resources",
+            "notify.post",
+            "projects.linksChanged",
+        ] {
+            assert_eq!(
+                identity.may_publish(retired),
+                matches!(name, "host" | "operator"),
+                "{name}: {retired}"
+            );
+        }
     }
 }
 

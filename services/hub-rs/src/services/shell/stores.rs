@@ -113,6 +113,150 @@ impl Stores {
     fn folder(&self) -> PathBuf {
         self.directory.join("sessions")
     }
+    /// Carry the layout templates older builds saved through `layouts.save`
+    /// (`<dir>/layouts/*.yaml`, `{ id, name, createdAt, agents }`) into the
+    /// preset store, once. Each becomes a preset with the same `agents`;
+    /// a template whose name or file name is taken keeps both, under a
+    /// suffixed name and a fresh file. The original moves to
+    /// `layouts/migrated/`, and the preset records `migratedFrom`, so a run
+    /// interrupted between the two never copies a template twice. Returns
+    /// the file names of the presets written.
+    pub fn migrate_layout_templates(&self) -> Vec<String> {
+        let _lock = self.lock.lock().unwrap();
+        let source = self.directory.join("layouts");
+        let Ok(entries) = std::fs::read_dir(&source) else {
+            return vec![];
+        };
+        let mut names: Vec<_> = entries
+            .flatten()
+            .filter(|e| !e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|s| s.ends_with(".yaml"))
+            .collect();
+        if names.is_empty() {
+            return vec![];
+        }
+        names.sort();
+        let folder = self.folder();
+        if let Err(error) = std::fs::create_dir_all(&folder) {
+            eprintln!("hub: layout templates not migrated: {error}");
+            return vec![];
+        }
+        let existing = self.preset_documents();
+        let mut taken_names: std::collections::BTreeSet<String> = existing
+            .iter()
+            .filter_map(|(_, doc)| doc["name"].as_str().map(str::to_owned))
+            .collect();
+        let migrated: std::collections::BTreeSet<String> = existing
+            .iter()
+            .filter_map(|(_, doc)| doc["migratedFrom"].as_str().map(str::to_owned))
+            .collect();
+        let backup = source.join("migrated");
+        let mut written = Vec::new();
+        for name in names {
+            let Ok(path) = paths::selected_path(&source, &name) else {
+                continue;
+            };
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let marker = format!("layouts/{name}");
+            if !migrated.contains(&marker) {
+                let template = match serde_yaml::from_slice::<Value>(&bytes) {
+                    Ok(v) if v.is_object() => v,
+                    _ => {
+                        eprintln!("hub: layout template {name} is not readable; left in place");
+                        continue;
+                    }
+                };
+                match self.write_migrated(&template, &bytes, &name, &marker, &mut taken_names) {
+                    Ok(filename) => written.push(filename),
+                    Err(error) => {
+                        eprintln!("hub: layout template {name} not migrated: {error}");
+                        continue;
+                    }
+                }
+            }
+            if std::fs::create_dir_all(&backup).is_ok() {
+                let _ = std::fs::rename(&path, backup.join(&name));
+            }
+        }
+        written
+    }
+    /// One migrated template, written under a name and a file no preset holds.
+    fn write_migrated(
+        &self,
+        template: &Value,
+        bytes: &[u8],
+        source_name: &str,
+        marker: &str,
+        taken_names: &mut std::collections::BTreeSet<String>,
+    ) -> Result<String> {
+        let stem = source_name.trim_end_matches(".yaml");
+        let id = template["id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(stem);
+        let wanted = template["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id)
+            .to_owned();
+        let mut name = wanted.clone();
+        let mut index = 1;
+        while taken_names.contains(&name) {
+            name = if index == 1 {
+                format!("{wanted} (layout)")
+            } else {
+                format!("{wanted} (layout {index})")
+            };
+            index += 1;
+        }
+        let base = match slug(&name, "session").trim_matches('-') {
+            "" => "layout".to_owned(),
+            base => base.to_owned(),
+        };
+        let mut filename = format!("{base}.yaml");
+        let mut index = 2;
+        let path = loop {
+            let path = paths::selected_path(&self.folder(), &filename)?;
+            if std::fs::symlink_metadata(&path).is_err() {
+                break path;
+            }
+            filename = format!("{base}-{index}.yaml");
+            index += 1;
+        };
+        let timestamp = yaml_strings::list_timestamp(bytes, template, "createdAt")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(now_iso);
+        let agents = if template["agents"].is_array() {
+            template["agents"].clone()
+        } else {
+            json!([])
+        };
+        let mut data = json!({"name":name,"timestamp":timestamp,"schemaVersion":1,"agents":agents,"migratedFrom":marker});
+        scrub_saved_document(&mut data);
+        atomic_bytes(&path, &yaml_strings::encode(&data, "timestamp")?)?;
+        taken_names.insert(name);
+        Ok(filename)
+    }
+    /// Every readable preset document, with its file name.
+    fn preset_documents(&self) -> Vec<(String, Value)> {
+        let folder = self.folder();
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            return vec![];
+        };
+        entries
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|s| s.ends_with(".yaml"))
+            .filter_map(|name| {
+                let path = paths::selected_path(&folder, &name).ok()?;
+                Some((name, Self::read(&path)?))
+            })
+            .collect()
+    }
     fn read(path: &Path) -> Option<Value> {
         std::fs::read(path)
             .ok()
@@ -159,13 +303,23 @@ impl Stores {
             params
                 .id
                 .filter(|s| !s.is_empty())
-                .map(|id| format!("{}.yaml", slug(&id, "session")))
+                .map(|id| self.file_for_id(&id))
         });
         let file = PresetFile { filename };
         if let Ok(path) = self.preset_file(methods::LAYOUT_PRESETS_DELETE, &file)? {
             let _ = std::fs::remove_file(path);
         }
         Ok(json!({"ok":true}))
+    }
+    /// The file an MCP `id` names: the file whose stem it is (the `id`
+    /// `list_layouts` and `save_layout` report), else the preset name slugged
+    /// the way `save` names its file.
+    fn file_for_id(&self, id: &str) -> String {
+        let exact = format!("{id}.yaml");
+        if paths::selected_path(&self.folder(), &exact).is_ok_and(|p| p.is_file()) {
+            return exact;
+        }
+        format!("{}.yaml", slug(id, "session"))
     }
     /// `layoutPresets.save`: write a preset; returns its file name.
     pub fn save(&self, params: SavePreset) -> Result<Value> {
@@ -313,6 +467,13 @@ where
 }
 pub(crate) fn install(registrar: &mut Registrar, directory: PathBuf) {
     let service = Arc::new(Stores::new(directory));
+    let migrated = service.migrate_layout_templates();
+    if !migrated.is_empty() {
+        eprintln!(
+            "hub: {} saved layout template(s) became layout presets",
+            migrated.len()
+        );
+    }
     blocking(
         registrar,
         methods::LAYOUT_PRESETS_LIST,

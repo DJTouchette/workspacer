@@ -1066,3 +1066,48 @@ async fn explicit_null_context_remains_provider_default_across_canonical_mcp_spa
     facade.close();
     worker.await.unwrap();
 }
+#[tokio::test]
+async fn layout_template_tools_keep_the_template_shape_over_the_preset_store() {
+    use workspacer_hub::services::shell::stores::Stores;
+    let root = tempfile::tempdir().unwrap();
+    let stores = Arc::new(Stores::new(root.path().into()));
+    let mut options = Options::default();
+    for method in [
+        "layoutPresets.list",
+        "layoutPresets.load",
+        "layoutPresets.save",
+        "layoutPresets.delete",
+    ] {
+        let stores = stores.clone();
+        options = options.handler(method, move |_, params| {
+            let stores = stores.clone();
+            async move { stores.call(method, params) }
+        });
+    }
+    let facade = Facade::start(options).await;
+    let saved = success(
+        &facade
+            .call(
+                "parity-owner",
+                "save_layout",
+                json!({"id":"focus","agents":[{"id":"a","tabs":[]}]}),
+            )
+            .await,
+    );
+    assert_eq!(saved["id"], "focus");
+    assert_eq!(saved["name"], "focus");
+    assert_eq!(saved["agents"], json!([{"id":"a","tabs":[]}]));
+    assert!(saved["createdAt"].as_str().is_some_and(|s| !s.is_empty()));
+    let listed = success(&facade.call("parity-owner", "list_layouts", json!({})).await);
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["id"], "focus");
+    assert_eq!(listed[0]["agents"], json!([{"id":"a","tabs":[]}]));
+    success(
+        &facade
+            .call("parity-owner", "delete_layout", json!({"id":"focus"}))
+            .await,
+    );
+    let listed = success(&facade.call("parity-owner", "list_layouts", json!({})).await);
+    assert_eq!(listed, json!([]));
+    facade.close();
+}

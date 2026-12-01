@@ -104,6 +104,7 @@ async fn check_stopped_bus() {
         scope: "operator".into(),
         plugin_id: String::new(),
         token_id: String::new(),
+        relay_scope: None,
     };
     assert_eq!(
         service

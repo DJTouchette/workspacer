@@ -34,7 +34,8 @@ fn zero(value: &u32) -> bool {
 ///
 /// Bump it whenever a name that crosses between hubs changes; peers of
 /// another protocol are refused with [`HubProtocolMismatch`].
-pub const HUB_PROTOCOL: u32 = 2;
+/// One value with the apps: `workspacer_kernel::HUB_PROTOCOL`.
+pub const HUB_PROTOCOL: u32 = workspacer_kernel::HUB_PROTOCOL;
 
 /// A peer hub or Node speaks another hub protocol. Its text is what the
 /// user sees (federation peers, the relay status, the log).

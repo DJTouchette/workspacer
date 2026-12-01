@@ -5443,6 +5443,7 @@
       ]
     },
     "services/hub/cmd/mcp/dispatch_chain_fixture_test.go": {
+      "reason": "Its regression counterpart was the Electron dispatch-chain integration test, which drove the test-support hub_contract_fixture example; both were deleted with the Electron app, and no current test drives that chain end to end. Retired with the app rather than ported.",
       "replacement": [
         "services/hub-rs/examples/hub_contract_fixture.rs",
         "services/hub-rs/src/test_support.rs"
@@ -5458,7 +5459,7 @@
         ]
       },
       "sha256": "5d06e9e66df2cc539030faafaf7ff0e1409e39e572ac69b5bda99b454ff58667",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/examples/hub_contract_fixture.rs",
         "apps/desktop/tests/integration/dispatchChain.integration.ts",
@@ -6130,6 +6131,7 @@
       ]
     },
     "services/hub/cmd/mcp/status_summary.go": {
+      "reason": "Only the Electron main process answered agents.summarizeStatus; no Rust handler serves it, so the MCP summarize_agent_status tool always reported it unavailable. The method and the tool were removed with the bus renames (domain model, section 5a, part 2); contracts/backend-capabilities.json records the drop.",
       "replacement": [
         "services/hub-rs/src/mcp.rs",
         "contracts/backend-capabilities.json"
@@ -6149,10 +6151,10 @@
       "tests": [
         "services/hub-rs/tests/headless_completeness.rs",
         "services/hub-rs/tests/mcp.rs"
-      ],
-      "reason": "Only the Electron main process answered agents.summarizeStatus; no Rust handler serves it, so the MCP summarize_agent_status tool always reported it unavailable. The method and the tool were removed with the bus renames (domain model, section 5a, part 2); contracts/backend-capabilities.json records the drop."
+      ]
     },
     "services/hub/cmd/mcp/status_summary_test.go": {
+      "reason": "Only the Electron main process answered agents.summarizeStatus; no Rust handler serves it, so the MCP summarize_agent_status tool always reported it unavailable. The method and the tool were removed with the bus renames (domain model, section 5a, part 2); contracts/backend-capabilities.json records the drop.",
       "replacement": [
         "services/hub-rs/src/mcp.rs",
         "contracts/backend-capabilities.json"
@@ -6172,8 +6174,7 @@
       "tests": [
         "services/hub-rs/tests/headless_completeness.rs",
         "services/hub-rs/tests/mcp.rs"
-      ],
-      "reason": "Only the Electron main process answered agents.summarizeStatus; no Rust handler serves it, so the MCP summarize_agent_status tool always reported it unavailable. The method and the tool were removed with the bus renames (domain model, section 5a, part 2); contracts/backend-capabilities.json records the drop."
+      ]
     },
     "services/hub/cmd/mcp/task_references.go": {
       "replacement": [
@@ -6453,6 +6454,7 @@
       ]
     },
     "services/hub/cmd/workspacer/external_claudemon_test.go": {
+      "reason": "The hub's link to a separately run claudemon (serve --external-claudemon, services/hub-rs/src/services/sessions/external_claudemon.rs) was removed with the Electron app, its only user. The hub embeds the Session Engine, so no external daemon bridge remains to port this to.",
       "replacement": [
         "services/hub-rs/src/cli/mod.rs",
         "services/hub-rs/src/cli/serve.rs",
@@ -6461,7 +6463,7 @@
       ],
       "review": "Retained bare external flag resolves loopback at selected API port, now only with explicit hub-only ownership. Old full-stack Go/Node control topology is architecturally retired and refuses clearly rather than silently becoming a partial owner. Fake HTTP matrix requires exact200/maintenance1/bodyok and no redirects. Actual subprocess attaches, publishes borrowed endpoint, never writes external daemon/routes/hooks/database, keeps it alive after owned shutdown and refuses collisions on owned Hub/MCP ports without creating config. Read-only adapter has no remote stop ownership. Final Linux launcher checkpoint passed the full library and all21 CLI tests; platform runtime execution remains separately gated.",
       "sha256": "21f437648ae986c962bf407f582fea722be8ad8f0824b2283b6ef653b64695a2",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/cli/readiness.rs",
         "services/hub-rs/tests/cli.rs",
@@ -8357,6 +8359,7 @@
     },
     "services/hub/internal/capspec/capspec_test.go": {
       "note": "Portable authority classification retains all174 methods exactly once, method-specific parameter decisions, known path namespaces, the independent71-name/44-stem golden and closed inert exceptions, exact-versus-Unicode-folded lookup, both-direction count ratchets, config host-trusted key equality, live helper/own-method call claims, and prototype/pattern-name refusal. Path kinds are schema metadata, not retired workspace grants. Stale profile-permission-clamp prose was corrected. The actual desktop AST finds exactly79 dangerous method/parameter bindings, matching the original scanner ratchet; nested type/destructuring/member/alias/rename and new-name mutations preserve the original coverage. Supplemental Rust source scanning covers62 Value-based dispatch arms and53 dangerous bindings, not arbitrary interprocedural inference or serde struct decoding. Eight new Rust decisions explicitly describe owner-only file/font inputs, the used git.numstat operand and five ignored shared-prelude Git path reads. The separate cmd/brain/capspec_params_test.go scanner is NOT implicitly certified. No Rust production behavior changed. All original desktop scanner responsibilities are represented: full method classification/disjointness; path/inert namespace checks; binding canaries and count floor; per-parameter/non-inert decisions rather than per-method exemptions; vocabulary/stem/case-fold fixtures; host config closure; exact live helper definitions and method-bound canonicalization calls. Mutation tests add a new registry file, new env/executable-shaped/nested field, unknown or inert-method decisions, lose guards/config keys/imports/source trees, vary CRLF, and attempt prototype or regex punctuation laundering.",
+      "reason": "Ported to the Electron app's TypeScript capability guards (apps/desktop tests and support), which were deleted with the app and are not restored. The Rust tools/capability-source-check now traces capability parameters and composition for the Rust hub, but it was not reviewed as this record's replacement, so the record is retired rather than ported.",
       "replacement": [
         "apps/desktop/tests/support/capabilityParameters.ts",
         "apps/desktop/tests/support/capabilityParameterDecisions.ts",
@@ -8366,7 +8369,7 @@
         "apps/desktop/tests/support/rustProductionSource.ts"
       ],
       "sha256": "b826239866bfa9d969ae4c42c40e05f37f8baca89d10a72efcecb0b1151e776f",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "apps/desktop/src/main/services/capabilityParameters.test.ts",
         "apps/desktop/src/main/services/capabilityParameterPolicy.test.ts",
@@ -8383,13 +8386,14 @@
     },
     "services/hub/internal/capspec/claudemoncallers_test.go": {
       "note": "All four ownership guards preserved: served fixture/router equality incl verb, every caller path served with floors, independent repo-wide enumeration and stale entries, each served route has caller or substantive non-stale reason. Added Rust embedded and external callers plus mutation coverage. Guard6 and generator4 passed; no Go runner dependency.",
+      "reason": "Ported to the Electron app's TypeScript capability guards (apps/desktop tests and support), which were deleted with the app and are not restored. The Rust tools/capability-source-check now traces capability parameters and composition for the Rust hub, but it was not reviewed as this record's replacement, so the record is retired rather than ported.",
       "replacement": [
         "apps/desktop/src/main/services/claudemonRouteContract.test.ts",
         "apps/desktop/tests/support/claudemonCallers.json"
       ],
       "review": "ported-source reviewed",
       "sha256": "13f4562c6aed15af83c6870a80e55ae154e8f92d8d38184f12d558bceae8eb35",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "apps/desktop/src/main/services/claudemonRouteContract.test.ts",
         "services/claudemon/src/daemon/routes_contract.rs"
@@ -8397,6 +8401,7 @@
     },
     "services/hub/internal/capspec/composition.go": {
       "note": "The former Go audit-only composition API is now a portable TypeScript authority/source registry, consumed by runnable guards and tied to the existing Rust authorization composition policy. All eight pair crossings, both shapes, exact closed-versus-accepted decisions, registered halves, 127 actual classified actors, 81 method-bound guard witnesses, four Rust Git canonicalization witnesses, non-inert per-parameter decisions, topic ownership, the exact seven prose-only exceptions, and all nine used inverse-verb pairs are retained. Real Rust registrations and retained Electron ASTs establish the guard entry rather than unrelated symbol presence: jobs owner gates, trusted layout and saved-document scrubs, endpoint validation at subscription/send, terminal topic-to-capability lookup and pre-enqueue/desync filtering, replay read-to-resolveInside-to-canonical worktree containment. The remaining inert guards map historical witness names explicitly to actual Rust ownership/service helpers or method-specific retained Electron calls. Selected-object containment remains active; obsolete workspace-root/profile-permission clamps are not resurrected, and stale old prose claiming those clamps was corrected. plugins.prepareLaunch is the exact already-recorded architectural retirement: its owned in-process preparation still verifies the actual actor permit before and after hook execution. Mutation suites remove individual hops, substitute sibling method names, turn proof text into comments or string literals, replace owner gates, invent actors/parameters/exemptions, erase populations, bind topic to a wrong half, and borrow a closure from another pair. This does not certify broader capspec.go/capspec_test.go dangerous-name heuristics, all parameter binding scanner completeness, or any platform/runtime test not run in this checkpoint; those remain separately reviewed responsibilities. Legacy closureMechanisms entries for dead path/secret-grant helpers no longer constitute current composition proofs; the seven actual closed-pair mechanisms are checked through their live paths instead.",
+      "reason": "Ported to the Electron app's TypeScript capability guards (apps/desktop tests and support), which were deleted with the app and are not restored. The Rust tools/capability-source-check now traces capability parameters and composition for the Rust hub, but it was not reviewed as this record's replacement, so the record is retired rather than ported.",
       "replacement": [
         "apps/desktop/tests/support/compositionDecisions.ts",
         "apps/desktop/tests/support/compositionSource.ts",
@@ -8404,7 +8409,7 @@
         "apps/desktop/tests/support/capabilitySource.ts"
       ],
       "sha256": "343d3b52342d1e158ae7e8047a90a1fd37dce81982855822b9bcdfac92f0d078",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "apps/desktop/src/main/services/compositionRecord.test.ts",
         "apps/desktop/src/main/services/compositionWitnesses.test.ts",
@@ -8417,6 +8422,7 @@
     },
     "services/hub/internal/capspec/composition_test.go": {
       "note": "The former Go audit-only composition API is now a portable TypeScript authority/source registry, consumed by runnable guards and tied to the existing Rust authorization composition policy. All eight pair crossings, both shapes, exact closed-versus-accepted decisions, registered halves, 127 actual classified actors, 81 method-bound guard witnesses, four Rust Git canonicalization witnesses, non-inert per-parameter decisions, topic ownership, the exact seven prose-only exceptions, and all nine used inverse-verb pairs are retained. Real Rust registrations and retained Electron ASTs establish the guard entry rather than unrelated symbol presence: jobs owner gates, trusted layout and saved-document scrubs, endpoint validation at subscription/send, terminal topic-to-capability lookup and pre-enqueue/desync filtering, replay read-to-resolveInside-to-canonical worktree containment. The remaining inert guards map historical witness names explicitly to actual Rust ownership/service helpers or method-specific retained Electron calls. Selected-object containment remains active; obsolete workspace-root/profile-permission clamps are not resurrected, and stale old prose claiming those clamps was corrected. plugins.prepareLaunch is the exact already-recorded architectural retirement: its owned in-process preparation still verifies the actual actor permit before and after hook execution. Mutation suites remove individual hops, substitute sibling method names, turn proof text into comments or string literals, replace owner gates, invent actors/parameters/exemptions, erase populations, bind topic to a wrong half, and borrow a closure from another pair. This does not certify broader capspec.go/capspec_test.go dangerous-name heuristics, all parameter binding scanner completeness, or any platform/runtime test not run in this checkpoint; those remain separately reviewed responsibilities. Legacy closureMechanisms entries for dead path/secret-grant helpers no longer constitute current composition proofs; the seven actual closed-pair mechanisms are checked through their live paths instead.",
+      "reason": "Ported to the Electron app's TypeScript capability guards (apps/desktop tests and support), which were deleted with the app and are not restored. The Rust tools/capability-source-check now traces capability parameters and composition for the Rust hub, but it was not reviewed as this record's replacement, so the record is retired rather than ported.",
       "replacement": [
         "apps/desktop/tests/support/compositionDecisions.ts",
         "apps/desktop/tests/support/compositionSource.ts",
@@ -8424,7 +8430,7 @@
         "apps/desktop/tests/support/capabilitySource.ts"
       ],
       "sha256": "367dba14b2fbc572342ff19f58f1a10717fb139f03493f80f73d4ee728d90cd6",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "apps/desktop/src/main/services/compositionRecord.test.ts",
         "apps/desktop/src/main/services/compositionWitnesses.test.ts",
@@ -8492,13 +8498,14 @@
     },
     "services/hub/internal/capspec/httproutes.go": {
       "note": "70 current Rust hub/MCP/daemon route bindings are classified independently of runtime smoke. Actual method/handler registrations, bound guard call chains, stronger host gates, dynamic plugin operation arms/default refusal, cross-plane event/method twins and applied daemon Host/Origin layers are checked. Mutation battery rejects additions/deletions, duplicate paths or methods, unparsed router suffixes, weakened guards, stale twins, unreviewed operation arms, public side effects, and newly discovered production modules. Test-only exclusions must originate in actual cfg(test) module declarations and cannot hide a production import. Existing caller/served fixture guards remain linked. No Go runner is needed; Go package registry was otherwise consumed by reference snapshot generation only.",
+      "reason": "Ported to the Electron app's TypeScript capability guards (apps/desktop tests and support), which were deleted with the app and are not restored. The Rust tools/capability-source-check now traces capability parameters and composition for the Rust hub, but it was not reviewed as this record's replacement, so the record is retired rather than ported.",
       "replacement": [
         "contracts/http-route-registry.json",
         "apps/desktop/src/main/services/httpRouteRegistry.test.ts",
         "apps/desktop/tests/support/rustHttpSource.ts"
       ],
       "sha256": "75eea4bcd471facd874459d6fa8015e9b2c5e702eee8fd136d1ada53cbbe3f4e",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "apps/desktop/src/main/services/httpRouteRegistry.test.ts",
         "apps/desktop/src/main/services/claudemonRouteContract.test.ts",
@@ -8507,13 +8514,14 @@
     },
     "services/hub/internal/capspec/httproutes_test.go": {
       "note": "70 current Rust hub/MCP/daemon route bindings are classified independently of runtime smoke. Actual method/handler registrations, bound guard call chains, stronger host gates, dynamic plugin operation arms/default refusal, cross-plane event/method twins and applied daemon Host/Origin layers are checked. Mutation battery rejects additions/deletions, duplicate paths or methods, unparsed router suffixes, weakened guards, stale twins, unreviewed operation arms, public side effects, and newly discovered production modules. Test-only exclusions must originate in actual cfg(test) module declarations and cannot hide a production import. Existing caller/served fixture guards remain linked. No Go runner is needed; Go package registry was otherwise consumed by reference snapshot generation only.",
+      "reason": "Ported to the Electron app's TypeScript capability guards (apps/desktop tests and support), which were deleted with the app and are not restored. The Rust tools/capability-source-check now traces capability parameters and composition for the Rust hub, but it was not reviewed as this record's replacement, so the record is retired rather than ported.",
       "replacement": [
         "contracts/http-route-registry.json",
         "apps/desktop/src/main/services/httpRouteRegistry.test.ts",
         "apps/desktop/tests/support/rustHttpSource.ts"
       ],
       "sha256": "0eaf4cecdff232e1db2887cdc4cb484216471fbc243eac28f61da357f625bdd9",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "apps/desktop/src/main/services/httpRouteRegistry.test.ts",
         "apps/desktop/src/main/services/claudemonRouteContract.test.ts",
@@ -8522,12 +8530,13 @@
     },
     "services/hub/internal/capspec/hubnative_test.go": {
       "note": "Both original assertions retained: every actual hub registration classified with a population ratchet and required layout.get/layout.set, and hub-owned names disjoint from actual desktop provider declarations with a desktop population ratchet. Rust scans all production modules including newly introduced files and expands concrete literal registration loops; desktop uses AST import/variable registrar aliases and literal imported constant arrays for native service registration. Fourteen Rust-only capabilities have explicit actor/read decisions and handler-bound authorization proofs. Two deliberate duplicate registrations have exact owner-file populations and override/readiness proof checks rather than a general duplicate exemption. Mutation tests cover unknown/new modules, computed names, name rebinding, missing populations, unreviewed duplicate takeover, missing gate, stale decisions, comments/literals, cfg(test) ownership changes, CRLF, registrar aliases and imported method-list changes. The original Go main.go registration mechanism is replaced by common Rust core/service Options.handler registration; captured hub ownership remains separate from provider methods even though implementations share a crate. Composition call-chain and dangerous-parameter completeness remain separate pending responsibilities.",
+      "reason": "Ported to the Electron app's TypeScript capability guards (apps/desktop tests and support), which were deleted with the app and are not restored. The Rust tools/capability-source-check now traces capability parameters and composition for the Rust hub, but it was not reviewed as this record's replacement, so the record is retired rather than ported.",
       "replacement": [
         "apps/desktop/tests/support/capabilitySource.ts",
         "apps/desktop/src/main/services/capabilityRegistration.test.ts"
       ],
       "sha256": "c7a7cd0eca71f8cb221e91bddadbc686cab7a04fd6f4e9645340651e717f2db7",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "apps/desktop/src/main/services/capabilityRegistration.test.ts",
         "apps/desktop/src/main/services/busAuthorityRegistry.test.ts",
@@ -8537,13 +8546,14 @@
     },
     "services/hub/internal/capspec/publisher_test.go": {
       "note": "Actual Rust provider-relay TOPICS plus demand-driven conversation family must name nonempty concrete publishing grants; all publisher methods must exist in authorization vocabulary. Literal/dynamic Rust and retained Electron publishers are independently discovered and classified by the publication guard. Negative forgery targets layout/plugin-settings/plugin-log/agent-state/node-state/plugin-install remain publisher-free, with mutation tests. This checks current authoritative relay declarations rather than continuing to scan deleted Go brain code.",
+      "reason": "Ported to the Electron app's TypeScript capability guards (apps/desktop tests and support), which were deleted with the app and are not restored. The Rust tools/capability-source-check now traces capability parameters and composition for the Rust hub, but it was not reviewed as this record's replacement, so the record is retired rather than ported.",
       "replacement": [
         "services/hub-rs/assets/hub-vocabulary.json",
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/provider_relay/methods.rs"
       ],
       "sha256": "3f8bbf89163d912bed926053cd603e3bbe91217bed502f24597bd329a4387253",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "apps/desktop/src/main/services/busAuthorityRegistry.test.ts",
         "apps/desktop/src/main/services/busPublicationSites.test.ts"
@@ -8597,12 +8607,13 @@
     },
     "services/hub/internal/capspec/testdata/param-vocabulary.json": {
       "note": "Independent single-language golden moved to its actual portable test owner. All71 parameter names/kinds,44 stems and the empty inert-exception map are identical; only owner commentary changed. Equality to the separate classifier plus actual binding/mutation/ratchet tests prevents silent shrinkage. No dummy cross-language loader or broad corpus exemption was introduced.",
+      "reason": "Ported to the Electron app's TypeScript capability guards (apps/desktop tests and support), which were deleted with the app and are not restored. The Rust tools/capability-source-check now traces capability parameters and composition for the Rust hub, but it was not reviewed as this record's replacement, so the record is retired rather than ported.",
       "replacement": [
         "apps/desktop/tests/fixtures/capability-parameter-vocabulary.json",
         "apps/desktop/tests/support/capabilityParameters.ts"
       ],
       "sha256": "1b9595b4fdec6569ae99102408fe7b1b010c58b6b5130e786e01c93cdd18477c",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "apps/desktop/src/main/services/capabilityParameters.test.ts",
         "apps/desktop/src/main/services/capabilityParameterPolicy.test.ts",
@@ -8621,6 +8632,7 @@
       ]
     },
     "services/hub/internal/claudemon/bridge.go": {
+      "reason": "The hub's link to a separately run claudemon (serve --external-claudemon, services/hub-rs/src/services/sessions/external_claudemon.rs) was removed with the Electron app, its only user. The hub embeds the Session Engine, so no external daemon bridge remains to port this to.",
       "replacement": [
         "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/src/cli/serve.rs"
@@ -8638,13 +8650,14 @@
         "validation": "Current integrated Linux library332 passed, including all5 borrowed-daemon bridge tests; /tmp/workspacer-parity-integrated-lib.log. Existing CLI borrowed-daemon fixtures passed in published9f786d73 platform CI; current new parser/body tests were run locally on Linux."
       },
       "sha256": "cc1eae8c400f848eca2b8af97333c5525f8008864cc71d9f0369ede9639871e2",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/tests/cli.rs"
       ]
     },
     "services/hub/internal/claudemon/bridge_test.go": {
+      "reason": "The hub's link to a separately run claudemon (serve --external-claudemon, services/hub-rs/src/services/sessions/external_claudemon.rs) was removed with the Electron app, its only user. The hub embeds the Session Engine, so no external daemon bridge remains to port this to.",
       "replacement": [
         "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/src/cli/serve.rs"
@@ -8662,7 +8675,7 @@
         "validation": "Current integrated Linux library332 passed, including all5 borrowed-daemon bridge tests; /tmp/workspacer-parity-integrated-lib.log. Existing CLI borrowed-daemon fixtures passed in published9f786d73 platform CI; current new parser/body tests were run locally on Linux."
       },
       "sha256": "1fa5ca83cc6faa286ded35f4756ea56839a9aab596e6c31a014df35b9ff341dc",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/sessions/external_claudemon.rs",
         "services/hub-rs/tests/cli.rs"

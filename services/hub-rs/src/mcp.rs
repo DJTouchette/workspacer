@@ -7,6 +7,7 @@ mod conversation;
 mod fleet;
 mod gate;
 mod help;
+mod layouts;
 mod legacy_sse;
 mod manager_context;
 mod plugin_catalog;
@@ -601,6 +602,8 @@ impl ServerHandler for Adapter {
                 gate::call(&client, params.clone()).await?
             } else if request.name == "project_status" {
                 project_status::call(&client, params.clone()).await?
+            } else if layouts::handles(&request.name) {
+                layouts::call(&client, &request.name, params.clone()).await?
             } else if pull_request::handles(&request.name) {
                 pull_request::call(&client, &request.name, params.clone(), &identity.session_id)
                     .await?

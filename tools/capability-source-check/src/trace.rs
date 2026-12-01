@@ -62,6 +62,11 @@ struct Trace<'a> {
     next_block_id: usize,
     /// Reading a typed handler's parameter struct (see [`Trace::settle`]).
     typed_payload: bool,
+    /// Constants being evaluated, innermost last. A constant whose
+    /// expression resolves back to itself (`pub const X = other::X;` where
+    /// `other` is not indexed and suffix resolution finds this `X`) reads as
+    /// unknown instead of recursing without end.
+    constants: Vec<String>,
 }
 pub(super) fn scan(index: &Index) -> Report {
     let mut report = Report {
@@ -83,6 +88,7 @@ pub(super) fn scan(index: &Index) -> Report {
             lexical_blocks: Vec::new(),
             next_block_id: 0,
             typed_payload: false,
+            constants: Vec::new(),
         };
         let mut env = Env::new();
         let params = vec![
@@ -387,8 +393,26 @@ impl Trace<'_> {
                             .is_some_and(|o| self.index.resolve(&f.module, o) == *hint)
                 })
                 .collect();
-            return if found.len() == 1 {
-                Some(found[0].clone())
+            if found.len() == 1 {
+                return Some(found[0].clone());
+            }
+            if !found.is_empty() {
+                return None;
+            }
+            // A call on a port (`Arc<dyn Port>`) reaches the port's one
+            // implementation: the method that `impl Port for Type` defines.
+            let implementations: Vec<_> = self
+                .index
+                .implementors(hint)
+                .into_iter()
+                .filter_map(|(module, owner)| {
+                    self.index
+                        .functions
+                        .get(&crate::index::join(module, &format!("{owner}::{name}")))
+                })
+                .collect();
+            return if implementations.len() == 1 {
+                Some(implementations[0].clone())
             } else {
                 None
             };
@@ -451,6 +475,38 @@ impl Trace<'_> {
             );
         }
         None
+    }
+    /// An `if` condition, binding each `let` it holds into `env` as it goes:
+    /// `if let P = e`, and the let-chains `if let P = e && cond(P)` where a
+    /// later operand reads what an earlier `let` bound.
+    fn condition(&mut self, cond: &Expr, env: &mut Env) -> Value {
+        match cond {
+            Expr::Paren(p) => self.condition(&p.expr, env),
+            Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_)) && has_let(cond) => {
+                let left = self.condition(&b.left, env);
+                // `&&` short-circuits: a `let` known not to match (a known
+                // `None`) leaves the rest of the chain unread.
+                if left.boolean == Some(false) {
+                    return left;
+                }
+                let right = self.condition(&b.right, env);
+                Value {
+                    boolean: match (left.boolean, right.boolean) {
+                        (Some(false), _) | (_, Some(false)) => Some(false),
+                        (Some(true), Some(true)) => Some(true),
+                        _ => None,
+                    },
+                    ..Default::default()
+                }
+            }
+            Expr::Let(l) => {
+                let value = self.expr(cond, env, None);
+                let bound = self.expr(&l.expr, env, None);
+                Self::bind(&l.pat, bound, env);
+                value
+            }
+            _ => self.expr(cond, env, None),
+        }
     }
     fn invoke(&mut self, function: &Function, args: &[Value]) -> Value {
         let old_lexical =
@@ -581,6 +637,7 @@ impl Trace<'_> {
             lexical_blocks: self.lexical_blocks.clone(),
             next_block_id: self.next_block_id,
             typed_payload: false,
+            constants: Vec::new(),
         };
         if let Some(callback) = callback {
             let mut env = env.clone();
@@ -613,15 +670,17 @@ impl Trace<'_> {
         match expr {
             Expr::Path(p) => {
                 let name = path_name(&p.path);
+                let constant = self.index.resolve(&self.module, &name);
                 if let Some(value) = env.get(&name) {
                     value.clone()
-                } else if let Some(value) = self
-                    .index
-                    .constants
-                    .get(&self.index.resolve(&self.module, &name))
-                    .cloned()
-                {
-                    self.expr(&value, env, expected)
+                } else if let Some(value) = self.index.constants.get(&constant).cloned() {
+                    if self.constants.contains(&constant) {
+                        return Value::default();
+                    }
+                    self.constants.push(constant);
+                    let value = self.expr(&value, env, expected);
+                    self.constants.pop();
+                    value
                 } else if matches!(
                     name.as_str(),
                     "None"
@@ -741,7 +800,11 @@ impl Trace<'_> {
                 Value::default()
             }
             Expr::If(i) => {
-                let value = self.expr(&i.cond, env, None);
+                // The condition's `let` bindings (one `if let`, or each `let`
+                // of a let-chain) are in scope for the rest of the chain and
+                // the then-branch, not for the else-branch.
+                let mut bound = env.clone();
+                let value = self.condition(&i.cond, &mut bound);
                 let previous = self.returning;
                 let mut yes = Value::default();
                 let mut no = Value::default();
@@ -749,11 +812,7 @@ impl Trace<'_> {
                 let mut no_exit = false;
                 if value.boolean != Some(false) {
                     self.returning = false;
-                    let mut nested = env.clone();
-                    if let Expr::Let(l) = &*i.cond {
-                        let v = self.expr(&l.expr, env, None);
-                        Self::bind(&l.pat, v, &mut nested);
-                    }
+                    let mut nested = bound;
                     yes = self.block(&i.then_branch, &mut nested);
                     yes_exit = self.returning;
                 }
@@ -1889,5 +1948,17 @@ fn rename(name: &str, rule: Option<&str>) -> String {
             out
         }
         _ => name.into(),
+    }
+}
+
+/// Whether a condition holds a `let` (an `if let` or a let-chain operand).
+fn has_let(cond: &Expr) -> bool {
+    match cond {
+        Expr::Let(_) => true,
+        Expr::Paren(p) => has_let(&p.expr),
+        Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_)) => {
+            has_let(&b.left) || has_let(&b.right)
+        }
+        _ => false,
     }
 }

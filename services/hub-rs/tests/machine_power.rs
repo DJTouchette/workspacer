@@ -28,6 +28,7 @@ fn caller() -> Caller {
         scope: "operator".into(),
         plugin_id: String::new(),
         token_id: "scoped-operator".into(),
+        relay_scope: None,
     }
 }
 #[derive(Default)]

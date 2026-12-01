@@ -63,7 +63,7 @@ async fn catalog_relay_preserves_remote_identity_and_named_liveness() {
         async move {
             writes.fetch_add(1, Ordering::SeqCst);
             if value["hold"] == true { entered.notify_one(); release.notified().await; }
-            Ok(json!({"scope":caller.scope,"host":caller.authenticated_host,"value":value}))
+            Ok(json!({"scope":caller.scope,"host":caller.authenticated_host,"keepsHostTrusted":caller.keeps_host_trusted_config(),"value":value}))
         }
     });
     let worker = crate::Hub::start(options).unwrap();
@@ -108,6 +108,14 @@ async fn catalog_relay_preserves_remote_identity_and_named_liveness() {
             .await
             .unwrap(),
     );
+    // The central owner's call arrives as the host, but a catalog relay
+    // never passes on the trust to write host-trusted config keys.
+    let owner_save = host
+        .call("config.save", json!({"terminal":{"shell":"/bin/sh"}}))
+        .await
+        .unwrap();
+    assert_eq!(owner_save["host"], true);
+    assert_eq!(owner_save["keepsHostTrusted"], false);
     let info = host.call("brain.info", json!({})).await.unwrap();
     assert_eq!(info["node"], "worker-1");
     assert_eq!(info["runtime"], "rust");
@@ -212,7 +220,7 @@ async fn catalog_relay_preserves_remote_identity_and_named_liveness() {
     .unwrap();
     assert_eq!(
         writes.load(Ordering::SeqCst),
-        2,
+        3,
         "reconnect must not replay an accepted mutation"
     );
     assert_eq!(
@@ -222,7 +230,7 @@ async fn catalog_relay_preserves_remote_identity_and_named_liveness() {
             .unwrap()["host"],
         false
     );
-    assert_eq!(writes.load(Ordering::SeqCst), 3);
+    assert_eq!(writes.load(Ordering::SeqCst), 4);
     view.close();
     operator_client.close();
     host.close();
@@ -939,4 +947,44 @@ async fn relay_and_central_refuse_another_hub_protocol_with_a_reason() {
         }
     }
     central.shutdown().unwrap();
+}
+
+/// `config.save` keeps host-trusted keys (here `terminal.shell`) from the
+/// owner's own connection and from the owner's call through a full-scope
+/// relay; through a catalog-scope relay the same owner call drops them.
+#[tokio::test]
+async fn relayed_owner_saves_keep_host_trusted_config_only_at_full_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = Options::default();
+    options.token = "node-owner".into();
+    options.data_dir = Some(dir.path().join("hub"));
+    options.config_dir = Some(dir.path().join("config"));
+    let node = crate::Hub::start(options).unwrap();
+    node.ready().await.unwrap();
+    let upstream_owner = crate::auth::Identity::host("central-owner").provider_caller(7);
+    assert!(upstream_owner.authenticated_host);
+    let save = |client: Client, shell: &'static str| async move {
+        client
+            .call("config.save", json!({"terminal":{"shell":shell}}))
+            .await
+            .unwrap()["terminal"]["shell"]
+            .clone()
+    };
+    let direct = Client::connect(&node.handle()).await.unwrap();
+    assert_eq!(save(direct, "/bin/direct").await, "/bin/direct");
+    let full = Client::from_connection(
+        node.handle()
+            .connect_provider_caller(upstream_owner.clone(), Scope::Full)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(save(full, "/bin/full").await, "/bin/full");
+    let catalog = Client::from_connection(
+        node.handle()
+            .connect_provider_caller(upstream_owner, Scope::Catalog)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(save(catalog, "/bin/catalog").await, "/bin/full");
+    node.shutdown().unwrap();
 }
