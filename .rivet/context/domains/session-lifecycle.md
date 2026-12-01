@@ -206,7 +206,7 @@ separate statements (holding both would deadlock).
 
 The stopped row carries `stop_reason: "idle"` (cleared by `register_managed` /
 `register_spawn`). `session_open` gives it no `ended` mark, so it reads Paused.
-Hub `agents.sendMessage` turns a definite refusal for such a session into a
+Hub `sessions.sendMessage` turns a definite refusal for such a session into a
 resume carrying the message (`sessions/send.rs::resume_idle`, single-flight,
 claudemon state checked rather than the lagging projection), so senders that
 are not native's composer (hub queue, child wakes, jobs) resume it too. Image
@@ -265,7 +265,7 @@ prompt. `sessionOpen.cleanup` is one archive bump, and `sessionArchive.setMany`
 undoes it. The one-time migration imports native's legacy `kept_open`.
 `sessions.kept` is a compatibility view of open, unended ids.
 
-Desktop main's `agents.list` deliberately stays live-only: managers read a missing
+Desktop main's `sessions.snapshots` deliberately stays live-only: managers read a missing
 parent row as a dead parent.
 
 **History is permanent and separate from the sidebar.** claudemon never deletes

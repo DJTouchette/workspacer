@@ -571,7 +571,10 @@ mod tests {
             forwarding_budget("claude.handoffSummaryBrief"),
             Duration::from_secs(145)
         );
-        assert_eq!(forwarding_budget("agents.list"), Duration::from_secs(25));
+        assert_eq!(
+            forwarding_budget("sessions.snapshots"),
+            Duration::from_secs(25)
+        );
     }
 
     #[tokio::test]

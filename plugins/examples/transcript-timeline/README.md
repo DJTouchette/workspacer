@@ -4,7 +4,7 @@ A webview-only plugin that turns any agent session's transcript into a
 scrubbable timeline: start at 0 and drag right to watch the conversation,
 tool calls, and file edits replay in order.
 
-- **Session picker** — live agents (from `agents.list`) plus historical
+- **Session picker** — live agents (from `sessions.snapshots`) plus historical
   sessions recorded on disk (from `claude.sessionsForDir`), grouped in one
   dropdown. Opening the pane inside an agent workspace preselects that agent.
 - **Scrubber** — the slider position N renders the first N timeline events.

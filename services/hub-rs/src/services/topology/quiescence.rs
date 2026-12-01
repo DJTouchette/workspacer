@@ -570,7 +570,6 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "sessions.get"
             | "sessions.stats"
             | "sessions.analytics"
-            | "agents.list"
             | "agents.get"
             | "config.get"
             | "config.getPath"

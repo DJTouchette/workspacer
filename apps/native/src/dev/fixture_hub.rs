@@ -627,7 +627,7 @@ impl Fixture {
                 }
             }
             methods::USAGE_REPORT | methods::USAGE_REFRESH => usage_report(),
-            methods::AGENTS_SEND_MESSAGE => {
+            methods::SESSIONS_SEND_MESSAGE => {
                 self.send_message(socket, id, &params["text"]).await;
                 json!({"ok": true})
             }

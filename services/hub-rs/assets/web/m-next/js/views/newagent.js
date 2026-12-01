@@ -209,7 +209,7 @@ export function mount(root, ctx, params) {
       const id = r && r.sessionId;
       // An older host answers without messageQueued: send the task the old way.
       if (id && task && !(r && r.messageQueued)) {
-        try { await call('agents.sendMessage', { sessionId: id, text: task }); }
+        try { await call('sessions.sendMessage', { sessionId: id, text: task }); }
         catch (e) { drafts.set(id, task); notice('Started, but the task was not sent: ' + errText(e), 'warning'); }
       }
       await seed();

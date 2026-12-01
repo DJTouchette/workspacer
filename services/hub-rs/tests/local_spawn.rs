@@ -197,7 +197,7 @@ async fn run(root: PathBuf) {
     .await;
     client
         .call(
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"sessionId":parent_id,"text":"ask-numeric-fixture"}),
         )
         .await
@@ -256,7 +256,7 @@ async fn run(root: PathBuf) {
     assert!(!project.join(".workspacer").exists());
     client
         .call(
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"sessionId":parent_id,"text":"spawn-ordinary-child-fixture"}),
         )
         .await
@@ -306,7 +306,7 @@ async fn run(root: PathBuf) {
     assert_eq!(snapshot["parentSessionId"], parent_id);
     assert!(
         client
-            .call("agents.close", json!({"sessionId":child_id}))
+            .call("sessions.close", json!({"sessionId":child_id}))
             .await
             .is_err()
     );
@@ -377,7 +377,7 @@ async fn run(root: PathBuf) {
         if let Some(from) = from {
             params["fromSessionId"] = json!(from);
         }
-        client.call("agents.sendMessage", params).await.unwrap();
+        client.call("sessions.sendMessage", params).await.unwrap();
     }
     until("successor-now-frames", async || {
         let rows = rows(&root, &successor_id);
@@ -401,7 +401,7 @@ async fn run(root: PathBuf) {
     assert!(
         client
             .call(
-                "agents.sendMessage",
+                "sessions.sendMessage",
                 json!({"sessionId":successor_id,"text":"x","delivery":"later"}),
             )
             .await
@@ -500,10 +500,10 @@ async fn run(root: PathBuf) {
     })
     .await;
     client
-        .call("agents.close", json!({"sessionId":parent_id}))
+        .call("sessions.close", json!({"sessionId":parent_id}))
         .await
         .unwrap();
-    let orphans = client.call("agents.orphans", json!({})).await.unwrap();
+    let orphans = client.call("sessions.orphans", json!({})).await.unwrap();
     assert!(
         orphans["candidates"]
             .as_array()
@@ -513,7 +513,7 @@ async fn run(root: PathBuf) {
     );
     let adopted = client
         .call(
-            "agents.reparent",
+            "sessions.reparent",
             json!({"fromSessionId":parent_id,"toSessionId":successor_id}),
         )
         .await
@@ -597,7 +597,7 @@ async fn run(root: PathBuf) {
                 && message.contains("Keep this correction exactly."))
     );
     let closed = client
-        .call("agents.close", json!({"sessionId":child_id}))
+        .call("sessions.close", json!({"sessionId":child_id}))
         .await
         .unwrap();
     assert_eq!(closed["removed"], true);
@@ -621,7 +621,7 @@ async fn run(root: PathBuf) {
     for _ in 0..3 {
         assert!(
             client
-                .call("agents.list", json!({}))
+                .call("sessions.snapshots", json!({}))
                 .await
                 .unwrap()
                 .as_array()

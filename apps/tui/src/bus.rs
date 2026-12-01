@@ -294,7 +294,7 @@ impl Driver {
         match (&self.bus, &self.hub) {
             (Some(b), _) => b
                 .call(
-                    &self.method(methods::AGENTS_SEND_MESSAGE),
+                    &self.method(methods::SESSIONS_SEND_MESSAGE),
                     json!({ "sessionId": sid, "text": text }),
                 )
                 .await
@@ -675,7 +675,7 @@ mod tests {
         let (client, mut events) = BusClient::connect(format!("ws://{addr}/bus"), None);
 
         let res = client
-            .call("agents.list", json!({ "x": 1 }))
+            .call("sessions.snapshots", json!({ "x": 1 }))
             .await
             .expect("call should succeed");
         assert_eq!(res["ok"], json!(true));
@@ -721,7 +721,7 @@ mod tests {
             let (mut write, _read) = ws.split();
             let _ = write
                 .send(Message::Text(
-                    json!({ "op": "hello", "scope": "triage", "methods": ["agents.list"] })
+                    json!({ "op": "hello", "scope": "triage", "methods": ["sessions.snapshots"] })
                         .to_string(),
                 ))
                 .await;
@@ -802,7 +802,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "agents.sendMessage");
+        assert_eq!(method, "sessions.sendMessage");
         assert_eq!(params["sessionId"], json!("s1"));
         assert_eq!(params["text"], json!("hello"));
     }
@@ -1142,7 +1142,7 @@ mod tests {
         drv.signal("r1", "SIGINT").await.expect("signal ok");
 
         let (method, params) = next_call(&mut rx).await;
-        assert_eq!(method, "hub:work/agents.sendMessage");
+        assert_eq!(method, "hub:work/sessions.sendMessage");
         assert_eq!(params["sessionId"], json!("r1"));
         assert_eq!(params["text"], json!("hello"));
         let (method, params) = next_call(&mut rx).await;
@@ -1171,13 +1171,13 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "hub:work/agents.sendMessage");
+        assert_eq!(method, "hub:work/sessions.sendMessage");
         assert_eq!(params["text"], json!("Option B"));
         let (method, params) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "hub:work/agents.sendMessage");
+        assert_eq!(method, "hub:work/sessions.sendMessage");
         assert_eq!(params["text"], json!("Option A\nfree text"));
 
         // Pick-by-number has no meaning in a chat message; the caller must

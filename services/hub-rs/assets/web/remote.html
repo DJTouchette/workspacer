@@ -284,7 +284,7 @@
 
   async function refresh() {
     try {
-      const list = await call('agents.list', {});
+      const list = await call('sessions.snapshots', {});
       sessions.clear();
       for (const s of (list || [])) sessions.set(s.sessionId, s);
       render();
@@ -572,7 +572,7 @@
       const s = sessions.get(sessionId);
       // If the agent is asking a question, answer it; otherwise send a message.
       const answering = !!(s && s.pendingQuestions && s.pendingQuestions.length);
-      const method = answering ? 'claude.answer' : 'agents.sendMessage';
+      const method = answering ? 'claude.answer' : 'sessions.sendMessage';
       echoUser(text); // optimistic bubble — survives until the real turn lands
       doCall(method, { sessionId, text }, answering ? 'Answered' : 'Sent');
       input.value = '';
@@ -1022,7 +1022,7 @@
         const evt = f.event;
         if (!evt) return;
         // Federation: hub-stamped events belong to a PEER machine; /remote is
-        // local-only (its agents.list refresh and actions are unqualified
+        // local-only (its sessions.snapshots refresh and actions are unqualified
         // calls). Dropped deliberately — see /m's twin comment.
         if (evt.hub) return;
         // Live PTY bytes for the terminal we're mirroring → straight to xterm.

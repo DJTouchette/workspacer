@@ -418,7 +418,7 @@ export function mount(root, ctx, sessionId) {
     const typing = document.activeElement && document.activeElement.matches('[data-qtext]');
     if (cards !== lastCards && !typing) { $('[data-cards]').innerHTML = cards; lastCards = cards; }
     const live = isLive(s), working = isWorking(s), resumable = !live && canResume(s);
-    const readOnly = hubDown(s) || (!live && !resumable) || !can(resumable ? 'agents.spawn' : 'agents.sendMessage');
+    const readOnly = hubDown(s) || (!live && !resumable) || !can(resumable ? 'agents.spawn' : 'sessions.sendMessage');
     input.disabled = readOnly;
     input.placeholder = hubDown(s) ? 'Hub offline' : !live && !resumable ? 'This session has ended' : resumable ? 'Send a message to resume…' : working ? 'Add to the queue…' : 'Ask anything, or describe a task…';
     const hasText = !!input.value.trim() || attach.some((a) => a.path);

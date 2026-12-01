@@ -6,7 +6,7 @@ use crate::kernel::{PendingRequestId, methods};
 
 #[derive(Clone, Debug)]
 pub enum Action {
-    /// `agents.sendMessage` with the hub's default delivery: while a turn
+    /// `sessions.sendMessage` with the hub's default delivery: while a turn
     /// runs the agent reads it at its next step (Claude's tool boundary,
     /// Codex's `turn/steer`); otherwise it starts a turn.
     Send(String),
@@ -52,13 +52,13 @@ pub enum Action {
         plan: bool,
         posture: String,
     },
-    /// Codex review of changes (`agents.review`), inline in this thread.
+    /// Codex review of changes (`sessions.review`), inline in this thread.
     Review(crate::sessions::codex_extras::ReviewTarget),
     /// Set, pause/resume/complete or clear the thread's goal.
     Goal(crate::sessions::codex_extras::GoalChange),
-    /// Codex on Windows: set its sandbox up (`agents.windowsSandboxSetup`).
+    /// Codex on Windows: set its sandbox up (`sessions.windowsSandboxSetup`).
     SandboxSetup,
-    /// Name the session on the hub (`agents.rename`), for every client and,
+    /// Name the session on the hub (`sessions.rename`), for every client and,
     /// for Codex, its thread.
     Rename(String),
     /// Re-read the session's MCP servers (`sessions.mcpStatus`).
@@ -133,16 +133,16 @@ impl Action {
                 json!({"sessionId":id,"mode":if *plan { "plan" } else { posture.as_str() }}),
             ),
             Self::Review(target) => (
-                methods::AGENTS_REVIEW,
+                methods::SESSIONS_REVIEW,
                 json!({"sessionId":id,"target":target.wire().unwrap_or(Value::Null)}),
             ),
             Self::Goal(change) => change.wire(id),
             Self::SandboxSetup => (
-                methods::AGENTS_WINDOWS_SANDBOX_SETUP,
+                methods::SESSIONS_WINDOWS_SANDBOX_SETUP,
                 json!({"sessionId":id}),
             ),
             Self::Rename(name) => (
-                methods::AGENTS_RENAME,
+                methods::SESSIONS_RENAME,
                 json!({"sessionId":id,"name":name.trim()}),
             ),
             Self::McpStatus => (methods::SESSIONS_MCP_STATUS, json!({"sessionId":id})),
@@ -171,11 +171,11 @@ impl Action {
                 json!({"sessionId":id,"mode":mode}),
             ),
             Self::Send(text) => (
-                methods::AGENTS_SEND_MESSAGE,
+                methods::SESSIONS_SEND_MESSAGE,
                 json!({"sessionId":id, "text":text}),
             ),
             Self::SendNow(text) => (
-                methods::AGENTS_SEND_MESSAGE,
+                methods::SESSIONS_SEND_MESSAGE,
                 json!({"sessionId":id, "text":text, "delivery":"now"}),
             ),
             Self::SendImages { text, images, now } => {
@@ -184,7 +184,7 @@ impl Action {
                 if *now {
                     params["delivery"] = json!("now");
                 }
-                (methods::AGENTS_SEND_MESSAGE, params)
+                (methods::SESSIONS_SEND_MESSAGE, params)
             }
             Self::Queue(op) => op.wire(id),
             Self::DenyWithNote(reason, card) => (

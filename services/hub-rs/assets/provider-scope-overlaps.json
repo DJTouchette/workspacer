@@ -4,39 +4,14 @@
   "referenceSha256": "882b6d9cb4ab8181a1d3049e876a50c07a020172928c24d897c5dfe0f5b47e50",
   "overlaps": [
     {
-      "method": "agents.close",
-      "rationale": "Both close through the engine; adopted callers use the serving owner projection, not an immediate edit to Electron sidebar state.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "agents.list",
-      "rationale": "Both expose engine-backed agent snapshots; the serving owner applies its visibility/layout projection and the renderer can overlay local state.",
-      "requiresAdoptedNote": false
-    },
-    {
       "method": "agents.notifyWhen",
       "rationale": "Predicates observe the serving owner snapshots; desktop-only cached observations are not supplied to an adopted owner.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "agents.orphans",
-      "rationale": "Orphan detection uses parent lineage known to the serving owner, not an assumed shared Electron in-memory registry.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "agents.reparent",
-      "rationale": "Reparenting updates the serving owner lineage; this does not promise mutation of Electron local parent/wake caches.",
       "requiresAdoptedNote": true
     },
     {
       "method": "agents.reportProgress",
       "rationale": "Progress is delivered using the serving owner tracked parent identity and bounds; it cannot infer desktop-only lineage.",
       "requiresAdoptedNote": true
-    },
-    {
-      "method": "agents.sendMessage",
-      "rationale": "The serving owner submits messages to the same session engine and preserves acceptance versus queued acknowledgement.",
-      "requiresAdoptedNote": false
     },
     {
       "method": "agents.spawn",

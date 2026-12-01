@@ -1249,7 +1249,10 @@ async fn send_first_prompt(client: &impl Runner, id: &str, prompt: &str) -> Resu
     let mut delay = Duration::from_millis(250);
     loop {
         match client
-            .invoke("agents.sendMessage", json!({"sessionId":id,"text":prompt}))
+            .invoke(
+                "sessions.sendMessage",
+                json!({"sessionId":id,"text":prompt}),
+            )
             .await
         {
             Ok(_) => return Ok(()),
@@ -1382,7 +1385,7 @@ mod tests {
                 "context.read",
                 "config.get",
                 "agents.spawn",
-                "agents.sendMessage"
+                "sessions.sendMessage"
             ]
         );
         assert_eq!(

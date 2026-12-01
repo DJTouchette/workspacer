@@ -37,7 +37,7 @@ fn closed_pair(proof: &str) -> Option<(&'static str, &'static str)> {
         "terminal-topics" => ("sessions.attachTerminal", "pty.bytes.*"),
         "saved-session-scrub" => ("sessions.save", "agents.spawn"),
         "saved-layout-scrub" => ("layouts.save", "agents.spawn"),
-        "push-endpoint" => ("push.subscribe", "agents.sendMessage"),
+        "push-endpoint" => ("push.subscribe", "sessions.sendMessage"),
         _ => return None,
     })
 }
@@ -148,7 +148,7 @@ fn composition_mutations_cannot_hide_in_a_closed_or_stale_exception() {
     tiers
         .get_mut("view")
         .unwrap()
-        .insert("agents.sendMessage".into());
+        .insert("sessions.sendMessage".into());
     tiers
         .get_mut("view")
         .unwrap()
@@ -225,7 +225,7 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
     // Observe broker authorization with inert stand-ins, never invoke a model,
     // send a prompt or resolve a real provider approval.
     for method in [
-        "agents.sendMessage",
+        "sessions.sendMessage",
         "claude.approve",
         "sessions.save",
         "claude.setPermissionMode",
@@ -246,7 +246,7 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
                 .await
                 .unwrap(),
         );
-        for method in ["agents.sendMessage", "claude.approve"] {
+        for method in ["sessions.sendMessage", "claude.approve"] {
             let result = client
                 .call(method, json!({"sessionId":"fixture","text":"inert"}))
                 .await;

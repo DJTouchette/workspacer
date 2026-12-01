@@ -558,7 +558,7 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
     use std::time::Duration;
     use workspacer_hub::{client::Client, federation::Peer};
     let mut remote_options=Options::default()
-        .handler("agents.list", |_,_| async {Ok(json!([{"sessionId":"remote","cwd":"/only-on-worker","hub":"forged-peer","requestedSelection":{"model":"opus","contextWindow":1000000},"resolvedContextWindow":1000000,"statusLine":{"contextWindowSize":200000}}]))})
+        .handler("sessions.snapshots", |_,_| async {Ok(json!([{"sessionId":"remote","cwd":"/only-on-worker","hub":"forged-peer","requestedSelection":{"model":"opus","contextWindow":1000000},"resolvedContextWindow":1000000,"statusLine":{"contextWindowSize":200000}}]))})
         .handler("sessions.conversation", |_,params| async move {
             anyhow::ensure!(params==json!({"sessionId":"remote","sinceSeq":2}),"facade options leaked to provider: {params}");
             Ok(json!({"seq":9,"items":[{"kind":"user_message","text":"task"},{"kind":"tool_result"},{"kind":"assistant_text","text":"done"},{"kind":"usage"}]}))
@@ -569,7 +569,7 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
     let remote_address = remote.ready().await.unwrap().unwrap();
     let failed_calls = Arc::new(AtomicUsize::new(0));
     let count = failed_calls.clone();
-    let mut failed_options = Options::default().handler("agents.list", move |_, _| {
+    let mut failed_options = Options::default().handler("sessions.snapshots", move |_, _| {
         let count = count.clone();
         async move {
             count.fetch_add(1, Ordering::SeqCst);
@@ -581,7 +581,7 @@ async fn fleet_tools_merge_peers_and_reduce_remote_conversations_at_the_facade()
     let failed_peer = Hub::start(failed_options).unwrap();
     let failed_address = failed_peer.ready().await.unwrap().unwrap();
     let mut options = Options::default()
-        .handler("agents.list", |_, _| async {
+        .handler("sessions.snapshots", |_, _| async {
             Ok(json!([{"sessionId":"local","requestedSelection":{"model":"sonnet","contextWindow":null}}]))
         })
         .handler("sessions.conversation", |_, _| async { Ok(json!(null)) });
@@ -981,7 +981,7 @@ async fn spawn_first_message_receipts_preserve_legacy_fallback_without_replaying
     assert_eq!(provider.recv().await.unwrap().op, "hello");
     provider
         .send(Frame {
-            methods: vec!["agents.spawn".into(), "agents.sendMessage".into()],
+            methods: vec!["agents.spawn".into(), "sessions.sendMessage".into()],
             ..Frame::op("register")
         })
         .unwrap();
@@ -1005,13 +1005,13 @@ async fn spawn_first_message_receipts_preserve_legacy_fallback_without_replaying
                     "missing-id" => json!({}),
                     label => json!({"sessionId":label}),
                 },
-                "agents.sendMessage" if params["sessionId"] == "delivery-fails" => {
+                "sessions.sendMessage" if params["sessionId"] == "delivery-fails" => {
                     provider
                         .send(Frame::error(frame.id, "delivery acknowledgement lost"))
                         .unwrap();
                     continue;
                 }
-                "agents.sendMessage" => json!({"ok":true}),
+                "sessions.sendMessage" => json!({"ok":true}),
                 _ => panic!("unexpected provider call"),
             };
             provider
@@ -1092,7 +1092,7 @@ async fn spawn_first_message_receipts_preserve_legacy_fallback_without_replaying
         assert_eq!(spawns[0].1.get("message").is_some(), message, "{label}");
         let sends: Vec<_> = calls
             .iter()
-            .filter(|(method, _)| method == "agents.sendMessage")
+            .filter(|(method, _)| method == "sessions.sendMessage")
             .collect();
         assert_eq!(sends.len(), deliveries, "{label}");
         for (_, params) in sends {
@@ -1133,9 +1133,9 @@ async fn forwarding_tools_keep_identity_click_targets_and_operator_boundaries() 
     options.scoped_tokens = Some(tokens);
     options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
     for method in [
-        "agents.sendMessage",
-        "agents.reparent",
-        "agents.orphans",
+        "sessions.sendMessage",
+        "sessions.reparent",
+        "sessions.orphans",
         "terminals.open",
         "notifications.post",
         "agents.notifyWhen",
@@ -1245,17 +1245,17 @@ async fn forwarding_tools_keep_identity_click_targets_and_operator_boundaries() 
     for (tool, method, arguments, triage_allowed) in [
         (
             "send_message",
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"sessionId":"manager","text":"phase one landed","fromSessionId":"worker"}),
             true,
         ),
         (
             "adopt_workers",
-            "agents.reparent",
+            "sessions.reparent",
             json!({"fromSessionId":"old-manager","toSessionId":"new-manager"}),
             false,
         ),
-        ("list_orphans", "agents.orphans", json!({}), false),
+        ("list_orphans", "sessions.orphans", json!({}), false),
         (
             "open_terminal",
             "terminals.open",

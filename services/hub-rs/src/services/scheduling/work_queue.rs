@@ -861,7 +861,7 @@ async fn start_spawn(item: &Item, client: &Client) -> Result<String> {
     loop {
         match client
             .call(
-                "agents.sendMessage",
+                "sessions.sendMessage",
                 json!({"sessionId": id, "text": prompt}),
             )
             .await

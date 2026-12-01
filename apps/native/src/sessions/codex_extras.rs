@@ -1,7 +1,7 @@
 //! Codex app-server extras a session row may carry and the calls that change
 //! them: the thread's goal, its own name, Windows sandbox readiness, plan
-//! (collaboration) mode, and reviews (`agents.review`, `agents.setGoal`,
-//! `agents.clearGoal`, `agents.windowsSandboxSetup`, `agents.rename`).
+//! (collaboration) mode, and reviews (`sessions.review`, `sessions.setGoal`,
+//! `sessions.clearGoal`, `sessions.windowsSandboxSetup`, `sessions.rename`).
 //!
 //! Each field is shown only when the row carries it: an older hub or a
 //! provider without the feature simply never shows the control.
@@ -121,7 +121,7 @@ impl Sandbox {
     }
 }
 
-/// What `agents.review` reviews.
+/// What `sessions.review` reviews.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReviewTarget {
     Uncommitted,
@@ -205,13 +205,13 @@ impl GoalChange {
                 if let Some(budget) = token_budget {
                     params["tokenBudget"] = json!(budget);
                 }
-                (methods::AGENTS_SET_GOAL, params)
+                (methods::SESSIONS_SET_GOAL, params)
             }
             Self::Status(status) => (
-                methods::AGENTS_SET_GOAL,
+                methods::SESSIONS_SET_GOAL,
                 json!({"sessionId":session,"status":status}),
             ),
-            Self::Clear => (methods::AGENTS_CLEAR_GOAL, json!({"sessionId":session})),
+            Self::Clear => (methods::SESSIONS_CLEAR_GOAL, json!({"sessionId":session})),
         }
     }
 
@@ -312,11 +312,11 @@ mod tests {
         assert_eq!(
             set.wire("s"),
             (
-                "agents.setGoal",
+                "sessions.setGoal",
                 json!({"sessionId":"s","objective":"Ship it","tokenBudget":50000})
             )
         );
-        assert_eq!(GoalChange::Clear.wire("s").0, "agents.clearGoal");
+        assert_eq!(GoalChange::Clear.wire("s").0, "sessions.clearGoal");
         assert!(!GoalChange::Status("blocked".into()).valid());
         assert_eq!(parse_budget("50k"), Ok(Some(50_000)));
         assert_eq!(parse_budget(""), Ok(None));

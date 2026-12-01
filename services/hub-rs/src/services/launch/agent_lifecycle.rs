@@ -240,7 +240,7 @@ impl Lifecycle {
         })?;
         Ok(changed)
     }
-    /// Record a person's name for `session` (`agents.rename`) as its launch
+    /// Record a person's name for `session` (`sessions.rename`) as its launch
     /// label — the top of the label precedence, so it also ends any pending
     /// automatic title. Any phase and generation: a name is not a live control.
     pub async fn note_label(&self, session: &str, label: &str) -> Result<bool> {

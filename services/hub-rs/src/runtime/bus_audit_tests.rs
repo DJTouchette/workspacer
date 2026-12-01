@@ -860,7 +860,7 @@ async fn disk_revalidation_closes_revoked_downgraded_and_facade_or_provider_narr
             json!({"after":true}),
         ));
         assert!(mailbox.events.try_recv().is_err(), "{change}");
-        call(&mut core, 1, "revoked", "agents.list", Value::Null);
+        call(&mut core, 1, "revoked", "sessions.snapshots", Value::Null);
         assert!(core.pending.is_empty(), "{change}");
     }
 }

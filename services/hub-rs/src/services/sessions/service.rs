@@ -866,7 +866,7 @@ impl Sessions {
             json!({"moved":moved,"pending":pending,"note":"Task ownership and local worker parentage transferred to the successor."}),
         )
     }
-    /// `agents.list` / `sessions.snapshots`: every listed row, enriched, then
+    /// `sessions.snapshots`: every listed row, enriched, then
     /// the remote proxy rows.
     fn listed_rows(&self) -> Value {
         let ctx = self.roster.ctx();

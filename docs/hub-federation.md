@@ -179,7 +179,7 @@ naive implementation breaks:
 
 - **Tier allowlists are exact names, not globs.** `authtoken.go`'s `viewMethods`
   / `triageMethods` are deliberately exact-match so a broadly-named new method
-  can't sneak into a low tier. A qualified `hub:work/agents.list` therefore fails
+  can't sneak into a low tier. A qualified `hub:work/sessions.snapshots` therefore fails
   closed for every `view` and `triage` token. The fix must be deliberate: strip
   the `hub:<peer>/` prefix, run the existing tier check against the bare method,
   and refuse if the peer name isn't a configured peer. Do *not* relax the
@@ -248,7 +248,7 @@ Register each peer's advertised capabilities under `hub:<peer>/<method>`. On
 forward over that peer's `busclient` with a reduced timeout. Relay the result or
 error back to the caller unchanged.
 
-*Done when:* `hub:work/agents.list` returns the peer's agents; a `view` token can
+*Done when:* `hub:work/sessions.snapshots` returns the peer's agents; a `view` token can
 call it and cannot call `hub:work/agents.spawn`; an unknown peer prefix is
 refused rather than treated as a literal method name.
 

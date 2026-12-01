@@ -283,7 +283,7 @@ are never automatically forwarded to an explicitly remote hub.
 
 The client connects to existing sessions and creates sessions via `agents.spawn`.
 Existing-hub mode does not own or stop backend processes on exit. The connected hub needs a provider for `sessions.snapshots`,
-`sessions.conversation`, `agents.sendMessage`, `claude.approve`, `claude.answer`,
+`sessions.conversation`, `sessions.sendMessage`, `claude.approve`, `claude.answer`,
 `claude.signal`, and `agents.spawn`; background-task logs and stops use
 `sessions.taskOutput` and `sessions.taskStop` when the hub offers them.
 
@@ -879,7 +879,7 @@ be expanded, and attachment controls share the composer action row.
   explicit. Claude and Codex resumes are supported.
   **Session…** renames, archives/restores, and offers a confirmed **End session**;
   Interrupt remains a separate control. Names are saved on this device, scoped
-  to the connection; where the hub offers `agents.rename` the name is also sent
+  to the connection; where the hub offers `sessions.rename` the name is also sent
   there, so every client shows it and a Codex session's own thread is renamed
   (a hub without it leaves the device name and says so). Archives are the hub's shared `sessionArchive` document, so a
   session archived here also leaves the web sidebar (and the other way round);
@@ -1148,12 +1148,12 @@ be expanded, and attachment controls share the composer action row.
 - **Codex extras** on Session details (Codex sessions): **Goal** shows the
   thread's goal, status and usage, with **Pause/Resume goal**, **Mark
   complete**, **Clear goal**, and a field to set or update it with an optional
-  token budget (`agents.setGoal` / `agents.clearGoal`); a **Goal · Active**
+  token budget (`sessions.setGoal` / `sessions.clearGoal`); a **Goal · Active**
   chip on the title opens it. **Review changes** starts a Codex review of the
   uncommitted changes, against a branch, of one commit, or with your own
-  instructions (`agents.review`); the review runs in the conversation. On
+  instructions (`sessions.review`); the review runs in the conversation. On
   Windows, a sandbox that is not set up says so in the title capsule with
-  **Set up sandbox** (`agents.windowsSandboxSetup`), also on Session details.
+  **Set up sandbox** (`sessions.windowsSandboxSetup`), also on Session details.
 - **Provider status.** When the agent reports them, the title capsule shows
   a running hook (**Hook: lint**), failed MCP servers (**MCP · 1 failed**,
   which opens Session details, where an **MCP servers** card lists each

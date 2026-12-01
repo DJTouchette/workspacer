@@ -2228,7 +2228,7 @@ mod tests {
     /// `system`/`status:requesting` and `stream_event`/`message_start` frames
     /// both translate to one) arriving while an approval is parked used to
     /// call `set_managed_mode(Responding, None)`: the session then reported
-    /// `responding` — which `agents.list` surfaces as `streaming` — while the
+    /// `responding` — which `sessions.snapshots` surfaces as `streaming` — while the
     /// CLI was still blocked on an unanswered `can_use_tool`, AND the pending
     /// card it needed to answer was dropped on the way through.
     #[test]

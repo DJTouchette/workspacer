@@ -1001,12 +1001,12 @@ impl Workspace {
         }
         let p = self.palette();
         let live = self.view.shell.connected && !s.stopped() && !self.view.shell.busy;
-        let goals = self.view.may_call(methods::AGENTS_SET_GOAL);
-        let review = self.view.may_call(methods::AGENTS_REVIEW);
+        let goals = self.view.may_call(methods::SESSIONS_SET_GOAL);
+        let review = self.view.may_call(methods::SESSIONS_REVIEW);
         let sandbox = s
             .windows_sandbox
             .as_ref()
-            .filter(|_| self.view.may_call(methods::AGENTS_WINDOWS_SANDBOX_SETUP));
+            .filter(|_| self.view.may_call(methods::SESSIONS_WINDOWS_SANDBOX_SETUP));
         if !goals && !review && sandbox.is_none() {
             return None;
         }

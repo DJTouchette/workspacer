@@ -150,8 +150,10 @@ async fn bounded_calls_timeout_and_false_success_is_an_error() {
     let (client, events) = Client::start(hub.config.clone());
     connected(&events).await;
     let c = client.clone();
-    let call =
-        tokio::spawn(async move { c.call("agents.sendMessage", json!({"text":"hello"})).await });
+    let call = tokio::spawn(async move {
+        c.call("sessions.sendMessage", json!({"text":"hello"}))
+            .await
+    });
     let frame = hub.frame("call", None).await;
     frame
         .result(json!({"ok":false,"error":"session stopped"}))
@@ -164,7 +166,7 @@ async fn bounded_calls_timeout_and_false_success_is_an_error() {
             .contains("session stopped")
     );
     let c = client.clone();
-    let call = tokio::spawn(async move { c.call("agents.sendMessage", json!({})).await });
+    let call = tokio::spawn(async move { c.call("sessions.sendMessage", json!({})).await });
     let _frame = hub.frame("call", None).await;
     let error = call.await.unwrap().unwrap_err().to_string();
     assert!(error.contains("unknown"), "{error}");
@@ -181,7 +183,7 @@ async fn disconnect_fails_mutation_and_never_replays_it() {
         .unwrap();
     let c = client.clone();
     let call =
-        tokio::spawn(async move { c.call("agents.sendMessage", json!({"text":"once"})).await });
+        tokio::spawn(async move { c.call("sessions.sendMessage", json!({"text":"once"})).await });
     let frame = hub.frame("call", None).await;
     frame.send.send(Message::Close(None)).await.unwrap();
     assert!(
@@ -1101,7 +1103,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                                 snapshot(1, "NATIVE_TEST_READY")
                             }
                         }
-                        "agents.sendMessage" => {
+                        "sessions.sendMessage" => {
                             mutations
                                 .lock()
                                 .unwrap()
@@ -1160,7 +1162,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
     assert_eq!(
         *recorded.lock().unwrap(),
         vec![
-            ("agents.sendMessage".into(), json!("disposable")),
+            ("sessions.sendMessage".into(), json!("disposable")),
             ("claude.signal".into(), json!("disposable"))
         ]
     );
@@ -1920,7 +1922,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
             action: Action::Send("again".into()),
         })
         .unwrap();
-    let send = hub.frame("call", Some("agents.sendMessage")).await;
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
     let pending = view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
     assert!(
         pending.sessions.pending_messages[0].steered,
@@ -1957,7 +1959,7 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
             action: Action::Send("again".into()),
         })
         .unwrap();
-    let second = hub.frame("call", Some("agents.sendMessage")).await;
+    let second = hub.frame("call", Some("sessions.sendMessage")).await;
     second.result(json!({"ok":true,"queued":true})).await;
     hub.frame("call",Some("sessions.conversation")).await.result(json!({"seq":2,"first_seq":1,"items":[{"kind":"user_message","text":"again"},{"kind":"assistant_text","text":"Working"}]})).await;
     view(&controller, |v| {
@@ -2037,7 +2039,7 @@ async fn delivery_modes_and_queue_changes_use_the_hub_contracts() {
             action: Action::SendNow("stop and look".into()),
         })
         .unwrap();
-    let send = hub.frame("call", Some("agents.sendMessage")).await;
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
     assert_eq!(send.value["params"]["delivery"], "now");
     assert_eq!(send.value["params"]["text"], "stop and look");
     let pending = view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
@@ -2281,14 +2283,17 @@ async fn power_close_before_and_after_hello_requires_explicit_resume_and_never_r
             let client = client.clone();
             let pending = tokio::spawn(async move {
                 client
-                    .call("agents.sendMessage", json!({"sessionId":"a","text":"once"}))
+                    .call(
+                        "sessions.sendMessage",
+                        json!({"sessionId":"a","text":"once"}),
+                    )
                     .await
             });
             loop {
                 if let Some(Ok(Message::Text(text))) = socket.next().await {
                     let frame: Value = serde_json::from_str(&text).unwrap();
                     if frame["op"] == "call" {
-                        assert_eq!(frame["method"], "agents.sendMessage");
+                        assert_eq!(frame["method"], "sessions.sendMessage");
                         break;
                     }
                 }
@@ -3210,7 +3215,7 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
     for method in [
         "claude.signal",
         "claude.gate",
-        "agents.close",
+        "sessions.close",
         "sessions.delete",
     ] {
         assert!(!called(&seen, method), "archive sent {method}");
@@ -3303,7 +3308,7 @@ fn assert_no_side_effects(hub: &mut Hub) {
             !matches!(
                 method,
                 "agents.spawn"
-                    | "agents.sendMessage"
+                    | "sessions.sendMessage"
                     | "claude.signal"
                     | "claude.handoffBrief"
                     | "claude.handoffAgentBrief"

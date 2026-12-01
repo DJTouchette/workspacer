@@ -61,7 +61,7 @@ export async function endSession(id) {
 export async function send(id, text) {
   if (offline(id)) return false;
   try {
-    await call(qualify(id, 'agents.sendMessage'), { sessionId: id, text });
+    await call(qualify(id, 'sessions.sendMessage'), { sessionId: id, text });
     return true;
   } catch (e) { notice('Not sent: ' + errText(e), 'error'); return false; }
 }
@@ -98,7 +98,7 @@ export async function resumeWith(id, text) {
   try {
     const r = await call(qualify(id, 'agents.spawn'), params, 60000);
     if (text && !(r && r.messageQueued) && r && r.sessionId) {
-      try { await call(qualify(r.sessionId, 'agents.sendMessage'), { sessionId: r.sessionId, text }); }
+      try { await call(qualify(r.sessionId, 'sessions.sendMessage'), { sessionId: r.sessionId, text }); }
       catch (e) { notice('Resumed, but the message was not sent: ' + errText(e), 'warning'); }
     }
     notice(isPaused(s) ? 'Picking up where it left off' : 'Resumed', 'success');

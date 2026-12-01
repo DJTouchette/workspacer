@@ -612,7 +612,7 @@ impl Workspace {
         {
             let can = !sandbox.setting_up()
                 && !self.view.shell.busy
-                && self.view.may_call(methods::AGENTS_WINDOWS_SANDBOX_SETUP);
+                && self.view.may_call(methods::SESSIONS_WINDOWS_SANDBOX_SETUP);
             let action = can.then(|| {
                 self.quiet_button(
                     "sandbox-setup-notice",

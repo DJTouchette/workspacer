@@ -429,7 +429,7 @@ Hub bus methods:
   tier).
 - `claude.signal` now adds `interrupt: {supported, stillQueued, cancelled}`
   (or `null`), plus `interruptError` when the CLI refused the interrupt.
-- A delivered `agents.sendMessage` result carries `messageUuid` when the driver
+- A delivered `sessions.sendMessage` result carries `messageUuid` when the driver
   stamped one.
 
 Hub message queue: every delivery attempt mints `Entry.message_uuid` and
@@ -648,7 +648,7 @@ null clears it, absent leaves it alone. `POST /sessions/:id/goal/clear`.
 **Thread name.** Snapshot `thread_name` comes from the resume/start result's
 `thread.name` and from `thread/name/updated`. `POST /sessions/:id/thread-name
 {name}` → `thread/name/set`. The hub ranks label sources: launch label
-(`agents.rename`) > cwd rename > `thread_name` > hub auto-title. A hub auto-title
+(`sessions.rename`) > cwd rename > `thread_name` > hub auto-title. A hub auto-title
 also names a Codex thread that has no name yet, and no title model call is
 made for a Codex thread that already has a name.
 
@@ -667,11 +667,11 @@ HTTP replies are `{ok: true, result: <Codex result>}`. Other replies: 400 bad
 params, 404 no session, 501 no live Codex ws driver, 502 Codex refused (`error`
 text), 504 no answer within 20 s.
 
-Hub bus (owner tier only — none are in the view/triage scopes): `agents.review
-{sessionId, target, delivery?: "inline"}`, `agents.setGoal {sessionId, objective?,
-status?, tokenBudget?}`, `agents.clearGoal {sessionId}`,
-`agents.windowsSandboxSetup {sessionId, mode?}`. Each answers `{ok:true,
-result}` or fails with the daemon's own error text. `agents.rename {sessionId,
+Hub bus (owner tier only — none are in the view/triage scopes): `sessions.review
+{sessionId, target, delivery?: "inline"}`, `sessions.setGoal {sessionId, objective?,
+status?, tokenBudget?}`, `sessions.clearGoal {sessionId}`,
+`sessions.windowsSandboxSetup {sessionId, mode?}`. Each answers `{ok:true,
+result}` or fails with the daemon's own error text. `sessions.rename {sessionId,
 name}` sets the launch label (any provider with a launch record) and, for a live
 Codex session, the thread name. It answers `{ok, label, codexThreadNamed?,
 codexThreadError?}`. Snapshot camelCase aliases: `threadName`, `windowsSandbox`,

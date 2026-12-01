@@ -187,9 +187,9 @@ pub(super) async fn call(client: &Client, method: &str, mut params: Value) -> Re
             .split_once('/')
             .filter(|_| method.starts_with("hub:"))
         {
-            format!("{peer}/agents.sendMessage")
+            format!("{peer}/sessions.sendMessage")
         } else {
-            "agents.sendMessage".into()
+            "sessions.sendMessage".into()
         };
         if let Err(error) = client
             .call(&send, json!({"sessionId":id,"text":message}))

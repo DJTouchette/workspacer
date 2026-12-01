@@ -102,7 +102,7 @@ async fn real_artifact_producer_emits_transitions_preserves_hook_liveness_and_ca
     .await
     .unwrap();
     client
-        .call("agents.close", json!({"sessionId":"workflow-fixture"}))
+        .call("sessions.close", json!({"sessionId":"workflow-fixture"}))
         .await
         .unwrap();
     // Closing also takes it off the shared sidebar, so the evicted-row fill

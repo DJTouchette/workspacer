@@ -36,20 +36,19 @@ fn route<P, F, Fut>(
 }
 
 pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
-    route(registrar, methods::AGENTS_CLOSE, service, Sessions::close);
+    route(registrar, methods::SESSIONS_CLOSE, service, Sessions::close);
     route(
         registrar,
-        methods::AGENTS_ORPHANS,
+        methods::SESSIONS_ORPHANS,
         service,
         Sessions::orphans,
     );
     route(
         registrar,
-        methods::AGENTS_REPARENT,
+        methods::SESSIONS_REPARENT,
         service,
         Sessions::reparent_to,
     );
-    route(registrar, methods::AGENTS_LIST, service, Sessions::list);
     route(
         registrar,
         methods::SESSIONS_SNAPSHOTS,
@@ -94,7 +93,7 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
     );
     route(
         registrar,
-        methods::AGENTS_SEND_MESSAGE,
+        methods::SESSIONS_SEND_MESSAGE,
         service,
         Sessions::send,
     );
@@ -139,26 +138,36 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
         Sessions::set_fast_mode,
     );
     // Codex extras (`codex`).
-    route(registrar, methods::AGENTS_REVIEW, service, Sessions::review);
     route(
         registrar,
-        methods::AGENTS_SET_GOAL,
+        methods::SESSIONS_REVIEW,
+        service,
+        Sessions::review,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_SET_GOAL,
         service,
         Sessions::set_goal,
     );
     route(
         registrar,
-        methods::AGENTS_CLEAR_GOAL,
+        methods::SESSIONS_CLEAR_GOAL,
         service,
         Sessions::clear_goal,
     );
     route(
         registrar,
-        methods::AGENTS_WINDOWS_SANDBOX_SETUP,
+        methods::SESSIONS_WINDOWS_SANDBOX_SETUP,
         service,
         Sessions::windows_sandbox_setup,
     );
-    route(registrar, methods::AGENTS_RENAME, service, Sessions::rename);
+    route(
+        registrar,
+        methods::SESSIONS_RENAME,
+        service,
+        Sessions::rename,
+    );
     // Pull request links (`pull_requests`).
     route(
         registrar,
@@ -240,7 +249,7 @@ pub(super) struct Target {
     pub(super) session_id: Option<SessionId>,
 }
 
-/// `agents.reparent { fromSessionId, toSessionId }`.
+/// `sessions.reparent { fromSessionId, toSessionId }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Reparent {
@@ -365,7 +374,7 @@ fn query<const N: usize>(parts: [Option<String>; N]) -> String {
     }
 }
 
-/// `agents.sendMessage { sessionId, text, delivery?, images?, fromSessionId? }`.
+/// `sessions.sendMessage { sessionId, text, delivery?, images?, fromSessionId? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SendMessage {

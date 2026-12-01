@@ -268,7 +268,7 @@ pub fn with_cwd_name(mut row: Value, names: &Value) -> Value {
 
 /// Lowest-precedence names: a Codex thread's own name (`thread/name/*` — the
 /// Codex TUI's `/rename` or its automatic title), then a hub-written automatic
-/// title (see `sessions::titles`). A launch label (or `agents.rename`) and a
+/// title (see `sessions::titles`). A launch label (or `sessions.rename`) and a
 /// user's cwd rename both win, so a late title can never replace a name a
 /// person gave in Workspacer.
 pub fn with_auto_title(mut row: Value) -> Value {
@@ -534,7 +534,7 @@ mod confirmed_control_tests {
 mod visibility_tests {
     use super::*;
     #[tokio::test]
-    async fn registered_list_and_snapshots_use_the_same_live_and_curated_set() {
+    async fn registered_snapshots_list_the_live_and_curated_set() {
         let _engine_guard = crate::backend::ENGINE_TEST_LOCK.lock().await;
         use claudemon::daemon::{
             ServeConfig,
@@ -593,7 +593,7 @@ mod visibility_tests {
             compat(json!({"session_id":"starting","mode":"unknown","transport":"stream"})),
         );
         let client = crate::client::Client::connect(&hub.handle()).await.unwrap();
-        for method in ["agents.list", "sessions.snapshots"] {
+        for method in ["sessions.snapshots"] {
             let rows = client.call(method, json!({})).await.unwrap();
             let ids: BTreeSet<_> = rows
                 .as_array()

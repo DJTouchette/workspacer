@@ -398,7 +398,7 @@ impl App {
             self.pending_echo = Some(text.clone());
             self.invalidate_transcript_cache();
         }
-        // `driver_for`: a remote chat sends via `hub:<peer>/agents.sendMessage`.
+        // `driver_for`: a remote chat sends via `hub:<peer>/sessions.sendMessage`.
         let drv = self.driver_for(sid.as_str());
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();

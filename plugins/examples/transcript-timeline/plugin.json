@@ -11,7 +11,7 @@
     { "id": "open-timeline", "default": "ctrl+shift+h", "command": "open-pane:workspacer.transcript-timeline" }
   ],
   "capabilities": [
-    "agents.list",
+    "sessions.snapshots",
     "claude.sessionsForDir",
     "sessions.conversation",
     "sessions.transcript"

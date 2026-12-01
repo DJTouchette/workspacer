@@ -173,11 +173,10 @@ async fn local_handlers_replace_count_once_and_keep_identity_errors_and_publicat
 async fn scoped_calls_and_hello_are_exact_while_registered_unknown_methods_fail_closed() {
     let root = tempfile::tempdir().unwrap();
     let methods = [
-        "agents.list",
         "sessions.snapshots",
         "sessions.transcript",
         "claude.approve",
-        "agents.sendMessage",
+        "sessions.sendMessage",
         "push.subscribe",
         "claude.answer",
         "terminals.create",
@@ -192,18 +191,14 @@ async fn scoped_calls_and_hello_are_exact_while_registered_unknown_methods_fail_
     let hub = Hub::start(options).unwrap();
     let address = hub.ready().await.unwrap().unwrap();
     for (scope, allowed) in [
-        (
-            "view",
-            vec!["agents.list", "sessions.snapshots", "sessions.transcript"],
-        ),
+        ("view", vec!["sessions.snapshots", "sessions.transcript"]),
         (
             "triage",
             vec![
-                "agents.list",
                 "sessions.snapshots",
                 "sessions.transcript",
                 "claude.approve",
-                "agents.sendMessage",
+                "sessions.sendMessage",
                 "push.subscribe",
             ],
         ),
@@ -302,7 +297,7 @@ async fn provider_publish_uses_declared_grant_even_when_registration_is_shadowed
     let (mut wide, wide_hello) = connect(address, "wide-provider-token", false).await;
     assert_eq!(wide_hello["scope"], "provider");
     let registered = json!([
-        "agents.list",
+        "sessions.conversation",
         "agents.spawn",
         "sessions.snapshot",
         "sessions.attachTerminal",

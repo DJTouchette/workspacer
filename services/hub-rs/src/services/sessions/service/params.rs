@@ -6,7 +6,7 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
     let texts: &[&str] = match method {
         "sessions.transcript" => &["cwd"],
         "claude.approve" => &["reason", "alwaysOption", "requestId"],
-        "agents.sendMessage" => &["fromSessionId"],
+        "sessions.sendMessage" => &["fromSessionId"],
         "claude.answer" => &["text", "requestId"],
         "claude.compact" => &["instructions"],
         "claude.rewindFiles" => &["userMessageId"],
@@ -40,7 +40,7 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
             bail!("alwaysOption requires the card's requestId");
         }
     }
-    if method == "agents.sendMessage"
+    if method == "sessions.sendMessage"
         && let Some(delivery) = params.get("delivery").filter(|value| !value.is_null())
         && !delivery
             .as_str()
@@ -48,7 +48,7 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
     {
         bail!("delivery must be \"steer\" or \"now\"");
     }
-    if method == "agents.sendMessage"
+    if method == "sessions.sendMessage"
         && let Some(images) = params.get("images").filter(|value| !value.is_null())
     {
         let Some(images) = images.as_array() else {
@@ -198,7 +198,10 @@ mod tests {
             json!({"sessionId":"s","text":"hi","delivery":"now"}),
         ] {
             let mut params = ok.clone();
-            assert!(validate("agents.sendMessage", &mut params).is_ok(), "{ok}");
+            assert!(
+                validate("sessions.sendMessage", &mut params).is_ok(),
+                "{ok}"
+            );
         }
         for bad in [
             json!({"delivery":"later"}),
@@ -208,7 +211,7 @@ mod tests {
             json!({"delivery":["now"]}),
         ] {
             let mut params = bad.clone();
-            let error = validate("agents.sendMessage", &mut params).unwrap_err();
+            let error = validate("sessions.sendMessage", &mut params).unwrap_err();
             assert!(error.to_string().contains("delivery must be"), "{bad}");
         }
         // The field means nothing to other methods and is not policed there.
@@ -327,7 +330,7 @@ mod tests {
             json!({"text":"hi","images":[{"path":"/tmp/x/m-1-abcdef01.png"}]}),
         ] {
             assert!(
-                validate("agents.sendMessage", &mut ok.clone()).is_ok(),
+                validate("sessions.sendMessage", &mut ok.clone()).is_ok(),
                 "{ok}"
             );
         }
@@ -340,7 +343,7 @@ mod tests {
             json!({"images":vec![json!({"path":"/a"}); 9]}),
         ] {
             assert!(
-                validate("agents.sendMessage", &mut bad.clone()).is_err(),
+                validate("sessions.sendMessage", &mut bad.clone()).is_err(),
                 "{bad}"
             );
         }

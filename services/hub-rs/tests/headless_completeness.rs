@@ -276,9 +276,9 @@ fn headless_port_keeps_explicit_scope_standing_and_shared_client_wire_markers() 
     let standing: std::collections::BTreeMap<_, _> = [
         ("agents.reportProgress", true),
         ("sessions.recent", true),
-        ("agents.reparent", false),
-        ("agents.close", false),
-        ("agents.orphans", false),
+        ("sessions.reparent", false),
+        ("sessions.close", false),
+        ("sessions.orphans", false),
         ("agents.notifyWhen", false),
         ("brief.append", false),
         ("brief.archive", false),

@@ -77,7 +77,7 @@ pub(super) const SUBMIT_VERIFY_ATTEMPTS: u32 = 2;
 /// How a chat message sent to a RUNNING managed session should land.
 ///
 /// The wire spelling (`"steer"` / `"now"`) is shared by the hub's
-/// `agents.sendMessage {delivery}`, `POST /sessions/:id/message {delivery}`
+/// `sessions.sendMessage {delivery}`, `POST /sessions/:id/message {delivery}`
 /// and the embedded `Command::Message`; absent means [`Delivery::Steer`].
 /// A provider without a native distinction treats both as a normal send.
 ///

@@ -1,6 +1,6 @@
 //! claudemon REST + SSE client — the TUI's source of truth.
 //!
-//! A standalone TUI can't use the hub-bus capabilities (`agents.list`, etc.):
+//! A standalone TUI can't use the hub-bus capabilities (`sessions.snapshots`, etc.):
 //! those are registered by the Electron main process and absent when it isn't
 //! running. claudemon, however, exposes the whole surface over plain HTTP on
 //! loopback — list, transcript, approve/answer/message/signal, spawn, and a

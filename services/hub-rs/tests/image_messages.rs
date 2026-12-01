@@ -1,4 +1,4 @@
-//! `agents.sendMessage` images through a real hub and embedded engine.
+//! `sessions.sendMessage` images through a real hub and embedded engine.
 use base64::Engine;
 use claudemon::{
     daemon::{
@@ -83,7 +83,7 @@ async fn uploaded_images_cross_the_engine_and_other_paths_never_do() {
     let path = upload["path"].as_str().unwrap().to_owned();
     let sent = bus
         .call(
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"sessionId":"image-fixture","text":"look","images":[{"path":path}]}),
         )
         .await;
@@ -93,7 +93,7 @@ async fn uploaded_images_cross_the_engine_and_other_paths_never_do() {
     ] {
         let error = bus
             .call(
-                "agents.sendMessage",
+                "sessions.sendMessage",
                 json!({"sessionId":"image-fixture","text":"no","images":refused}),
             )
             .await

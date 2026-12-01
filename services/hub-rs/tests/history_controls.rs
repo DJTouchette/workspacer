@@ -329,7 +329,7 @@ async fn run(root: PathBuf) {
     // own id, and shows only the history before the message.
     client
         .call(
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"sessionId":id,"text":"second"}),
         )
         .await

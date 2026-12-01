@@ -9,23 +9,13 @@ pub const VOCABULARY_VERSION: u64 = 1;
 
 /// Every bus method, in vocabulary order.
 pub const ALL_METHODS: &[&str] = &[
-    methods::AGENTS_CLEAR_GOAL,
-    methods::AGENTS_CLOSE,
     methods::AGENTS_DISPATCH_PREPARE,
     methods::AGENTS_DISPATCH_REPLAY,
     methods::AGENTS_FORK,
-    methods::AGENTS_LIST,
     methods::AGENTS_NOTIFY_WHEN,
-    methods::AGENTS_ORPHANS,
-    methods::AGENTS_RENAME,
-    methods::AGENTS_REPARENT,
     methods::AGENTS_REPORT_PROGRESS,
-    methods::AGENTS_REVIEW,
-    methods::AGENTS_SEND_MESSAGE,
-    methods::AGENTS_SET_GOAL,
     methods::AGENTS_SPAWN,
     methods::AGENTS_SUMMARIZE_STATUS,
-    methods::AGENTS_WINDOWS_SANDBOX_SETUP,
     methods::ANALYTICS_RECENT,
     methods::ANALYTICS_SUMMARY,
     methods::APP_GET_CWD,
@@ -157,6 +147,8 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSION_SEEN_GET,
     methods::SESSION_SEEN_MARK,
     methods::SESSIONS_ATTACH_TERMINAL,
+    methods::SESSIONS_CLEAR_GOAL,
+    methods::SESSIONS_CLOSE,
     methods::SESSIONS_CONVERSATION,
     methods::SESSIONS_DELETE,
     methods::SESSIONS_DETACH_TERMINAL,
@@ -164,6 +156,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_LIST,
     methods::SESSIONS_LOAD,
     methods::SESSIONS_MCP_STATUS,
+    methods::SESSIONS_ORPHANS,
     methods::SESSIONS_QUEUE_ADD,
     methods::SESSIONS_QUEUE_CLEAR,
     methods::SESSIONS_QUEUE_MOVE,
@@ -174,7 +167,12 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_FORGET,
     methods::SESSIONS_HISTORY,
     methods::SESSIONS_RECENT,
+    methods::SESSIONS_RENAME,
+    methods::SESSIONS_REPARENT,
+    methods::SESSIONS_REVIEW,
     methods::SESSIONS_SAVE,
+    methods::SESSIONS_SEND_MESSAGE,
+    methods::SESSIONS_SET_GOAL,
     methods::SESSIONS_SNAPSHOT,
     methods::SESSIONS_SNAPSHOTS,
     methods::SESSIONS_SUBAGENT_CONVERSATION,
@@ -184,6 +182,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_TERMINAL_KEEPALIVE,
     methods::SESSIONS_TERMINAL_RESIZE,
     methods::SESSIONS_TRANSCRIPT,
+    methods::SESSIONS_WINDOWS_SANDBOX_SETUP,
     methods::TERMINALS_CREATE,
     methods::TERMINALS_OPEN,
     methods::TERMINALS_SHELLS,
@@ -256,40 +255,20 @@ pub const ALL_TOPICS: &[&str] = &[
 
 /// Bus method names (`namespace.verb`).
 pub mod methods {
-    /// `agents.clearGoal`
-    pub const AGENTS_CLEAR_GOAL: &str = "agents.clearGoal";
-    /// `agents.close`
-    pub const AGENTS_CLOSE: &str = "agents.close";
     /// `agents.dispatchPrepare`
     pub const AGENTS_DISPATCH_PREPARE: &str = "agents.dispatchPrepare";
     /// `agents.dispatchReplay`
     pub const AGENTS_DISPATCH_REPLAY: &str = "agents.dispatchReplay";
     /// `agents.fork`
     pub const AGENTS_FORK: &str = "agents.fork";
-    /// `agents.list`
-    pub const AGENTS_LIST: &str = "agents.list";
     /// `agents.notifyWhen`
     pub const AGENTS_NOTIFY_WHEN: &str = "agents.notifyWhen";
-    /// `agents.orphans`
-    pub const AGENTS_ORPHANS: &str = "agents.orphans";
-    /// `agents.rename`
-    pub const AGENTS_RENAME: &str = "agents.rename";
-    /// `agents.reparent`
-    pub const AGENTS_REPARENT: &str = "agents.reparent";
     /// `agents.reportProgress`
     pub const AGENTS_REPORT_PROGRESS: &str = "agents.reportProgress";
-    /// `agents.review`
-    pub const AGENTS_REVIEW: &str = "agents.review";
-    /// `agents.sendMessage`
-    pub const AGENTS_SEND_MESSAGE: &str = "agents.sendMessage";
-    /// `agents.setGoal`
-    pub const AGENTS_SET_GOAL: &str = "agents.setGoal";
     /// `agents.spawn`
     pub const AGENTS_SPAWN: &str = "agents.spawn";
     /// `agents.summarizeStatus`
     pub const AGENTS_SUMMARIZE_STATUS: &str = "agents.summarizeStatus";
-    /// `agents.windowsSandboxSetup`
-    pub const AGENTS_WINDOWS_SANDBOX_SETUP: &str = "agents.windowsSandboxSetup";
     /// `analytics.recent`
     pub const ANALYTICS_RECENT: &str = "analytics.recent";
     /// `analytics.summary`
@@ -552,6 +531,10 @@ pub mod methods {
     pub const SESSION_SEEN_MARK: &str = "sessionSeen.mark";
     /// `sessions.attachTerminal`
     pub const SESSIONS_ATTACH_TERMINAL: &str = "sessions.attachTerminal";
+    /// `sessions.clearGoal`
+    pub const SESSIONS_CLEAR_GOAL: &str = "sessions.clearGoal";
+    /// `sessions.close`
+    pub const SESSIONS_CLOSE: &str = "sessions.close";
     /// `sessions.conversation`
     pub const SESSIONS_CONVERSATION: &str = "sessions.conversation";
     /// `sessions.delete`
@@ -566,6 +549,8 @@ pub mod methods {
     pub const SESSIONS_LOAD: &str = "sessions.load";
     /// `sessions.mcpStatus`
     pub const SESSIONS_MCP_STATUS: &str = "sessions.mcpStatus";
+    /// `sessions.orphans`
+    pub const SESSIONS_ORPHANS: &str = "sessions.orphans";
     /// `sessions.queueAdd`
     pub const SESSIONS_QUEUE_ADD: &str = "sessions.queueAdd";
     /// `sessions.queueClear`
@@ -586,8 +571,18 @@ pub mod methods {
     pub const SESSIONS_HISTORY: &str = "sessions.history";
     /// `sessions.recent`
     pub const SESSIONS_RECENT: &str = "sessions.recent";
+    /// `sessions.rename`
+    pub const SESSIONS_RENAME: &str = "sessions.rename";
+    /// `sessions.reparent`
+    pub const SESSIONS_REPARENT: &str = "sessions.reparent";
+    /// `sessions.review`
+    pub const SESSIONS_REVIEW: &str = "sessions.review";
     /// `sessions.save`
     pub const SESSIONS_SAVE: &str = "sessions.save";
+    /// `sessions.sendMessage`
+    pub const SESSIONS_SEND_MESSAGE: &str = "sessions.sendMessage";
+    /// `sessions.setGoal`
+    pub const SESSIONS_SET_GOAL: &str = "sessions.setGoal";
     /// `sessions.snapshot`
     pub const SESSIONS_SNAPSHOT: &str = "sessions.snapshot";
     /// `sessions.snapshots`
@@ -606,6 +601,8 @@ pub mod methods {
     pub const SESSIONS_TERMINAL_RESIZE: &str = "sessions.terminalResize";
     /// `sessions.transcript`
     pub const SESSIONS_TRANSCRIPT: &str = "sessions.transcript";
+    /// `sessions.windowsSandboxSetup`
+    pub const SESSIONS_WINDOWS_SANDBOX_SETUP: &str = "sessions.windowsSandboxSetup";
     /// `terminals.create`
     pub const TERMINALS_CREATE: &str = "terminals.create";
     /// `terminals.open`

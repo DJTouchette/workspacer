@@ -1001,7 +1001,10 @@ async fn native_session_queries_include_proxies_without_granting_local_engine_id
         .unwrap();
     assert_eq!(snapshot["hub"], "@paired");
     assert_eq!(snapshot["cwd"], "Q:\\remote-only");
-    let rows = client.call("agents.list", Value::Null).await.unwrap();
+    let rows = client
+        .call("sessions.snapshots", Value::Null)
+        .await
+        .unwrap();
     assert!(
         rows.as_array()
             .unwrap()
@@ -1011,7 +1014,7 @@ async fn native_session_queries_include_proxies_without_granting_local_engine_id
     assert!(!local_rows.read().unwrap().contains_key(session.as_str()));
     assert!(
         client
-            .call("agents.close", json!({"sessionId":session}))
+            .call("sessions.close", json!({"sessionId":session}))
             .await
             .is_err()
     );

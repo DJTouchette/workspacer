@@ -4306,7 +4306,7 @@
       // rather than leaving a worker with no task and saying nothing.
       const needsSend = firstText && !(r && r.messageQueued);
       if (id && needsSend) {
-        try { await call('agents.sendMessage', { sessionId: id, text: firstText }); }
+        try { await call('sessions.sendMessage', { sessionId: id, text: firstText }); }
         catch (e) { toast('Prompt not sent: ' + errText(e)); }
       }
       if (id && sessions.get(id)) openChat(id);
@@ -4522,7 +4522,7 @@
     if (!text) return;
     if (hubGone(S.sessionId)) { toast('Hub offline'); return; }
     sendBtn.disabled = true;
-    call(qualify(S.sessionId, 'agents.sendMessage'), { sessionId: S.sessionId, text })
+    call(qualify(S.sessionId, 'sessions.sendMessage'), { sessionId: S.sessionId, text })
       .then(() => { msgEl.value = ''; S.attach = []; renderAttach(); autosize(); })
       .catch((e) => toast('Send failed: ' + errText(e)))
       .finally(() => { sendBtn.disabled = false; });

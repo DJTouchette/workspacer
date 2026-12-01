@@ -341,13 +341,13 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
     let captured_conversation = conversation.clone();
     let captured_seen = seen.clone();
     let captured_behavior = behavior.clone();
-    let worker=provider(&facade,&["sessions.snapshot","sessions.conversation","config.get","agents.spawn","agents.sendMessage"],move|method,params|{
+    let worker=provider(&facade,&["sessions.snapshot","sessions.conversation","config.get","agents.spawn","sessions.sendMessage"],move|method,params|{
             captured_seen.lock().unwrap().push((method.into(),params));
             let behavior=captured_behavior.lock().unwrap().clone();
             match method{
                 "sessions.snapshot"=>Ok(captured_snapshot.lock().unwrap().clone()),"sessions.conversation"=>Ok(captured_conversation.lock().unwrap().clone()),"config.get"=>Ok(json!({"claude":{"skipPermissionsDefault":true}})),
                 "agents.spawn"=>match behavior.as_str(){"spawn-fails"=>anyhow::bail!("spawn refused"),"bare"=>Ok(json!("successor")),"legacy"|"send-fails"=>Ok(json!({"sessionId":"successor"})),"missing-id"=>Ok(json!({"messageQueued":true})),"no-history"=>Ok(json!({"sessionId":"successor","messageQueued":true})),_=>Ok(json!({"sessionId":"successor","messageQueued":true,"taskId":"task","dispatchId":"dispatch"}))},
-                "agents.sendMessage" if behavior=="send-fails"=>anyhow::bail!("delivery acknowledgement lost"),"agents.sendMessage"=>Ok(json!({"ok":true})),_=>unreachable!()
+                "sessions.sendMessage" if behavior=="send-fails"=>anyhow::bail!("delivery acknowledgement lost"),"sessions.sendMessage"=>Ok(json!({"ok":true})),_=>unreachable!()
             }
     }).await;
     let args = json!({"sessionId":"predecessor","amendment":"only repair parser"});
@@ -395,7 +395,7 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
             .lock()
             .unwrap()
             .iter()
-            .any(|(m, _)| m == "agents.sendMessage")
+            .any(|(m, _)| m == "sessions.sendMessage")
     );
     for (mode, is_error, spawn_count, send_count) in [
         ("legacy", false, 1, 1),
@@ -429,11 +429,11 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
         assert_eq!(
             calls
                 .iter()
-                .filter(|(m, _)| m == "agents.sendMessage")
+                .filter(|(m, _)| m == "sessions.sendMessage")
                 .count(),
             send_count
         );
-        for (_, p) in calls.iter().filter(|(m, _)| m == "agents.sendMessage") {
+        for (_, p) in calls.iter().filter(|(m, _)| m == "sessions.sendMessage") {
             assert_eq!(p["sessionId"], "successor");
             assert_eq!(p["text"], spawn["message"]);
         }

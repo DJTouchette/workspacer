@@ -1,6 +1,6 @@
 //! `sessions.queue*` bus methods and the auto-flush worker over the hub-owned
 //! message queue (`services::sessions::message_queue`). Delivery always goes through the
-//! same internal send path as `agents.sendMessage` (`send::send_message`),
+//! same internal send path as `sessions.sendMessage` (`send::send_message`),
 //! as a human's message: the queue only ever holds what a person typed.
 use super::handlers::{Target, session};
 use super::{Sessions, send::MessageOutcome};
@@ -158,10 +158,10 @@ impl Sessions {
         let id = self.queue_session(&params.session_id)?;
         self.queue_change(&id, async {
             // A queued entry is replayed later as plain text; images ride
-            // only an immediate agents.sendMessage.
+            // only an immediate sessions.sendMessage.
             if !params.attachments.is_null() || !params.images.is_null() {
                 bail!(
-                    "queued messages cannot carry images or attachments; send them with agents.sendMessage"
+                    "queued messages cannot carry images or attachments; send them with sessions.sendMessage"
                 );
             }
             if !self.rows.read().unwrap().contains_key(id.as_str()) {
@@ -266,7 +266,7 @@ impl Sessions {
         .await
     }
 
-    /// Deliver one entry through the `agents.sendMessage` send path, as the
+    /// Deliver one entry through the `sessions.sendMessage` send path, as the
     /// human who queued it (no sending session), with `delivery` honoured.
     async fn deliver(&self, id: &str, entry: Entry, delivery: SendDelivery) -> Delivery {
         classify(

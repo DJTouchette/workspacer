@@ -35,11 +35,11 @@ impl Runner for Fixture {
         Box::pin(async move {
             self.calls.lock().unwrap().push((method.into(), params));
             if self.failure == Failure::Call
-                || (method == "agents.sendMessage" && self.failure == Failure::Message)
+                || (method == "sessions.sendMessage" && self.failure == Failure::Message)
             {
                 bail!("fixture call failed");
             }
-            if method == "agents.sendMessage" {
+            if method == "sessions.sendMessage" {
                 let mut misses = self.wrapper_misses.lock().unwrap();
                 if *misses > 0 {
                     *misses -= 1;
@@ -165,7 +165,7 @@ async fn full_output_guards_precede_middle_elision_and_spawn_is_never_replayed()
         assert_eq!(
             calls
                 .iter()
-                .filter(|(method, _)| method == "agents.sendMessage")
+                .filter(|(method, _)| method == "sessions.sendMessage")
                 .count(),
             usize::from(failure == Failure::Message)
         );
@@ -269,7 +269,7 @@ async fn prompt_rides_the_spawn_and_only_older_hosts_get_a_separate_send() {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(method, _)| method == "agents.sendMessage")
+            .filter(|(method, _)| method == "sessions.sendMessage")
             .count()
     };
     let mut queued = Fixture::new("diff");
@@ -304,7 +304,7 @@ async fn fallback_send_waits_out_wrapper_registration() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|(method, _)| method == "agents.sendMessage")
+        .filter(|(method, _)| method == "sessions.sendMessage")
         .count();
     assert_eq!(sends, 3);
 }

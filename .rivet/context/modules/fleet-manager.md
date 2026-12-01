@@ -175,7 +175,7 @@ unrelated shared handoff file. The facade’s ordinary `spawn_agent` does not le
 manager create its own replacement role.
 
 Standalone recovery still uses the intended predecessor from a handoff file or
-confirmed orphan evidence. `agents.orphans` reports candidates; it does not choose
+confirmed orphan evidence. `sessions.orphans` reports candidates; it does not choose
 one. A bare dangling parent ID is not proof that the parent was the intended
 manager. Live tombstones are bounded projections, retained while associated
 children exist, not a substitute for the durable journal.

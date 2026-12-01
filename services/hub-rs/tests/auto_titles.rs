@@ -238,7 +238,7 @@ async fn run(root: PathBuf) {
     // Later turns never re-title.
     client
         .call(
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"sessionId":titled,"text":"now also handle tablets"}),
         )
         .await
@@ -321,7 +321,7 @@ async fn run(root: PathBuf) {
         .unwrap();
     client
         .call(
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"sessionId":paused,"text":"and check the csv columns"}),
         )
         .await

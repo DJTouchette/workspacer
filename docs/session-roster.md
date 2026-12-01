@@ -287,7 +287,7 @@ stays a raw process view.
 ## Non-goals / follow-ups
 
 - No `agent.removed` topic yet. Clients still converge on removal by re-reading
-  the list. `agents.close` publishing nothing is a pre-existing gap.
+  the list. `sessions.close` publishing nothing is a pre-existing gap.
 - Quiescence on hub-only/peer hubs will now see `starting` stream rows as
   `session-unknown` blockers. That matches the engine path, which already reads
   raw rows.

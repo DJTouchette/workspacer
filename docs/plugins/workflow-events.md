@@ -25,7 +25,7 @@ All payloads carry `sessionId` and `cwd` so rules can route a notification or
 - **Agent attention** (needs-approval / question / input / Stop) is already on the
   bus as `agent.state_changed`, published by the claudemon event bridge. Match those
   events instead.
-- **Cost / budget** is covered by the rules engine's `agents.list` poll loop, which
+- **Cost / budget** is covered by the rules engine's `sessions.snapshots` poll loop, which
   synthesizes `agents.poll` events carrying `costUSD`. See the `over-budget` rule.
 
 ## Example rules

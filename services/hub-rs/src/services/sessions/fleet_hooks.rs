@@ -82,7 +82,7 @@ pub(crate) trait ManagerLineage: Send + Sync {
 
 /// What became of one tracked send.
 pub(crate) enum TrackedSend {
-    /// Accepted (or durably held): the `agents.sendMessage` wire result.
+    /// Accepted (or durably held): the `sessions.sendMessage` wire result.
     Accepted(Value),
     /// Definitely not delivered.
     Rejected(String),

@@ -3,7 +3,7 @@
 //! Any client (native, web `/m`, mobile) may queue messages for a session that
 //! is busy, edit, remove or reorder them, and ask for one to be sent now. The
 //! head entry is delivered (by the session service, through the ordinary
-//! `agents.sendMessage` path) once the session has finished a turn and is
+//! `sessions.sendMessage` path) once the session has finished a turn and is
 //! ready for input, and the next entry waits for the NEXT turn end.
 //!
 //! This module owns the entries, the per-session turn watch, limits, the

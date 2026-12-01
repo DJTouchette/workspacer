@@ -325,7 +325,7 @@ mod tests {
             now,
         };
         let (method, params) = send(false).wire("a");
-        assert_eq!(method, "agents.sendMessage");
+        assert_eq!(method, "sessions.sendMessage");
         assert_eq!(
             params,
             serde_json::json!({"sessionId":"a","text":"look","images":[{"path":"/u/m-1-abcdef01.png"}]})

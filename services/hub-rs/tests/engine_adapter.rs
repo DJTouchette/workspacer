@@ -136,7 +136,7 @@ async fn malformed_control_fields_never_become_gate_changes_or_pty_input() {
             "reason must be text",
         ),
         (
-            "agents.sendMessage",
+            "sessions.sendMessage",
             json!({"text":"bad-sender","fromSessionId":42}),
             "fromSessionId must be text",
         ),
