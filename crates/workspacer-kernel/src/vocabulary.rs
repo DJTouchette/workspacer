@@ -29,7 +29,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::ANALYTICS_RECENT,
     methods::ANALYTICS_SUMMARY,
     methods::APP_GET_CWD,
-    methods::APP_SUPERVISOR_HOME,
     methods::BRAIN_INFO,
     methods::BRIEF_APPEND,
     methods::BRIEF_ARCHIVE,
@@ -58,46 +57,16 @@ pub const ALL_METHODS: &[&str] = &[
     methods::CONFIG_GET_PATH,
     methods::CONFIG_RELOAD,
     methods::CONFIG_SAVE,
-    methods::DESKTOP_AGENT_RUNTIME_STATUS,
-    methods::DESKTOP_AGENT_SUGGEST_TITLE,
-    methods::DESKTOP_CLAUDE_PROFILES_ACCOUNTS,
     methods::DESKTOP_CLAUDE_PROFILES_ADD,
-    methods::DESKTOP_CLAUDE_PROFILES_ADD_ACCOUNT,
-    methods::DESKTOP_CLAUDE_PROFILES_LOGIN_STATUS,
-    methods::DESKTOP_CLAUDE_PROFILES_REMOVE,
     methods::DESKTOP_CLAUDE_PROFILES_UPDATE,
     methods::DESKTOP_DIAGNOSE,
-    methods::DESKTOP_DISPATCH_HISTORY_READ,
     methods::DESKTOP_DOWNLOAD_PROJECT_ICON,
-    methods::DESKTOP_FILE_PICKER_LIST,
-    methods::DESKTOP_FLEET_REVIEW_FORGET,
-    methods::DESKTOP_FLEET_REVIEW_READ,
     methods::DESKTOP_FLEET_WORKFLOW_REQUEST,
     methods::DESKTOP_HTML_CARD_READ_DIFF,
-    methods::DESKTOP_INSTALL_UI_FONT,
-    methods::DESKTOP_KEEP_WARM_HEARTBEATS,
-    methods::DESKTOP_LOAD_BRIEF_BOARD,
-    methods::DESKTOP_MANAGER_REPLACEMENT,
-    methods::DESKTOP_MANAGER_REQUEST_PREPARE,
     methods::DESKTOP_MANAGER_REQUEST_SEND,
-    methods::DESKTOP_MOVE_BRIEF_CARD,
-    methods::DESKTOP_PRICING_GET_RATES,
-    methods::DESKTOP_PRICING_SAVE_OVERRIDES,
     methods::DESKTOP_PROVIDER_READINESS,
-    methods::DESKTOP_READ_FILE_BYTES,
     methods::DESKTOP_SAVE_CONFIG,
-    methods::DESKTOP_SESSION_GRANT_RECONCILE,
-    methods::DESKTOP_TASK_INSPECTOR_EDIT,
-    methods::DESKTOP_TASK_INSPECTOR_OPEN,
-    methods::DESKTOP_TOOLS_STATUS,
-    methods::DESKTOP_WORKFLOW_AGENT_CONVERSATION,
-    methods::DESKTOP_WORKFLOW_AGENT_TRANSCRIPT,
-    methods::DESKTOP_WORKTREE_CREATE,
-    methods::DESKTOP_WORKTREE_INFO,
-    methods::DESKTOP_WORKTREE_REMOVE,
     methods::FEDERATION_PEERS,
-    methods::FEDERATION_PEERS_CONFIG,
-    methods::FEDERATION_SAVE_PEERS_CONFIG,
     methods::FILES_RECEIVE_UPLOAD,
     methods::FILES_UPLOAD,
     methods::FLEET_DISPATCH_CAPABILITIES,
@@ -115,7 +84,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FS_WRITE,
     methods::GIT_COMMIT,
     methods::GIT_COMMIT_DIFF,
-    methods::GIT_COMMIT_NUMSTAT,
     methods::GIT_DIFF,
     methods::GIT_DISCARD,
     methods::GIT_LOG,
@@ -146,7 +114,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::NODES_SLEEP,
     methods::NODES_WAKE,
     methods::NOTIFICATIONS_POST,
-    methods::PLUGINS_PREPARE_LAUNCH,
     methods::PLUGINS_TOOLS,
     methods::PROJECT_GROUPS_LIST,
     methods::PROJECT_GROUPS_REMOVE,
@@ -162,7 +129,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::PUSH_REVOKE,
     methods::PUSH_SUBSCRIBE,
     methods::PUSH_TEST,
-    methods::PUSH_UNSUBSCRIBE,
     methods::QUEUE_CANCEL,
     methods::QUEUE_CONFIG,
     methods::QUEUE_LIST,
@@ -171,17 +137,11 @@ pub const ALL_METHODS: &[&str] = &[
     methods::QUEUE_TARGETS,
     methods::REMOTE_PAIRING_INFO,
     methods::REMOTE_SET_SHARING,
-    methods::REMOTE_SHARING_INFO,
     methods::REMOTE_TAILSCALE_INFO,
     methods::REMOTE_TAILSCALE_SERVE,
     methods::REMOTE_TOKEN_GET_OR_CREATE,
     methods::REMOTE_TOKEN_REVOKE,
     methods::REMOTE_TOKENS_LIST,
-    methods::REPLAY_CLOSE,
-    methods::REPLAY_DIFF,
-    methods::REPLAY_OPEN,
-    methods::REPLAY_READ,
-    methods::REPLAY_SEEK,
     methods::ROUTING_PREFERENCES_GET,
     methods::ROUTING_PREFERENCES_RESET,
     methods::ROUTING_PREFERENCES_SAVE,
@@ -194,7 +154,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSION_ARCHIVE_SET_MANY,
     methods::SESSION_OPEN_CLEANUP,
     methods::SESSION_OPEN_GET,
-    methods::SESSION_OPEN_SET,
     methods::SESSION_OPEN_SNOOZE_CLEANUP,
     methods::SESSION_SEEN_GET,
     methods::SESSION_SEEN_MARK,
@@ -230,10 +189,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::TERMINALS_OPEN,
     methods::TERMINALS_SHELLS,
     methods::UI_ASSET,
-    methods::UI_FONTS,
-    methods::USAGE_PACING_SCHEDULE,
     methods::USAGE_REPORT,
-    methods::USAGE_SET_PACING_SCHEDULE,
 ];
 
 /// Every event topic pattern, verbatim and in vocabulary order. A
@@ -326,8 +282,6 @@ pub mod methods {
     pub const ANALYTICS_SUMMARY: &str = "analytics.summary";
     /// `app.getCwd`
     pub const APP_GET_CWD: &str = "app.getCwd";
-    /// `app.supervisorHome`
-    pub const APP_SUPERVISOR_HOME: &str = "app.supervisorHome";
     /// `brain.info`
     pub const BRAIN_INFO: &str = "brain.info";
     /// `brief.append`
@@ -384,86 +338,26 @@ pub mod methods {
     pub const CONFIG_RELOAD: &str = "config.reload";
     /// `config.save`
     pub const CONFIG_SAVE: &str = "config.save";
-    /// `desktop.agentRuntimeStatus`
-    pub const DESKTOP_AGENT_RUNTIME_STATUS: &str = "desktop.agentRuntimeStatus";
-    /// `desktop.agentSuggestTitle`
-    pub const DESKTOP_AGENT_SUGGEST_TITLE: &str = "desktop.agentSuggestTitle";
-    /// `desktop.claudeProfilesAccounts`
-    pub const DESKTOP_CLAUDE_PROFILES_ACCOUNTS: &str = "desktop.claudeProfilesAccounts";
     /// `desktop.claudeProfilesAdd`
     pub const DESKTOP_CLAUDE_PROFILES_ADD: &str = "desktop.claudeProfilesAdd";
-    /// `desktop.claudeProfilesAddAccount`
-    pub const DESKTOP_CLAUDE_PROFILES_ADD_ACCOUNT: &str = "desktop.claudeProfilesAddAccount";
-    /// `desktop.claudeProfilesLoginStatus`
-    pub const DESKTOP_CLAUDE_PROFILES_LOGIN_STATUS: &str = "desktop.claudeProfilesLoginStatus";
-    /// `desktop.claudeProfilesRemove`
-    pub const DESKTOP_CLAUDE_PROFILES_REMOVE: &str = "desktop.claudeProfilesRemove";
     /// `desktop.claudeProfilesUpdate`
     pub const DESKTOP_CLAUDE_PROFILES_UPDATE: &str = "desktop.claudeProfilesUpdate";
     /// `desktop.diagnose`
     pub const DESKTOP_DIAGNOSE: &str = "desktop.diagnose";
-    /// `desktop.dispatchHistoryRead`
-    pub const DESKTOP_DISPATCH_HISTORY_READ: &str = "desktop.dispatchHistoryRead";
     /// `desktop.downloadProjectIcon`
     pub const DESKTOP_DOWNLOAD_PROJECT_ICON: &str = "desktop.downloadProjectIcon";
-    /// `desktop.filePickerList`
-    pub const DESKTOP_FILE_PICKER_LIST: &str = "desktop.filePickerList";
-    /// `desktop.fleetReviewForget`
-    pub const DESKTOP_FLEET_REVIEW_FORGET: &str = "desktop.fleetReviewForget";
-    /// `desktop.fleetReviewRead`
-    pub const DESKTOP_FLEET_REVIEW_READ: &str = "desktop.fleetReviewRead";
     /// `desktop.fleetWorkflowRequest`
     pub const DESKTOP_FLEET_WORKFLOW_REQUEST: &str = "desktop.fleetWorkflowRequest";
     /// `desktop.htmlCardReadDiff`
     pub const DESKTOP_HTML_CARD_READ_DIFF: &str = "desktop.htmlCardReadDiff";
-    /// `desktop.installUiFont`
-    pub const DESKTOP_INSTALL_UI_FONT: &str = "desktop.installUiFont";
-    /// `desktop.keepWarmHeartbeats`
-    pub const DESKTOP_KEEP_WARM_HEARTBEATS: &str = "desktop.keepWarmHeartbeats";
-    /// `desktop.loadBriefBoard`
-    pub const DESKTOP_LOAD_BRIEF_BOARD: &str = "desktop.loadBriefBoard";
-    /// `desktop.managerReplacement`
-    pub const DESKTOP_MANAGER_REPLACEMENT: &str = "desktop.managerReplacement";
-    /// `desktop.managerRequestPrepare`
-    pub const DESKTOP_MANAGER_REQUEST_PREPARE: &str = "desktop.managerRequestPrepare";
     /// `desktop.managerRequestSend`
     pub const DESKTOP_MANAGER_REQUEST_SEND: &str = "desktop.managerRequestSend";
-    /// `desktop.moveBriefCard`
-    pub const DESKTOP_MOVE_BRIEF_CARD: &str = "desktop.moveBriefCard";
-    /// `desktop.pricingGetRates`
-    pub const DESKTOP_PRICING_GET_RATES: &str = "desktop.pricingGetRates";
-    /// `desktop.pricingSaveOverrides`
-    pub const DESKTOP_PRICING_SAVE_OVERRIDES: &str = "desktop.pricingSaveOverrides";
     /// `desktop.providerReadiness`
     pub const DESKTOP_PROVIDER_READINESS: &str = "desktop.providerReadiness";
-    /// `desktop.readFileBytes`
-    pub const DESKTOP_READ_FILE_BYTES: &str = "desktop.readFileBytes";
     /// `desktop.saveConfig`
     pub const DESKTOP_SAVE_CONFIG: &str = "desktop.saveConfig";
-    /// `desktop.sessionGrantReconcile`
-    pub const DESKTOP_SESSION_GRANT_RECONCILE: &str = "desktop.sessionGrantReconcile";
-    /// `desktop.taskInspectorEdit`
-    pub const DESKTOP_TASK_INSPECTOR_EDIT: &str = "desktop.taskInspectorEdit";
-    /// `desktop.taskInspectorOpen`
-    pub const DESKTOP_TASK_INSPECTOR_OPEN: &str = "desktop.taskInspectorOpen";
-    /// `desktop.toolsStatus`
-    pub const DESKTOP_TOOLS_STATUS: &str = "desktop.toolsStatus";
-    /// `desktop.workflowAgentConversation`
-    pub const DESKTOP_WORKFLOW_AGENT_CONVERSATION: &str = "desktop.workflowAgentConversation";
-    /// `desktop.workflowAgentTranscript`
-    pub const DESKTOP_WORKFLOW_AGENT_TRANSCRIPT: &str = "desktop.workflowAgentTranscript";
-    /// `desktop.worktreeCreate`
-    pub const DESKTOP_WORKTREE_CREATE: &str = "desktop.worktreeCreate";
-    /// `desktop.worktreeInfo`
-    pub const DESKTOP_WORKTREE_INFO: &str = "desktop.worktreeInfo";
-    /// `desktop.worktreeRemove`
-    pub const DESKTOP_WORKTREE_REMOVE: &str = "desktop.worktreeRemove";
     /// `federation.peers`
     pub const FEDERATION_PEERS: &str = "federation.peers";
-    /// `federation.peersConfig`
-    pub const FEDERATION_PEERS_CONFIG: &str = "federation.peersConfig";
-    /// `federation.savePeersConfig`
-    pub const FEDERATION_SAVE_PEERS_CONFIG: &str = "federation.savePeersConfig";
     /// `files.receiveUpload`
     pub const FILES_RECEIVE_UPLOAD: &str = "files.receiveUpload";
     /// `files.upload`
@@ -498,8 +392,6 @@ pub mod methods {
     pub const GIT_COMMIT: &str = "git.commit";
     /// `git.commitDiff`
     pub const GIT_COMMIT_DIFF: &str = "git.commitDiff";
-    /// `git.commitNumstat`
-    pub const GIT_COMMIT_NUMSTAT: &str = "git.commitNumstat";
     /// `git.diff`
     pub const GIT_DIFF: &str = "git.diff";
     /// `git.discard`
@@ -560,8 +452,6 @@ pub mod methods {
     pub const NODES_WAKE: &str = "nodes.wake";
     /// `notifications.post`
     pub const NOTIFICATIONS_POST: &str = "notifications.post";
-    /// `plugins.prepareLaunch`
-    pub const PLUGINS_PREPARE_LAUNCH: &str = "plugins.prepareLaunch";
     /// `plugins.tools`
     pub const PLUGINS_TOOLS: &str = "plugins.tools";
     /// `projectGroups.list`
@@ -592,8 +482,6 @@ pub mod methods {
     pub const PUSH_SUBSCRIBE: &str = "push.subscribe";
     /// `push.test`
     pub const PUSH_TEST: &str = "push.test";
-    /// `push.unsubscribe`
-    pub const PUSH_UNSUBSCRIBE: &str = "push.unsubscribe";
     /// `queue.cancel`
     pub const QUEUE_CANCEL: &str = "queue.cancel";
     /// `queue.config`
@@ -610,8 +498,6 @@ pub mod methods {
     pub const REMOTE_PAIRING_INFO: &str = "remote.pairingInfo";
     /// `remote.setSharing`
     pub const REMOTE_SET_SHARING: &str = "remote.setSharing";
-    /// `remote.sharingInfo`
-    pub const REMOTE_SHARING_INFO: &str = "remote.sharingInfo";
     /// `remote.tailscaleInfo`
     pub const REMOTE_TAILSCALE_INFO: &str = "remote.tailscaleInfo";
     /// `remote.tailscaleServe`
@@ -622,16 +508,6 @@ pub mod methods {
     pub const REMOTE_TOKEN_REVOKE: &str = "remote.tokenRevoke";
     /// `remote.tokensList`
     pub const REMOTE_TOKENS_LIST: &str = "remote.tokensList";
-    /// `replay.close`
-    pub const REPLAY_CLOSE: &str = "replay.close";
-    /// `replay.diff`
-    pub const REPLAY_DIFF: &str = "replay.diff";
-    /// `replay.open`
-    pub const REPLAY_OPEN: &str = "replay.open";
-    /// `replay.read`
-    pub const REPLAY_READ: &str = "replay.read";
-    /// `replay.seek`
-    pub const REPLAY_SEEK: &str = "replay.seek";
     /// `routing.preferences.get`
     pub const ROUTING_PREFERENCES_GET: &str = "routing.preferences.get";
     /// `routing.preferences.reset`
@@ -656,8 +532,6 @@ pub mod methods {
     pub const SESSION_OPEN_CLEANUP: &str = "sessionOpen.cleanup";
     /// `sessionOpen.get`
     pub const SESSION_OPEN_GET: &str = "sessionOpen.get";
-    /// `sessionOpen.set`
-    pub const SESSION_OPEN_SET: &str = "sessionOpen.set";
     /// `sessionOpen.snoozeCleanup`
     pub const SESSION_OPEN_SNOOZE_CLEANUP: &str = "sessionOpen.snoozeCleanup";
     /// `sessionSeen.get`
@@ -728,14 +602,8 @@ pub mod methods {
     pub const TERMINALS_SHELLS: &str = "terminals.shells";
     /// `ui.asset`
     pub const UI_ASSET: &str = "ui.asset";
-    /// `ui.fonts`
-    pub const UI_FONTS: &str = "ui.fonts";
-    /// `usage.pacingSchedule`
-    pub const USAGE_PACING_SCHEDULE: &str = "usage.pacingSchedule";
     /// `usage.report`
     pub const USAGE_REPORT: &str = "usage.report";
-    /// `usage.setPacingSchedule`
-    pub const USAGE_SET_PACING_SCHEDULE: &str = "usage.setPacingSchedule";
 }
 
 /// Event topic names. A wildcard topic `a.b.*` becomes `A_B_PREFIX`
