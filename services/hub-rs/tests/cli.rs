@@ -3,7 +3,10 @@ use serde_json::{Value, json};
 use workspacer_hub::{
     Hub, Options, Status,
     auth::{self, Scope},
-    cli::{Command, CommandLine, execute, load_or_create_host_token, plan_serve},
+    cli::{
+        Command, CommandLine, execute, load_or_create_host_token, load_or_create_host_token_after,
+        plan_serve,
+    },
 };
 #[test]
 fn cli_preserves_flag_order_and_requires_explicit_database_for_alternate_ports() {
@@ -86,6 +89,22 @@ fn host_identity_first_run_empty_directories_state_loss_and_concurrent_creation(
             .collect::<std::collections::BTreeSet<_>>()
     });
     assert_eq!(results.len(), 1);
+}
+#[test]
+fn host_identity_judges_state_loss_by_the_directory_before_this_start() {
+    use workspacer_hub::state_loss::Snapshot;
+    // Fresh: whatever this start writes after its snapshot is not evidence.
+    let root = tempfile::tempdir().unwrap();
+    let before = Snapshot::take(root.path());
+    std::fs::write(root.path().join("config.yaml"), "{}").unwrap();
+    std::fs::write(root.path().join("hub-port"), "7895\n").unwrap();
+    load_or_create_host_token_after(root.path(), false, &before).unwrap();
+    // Established: state from an earlier start still refuses a new identity.
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("tokens.json"), "[]").unwrap();
+    let before = Snapshot::take(root.path());
+    let error = load_or_create_host_token_after(root.path(), false, &before).unwrap_err();
+    assert!(error.to_string().contains("STATE LOSS"), "{error:#}");
 }
 #[tokio::test]
 async fn token_commands_redact_lists_and_reject_session_facade_authority() {
