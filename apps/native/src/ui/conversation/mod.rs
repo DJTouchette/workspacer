@@ -318,7 +318,14 @@ impl Workspace {
             // caption buttons.
             let right = self.header_bounds.center().x + widest / 2.;
             let room = window.viewport_size().width - px(chrome::CAPTION_WIDTH) - right;
-            room.clamp(px(0.), px(chrome::CAPTION_WIDTH / 2.))
+            let nudge = room.clamp(px(0.), px(chrome::CAPTION_WIDTH / 2.));
+            // Whole device pixels only. Layout rounds the capsule's edges, so
+            // a fractional shift changes its rounded width by half a pixel,
+            // and that width feeds `widest` above: the nudge and the
+            // measured width would chase each other forever. A whole-pixel
+            // shift never changes how the edges round.
+            let scale = window.scale_factor();
+            gpui::px((f32::from(nudge) * scale).floor() / scale)
         } else {
             px(0.)
         };

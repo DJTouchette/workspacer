@@ -1344,8 +1344,11 @@ mod tests {
         assert_eq!(
             formula.argv,
             Some(vec![
-                // That prefix's brew, joined the way this OS joins paths.
+                // That prefix's brew. The prefix is rebuilt from the keg
+                // path's components, so it is joined the way this OS joins.
                 Path::new("/opt/homebrew")
+                    .components()
+                    .collect::<PathBuf>()
                     .join("bin")
                     .join("brew")
                     .to_string_lossy()
