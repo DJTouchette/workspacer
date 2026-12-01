@@ -1,5 +1,5 @@
 //! Test-only corpus of session states for the published-snapshot goldens
-//! (`contracts/session-snapshot-cases.json`).
+//! (`contracts/schemas/session-snapshot-cases.json`).
 //!
 //! Each case is a [`SessionState`] built through the same write paths the
 //! engine uses (the pending funnel included), plus what a route adds around

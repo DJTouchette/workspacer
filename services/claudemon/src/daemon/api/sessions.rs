@@ -189,7 +189,7 @@ mod tests {
 
     /// The published snapshot, per surface, for every case in
     /// `session::snapshot_cases`, pinned byte-for-byte by
-    /// `contracts/session-snapshot-cases.json`. Set
+    /// `contracts/schemas/session-snapshot-cases.json`. Set
     /// `WKS_UPDATE_SNAPSHOT_GOLDEN=1` to rewrite the file, and only when the
     /// wire is meant to change.
     #[test]
@@ -197,7 +197,7 @@ mod tests {
         use crate::session::snapshot_cases::{self, Surface};
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../contracts/session-snapshot-cases.json"
+            "/../../contracts/schemas/session-snapshot-cases.json"
         );
         let published: Vec<(String, &str, Value)> = snapshot_cases::all()
             .into_iter()

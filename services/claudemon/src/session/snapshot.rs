@@ -10,9 +10,9 @@
 //! router. `SessionState` no longer implements `Serialize`.
 //!
 //! The JSON shape is unchanged from the direct serialization, byte for byte
-//! (`contracts/session-snapshot-cases.json` was captured before the split and
+//! (`contracts/schemas/session-snapshot-cases.json` was captured before the split and
 //! is replayed by `daemon::api::sessions`), and is described by
-//! `contracts/session-snapshot.schema.json`.
+//! `contracts/schemas/session-snapshot.schema.json`.
 //!
 //! Field order here follows the old struct, but it is not what fixes key
 //! order on the wire: every publishing route goes through
@@ -193,6 +193,9 @@ pub struct SessionUpdateFrame<'a> {
     pub event: &'a str,
     pub state: SessionSnapshot<'a>,
 }
+
+#[cfg(test)]
+mod schema;
 
 #[cfg(test)]
 mod tests {
