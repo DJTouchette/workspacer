@@ -1,6 +1,7 @@
 //! Session history: grouped by project, searchable on the page, keyboard
 //! driven, with the All / Archived toggle and per-group folding.
 use super::*;
+use crate::ui::sessions::history;
 use serde_json::json;
 
 /// What the hub's `sessions.recent` answers (newest first, as it sorts).
@@ -350,7 +351,7 @@ fn an_empty_hidden_filter_offers_the_way_back(cx: &mut TestAppContext) {
 #[gpui::test]
 fn history_groups_fold_and_show_more_instead_of_truncating(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _updates) = fixture(cx);
-    let rows: Vec<_> = (0..(recent::GROUP_ROWS + 3))
+    let rows: Vec<_> = (0..(history::GROUP_ROWS + 3))
         .map(|i| {
             json!({"sessionId": format!("big-{i}"), "cwd": "/work/big", "mode": "stopped",
                         "updatedAt": 1000 - i as i64})
@@ -372,9 +373,9 @@ fn history_groups_fold_and_show_more_instead_of_truncating(cx: &mut TestAppConte
     let on_screen = |visual: &VisualTestContext| {
         workspace.read_with(visual, |this, cx| this.recent_page(cx).rows.len())
     };
-    assert_eq!(on_screen(&visual), recent::GROUP_ROWS + 1);
+    assert_eq!(on_screen(&visual), history::GROUP_ROWS + 1);
     click(&mut visual, "history-more-0");
-    assert_eq!(on_screen(&visual), recent::GROUP_ROWS + 4);
+    assert_eq!(on_screen(&visual), history::GROUP_ROWS + 4);
     // Folding a group takes its rows off the page and out of the cursor.
     click(&mut visual, "history-group-0");
     assert_eq!(on_screen(&visual), 1);
@@ -403,7 +404,7 @@ fn history_groups_fold_and_show_more_instead_of_truncating(cx: &mut TestAppConte
         assert!(this.extras.recent.query.read(cx).value().is_empty())
     });
     click(&mut visual, "history-group-0");
-    assert_eq!(on_screen(&visual), recent::GROUP_ROWS + 4);
+    assert_eq!(on_screen(&visual), history::GROUP_ROWS + 4);
 }
 
 #[test]
@@ -417,7 +418,7 @@ fn history_rows_name_only_where_they_differ_from_their_group() {
         total: 0,
         updated_at: 0,
     };
-    let place = |cwd: &str| recent::recent_place(cwd, &group, "/trees");
+    let place = |cwd: &str| history::recent_place(cwd, &group, "/trees");
     assert_eq!(place("/work/shop/"), "");
     assert_eq!(place("/work/shop/api/v2"), "api/v2");
     assert_eq!(place("/trees/shop/fix"), "worktree fix");

@@ -53,7 +53,7 @@ qrcodegen = "1"
 # Per-agent terminal emulation (src/sessions/terminal.rs); already in the tree via claudemon.
 vt100 = "0.15"
 
-# Watching a popped-out window for X11 DestroyNotify (src/ui/window_destroy.rs);
+# Watching a popped-out window for X11 DestroyNotify (src/ui/kit/window_destroy.rs);
 # already in the tree through GPUI.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 x11rb = "0.13"

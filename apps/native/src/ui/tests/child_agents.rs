@@ -1,5 +1,6 @@
 //! Child agents: nesting under their parent, viewing, clearing and spawn receipts.
 use super::*;
+use crate::ui::sessions::sidebar;
 
 #[gpui::test]
 fn sidebar_nests_sessions_and_opens_native_child_from_another_parent(cx: &mut TestAppContext) {

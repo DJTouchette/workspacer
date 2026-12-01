@@ -1,5 +1,6 @@
 //! The file viewer, editor, review and agent terminal.
 use super::*;
+use crate::ui::workspace::file_viewer;
 
 #[gpui::test]
 fn file_viewer_contains_keys_over_a_nonempty_draft(cx: &mut TestAppContext) {

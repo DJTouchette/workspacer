@@ -11,7 +11,7 @@ CSS custom properties, so this renders:
   services/hub-rs/assets/web/m-next/js/themes.js the theme list (slug, label,
                                                   dark) for the Settings picker
 
-Code highlighting colours come from `apps/native/src/ui/syntax.rs` (the
+Code highlighting colours come from `apps/native/src/ui/kit/syntax.rs` (the
 per-appearance `Syntax` table) as --wks-syn-<capture> in the same blocks.
 
 Slugs are the serde (kebab-case) names native persists, so a phone's choice
@@ -31,7 +31,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE = os.path.join(ROOT, "apps/native/src/shell/appearance.rs")
-SYNTAX = os.path.join(ROOT, "apps/native/src/ui/syntax.rs")
+SYNTAX = os.path.join(ROOT, "apps/native/src/ui/kit/syntax.rs")
 OUT = os.path.join(ROOT, "services/hub-rs/assets/web/m-next")
 
 

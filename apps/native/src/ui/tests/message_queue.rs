@@ -1,6 +1,6 @@
 //! Delivery while the agent works (steer, queue, send now) and the hub's
 //! message queue docked above the composer.
-use super::super::queue::{Edit, Problem};
+use super::super::sessions::message_queue::{Edit, Problem};
 use super::*;
 use wks_native::controller::PendingMessage;
 use wks_native::sessions::message_queue::{Entry, Op, Queue, UNCERTAIN_PREVIEW_CHARS, Uncertain};
@@ -129,7 +129,7 @@ fn steered_messages_read_as_sent_not_queued(cx: &mut TestAppContext) {
         uuid: None,
         before: None,
     };
-    use super::super::transcript::pending_status;
+    use super::super::conversation::transcript::pending_status;
     assert_eq!(
         pending_status(&pending(false, true, false, false)),
         "Sending…"

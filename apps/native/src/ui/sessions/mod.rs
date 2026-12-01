@@ -1,0 +1,20 @@
+//! Session views: the sidebar, the pending-request cards, the message
+//! queue, terminals, background tasks, history and session housekeeping.
+use super::*;
+
+pub(super) mod archive;
+pub(super) mod async_questions;
+pub(super) mod attachments;
+pub(super) mod background_tasks;
+pub(super) mod children;
+pub(super) mod cleanup;
+pub(super) mod default_shell;
+pub(super) mod history;
+pub(super) mod kept;
+pub(super) mod message_queue;
+pub(super) mod questions;
+pub(super) mod session_tools;
+pub(super) mod sidebar;
+pub(super) mod slash;
+pub(super) mod terminal;
+pub(super) mod titles;

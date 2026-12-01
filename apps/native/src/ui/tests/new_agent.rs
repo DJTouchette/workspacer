@@ -1,5 +1,6 @@
 //! Starting an agent: the new-agent form, models, effort, access and resume.
 use super::*;
+use crate::ui::sessions::titles;
 
 /// Open one of the composer's menus and click a row in it.
 fn pick(visual: &mut gpui::VisualTestContext, menu: &'static str, option: &'static str) {

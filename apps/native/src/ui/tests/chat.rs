@@ -1,5 +1,7 @@
 //! Chat rendering: Markdown, links, selection, tool cards, timestamps and wakes.
 use super::*;
+use crate::ui::fleet::fleet_card;
+use crate::ui::workspace::file_viewer;
 
 /// Clicks `selector` 20px in, at `y` from its top (centered when `None`),
 /// until `done`; a selector a debounced parse has not drawn yet is waited for.

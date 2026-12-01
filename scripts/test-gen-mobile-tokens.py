@@ -48,7 +48,7 @@ def main():
     finally:
         os.unlink(changed)
 
-    syntax_path = os.path.join(ROOT, "apps/native/src/ui/syntax.rs")
+    syntax_path = os.path.join(ROOT, "apps/native/src/ui/kit/syntax.rs")
     with open(syntax_path, encoding="utf-8") as f:
         syntax = f.read()
     assert 'keyword: "#ff7b72",' in syntax, "GitHub dark keyword colour moved; update this test"

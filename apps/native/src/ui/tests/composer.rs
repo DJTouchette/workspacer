@@ -1320,7 +1320,7 @@ fn slash_view_with_mcp_after(commands: usize) -> View {
 /// does the height the list actually has (not just the eight-row cap).
 #[gpui::test]
 fn slash_jump_links_follow_what_the_first_screen_shows(cx: &mut TestAppContext) {
-    use super::super::slash::SlashLayout;
+    use super::super::sessions::slash::SlashLayout;
     // Six built-ins push the demo prompt's row (under its label) just past
     // eight rows' height; five leave it whole on screen.
     let (workspace, mut visual, _commands, _updates) = fixture(cx);

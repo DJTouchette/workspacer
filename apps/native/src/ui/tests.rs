@@ -1,6 +1,7 @@
 //! Workspace UI tests on the GPUI test platform, one file per area. Fixtures
 //! and helpers shared by more than one area live here.
 use super::*;
+use crate::ui::workspace::file_viewer;
 use gpui::{TestAppContext, VisualTestContext, size};
 use gpui_component::Root;
 use wks_native::{

@@ -1,65 +1,16 @@
-mod archive;
-mod async_questions;
-mod attachments;
-mod bus_commands;
-mod cache;
-mod children;
-mod chrome;
-mod cleanup;
+//! The Workspace window. Views are grouped by bounded context (`sessions/`,
+//! `conversation/`, `launch/`, `fleet/`, `usage/`, `workspace/`, `topology/`,
+//! `shell/`); `kit/` holds the shared widgets and design tokens.
 mod conversation;
-mod default_shell;
-mod design_system;
-mod diagnose;
-mod explorer;
-mod features;
-mod file_viewer;
-mod fleet_card;
-mod gauge;
-mod handoff;
-mod hosts;
-mod hub_settings;
-mod island;
-mod jobs;
-mod kept;
+mod fleet;
+mod kit;
 mod launch;
-mod link_menu;
-mod markdown;
-mod memo;
-mod motion;
-mod navigation;
-mod plan;
-mod portrait;
-mod project_groups;
-mod project_links;
-mod projects;
-mod provider_cli;
-mod pull_request;
-mod questions;
-mod queue;
-mod quotes;
-mod recent;
-mod remote;
-mod review;
-mod scroll;
-mod session_tools;
-mod settings;
-mod sidebar;
-mod slash;
-mod smooth_scroll;
-mod states;
-mod syntax;
-mod tasks;
-mod terminal;
-mod theme_editor;
-mod titles;
-mod tokens;
-mod tools;
-mod transcript;
-mod typography;
-mod updater;
+mod sessions;
+mod shell;
+mod topology;
 mod usage;
-mod window_destroy;
-mod work;
+mod workspace;
+
 use chrome::ControlTextStyle;
 pub(crate) use chrome::custom_caption;
 use gpui::{
@@ -68,7 +19,23 @@ use gpui::{
     SharedString, Stateful, Task, Window, actions, canvas, div, list, prelude::*, rgb,
     uniform_list,
 };
+// The shared widgets are the UI prelude: every view reaches them by name
+// through `use super::*`.
+use kit::{
+    chrome, gauge, link_menu, markdown, memo, motion, scroll, smooth_scroll, syntax, tokens,
+    typography, window_destroy,
+};
 use tokens::{alpha, control, icon_size, radius, scale};
+// The views this window composes.
+use conversation::{island, plan, tools, transcript};
+use sessions::{
+    async_questions, background_tasks, children, cleanup, kept, message_queue, session_tools,
+    terminal,
+};
+use shell::{bus_commands, features, portrait, settings, theme_editor};
+use topology::remote;
+use usage::cache;
+use workspace::{explorer, projects, pull_request, review};
 
 /// Interface size multiplier on top of the OS display scale (which GPUI
 /// already applies): 1.0 = 100%. Every literal size in the UI goes through
@@ -122,7 +89,7 @@ use gpui_component::{
     text::TextView,
 };
 use launch::{PickerItem, model_items};
-use navigation::Screen;
+use shell::navigation::Screen;
 use std::{collections::HashMap, sync::Arc};
 use wks_native::controller::{Action, Command, Controller, NewSession, View};
 use wks_native::conversation::timing::{self, TurnClock};
@@ -648,8 +615,8 @@ pub struct Workspace {
     chat: transcript::ChatUi,
     links: link_menu::LinkUi,
     child_ui: children::ChildUi,
-    tasks: tasks::TasksUi,
-    queue: queue::QueueUi,
+    tasks: background_tasks::TasksUi,
+    queue: message_queue::QueueUi,
     async_questions: async_questions::AsyncQuestionUi,
     plan: plan::PlanUi,
     screen: Screen,
@@ -1010,7 +977,7 @@ impl Workspace {
         }));
         window.focus(&focus);
         let launch_menus = launch::LaunchMenus::new(Appearance::default().palette(), window, cx);
-        let queue = queue::QueueUi::new(window, cx);
+        let queue = message_queue::QueueUi::new(window, cx);
         // Any change to the workspace redraws its main view.
         let this = cx.entity().downgrade();
         let main = cx.new(|_| MainView(this));
@@ -1030,7 +997,7 @@ impl Workspace {
             chat: transcript::ChatUi::default(),
             links: Default::default(),
             child_ui: children::ChildUi::default(),
-            tasks: tasks::TasksUi::default(),
+            tasks: background_tasks::TasksUi::default(),
             queue,
             async_questions: Default::default(),
             plan: Default::default(),

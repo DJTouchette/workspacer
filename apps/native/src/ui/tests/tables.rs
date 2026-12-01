@@ -1,5 +1,6 @@
 //! Markdown tables: wrapping, scrolling, and every column reachable.
 use super::*;
+use crate::ui::workspace::file_viewer;
 
 #[gpui::test]
 fn markdown_table_cells_wrap_inside_their_column(cx: &mut TestAppContext) {
