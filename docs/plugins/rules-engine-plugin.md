@@ -99,7 +99,7 @@ Open one WebSocket to `ws://127.0.0.1:7895/bus`. Exchange JSON frames.
 { "op": "unsubscribe", "topics": ["ui.*"] }
 { "op": "publish",     "event": { "type": "rules.fired", "source": "rules-engine", "data": { "rule": "…", "sessionId": "…" } } }
 { "op": "call",        "id": "c1", "method": "notifications.post", "params": { "title": "…", "body": "…", "sessionId": "…" } }
-{ "op": "register",    "methods": ["rules.list"] }   // only if the plugin provides capabilities (optional)
+{ "op": "register",    "methods": ["workspacer.rules-engine.list"] }   // optional; a plugin's methods live under its own id
 ```
 
 **Hub → client:**
