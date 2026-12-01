@@ -378,6 +378,9 @@ pub async fn run_setup(
             }));
         }
     };
+    // Borrowed so every setup command in the loop below can pass them.
+    #[cfg(windows)]
+    let (source, worktree_env) = (source.as_str(), worktree_env.as_str());
     #[cfg(not(windows))]
     let worktree_env = worktree;
     let mut ran = Vec::new();
