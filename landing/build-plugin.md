@@ -8,19 +8,19 @@ A plugin extends work{spacer} with automations, capabilities, tools for agents, 
 
 ### where a plugin shows up
 
-Read this before you choose a shape. The hub is the same Rust code whether it runs inside the native app, under `workspacer serve`, or beside the Electron app, so everything a plugin does *on the bus* works in all three. What differs is who can draw your UI.
+Read this before you choose a shape. The hub is the same Rust code whether it runs inside the native app or under `workspacer serve`, so everything a plugin does *on the bus* works in both. What differs is who can draw your UI.
 
 - **Everywhere:** a sidecar process (`server`), the bus methods you answer (`provides`), the events you publish and consume, your stored `settings`, and the MCP `tools` you hand to agents. Every agent the hub starts gets your tools while the plugin is enabled, whichever window started it.
-- **Only where the web renderer runs:** panes (`ui`, `panes`), `widgets`, `hotkeys`, and the screens that manage plugins and edit their settings. That renderer is the Electron app, and the same code served to a browser at `/app` by a `workspacer serve` that has the web bundle beside it (the release server bundle does).
+- **Only in the deprecated Electron app:** panes (`ui`, `panes`), `widgets`, `hotkeys`, and the screens that manage plugins and edit their settings. Its web renderer is the only plugin renderer there has been. The browser copy of it that `workspacer serve` used to serve at `/app` was removed with the app.
 - **Not in the native app:** it has no plugin renderer and no plugin manager. Its hub still loads your plugin, runs its sidecar and gives its tools to agents, but a pane has nowhere to open; a request to open one is answered with a notice that the native client cannot render it.
 
-So for the native app, build a sidecar that contributes `tools` or automation. Build a pane when your users run the web app; the Electron app also renders panes, but it is deprecated and v0.170.0 was its final release.
+So build a sidecar that contributes `tools` or automation. A pane reaches only people still on the Electron app, which is deprecated; v0.170.0 was its final release.
 
 Every plugin is one of two shapes, and it's the first decision you make. The split is exactly the `server` vs `ui` field in the manifest.
 
 ### webview plugin (`ui`)
 
-Set `ui` to a subdirectory of static assets and **omit `server`**. There is no process to run: the hub serves your files at `/plugins/ui/<id>/`, and your page opens as an origin-isolated pane in the Electron app or the web app. The webview uses a **per-plugin identity token** (`?busToken=…`). Enabling the plugin is the trust decision: manifest method/path declarations do not restrict its bus or filesystem access. Browser origin/webview isolation still prevents direct access to the host app document.
+Set `ui` to a subdirectory of static assets and **omit `server`**. There is no process to run: the hub serves your files at `/plugins/ui/<id>/`, and your page opens as an origin-isolated pane in the Electron app. The webview uses a **per-plugin identity token** (`?busToken=…`). Enabling the plugin is the trust decision: manifest method/path declarations do not restrict its bus or filesystem access. Browser origin/webview isolation still prevents direct access to the host app document.
 
 - Reach for it when your plugin *is* a UI: a dashboard, a panel, an editor, a rule editor.
 - Any language that compiles to static HTML/JS/CSS. No build step needed if you ship plain files.
@@ -82,7 +82,7 @@ The host **auto-injects the Plugin SDK** into your served HTML, so `window.works
 await window.workspacer.ready;                     // resolves when connected
 
 // receive events (declare expected types in "consumes" for discovery)
-window.workspacer.on('sessions.stateChanged', (data) => {
+window.workspacer.on('sessions.snapshot', (data) => {
   console.log('state', data.sessionId, data.mode);
 });
 
@@ -104,13 +104,13 @@ Style the page with the injected `--wks-*` theme tokens (with fallbacks, e.g. `b
 
 ### 4. load it
 
-Drop `my-hello/` into the hub's plugins directory: `<configDir>/plugins` for `workspacer serve` and the Electron app, or whatever you passed to `--plugins-dir`. The hub loads every folder that has a `plugin.json` when it starts, validates the manifest, and emits `plugin.loaded`. This one is a pane, so you need a client that draws panes: in the Electron app or the web app the renderer registers your pane and hotkey, and you open it with `Ctrl+Shift+H` or from the command palette.
+Drop `my-hello/` into the hub's plugins directory: `<configDir>/plugins` for `workspacer serve`, or whatever you passed to `--plugins-dir`. The hub loads every folder that has a `plugin.json` when it starts, validates the manifest, and emits `plugin.loaded`. This one is a pane, so you need a client that draws panes, and only the Electron app does: its renderer registers your pane and hotkey, and you open it with `Ctrl+Shift+H` or from the command palette.
 
 The native app keeps its own plugins directory, `config/plugins` inside its data folder (`Workspacer Native` in your platform's local-data directory; builds before the rename called it `Workspacer Native Rust Preview`, and the app renames it on first launch). It has no plugin manager, so installing there is by hand: copy the plugin folder in, already built, and restart the app. An empty file named `.disabled` in the folder switches a plugin off. This hello pane would load there and have nowhere to open, which is why the rest of this section turns it into a sidecar.
 
 ### make it a sidecar instead
 
-To make this a **sidecar**, drop `ui`, add a `server` block pointing at your process (and an `install` build step if it needs compiling), and connect to the bus from that process. A sidecar has no injected SDK; it speaks the bus frames directly. The hub starts it with three environment variables: `HUB_TOKEN` (its token), `HUB_URL` (the bus address, e.g. `ws://127.0.0.1:7895/bus`) and `WKS_SETTINGS` (its merged settings, as JSON). Read `HUB_URL` rather than assuming a port: `workspacer serve` and the Electron app default to `7895`, but the native app's hub listens on a port of its own. A tiny Node sidecar that watches for agents that need you and posts a notification, raw frames and all:
+To make this a **sidecar**, drop `ui`, add a `server` block pointing at your process (and an `install` build step if it needs compiling), and connect to the bus from that process. A sidecar has no injected SDK; it speaks the bus frames directly. The hub starts it with three environment variables: `HUB_TOKEN` (its token), `HUB_URL` (the bus address, e.g. `ws://127.0.0.1:7895/bus`) and `WKS_SETTINGS` (its merged settings, as JSON). Read `HUB_URL` rather than assuming a port: `workspacer serve` defaults to `7895`, but the native app's hub listens on a port of its own. A tiny Node sidecar that watches for agents that need you and posts a notification, raw frames and all:
 
 ```js
 // server.js — a headless sidecar (no pane at all)
@@ -118,6 +118,7 @@ const WebSocket = require('ws');
 const token = process.env.HUB_TOKEN || '';
 const url   = process.env.HUB_URL || 'ws://127.0.0.1:7895/bus';
 const ws = new WebSocket(`${url}?token=${encodeURIComponent(token)}`);
+const asked = new Set();   // snapshots repeat on every change: notify once per ask
 
 ws.on('open', () => {
   // declared in "consumes"
@@ -127,7 +128,9 @@ ws.on('message', (buf) => {
   const f = JSON.parse(buf.toString());
   if (f.op !== 'event') return;
   const a = f.event.data || {};
-  if (a.pendingApproval) {
+  if (!a.pendingApproval) return asked.delete(a.sessionId);
+  if (!asked.has(a.sessionId)) {
+    asked.add(a.sessionId);
     // declared in "capabilities"
     ws.send(JSON.stringify({ op: 'call', id: 'n' + Date.now(), method: 'notifications.post',
       params: { title: 'Agent needs you', body: a.sessionId } }));
@@ -149,21 +152,18 @@ And the matching sidecar manifest:
 }
 ```
 
-A sidecar with no `panes` and no `ui` is a pure automation: it never shows a window, it just reacts on the bus. If you give it a `port` + `health`, the supervisor health-checks it, publishes its state as `sidecar.*` events, and the Electron app's Plugins Manager colors it accordingly.
+A sidecar with no `panes` and no `ui` is a pure automation: it never shows a window, it just reacts on the bus. If you give it a `port` + `health`, the supervisor health-checks it and publishes its state as `sidecar.*` events (the Electron app's Plugins Manager colors it by them).
 
 ### which Node your sidecar runs on
 
-A `"command": "node"` sidecar runs on whichever Node its host gives it, and the hosts differ.
-
-- **The native app and `workspacer serve`** ship no runtime. Bare `node` is the user's own Node from their `PATH`, and a machine without one cannot start your sidecar. `workspacer serve --sidecar-node <path>` (or `WORKSPACER_SIDECAR_NODE`) pins a specific binary.
-- **The Electron app** re-points bare `node` at its own bundled runtime (Electron running as Node), so there your sidecar gets a known-modern Node even on a machine with none installed.
+A `"command": "node"` sidecar runs on whichever Node its host gives it. Neither the native app nor `workspacer serve` ships a runtime: bare `node` is the user's own Node from their `PATH`, and a machine without one cannot start your sidecar. `workspacer serve --sidecar-node <path>` (or `WORKSPACER_SIDECAR_NODE`) pins a specific binary instead, for the sidecar and for an `install` step whose command is bare `node`; the native app has no such setting.
 
 Only a bare `node` / `node.exe` command is ever redirected. A prebuilt per-platform binary (`./bin/${os}-${arch}/server${exe}`) is always launched exactly as written, and `"/usr/bin/node"` is treated as a path to a specific binary rather than as "give me Node". So don't assume a version you were not given: the `wks.js` twin below needs Node 22 or newer for the global `WebSocket`, and your README should say so.
 
 Your **`install` step has it worse.** No host ships a package manager, so an `"install": ["npm", "install"]` runs the user's own npm off their `PATH` and fails outright on a machine that hasn't got one. Two things follow:
 
 - **Prefer zero dependencies.** A sidecar that vendors `wks.js` and sticks to built-in `WebSocket` / `fs` / `http` needs no `install` step at all, and so installs cleanly for every user. The `require('ws')` in the example above is what forces that `npm install`; drop it and the `install` line goes away with it.
-- **If you must build, depend on nothing the user has to have.** Something like `["go", "build", "-o", "server", "."]`, or just commit a prebuilt binary, which also removes the question of which Node. Under the Electron app, note that an `npm install` builds against the *system* Node while your sidecar runs on the *bundled* one, so a native module can end up compiled for a different ABI than the Node that later loads it; the failure surfaces at `require` time, a long way from the cause. An `install` step whose command is plain `node` (e.g. `["node", "build.js"]`) gets the same runtime as the sidecar and doesn't have this problem.
+- **If you must build, depend on nothing the user has to have.** Something like `["go", "build", "-o", "server", "."]`, or just commit a prebuilt binary, which also removes the question of which Node. When `--sidecar-node` pins a runtime, note that an `npm install` builds against the `PATH` Node while your sidecar runs on the *pinned* one, so a native module can end up compiled for a different ABI than the Node that later loads it; the failure surfaces at `require` time, a long way from the cause. An `install` step whose command is plain `node` (e.g. `["node", "build.js"]`) gets the same runtime as the sidecar and doesn't have this problem.
 
 ### the Node twin (`wks.js`)
 
@@ -317,8 +317,11 @@ const wks = connect();
 
 (async () => {
   await wks.ready;
+  const asked = new Set();
   wks.on('sessions.snapshot', async (a) => {
-    if (a.pendingApproval) {
+    if (!a.pendingApproval) return asked.delete(a.sessionId);
+    if (!asked.has(a.sessionId)) {
+      asked.add(a.sessionId);
       await wks.call('notifications.post', { title: 'Agent needs you', body: a.sessionId });
     }
   });
@@ -327,7 +330,7 @@ const wks = connect();
 
 ## Widgets
 
-Widgets are drawn by the same renderer as panes, so they exist in the Electron app and the web app and not in the native app, which has no widget board.
+Widgets are drawn by the same renderer as panes, so they exist only in the Electron app, not in the native app, which has no widget board.
 
 A **widget** is a small, glanceable view pinned to a *project directory*. It lives in the inspector rail's Project board, keyed by the agent's cwd, so several agents working in one repo all see the same board.
 
@@ -375,7 +378,7 @@ Schema version is `"apiVersion": "1"` (the loader rejects anything else). The lo
 - `version`, your plugin's release version (semver-ish, e.g. `"1.4.0"`; an optional leading `v` is fine). Optional, but it's what powers update detection: the Plugins Manager re-fetches your repo's manifest and offers **Update** only when the published `version` is higher than the installed one. Omit it and the plugin can still be reinstalled, but never reports an update. Bump it on every release.
 - `server`, the sidecar process: `command` (required when `server` is set), `args`, `port`, `health` (a path, e.g. `/health`). The pane's webview loads the plugin's panes from `http://127.0.0.1:<port><path>` directly. Which Node a `command` of exactly `node` runs on depends on the host; see "which Node your sidecar runs on".
 - `ui`, instead of `server`, a subdir of static assets the hub serves itself at `/plugins/ui/<id>/`. This is a webview plugin with no sidecar process. Only the named subdir is exposed (not `plugin.json` or `.bus-token`).
-- `panes`, pane types injected into the UI of the Electron app and the web app. Each: `type` (unique id), `title`, `icon`, `path` (the URL path served for the pane), and `scope` (`global` = Overview only, `agent` = inside an agent workspace and gets its sessionId/cwd, `both` = wherever you are, the default).
+- `panes`, pane types injected into the Electron app's UI. Each: `type` (unique id), `title`, `icon`, `path` (the URL path served for the pane), and `scope` (`global` = Overview only, `agent` = inside an agent workspace and gets its sessionId/cwd, `both` = wherever you are, the default).
 - `widgets`, glanceable views for a project's widget board (see widgets). Each: `id` (unique within your plugin), `title`, `icon`, `path`, and `sizes` (any of `small` / `medium` / `large`; omitted = `["small"]`).
 - `hotkeys`, each with `id`, `default` (e.g. `ctrl+shift+a`), and `command`, which is either `open-pane:<paneType>` or `emit:<eventType>`.
 - `settings`, typed settings the hub stores and the Electron app renders in Settings. Each: `key`, `label`, `type` (`boolean`/`number`/`string`/`select`), `default`, `options` (for `select`), `help`, and `secret` (masked write-only PAT/API-key handling, covered under Settings below). Delivered into the webview as `window.__WKS_SETTINGS__` (secrets redacted) + a `wks-settings` event.
@@ -389,11 +392,11 @@ Schema version is `"apiVersion": "1"` (the loader rejects anything else). The lo
 
 A sidecar may contribute `launchIntegration: { version: 1, agents: ["claude", "codex"], prepareMethod: "your.plugin.prepareLaunch" }`. Declare that exact method in `provides` and register it on the existing scoped bus. The loader requires a sidecar, version 1, and a method within the plugin's namespace.
 
-Today the integration is chosen in the Electron app's Spawn agent dialog; the native app's New Agent has no picker for one. When a user selects it, the host calls it before launch with `{ version: 1, agent, cwd, model?, resume, provider? }`. Codex's `provider` contains only the resolved ID and optional upstream base URL. The request omits raw config, credentials and inherited environment.
+The native app's New Agent has no picker for an integration; only the deprecated Electron app's Spawn agent dialog offers one. A `launch.spawn` call can also name it with `launchIntegrationId`. When one is selected, the host calls it before launch with `{ version: 1, agent, cwd, model?, resume, provider? }`. Codex's `provider` contains only the resolved ID and optional upstream base URL. The request omits raw config, credentials and inherited environment.
 
 Return optional `env` (string map) and `args` (string array): the host overlays the child environment and appends arguments after profile/host arguments. It rejects extra fields, nulls, NUL characters and oversized patches. Executable and cwd overrides are not allowed. Errors stop the launch; None bypasses the hook entirely.
 
-The selected plugin ID persists with the workspace and runs again on resume. Current entry points are local Claude PTY/stream and Codex managed/hybrid sessions launched from the Electron app. This is a trusted-sidecar contribution. The [Headroom example](https://github.com/DJTouchette/workspacer/blob/master/plugins/examples/headroom/README.md) uses supervisor-issued `HUB_TOKEN` and `WKS_SETTINGS`, with no runtime npm dependencies. See the [full contract](https://github.com/DJTouchette/workspacer/blob/master/docs/launch-integrations.md) for limits and [setup instructions](docs-electron.html#launch-integrations).
+The selected plugin ID persists with the workspace and runs again on resume. The hub runs it only for Claude and Codex launches, and only for a provider your `agents` lists. This is a trusted-sidecar contribution. The [Headroom example](https://github.com/DJTouchette/workspacer/blob/master/plugins/examples/headroom/README.md) uses supervisor-issued `HUB_TOKEN` and `WKS_SETTINGS`, with no runtime npm dependencies. See the [full contract](https://github.com/DJTouchette/workspacer/blob/master/docs/launch-integrations.md) for limits and [setup instructions](docs-electron.html#launch-integrations).
 
 ## The bus protocol
 
@@ -438,12 +441,12 @@ Path tokens such as `${pluginDir}` and `${agentCwd}` remain useful routing place
 
 ### common host capabilities
 
-The methods the host registers today are provided by the Rust hub itself, in the native app and under `workspacer serve` alike; the Electron app registers a few desktop-only ones on top. They are the same surface the MCP facade re-exposes as tools. The ones you'll reach for first:
+The methods the host registers today are provided by the Rust hub itself, in the native app and under `workspacer serve` alike (the deprecated Electron app registers a few desktop-only ones on top). They are the same surface the MCP facade re-exposes as tools. The ones you'll reach for first:
 
 - `sessions.snapshots`, running agents with state / usage / pending asks.
 - `sessions.sendMessage`, send a prompt to an agent (`{ sessionId, text }`).
 - `launch.spawn`, start a new agent (returns its sessionId). There is no `agents.kill`; terminate one with `sessions.signal` (`{ sessionId, signal: 'SIGKILL' }`).
-- `notifications.post`, notify the user (`{ title, body }` at minimum). What happens next depends on the host. In the Electron app every call lands in the in-app notification center (the bell in the top bar) and, unless the user disabled OS notifications or you pass `inAppOnly: true`, also shows a clickable desktop notification. Under the native app and `workspacer serve` the call succeeds and the hub writes the title and body to its log; nothing is shown yet, so do not make it your only signal there. Optional in the Electron app: `level` (`info`|`success`|`warn`|`error`), `source` (shown in the center, e.g. `"plugin:ci"`), a click target (`sessionId` to focus that agent, `paneType` to open your pane, or `url`), `key` (same-key replaces instead of stacking), `silent` (no toast, history only).
+- `notifications.post`, notify the user (`{ title, body }` at minimum). The hub writes the title and body to its log and publishes them to every connected client as `notifications.posted`, and each client decides how to show it. The native app shows it as a notice in its window and, when the window is not focused, also as a clickable OS notification; pass `sessionId` and the click opens that session. `silent: true` or `inAppOnly: true` keeps it to the in-window notice. With no client attached (a bare `workspacer serve`) only the log line remains, so do not make it your only signal there. The hub also passes on `level` (`info`|`success`|`warn`|`error`), `key`, `paneType`, `paneSection` and `url` for clients that use them; the native app does not.
 - `sessions.approve` / `sessions.answer` / `sessions.signal`, resolve an approval, answer an AskUserQuestion, send a signal.
 - `sessions.snapshot` / `sessions.transcript` / `sessions.conversation`, live session state and history.
 - `fs.read` / `fs.write` / `fs.watch` / `search.project`, host file I/O and search. Manifest paths document intended use but do not sandbox enabled code.
@@ -484,22 +487,21 @@ Events are fire-and-forget pub/sub (state changes, lifecycle, UI activity). Decl
 
 ### consume: events the fleet publishes to you
 
-- `sessions.stateChanged`, an agent's live state changed. This is the workhorse wake-up signal, bridged from claudemon: the sessionId, the triggering hook event, mode, and cwd. For context %, token/cost, and pending approvals, call `sessions.snapshots` or consume `sessions.snapshot`. (There are no `agent.spawned` / `agent.done` / `agent.terminated` events today.)
-- `sessions.snapshot`, a per-agent snapshot (state + usage), published by the hub. **The conversation on it is a bounded window, not the whole transcript**, because this fires on every flush of every session and shipping full history would push megabytes a second at every subscriber. You get the newest turns plus `conversationOffset`, the absolute index of the array's first turn (absolute index = `conversationOffset` + array index); tool-call and file-change lists are tailed and their payloads truncated the same way. Need only to know *that* something changed? Treat it as a wake-up and re-query `sessions.snapshots`, which is what the catalog's `fleet-radar` does, and it is immune to payload changes. Need the actual transcript? Call `sessions.conversation` with `{ sessionId, sinceSeq, limit }`, which returns the items after a sequence instead of the whole log; `limit` keeps only the newest N, and the reply's `window_first_seq` is greater than its `first_seq` while older items remain.
+- `sessions.snapshot`, a per-agent snapshot (state + usage), published by the hub whenever that session's row changes. This is the workhorse wake-up signal. It carries the `sessionId`, `mode` (`input`, `responding`, `approval`, `question` or `stopped`), `cwd`, `last_event` (the latest hook, e.g. `Stop`) and the pending approval or question, among the rest of the row. It arrives on every change, not only on a transition, so remember each session's last `mode` if you want to act once per state change. A session that ends gets a last snapshot with `mode: "stopped"`; there are no separate spawned / done / terminated events. **The conversation on it is a bounded window, not the whole transcript**, because this fires on every flush of every session and shipping full history would push megabytes a second at every subscriber. You get the newest turns plus `conversationOffset`, the absolute index of the array's first turn (absolute index = `conversationOffset` + array index); tool-call and file-change lists are tailed and their payloads truncated the same way. Need only to know *that* something changed? Treat it as a wake-up and re-query `sessions.snapshots`, which is what the catalog's `fleet-radar` does, and it is immune to payload changes. Need the actual transcript? Call `sessions.conversation` with `{ sessionId, sinceSeq, limit }`, which returns the items after a sequence instead of the whole log; `limit` keeps only the newest N, and the reply's `window_first_seq` is greater than its `first_seq` while older items remain.
 - `sessions.statusline`, the context % / cost / rate-limit status line for an agent.
 - `workflow.started` / `workflow.completed` / `workflow.failed`, a workflow run started, finished, or failed; `workflow.agent.finished`, one agent in a run reached done/failed.
-- `ui.pane.opened` / `ui.pane.focused` / `ui.tab.focused`, renderer activity naming which pane or tab the user is looking at (subscribe to `ui.*` to follow focus). Published by the Electron app and the web app only; the native app has no panes and sends none of these.
+- `ui.pane.opened` / `ui.pane.focused` / `ui.tab.focused`, renderer activity naming which pane or tab the user is looking at (subscribe to `ui.*` to follow focus). Published by the Electron app only; the native app has no panes and sends none of these.
 - `fs.changed`, a file you're watching changed (paired with the `fs.watch` capability).
-- `sidecar.*` / `plugin.*`, plugin supervisor and lifecycle state (these back the health colors in the Electron app's Plugins Manager).
+- `sidecar.*` / `plugin.*`, plugin supervisor and lifecycle state (the Electron app's Plugins Manager draws its health colors from these).
 
 Subscribing to a namespace (`sessions.*`, `ui.*`, `sidecar.*`) is the easy way to catch a whole family without listing each type.
 
 ### emit: events you publish
 
 - **Your own namespaced events**, anything under your plugin's namespace, e.g. `example.hello.tick`. Declare each type (or a `myplugin.*` wildcard) in `emits`. Other plugins can `consume` them.
-- `command.focus_agent` (`data: { sessionId }`), ask whichever window is open to focus an agent. The native app honours it, as do the Electron app and the web app. `command.open_spawn_dialog` opens the new-agent form for the person to confirm; `command.spawn_agent` is acted on by the Electron renderer only. The `command.*` namespace is the "ask the host to do something" channel: you publish, the client acts. A hotkey can fire one directly with `"command": "emit:<eventType>"`.
+- `command.focus_agent` (`data: { sessionId }`), ask whichever window is open to focus an agent. The native app honours it, as does the Electron app. `command.open_spawn_dialog` opens the new-agent form for the person to confirm; `command.spawn_agent` is acted on by the Electron renderer only. The `command.*` namespace is the "ask the host to do something" channel: you publish, the client acts. A hotkey can fire one directly with `"command": "emit:<eventType>"`.
 - `command.run_action` (`data: { action, digit? }`) runs one keyboard action by registry id, the command layer's vocabulary as an event. In the Electron app that is its whole action registry: `zoom-pane`, `next-tab`, `toggle-sidebar`, `chat-scroll-down`, `jump-pinned` (+ `digit`), and so on. The native app applies the ones it has a screen for (session navigation, the new-agent form, settings, review) and says so when it has not. Navigation-grade only on both: the client validates the id and refuses the decision verbs (`approve-attention`/`deny-attention`), since approvals ride their own scoped facade tools.
-- `notifications.posted`, fire-and-forget path into the in-app notification center (same `data` fields as the `notifications.post` capability). Every connected client running the web renderer (the Electron app, the web app) ingests it; the native app does not listen for it. If the window isn't focused when it arrives, it auto-escalates to a clickable OS notification (browser notification on web), so it is never invisible. The difference from the capability is delivery semantics (broadcast, no ack, OS only when unwatched) rather than reach.
+- Not `notifications.posted`: the hub publishes it (from `notifications.post` and its own job notices), and it refuses that topic from a plugin. Call the `notifications.post` capability instead; the hub turns it into the event every client receives.
 
 ## Settings
 
@@ -542,11 +544,11 @@ The hub loads the directory at startup and emits `plugin.loaded`. For a tighter 
 workspacer plugin dev ./my-hello     # watch → rebuild → hot-reload → tail logs
 ```
 
-A webview plugin needs no build step: edit the files and reopen the pane in the Electron app or the web app. A sidecar with an `install` step is rebuilt before reload. The Electron app's Plugins Manager has an Enable/Disable toggle that writes a `.disabled` marker and reloads, so you can flip a plugin off without uninstalling it; anywhere else, create or delete that file yourself and restart the hub.
+A webview plugin needs no build step: edit the files and reopen the pane in the Electron app. A sidecar with an `install` step is rebuilt before reload. The Electron app's Plugins Manager has an Enable/Disable toggle that writes a `.disabled` marker and reloads, so you can flip a plugin off without uninstalling it; anywhere else, create or delete that file yourself and restart the hub.
 
 ## Publishing
 
-A plugin is just a folder in a git repo. To share one, push it to **its own GitHub repo** with `plugin.json` at the root, then install it by reference. Install-by-reference is a feature of the Plugins Manager, which lives in the Electron app and the web app; the bullets below describe it. A native-app user installs by hand, as in your first plugin: copy the built folder into the app's plugins directory and restart. So if you want native users, commit a prebuilt sidecar or one with no build step.
+A plugin is just a folder in a git repo. To share one, push it to **its own GitHub repo** with `plugin.json` at the root, then install it by reference. Install-by-reference is a feature of the Plugins Manager, which lives only in the deprecated Electron app; the bullets below describe it. A native-app user installs by hand, as in your first plugin: copy the built folder into the app's plugins directory and restart. So if you want native users, commit a prebuilt sidecar or one with no build step.
 
 - **Install** from the Plugins Manager by pasting an `owner/repo` reference (or a full URL, a `/tree/<ref>` URL, or a direct `.tar.gz` URL). work{spacer} downloads it, runs the manifest's `install` build step, and loads it.
 - Installation is the **trusted-install** model, like a VS Code extension: it downloads and runs code from the internet, so the confirmation shows the manifest before enabling it. Extraction is zip-slip-guarded and atomic; manifest capability/path fields do not sandbox runtime access.
