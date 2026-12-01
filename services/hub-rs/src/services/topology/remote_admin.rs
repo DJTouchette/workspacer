@@ -464,10 +464,11 @@ impl Network {
     }
 }
 pub(crate) fn install(
-    mut options: Options,
+    registrar: &mut crate::Registrar,
+    options: &Options,
     port: Option<u16>,
     hosts: crate::server::policy::TrustedHosts,
-) -> Options {
+) {
     let proxy = port.map(|_| Proxy {
         hosts,
         configured: options
@@ -497,7 +498,7 @@ pub(crate) fn install(
         "remote.setSharing",
     ] {
         let network = network.clone();
-        options = options.handler(method, move |caller, params| {
+        registrar.handler(method, move |caller, params| {
             let network = network.clone();
             async move { network.call(&caller, method, &params).await }
         });
@@ -510,14 +511,13 @@ pub(crate) fn install(
         "remote.tokenRevoke",
     ] {
         let pairings = pairings.clone();
-        options = options.handler(method, move |caller, params| {
+        registrar.handler(method, move |caller, params| {
             let pairings = pairings.clone();
             async move {
                 tokio::task::spawn_blocking(move || pairings.call(&caller, method, &params)).await?
             }
         });
     }
-    options
 }
 
 #[cfg(test)]

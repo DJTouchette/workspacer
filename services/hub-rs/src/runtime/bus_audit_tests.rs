@@ -9,19 +9,7 @@ struct Mailbox {
     closed: watch::Receiver<bool>,
 }
 fn core() -> Core {
-    Core {
-        federation: Default::default(),
-        peers: HashMap::new(),
-        providers: BTreeMap::new(),
-        missing_reported: BTreeSet::new(),
-        pending: HashMap::new(),
-        demand_counts: BTreeMap::new(),
-        seq: 0,
-        event_seq: 0,
-        options: Options::default(),
-        jobs: tokio::task::JoinSet::new(),
-        last_revalidation: Instant::now(),
-    }
+    Core::fixture(Options::default())
 }
 fn peer(core: &mut Core, id: u64, identity: Identity, capacity: usize) -> Mailbox {
     let (reliable, rx) = mpsc::channel(capacity);
@@ -814,8 +802,9 @@ async fn disk_revalidation_closes_revoked_downgraded_and_facade_or_provider_narr
         let mut record = crate::auth::mint(&path, scope, "fixture").unwrap();
         record.facade_authority = change == "facade-revoked";
         crate::auth::save(&path, &[record.clone()]).unwrap();
-        let mut core = core();
-        core.options.scoped_tokens = Some(path.clone());
+        let mut options = Options::default();
+        options.scoped_tokens = Some(path.clone());
+        let mut core = Core::fixture(options);
         let mut mailbox = peer(
             &mut core,
             1,
@@ -886,9 +875,10 @@ async fn editing_legacy_profile_metadata_neither_disconnects_nor_narrows_spawn_s
         .insert("profilesAllowed".into(), json!(["work"]));
     record.metadata.insert("yoloAllowed".into(), true.into());
     crate::auth::save(&path, &[record.clone()]).unwrap();
-    let mut core = core();
-    core.options.control_plane_only = true;
-    core.options.scoped_tokens = Some(path.clone());
+    let mut options = Options::default();
+    options.control_plane_only = true;
+    options.scoped_tokens = Some(path.clone());
+    let mut core = Core::fixture(options);
     let mut caller = peer(
         &mut core,
         1,

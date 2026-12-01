@@ -126,14 +126,6 @@ pub struct Sources {
 }
 
 impl Sources {
-    pub(crate) fn from_options(options: &crate::Options) -> Self {
-        Self {
-            layout: options.layout.clone(),
-            upstream_layout: options.upstream_layout.clone(),
-            open: options.session_open.clone(),
-            terminals: options.terminals.clone(),
-        }
-    }
     fn layout_document(&self) -> Value {
         if let Some(upstream) = &self.upstream_layout {
             return upstream.read().unwrap().clone();

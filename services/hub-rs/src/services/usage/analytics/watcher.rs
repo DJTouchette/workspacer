@@ -7,8 +7,8 @@ pub struct Watcher {
     profiles: Arc<crate::services::accounts::profiles::Profiles>,
     home: PathBuf,
     cancelled: tokio::sync::watch::Sender<bool>,
-    lifecycle: Option<Arc<crate::services::launch::agent_lifecycle::Lifecycle>>,
-    replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
+    /// Host metadata for each session row (launch, replacement lineage).
+    enrichers: crate::services::sessions::snapshots::SnapshotEnrichers,
 }
 impl Watcher {
     pub fn new(
@@ -24,8 +24,7 @@ impl Watcher {
             profiles,
             home,
             cancelled,
-            lifecycle: None,
-            replacements: None,
+            enrichers: Default::default(),
         })
     }
     pub fn close(&self) {
@@ -130,11 +129,8 @@ impl Watcher {
             .context("analytics session source returned invalid rows")?
             .iter()
             .map(|row| {
-                crate::services::sessions::snapshots::with_host_metadata(
-                    crate::services::sessions::snapshots::compat(row.clone()),
-                    self.lifecycle.as_deref(),
-                    self.replacements.as_deref(),
-                )
+                self.enrichers
+                    .apply(crate::services::sessions::snapshots::compat(row.clone()))
             })
             .collect::<Vec<_>>();
         sessions.store(rows.len(), std::sync::atomic::Ordering::Relaxed);
@@ -209,24 +205,25 @@ impl Watcher {
         }
     }
 }
-pub fn install(
-    mut options: crate::Options,
+pub(crate) fn install(
+    registrar: &mut crate::Registrar,
     service: Arc<Analytics>,
+    engine: Option<claudemon::daemon::embedded::EmbeddedClient>,
     profiles: Arc<crate::services::accounts::profiles::Profiles>,
     home: PathBuf,
-) -> (crate::Options, Arc<Watcher>) {
-    let mut watcher = Watcher::new(service, options.engine.clone(), profiles, home);
+    enrichers: crate::services::sessions::snapshots::SnapshotEnrichers,
+) -> Arc<Watcher> {
+    let mut watcher = Watcher::new(service, engine, profiles, home);
     let inner = Arc::get_mut(&mut watcher).expect("new watcher has one owner");
-    inner.lifecycle = options.launch_lifecycle.clone();
-    inner.replacements = options.replacements.clone();
+    inner.enrichers = enrichers;
     for method in ["analytics.summary", "analytics.recent"] {
         let watcher = watcher.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let watcher = watcher.clone();
             async move { watcher.query(method, params).await }
         });
     }
-    (options, watcher)
+    watcher
 }
 /// What a pass is for: an explicit analytics query folds everything that
 /// changed; the watcher's background pass is throttled and reads archived

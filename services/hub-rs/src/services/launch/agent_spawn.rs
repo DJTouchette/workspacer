@@ -371,6 +371,13 @@ impl SpawnCoordinator {
     fn has_fleet_ancestor(&self, parent: &str) -> bool {
         let records = self.lifecycle.records();
         let replacements = self.replacements.lock().unwrap().clone();
+        // This coordinator's own lifecycle and replacement state, in the
+        // order `Services` registers them.
+        let mut enrichers = crate::services::sessions::snapshots::SnapshotEnrichers::default();
+        enrichers.register(self.lifecycle.clone());
+        if let Some(state) = &replacements {
+            enrichers.register(state.clone());
+        }
         let mut next = parent.to_owned();
         let mut seen = std::collections::BTreeSet::new();
         // Permission preference only: no token scope/host authority is inferred.
@@ -399,11 +406,7 @@ impl SpawnCoordinator {
             if row["hub"].as_str().is_some_and(|hub| !hub.is_empty()) {
                 return false;
             }
-            let row = crate::services::sessions::snapshots::with_host_metadata(
-                row,
-                Some(self.lifecycle.as_ref()),
-                replacements.as_deref(),
-            );
+            let row = enrichers.apply(row);
             if row["isWakeTarget"] == true {
                 return true;
             }

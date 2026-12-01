@@ -3,6 +3,7 @@
 //! that must not replay an uncertain send (the queue) decide from structure,
 //! never from error wording.
 use super::Sessions;
+use crate::services::sessions::fleet_hooks::TrackedSend;
 use anyhow::anyhow;
 use claudemon::{
     daemon::embedded::CommandRejected,
@@ -121,10 +122,8 @@ impl Sessions {
                 let label = self.sender_label(from);
                 format!(
                     "{}{text}",
-                    crate::services::fleet::fleet_messages::sender_header(
-                        from,
-                        label.as_deref().unwrap_or("")
-                    )
+                    self.fleet
+                        .sender_header(from, label.as_deref().unwrap_or(""))
                 )
             }
             None => text.to_owned(),
@@ -163,8 +162,8 @@ impl Sessions {
         uuid: Option<&str>,
     ) -> Option<MessageOutcome> {
         // A replaced manager routes elsewhere; never revive its old life.
-        if let Some(state) = &self.replacements {
-            if state.wake_target(id).ok().as_deref() != Some(id) {
+        if let Some(lineage) = &self.lineage {
+            if lineage.wake_target(id).ok().as_deref() != Some(id) {
                 return None;
             }
         }
@@ -236,47 +235,29 @@ impl Sessions {
         } else {
             MessageSender::Human
         };
-        if let Some(tracker) = &self.message_tracker {
-            let target = match &self.replacements {
-                // Pure routing lookup: a failure here sent nothing.
-                Some(state) => match state.wake_target(id) {
-                    Ok(target) => target,
-                    Err(error) => return MessageOutcome::Rejected(error),
-                },
-                None => id.into(),
+        if let Some(lineage) = &self.lineage {
+            // Pure routing lookup: a failure here sent nothing.
+            let target = match lineage.wake_target(id) {
+                Ok(target) => target,
+                Err(error) => return MessageOutcome::Rejected(error),
             };
-            let result =
-                match crate::services::fleet::manager_replacements::messages::send_engine_with(
-                    &self.engine,
-                    tracker,
-                    &target,
-                    text,
-                    &[],
-                    delivery,
-                    sender,
-                    uuid,
-                    images,
-                )
+            let result = match lineage
+                .send(&self.engine, &target, text, delivery, sender, uuid, images)
                 .await
-                {
-                    Ok(result) => result,
-                    // The tracker's own bookkeeping failed somewhere around the
-                    // send (hold journal, finish record): it may have gone out.
-                    Err(error) => return MessageOutcome::Uncertain(error),
-                };
-            return match result.outcome {
-                crate::services::fleet::manager_replacements::SendOutcome::Accepted => {
-                    MessageOutcome::Delivered(result.wire())
+            {
+                Ok(result) => result,
+                // The tracker's own bookkeeping failed somewhere around the
+                // send (hold journal, finish record): it may have gone out.
+                Err(error) => return MessageOutcome::Uncertain(error),
+            };
+            return match result {
+                TrackedSend::Accepted(wire) => MessageOutcome::Delivered(wire),
+                TrackedSend::Rejected(reason) => {
+                    MessageOutcome::Rejected(anyhow!("message delivery rejected: {reason}"))
                 }
-                crate::services::fleet::manager_replacements::SendOutcome::Rejected {
-                    reason,
-                    ..
-                } => MessageOutcome::Rejected(anyhow!("message delivery rejected: {reason}")),
-                crate::services::fleet::manager_replacements::SendOutcome::Uncertain(reason) => {
-                    MessageOutcome::Uncertain(anyhow!(
-                        "message delivery outcome is unknown; do not retry automatically: {reason}"
-                    ))
-                }
+                TrackedSend::Uncertain(reason) => MessageOutcome::Uncertain(anyhow!(
+                    "message delivery outcome is unknown; do not retry automatically: {reason}"
+                )),
             };
         }
         let mut payload = json!({"text":text,"delivery":delivery,"sender":sender});

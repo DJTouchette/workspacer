@@ -3,7 +3,7 @@
 //! A method's namespace is the text before its first `.` (`sessions` in
 //! `sessions.list`). [`OWNERS`] gives each namespace its one owning context
 //! (domain model, section 3). The runtime records which context's `install`
-//! registered each handler (`Options::enter`), and
+//! registered each handler (`Registrar::enter`), and
 //! [`registration_violations`] holds every registration to this table.
 //!
 //! Today's method names do not all follow their context: `claude.*` and

@@ -189,22 +189,17 @@ impl Progress {
         Ok(json!({"deliveredTo":parent}))
     }
 }
-pub(crate) fn install(mut options: crate::Options) -> crate::Options {
-    let Some(engine) = options.engine.clone() else {
-        return options;
+pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::services::Services) {
+    let Some(engine) = services.host.engine.clone() else {
+        return;
     };
-    let lookup = crate::services::fleet::local_lookup(&options);
-    let deliver = engine_delivery(&options, engine);
-    let mut service = Progress::new(lookup, deliver);
-    service.remote = options.remote_receiver.clone().map(|receiver| {
-        receiver
-            as Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>
-    });
-    if let Some(state) = options.replacements.clone() {
+    let deliver = engine_delivery(services.message_tracker.clone(), engine);
+    let mut service = Progress::new(services.local_lookup(), deliver);
+    if let Some(state) = services.replacements.clone() {
         service = service.with_replacements(state);
     }
     let service = Arc::new(service);
-    options = options.handler("agents.reportProgress", move |_, params| {
+    registrar.handler("agents.reportProgress", move |_, params| {
         let service = service.clone();
         async move {
             service
@@ -212,14 +207,12 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
                 .await
         }
     });
-    options
 }
 
 pub(crate) fn engine_delivery(
-    options: &crate::Options,
+    tracker: Option<Arc<crate::services::fleet::manager_replacements::MessageTracker>>,
     engine: claudemon::daemon::embedded::EmbeddedClient,
 ) -> Deliver {
-    let tracker = options.message_tracker.clone();
     let deliver: Deliver = Arc::new(move |id, text| {
         let engine = engine.clone();
         let tracker = tracker.clone();

@@ -318,10 +318,12 @@ pub async fn run(scratch: &Path) -> Result<()> {
     options = test_support::with_execution(options, state.clone());
     let routing = Arc::new(routing::RoutingService::open(root.clone())?);
     let callbacks = state.clone();
-    options = test_support::after_services(options, move |options| {
+    options = test_support::after_services(options, move |registrar, _| {
         let state = callbacks.clone();
         let route = routing.clone();
-        let options = options.handler("agents.dispatchReplay", move |caller, params| {
+        // The receiver and the routing service registered these; the fixture
+        // answers them itself.
+        registrar.replace_handler("agents.dispatchReplay", move |caller, params| {
             let state = state.clone();
             async move {
                 match state.replay.load(Ordering::SeqCst) {
@@ -332,7 +334,7 @@ pub async fn run(scratch: &Path) -> Result<()> {
                 }
             }
         });
-        let options = options.handler("routing.select", move |_, params| {
+        registrar.replace_handler("routing.select", move |_, params| {
             let route = route.clone();
             async move {
                 route.select(
@@ -342,7 +344,7 @@ pub async fn run(scratch: &Path) -> Result<()> {
                 )
             }
         });
-        let mut options = options.handler("config.get", {
+        registrar.handler("config.get", {
             let config = config.clone();
             move |_, _| {
                 let config = config.clone();
@@ -356,9 +358,8 @@ pub async fn run(scratch: &Path) -> Result<()> {
             "sessions.conversation",
         ] {
             let state = callbacks.clone();
-            options=options.handler(method,move|_,params|{let state=state.clone();async move{Ok(match method{"sessions.snapshot"=>state.lookup(params["sessionId"].as_str().unwrap_or("")).unwrap_or(Value::Null),"sessions.conversation"=>json!({"items":[{"kind":"user_message","text":"fixture task"},{"kind":"assistant_text","text":state.replies.lock().unwrap().get(params["sessionId"].as_str().unwrap_or("")).cloned().unwrap_or_default()}]}),_=>json!(state.rows.lock().unwrap().values().cloned().collect::<Vec<_>>())})}});
+            registrar.handler(method,move|_,params|{let state=state.clone();async move{Ok(match method{"sessions.snapshot"=>state.lookup(params["sessionId"].as_str().unwrap_or("")).unwrap_or(Value::Null),"sessions.conversation"=>json!({"items":[{"kind":"user_message","text":"fixture task"},{"kind":"assistant_text","text":state.replies.lock().unwrap().get(params["sessionId"].as_str().unwrap_or("")).cloned().unwrap_or_default()}]}),_=>json!(state.rows.lock().unwrap().values().cloned().collect::<Vec<_>>())})}});
         }
-        options
     });
     let hub = Hub::start(options)?;
     let address = hub.ready().await?.unwrap();

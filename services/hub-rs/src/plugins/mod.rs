@@ -5,7 +5,7 @@ pub mod launch;
 pub mod manifest;
 pub mod settings;
 pub mod supervisor;
-use crate::{Caller, Handle, Options, protocol::Event};
+use crate::{Caller, Handle, protocol::Event};
 use anyhow::{Result, anyhow, bail};
 use manifest::Manifest;
 use serde_json::{Value, json};
@@ -325,7 +325,7 @@ fn token(dir: &Path) -> Result<String> {
     Ok(token)
 }
 pub type SharedManager = Arc<tokio::sync::Mutex<Manager>>;
-pub fn handlers(mut options: Options, manager: SharedManager) -> Options {
+pub fn handlers(registrar: &mut crate::Registrar, manager: SharedManager) {
     for method in [
         "plugins.list",
         "plugins.manifests",
@@ -337,7 +337,7 @@ pub fn handlers(mut options: Options, manager: SharedManager) -> Options {
         "plugins.revokePaneToken",
     ] {
         let manager = manager.clone();
-        options = options.handler(method, move |caller: Caller, params| {
+        registrar.handler(method, move |caller: Caller, params| {
             let manager = manager.clone();
             async move {
                 let mut m = manager.lock().await;
@@ -400,5 +400,4 @@ pub fn handlers(mut options: Options, manager: SharedManager) -> Options {
             }
         });
     }
-    options
 }

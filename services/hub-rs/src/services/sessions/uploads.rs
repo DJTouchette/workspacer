@@ -1,5 +1,4 @@
 //! Attachment spill runs under the same OS identity as the execution backend.
-use crate::Options;
 use anyhow::{Result, bail};
 use base64::Engine;
 use serde::Deserialize;
@@ -109,9 +108,8 @@ fn within_envelope(params: &Value) -> bool {
     }
     serde_json::to_writer(Budget((MAX_BYTES / 3 + 1) * 4 + 16 * 1024), params).is_ok()
 }
-pub(crate) fn install_front(options: Options, hub: crate::Handle) -> Options {
-    let forward = options.uploads_to_worker;
-    options.handler("files.upload", move |_, params| {
+pub(crate) fn install_front(registrar: &mut crate::Registrar, forward: bool, hub: crate::Handle) {
+    registrar.handler("files.upload", move |_, params| {
         let hub = hub.clone();
         async move {
             if forward {
@@ -130,16 +128,17 @@ pub(crate) fn install_front(options: Options, hub: crate::Handle) -> Options {
                 tokio::task::spawn_blocking(move || store(params, &directory())).await?
             }
         }
-    })
+    });
 }
-pub(crate) fn install(options: Options) -> Options {
-    options.handler("files.receiveUpload", |_, params| async move {
+pub(crate) fn install(registrar: &mut crate::Registrar) {
+    registrar.handler("files.receiveUpload", |_, params| async move {
         tokio::task::spawn_blocking(move || store(params, &directory())).await?
-    })
+    });
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Options;
     #[tokio::test]
     async fn public_upload_forwards_once_with_receiver_authority_and_never_falls_back() {
         use std::sync::{

@@ -14,7 +14,8 @@ async fn saved_owner_preferences_reach_select_preview_and_reopened_service() {
     let mut options = Options::default();
     options.control_plane_only = true;
     options.scoped_tokens = Some(tokens);
-    let hub = Hub::start(install(options, routing, None, sink.handle())).unwrap();
+    install(options.registrar(), routing, None, None, sink.handle());
+    let hub = Hub::start(options).unwrap();
     hub.ready().await.unwrap();
     let owner = Client::connect(&hub.handle()).await.unwrap();
     let view = owner
@@ -224,9 +225,13 @@ async fn operator_preview_reads_fresh_usage_redacts_private_policy_and_never_pro
     let mut options = Options::default();
     options.control_plane_only = true;
     options.scoped_tokens = Some(tokens);
-    options.external_claudemon = Some(external.clone());
-    let mut options = install(options, routing.clone(), None, sink.handle());
-    options.external_claudemon = None;
+    install(
+        options.registrar(),
+        routing.clone(),
+        None,
+        Some(external.clone()),
+        sink.handle(),
+    );
     let hub = Hub::start(options).unwrap();
     hub.ready().await.unwrap();
     let client = Client::from_connection(

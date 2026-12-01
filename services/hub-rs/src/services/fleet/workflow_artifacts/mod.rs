@@ -6,9 +6,6 @@ use crate::services::{
     fleet::desktop_workflows::Artifacts, launch::agent_lifecycle::Lifecycle,
     usage::pricing::Pricing,
 };
-use crate::{Handle, Options};
-use anyhow::Result;
-use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,8 +13,8 @@ use std::{
     time::Duration,
 };
 use tokio::sync::watch;
-pub(crate) type Sink =
-    Arc<dyn Fn(String, Value, Value, Vec<Value>) -> BoxFuture<'static, Result<()>> + Send + Sync>;
+/// Where a scan's row update goes: the session service's sink.
+pub(crate) type Sink = crate::services::sessions::fleet_hooks::WorkflowSink;
 struct Entry {
     identity: Value,
     watch: state::Watch,
@@ -224,25 +221,27 @@ impl Service {
     }
 }
 /// Construct before Sessions installs its sink; start after its initial seed.
-pub(crate) fn prepare(mut options: Options, _hub: Handle) -> Options {
-    if let (Some(home), Some(config)) = (options.home_dir.clone(), options.config_dir.clone()) {
-        let (stop, _) = watch::channel(false);
-        let artifacts = Artifacts::new(home.clone(), config);
-        options.workflow_artifacts = Some(Arc::new(Service {
-            artifacts,
-            pricing: Pricing::new(home),
-            rows: options.session_snapshots.clone(),
-            lifecycle: options.launch_lifecycle.clone(),
-            watches: Default::default(),
-            misses: Default::default(),
-            cache: Default::default(),
-            telemetry: Default::default(),
-            sink: Default::default(),
-            stop,
-            task: Default::default(),
-        }));
-    }
-    options
+pub(crate) fn open(
+    home: std::path::PathBuf,
+    config: std::path::PathBuf,
+    rows: Arc<RwLock<BTreeMap<String, Value>>>,
+    lifecycle: Option<Arc<Lifecycle>>,
+) -> Arc<Service> {
+    let (stop, _) = watch::channel(false);
+    let artifacts = Artifacts::new(home.clone(), config);
+    Arc::new(Service {
+        artifacts,
+        pricing: Pricing::new(home),
+        rows,
+        lifecycle,
+        watches: Default::default(),
+        misses: Default::default(),
+        cache: Default::default(),
+        telemetry: Default::default(),
+        sink: Default::default(),
+        stop,
+        task: Default::default(),
+    })
 }
 
 #[cfg(test)]

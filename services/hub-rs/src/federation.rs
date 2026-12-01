@@ -493,8 +493,8 @@ async fn run_link(hub: Handle, link: Arc<Link>) {
 }
 /// Registration is internal; the public entry point independently checks actual
 /// owner provenance rather than treating a scoped operator as wake authority.
-pub(crate) fn install_resume(options: crate::Options, routes: Routes) -> crate::Options {
-    options.handler("federation.resumePeer", move |caller, params| {
+pub(crate) fn install_resume(registrar: &mut crate::Registrar, routes: Routes) {
+    registrar.handler("federation.resumePeer", move |caller, params| {
         let routes = routes.clone();
         async move {
             if !caller.authenticated_host
@@ -510,7 +510,7 @@ pub(crate) fn install_resume(options: crate::Options, routes: Routes) -> crate::
                 .ok_or_else(|| anyhow!("federation.resumePeer requires name"))?;
             Ok(json!({"ok":true,"resumed":routes.resume_peer(peer)?}))
         }
-    })
+    });
 }
 
 #[cfg(test)]

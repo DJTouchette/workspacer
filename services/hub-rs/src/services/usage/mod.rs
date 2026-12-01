@@ -13,36 +13,48 @@ pub mod pricing;
 pub mod routing;
 
 use crate::{
-    Handle, Options,
-    services::{accounts::profiles::Profiles, configured_dir, namespaces::Context},
+    Registrar,
+    services::{Services, accounts::profiles::Profiles, namespaces::Context},
 };
 use std::sync::Arc;
 
 /// Registers Usage & Routing: the routing service (with its usage sampler)
-/// and, when this hub owns an engine, the headless analytics store.
-pub(crate) fn install(options: Options, handle: &Handle) -> anyhow::Result<Options> {
-    let mut options = options.enter(Context::Usage);
-    if let Some(service) = options.routing.clone() {
-        let engine = options.engine.clone();
-        options = routing::install(options, service, engine, handle.clone());
+/// and, when this hub owns an engine, the headless analytics store, whose
+/// watcher it returns for the runtime to run.
+pub(crate) fn install(
+    registrar: &mut Registrar,
+    services: &Services,
+) -> anyhow::Result<Option<Arc<analytics::Watcher>>> {
+    registrar.enter(Context::Usage);
+    let host = &services.host;
+    if let Some(service) = services.routing.clone() {
+        routing::install(
+            registrar,
+            service,
+            host.engine.clone(),
+            services.external_claudemon.clone(),
+            services.handle.clone(),
+        );
     }
     // Catalog-only composition leaves analytics to the desktop provider.
     // An unavailable local source must not claim and shadow that capability.
-    if let (Some(directory), Some(home)) = (configured_dir(&options), options.home_dir.clone())
-        && options.engine.is_some()
+    let mut watcher = None;
+    if let (Some(directory), Some(home)) = (services.configured_dir(), host.home_dir.clone())
+        && host.engine.is_some()
     {
         let store = Arc::new(analytics::Analytics::open(
             directory.join("headless-analytics.sqlite"),
             Arc::new(pricing::Pricing::new(home.clone())),
         )?);
-        let (configured, watcher) = analytics::install(
-            options,
+        watcher = Some(analytics::install(
+            registrar,
             store,
+            host.engine.clone(),
             Arc::new(Profiles::new(directory.clone())),
             home,
-        );
-        options = configured;
-        options.analytics_watcher = Some(watcher);
+            services.enrichers.clone(),
+        ));
     }
-    Ok(options.leave())
+    registrar.leave();
+    Ok(watcher)
 }

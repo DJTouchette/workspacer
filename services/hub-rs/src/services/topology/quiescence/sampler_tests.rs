@@ -1,4 +1,5 @@
 use super::*;
+use crate::Options;
 use crate::{Hub, client::Client, protocol::Frame};
 use futures_util::future::BoxFuture;
 use std::sync::{

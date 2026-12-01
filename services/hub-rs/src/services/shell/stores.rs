@@ -1,4 +1,4 @@
-use crate::Options;
+use crate::Registrar;
 use crate::services::{
     platform::paths, shell::config::atomic_bytes, shell::layout::scrub_saved_document,
 };
@@ -288,7 +288,7 @@ fn quarantine(path: &Path, bytes: &[u8]) {
         let _ = file.write_all(bytes);
     }
 }
-pub(crate) fn install(mut options: Options, directory: PathBuf) -> Options {
+pub(crate) fn install(registrar: &mut Registrar, directory: PathBuf) {
     let service = Arc::new(Stores::new(directory));
     for method in [
         "layouts.list",
@@ -300,10 +300,9 @@ pub(crate) fn install(mut options: Options, directory: PathBuf) -> Options {
         "sessions.delete",
     ] {
         let service = service.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let service = service.clone();
             async move { tokio::task::spawn_blocking(move || service.call(method, params)).await? }
         });
     }
-    options
 }

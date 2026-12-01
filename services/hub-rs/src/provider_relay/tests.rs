@@ -1,4 +1,5 @@
 use super::*;
+use crate::Options;
 #[test]
 fn declarations_do_not_export_arbitrary_installed_handlers() {
     let available = BTreeSet::from([

@@ -23,7 +23,7 @@ pub(crate) mod links;
 pub(crate) mod model;
 pub(crate) mod remote;
 
-use crate::Options;
+use crate::Registrar;
 use anyhow::{Result, anyhow, bail};
 use credentials::Credentials;
 use model::{Comment, PullRequest, Threads};
@@ -355,7 +355,7 @@ impl Service {
     }
 }
 
-pub(crate) fn install(mut options: Options, service: Arc<Service>) -> Options {
+pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
     for method in [
         "pr.providers",
         "pr.detect",
@@ -367,12 +367,11 @@ pub(crate) fn install(mut options: Options, service: Arc<Service>) -> Options {
         "pr.resolve",
     ] {
         let service = service.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let service = service.clone();
             async move { service.call(method, params).await }
         });
     }
-    options
 }
 
 fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str> {

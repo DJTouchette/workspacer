@@ -5,7 +5,7 @@ pub(crate) mod diagnose;
 mod text;
 pub(crate) mod tools;
 use crate::{
-    Options,
+    Registrar,
     services::{launch::agent_lifecycle::Operation, shell::config::Config},
 };
 use anyhow::Result;
@@ -178,7 +178,11 @@ pub struct Service {
     generator: Arc<dyn Generate>,
 }
 impl Service {
-    fn new(config: Arc<Config>, home: PathBuf, engine: Option<EmbeddedClient>) -> Arc<Self> {
+    pub(crate) fn new(
+        config: Arc<Config>,
+        home: PathBuf,
+        engine: Option<EmbeddedClient>,
+    ) -> Arc<Self> {
         let generator = Arc::new(Cli {
             home: home.clone(),
             engine: engine.clone(),
@@ -517,11 +521,10 @@ impl Service {
         })
     }
 }
-pub(crate) fn install(mut options: Options, config: Arc<Config>, home: PathBuf) -> Options {
-    let service = Service::new(config, home, options.engine.clone());
+pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
     for method in ["desktop.diagnose", "desktop.providerReadiness"] {
         let service = service.clone();
-        options = options.handler(method, move |caller, params| {
+        registrar.handler(method, move |caller, params| {
             let service = service.clone();
             async move {
                 anyhow::ensure!(
@@ -545,8 +548,6 @@ pub(crate) fn install(mut options: Options, config: Arc<Config>, home: PathBuf) 
             }
         });
     }
-    options.provider_utilities = Some(service);
-    options
 }
 #[cfg(test)]
 mod tests;

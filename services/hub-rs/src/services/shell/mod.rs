@@ -18,8 +18,8 @@ pub mod stores;
 pub mod ui_assets;
 
 use crate::{
-    Handle, Options,
-    services::{configured_dir, namespaces::Context},
+    Registrar,
+    services::{Services, namespaces::Context},
 };
 use std::sync::Arc;
 
@@ -27,18 +27,13 @@ use std::sync::Arc;
 /// a configured hub the notification fallback, stores, the shared config file,
 /// provider utilities and UI assets; HTML cards on every hub.
 ///
-/// The shared [`config::Config`] opens here, before every context that reads
-/// it from `Options::shared_config`.
-pub(crate) fn install(options: Options, handle: &Handle) -> Options {
-    let mut options = options.enter(Context::Shell);
-    if let Some(directory) = options.data_dir.clone() {
-        let layout = Arc::new(layout::Layout::open(
-            Some(directory.join("layout.json")),
-            handle.clone(),
-        ));
-        options.layout = Some(layout.clone());
+/// The shared [`config::Config`], the layout and provider utilities are built
+/// with the other shared services (`Services::build`).
+pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
+    registrar.enter(Context::Shell);
+    if let Some(layout) = services.layout.clone() {
         let get = layout.clone();
-        options = options
+        registrar
             .handler("layout.get", move |_, _| {
                 let service = get.clone();
                 async move { Ok(service.get()) }
@@ -48,12 +43,12 @@ pub(crate) fn install(options: Options, handle: &Handle) -> Options {
                 async move { service.set(&caller, params) }
             });
     }
-    if let Some(directory) = configured_dir(&options) {
+    if let (Some(directory), Some(config)) = (services.configured_dir(), services.config.clone()) {
         // Unless a host claimed it first, a notification goes to every attached
         // client as `notify.post` (the topic jobs already use). A client
         // decides how to show it; with none attached it is only logged.
-        let notifier = handle.clone();
-        options = options.fallback_handler("notifications.post", move |_, params| {
+        let notifier = services.handle.clone();
+        registrar.fallback_handler("notifications.post", move |_, params| {
             let notifier = notifier.clone();
             async move {
                 let event = notification_event(&params)?;
@@ -67,22 +62,22 @@ pub(crate) fn install(options: Options, handle: &Handle) -> Options {
                 Ok(serde_json::json!({"ok":true}))
             }
         });
-        options = stores::install(options, directory.clone());
-        let config = Arc::new(config::Config::open(directory.join("config.yaml")));
-        // The work queue's `queue.*` limits live in this same shared file.
-        options.shared_config = Some(config.clone());
-        if let Some(home) = options.home_dir.clone() {
-            options = provider_utilities::install(options, config.clone(), home.clone());
-            options = ui_assets::install(options, home, directory);
+        stores::install(registrar, directory.clone());
+        if let (Some(home), Some(utilities)) = (
+            services.host.home_dir.clone(),
+            services.provider_utilities.clone(),
+        ) {
+            provider_utilities::install(registrar, utilities);
+            ui_assets::install(registrar, home, directory);
         }
-        options = install_config(options, config);
+        install_config(registrar, config);
     }
-    options = html_card::install(options);
-    options.leave()
+    html_card::install(registrar, services);
+    registrar.leave();
 }
 
 /// `config.*` and the owner-only `desktop.saveConfig` over the shared file.
-fn install_config(mut options: Options, config: Arc<config::Config>) -> Options {
+fn install_config(registrar: &mut Registrar, config: Arc<config::Config>) {
     for method in [
         "config.get",
         "config.reload",
@@ -91,7 +86,7 @@ fn install_config(mut options: Options, config: Arc<config::Config>) -> Options 
         "desktop.saveConfig",
     ] {
         let service = config.clone();
-        options = options.handler(method, move |caller, params| {
+        registrar.handler(method, move |caller, params| {
             let service = service.clone();
             async move {
                 // File locking and fsync run off the executor. These operations
@@ -126,7 +121,6 @@ fn install_config(mut options: Options, config: Arc<config::Config>) -> Options 
             }
         });
     }
-    options
 }
 
 /// An agent's `notify` call as the `notify.post` event clients show. Only

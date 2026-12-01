@@ -2,9 +2,7 @@ use super::{
     Capabilities, Journal, Kind, Lease, PROTOCOL, RemoteOrigin, Update, WorkerRecord, now,
     owned_worktree, sanitize_entry, valid_id,
 };
-use crate::{
-    Caller, Handle, Options, protocol::Event, services::launch::agent_lifecycle::Operation,
-};
+use crate::{Caller, Handle, protocol::Event, services::launch::agent_lifecycle::Operation};
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -540,15 +538,16 @@ impl Receiver {
         }
         let _operation = self.operations.lock().await;
     }
-    pub fn handlers(self: &Arc<Self>, mut options: Options) -> Options {
-        let native = options.spawn_coordinator.is_some();
+    /// `native`: this hub's spawn coordinator runs the workers, so readiness
+    /// also waits for its launch path.
+    pub(crate) fn handlers(self: &Arc<Self>, registrar: &mut crate::Registrar, native: bool) {
         for method in [
             "fleet.dispatchCapabilities",
             "agents.dispatchPrepare",
             "agents.dispatchReplay",
         ] {
             let service = self.clone();
-            options = options.handler(method, move |caller, params| {
+            registrar.handler(method, move |caller, params| {
                 let service = service.clone();
                 async move {
                     match method {
@@ -576,6 +575,5 @@ impl Receiver {
                 }
             });
         }
-        options
     }
 }

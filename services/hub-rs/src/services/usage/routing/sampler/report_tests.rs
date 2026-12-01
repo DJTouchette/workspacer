@@ -82,12 +82,16 @@ async fn view_usage_report_joins_twelve_readers_preserves_uncertainty_and_has_no
         let mut options = Options::default();
         options.control_plane_only = true;
         options.scoped_tokens = Some(tokens.clone());
-        options.external_claudemon = Some(external.clone());
-        let mut options = install(options, routing.clone(), None, sink.handle());
+        install(
+            options.registrar(),
+            routing.clone(),
+            None,
+            Some(external.clone()),
+            sink.handle(),
+        );
         // Test the real installed handlers and sampler in isolation from the
         // independent external-daemon SSE lifecycle adapter. The sampler has
         // captured this transport; production handler code is not duplicated.
-        options.external_claudemon = None;
         Hub::start(options).unwrap()
     };
     let hub = make_hub();
@@ -242,9 +246,13 @@ async fn usage_refresh_rereads_through_the_daemon_and_feeds_later_reports() {
     let mut options = Options::default();
     options.control_plane_only = true;
     options.scoped_tokens = Some(tokens.clone());
-    options.external_claudemon = Some(external.clone());
-    let mut options = install(options, routing, None, sink.handle());
-    options.external_claudemon = None;
+    install(
+        options.registrar(),
+        routing,
+        None,
+        Some(external.clone()),
+        sink.handle(),
+    );
     let hub = Hub::start(options).unwrap();
     hub.ready().await.unwrap();
 

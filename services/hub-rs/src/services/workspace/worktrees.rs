@@ -497,11 +497,3 @@ pub async fn link_dependencies(source: &Path, destination: &Path) -> Result<Vec<
     }
     Ok(linked)
 }
-
-pub(crate) fn install(mut options: crate::Options, config: Arc<Config>) -> crate::Options {
-    let Some(home) = options.home_dir.clone() else {
-        return options;
-    };
-    options.worktrees = Some(Worktrees::new(home, config));
-    options
-}

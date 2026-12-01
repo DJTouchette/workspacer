@@ -132,10 +132,10 @@ async fn main() -> Result<()> {
             "active_profile: codex_only\nceilings:\n  default: {max_capability: frontier, max_tool_scope: view}\n",
         )?;
         let routing = Arc::new(routing::RoutingService::open(config)?);
-        options = test_support::after_services(options, move |options| {
-            let configured = test_support::with_routing(options, routing.clone());
+        options = test_support::after_services(options, move |registrar, services| {
+            test_support::set_routing(services, routing.clone());
             let routing = routing.clone();
-            configured.handler("routing.select", move |_, params| {
+            registrar.handler("routing.select", move |_, params| {
                 let routing = routing.clone();
                 async move {
                     routing.select(
@@ -144,7 +144,7 @@ async fn main() -> Result<()> {
                         chrono::Utc::now().timestamp(),
                     )
                 }
-            })
+            });
         });
     }
     let hub = Hub::start(options)?;

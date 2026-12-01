@@ -20,50 +20,65 @@ pub mod search;
 pub mod worktrees;
 
 use crate::{
-    Handle, Options,
-    services::{configured_dir, namespaces::Context},
+    Registrar,
+    services::{Services, namespaces::Context, shell::config::Config},
 };
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
-/// Registers Workspace: the library, worktrees and pull requests of a
-/// configured hub, project groups (every hub with a config directory,
-/// including an Electron `--hub-only` control plane: desktop never writes
-/// project-groups.json), files, git and search, and file watches.
+type Task = tokio::task::JoinHandle<anyhow::Result<()>>;
+
+/// Pull request providers over the shared config, with the session links
+/// kept beside it (`Services::build`; Sessions enriches rows with them).
+pub(crate) fn open_pull_requests(
+    directory: &Path,
+    config: Arc<Config>,
+) -> Arc<pull_requests::Service> {
+    Arc::new(pull_requests::Service::new(
+        config,
+        Arc::new(pull_requests::links::Links::open(
+            directory.join("pr-links.json"),
+        )),
+    ))
+}
+
+/// Registers Workspace: the library and pull requests of a configured hub,
+/// project groups (every hub with a config directory, including an Electron
+/// `--hub-only` control plane: desktop never writes project-groups.json),
+/// files, git and search, and file watches. Returns the file watches and the
+/// library watcher the runtime runs.
 pub(crate) fn install(
-    options: Options,
-    handle: &Handle,
+    registrar: &mut Registrar,
+    services: &Services,
 ) -> (
-    Options,
     Option<Arc<filewatch::Watches>>,
-    Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    Option<Task>,
+    Option<Arc<library_watch::Watcher>>,
 ) {
-    let mut options = options.enter(Context::Workspace);
-    if let (Some(directory), Some(config)) =
-        (configured_dir(&options), options.shared_config.clone())
-    {
-        options = library::install(options, directory.clone(), handle.clone());
-        options = worktrees::install(options, config.clone());
-        let service = Arc::new(pull_requests::Service::new(
-            config,
-            Arc::new(pull_requests::links::Links::open(
-                directory.join("pr-links.json"),
-            )),
+    registrar.enter(Context::Workspace);
+    let host = &services.host;
+    let handle = &services.handle;
+    let mut library_watcher = None;
+    if let (Some(directory), Some(_)) = (services.configured_dir(), services.config.as_ref()) {
+        library_watcher = Some(library::install(
+            registrar,
+            directory.clone(),
+            handle.clone(),
+            services.session_snapshots.clone(),
+            host.engine.is_some(),
         ));
-        options.pull_requests = Some(service.clone());
-        options = pull_requests::install(options, service);
+        if let Some(service) = services.pull_requests.clone() {
+            pull_requests::install(registrar, service);
+        }
     }
-    if let Some(directory) = options.config_dir.clone() {
-        options = project_groups::install(options, directory, handle.clone());
+    if let Some(directory) = host.config_dir.clone() {
+        project_groups::install(registrar, directory, handle.clone());
     }
-    if let Some(home) = options
-        .home_dir
-        .clone()
-        .filter(|_| !options.control_plane_only)
-    {
-        options = files::install(options, home);
-        options = git::install(options);
-        options = search::install(options);
+    if let Some(home) = host.home_dir.clone().filter(|_| !host.control_plane_only) {
+        files::install(registrar, home);
+        git::install(registrar);
+        search::install(registrar);
     }
-    let (options, watches, task) = filewatch::install(options, handle.clone());
-    (options.leave(), watches, task)
+    let (watches, task) = filewatch::install(registrar, host.home_dir.as_deref(), handle.clone());
+    registrar.leave();
+    (watches, task, library_watcher)
 }

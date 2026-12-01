@@ -6,7 +6,7 @@ mod execution_tests;
 mod go_regex;
 #[cfg(test)]
 mod reference_tests;
-use crate::{Caller, Handle, Options, client::Client, protocol::Event};
+use crate::{Caller, Handle, client::Client, protocol::Event};
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Datelike, Days, Local, NaiveTime, Offset, TimeZone, Timelike, Utc};
 use futures_util::future::BoxFuture;
@@ -1239,15 +1239,12 @@ async fn shell(action: &Value) -> Result<(String, bool)> {
         output.status.success(),
     ))
 }
+/// Registers `jobs.*` and starts the scheduler on the queue it opened with.
 pub(crate) fn install(
-    mut options: Options,
-    hub: Handle,
-) -> (Options, Option<tokio::task::JoinHandle<Result<()>>>) {
-    let Some(path) = options.jobs_file.clone() else {
-        return (options, None);
-    };
-    let (service, receiver) = Service::open_with_queue(path, hub, options.work_queue.clone());
-    options.jobs_service = Some(service.clone());
+    registrar: &mut crate::Registrar,
+    service: Arc<Service>,
+    receiver: mpsc::UnboundedReceiver<Job>,
+) -> tokio::task::JoinHandle<Result<()>> {
     for method in [
         "jobs.list",
         "jobs.upsert",
@@ -1257,19 +1254,20 @@ pub(crate) fn install(
         "jobs.history",
     ] {
         let service = service.clone();
-        options = options.handler(method, move |caller, params| {
+        registrar.handler(method, move |caller, params| {
             let service = service.clone();
             async move {
                 tokio::task::spawn_blocking(move || service.call(&caller, method, params)).await?
             }
         });
     }
-    (options, Some(tokio::spawn(service.run(receiver))))
+    tokio::spawn(service.run(receiver))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Options;
     struct Recording {
         calls: Mutex<Vec<(String, Value)>>,
         output: String,

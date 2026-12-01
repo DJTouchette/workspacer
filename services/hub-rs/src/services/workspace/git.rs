@@ -1,4 +1,4 @@
-use crate::Options;
+use crate::Registrar;
 use crate::services::{platform::paths, workspace::files::GIT_NO_EXEC};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-pub(crate) fn install(mut options: Options) -> Options {
+pub(crate) fn install(registrar: &mut Registrar) {
     for method in [
         "git.status",
         "git.log",
@@ -21,11 +21,10 @@ pub(crate) fn install(mut options: Options) -> Options {
         "git.pull",
         "git.discard",
     ] {
-        options = options.handler(method, move |_, params| async move {
+        registrar.handler(method, move |_, params| async move {
             call(method, params).await
         });
     }
-    options
 }
 struct Output {
     ok: bool,

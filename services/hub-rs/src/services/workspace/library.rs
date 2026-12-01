@@ -653,21 +653,21 @@ impl Library {
         Ok(selected)
     }
 }
+/// Registers `library.*` and returns the watcher the runtime runs.
 pub(crate) fn install(
-    mut options: crate::Options,
+    registrar: &mut crate::Registrar,
     directory: PathBuf,
     hub: crate::Handle,
-) -> crate::Options {
+    rows: crate::services::Rows,
+    has_engine: bool,
+) -> std::sync::Arc<crate::services::workspace::library_watch::Watcher> {
     let service = std::sync::Arc::new(Library::new(directory));
-    options.library_watcher = Some(crate::services::workspace::library_watch::Watcher::new(
-        service.clone(),
-        options.session_snapshots.clone(),
-        options.engine.is_some(),
-    ));
+    let watcher =
+        crate::services::workspace::library_watch::Watcher::new(service.clone(), rows, has_engine);
     for method in ["library.list", "library.save", "library.remove"] {
         let service = service.clone();
         let hub = hub.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let service = service.clone();
             let hub = hub.clone();
             async move {
@@ -695,7 +695,7 @@ pub(crate) fn install(
             }
         });
     }
-    options
+    watcher
 }
 
 #[cfg(test)]

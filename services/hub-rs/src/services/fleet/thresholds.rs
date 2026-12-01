@@ -430,29 +430,29 @@ impl Thresholds {
 }
 
 pub(crate) fn install(
-    mut options: crate::Options,
-    hub: crate::Handle,
+    registrar: &mut crate::Registrar,
+    services: &crate::services::Services,
 ) -> (
-    crate::Options,
     Option<Arc<Thresholds>>,
     Option<tokio::task::JoinHandle<Result<()>>>,
 ) {
-    let Some(engine) = options.engine.clone() else {
-        return (options, None, None);
+    let Some(engine) = services.host.engine.clone() else {
+        return (None, None);
     };
     let mut service = Thresholds::new(
-        crate::services::fleet::local_lookup(&options),
-        crate::services::fleet::progress::engine_delivery(&options, engine),
+        services.local_lookup(),
+        crate::services::fleet::progress::engine_delivery(services.message_tracker.clone(), engine),
     );
-    Arc::get_mut(&mut service).unwrap().replacements = options.replacements.clone();
+    Arc::get_mut(&mut service).unwrap().replacements = services.replacements.clone();
+    let hub = services.handle.clone();
     let handler = service.clone();
-    options = options.handler("agents.notifyWhen", move |_, params| {
+    registrar.handler("agents.notifyWhen", move |_, params| {
         let handler = handler.clone();
         async move { handler.arm(&params, chrono::Utc::now().timestamp_millis()) }
     });
     let running = service.clone();
     let task = tokio::spawn(async move { running.run(hub).await });
-    (options, Some(service), Some(task))
+    (Some(service), Some(task))
 }
 
 #[cfg(test)]

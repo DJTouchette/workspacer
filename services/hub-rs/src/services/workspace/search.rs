@@ -1,4 +1,4 @@
-use crate::Options;
+use crate::Registrar;
 use crate::services::platform::paths;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -10,11 +10,11 @@ use std::{
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-pub(crate) fn install(options: Options) -> Options {
-    options.handler(
+pub(crate) fn install(registrar: &mut Registrar) {
+    registrar.handler(
         "search.project",
         |_, params| async move { search(params).await },
-    )
+    );
 }
 pub struct Collector {
     cwd: PathBuf,

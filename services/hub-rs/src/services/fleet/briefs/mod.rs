@@ -1,8 +1,8 @@
 //! Additive brief maintenance: append, archive and the live-session check.
 pub mod document;
 pub mod report;
+use crate::Handle;
 use crate::services::{platform::paths, shell::config::atomic_bytes};
-use crate::{Handle, Options};
 use anyhow::{Result, anyhow, bail};
 use document::{stats, trim};
 use serde_json::{Value, json};
@@ -253,22 +253,22 @@ impl Briefs {
         bail!("brief changed during five write attempts; no brief update committed")
     }
 }
-pub(crate) fn install(mut options: Options, hub: Handle) -> Options {
+pub(crate) fn install(
+    registrar: &mut crate::Registrar,
+    hub: Handle,
+    engine: Option<claudemon::daemon::embedded::EmbeddedClient>,
+    rows: crate::services::Rows,
+    remote_rows: crate::services::Rows,
+) {
     let service = Arc::new(Briefs::new());
     // Public snapshots hide unknown/spawning rows for display; a brief's live
     // dispatch check must retain those known rows, as the original store did.
-    let owned_sessions = options.engine.clone().map(|engine| {
-        (
-            engine,
-            options.session_snapshots.clone(),
-            options.remote_proxy_snapshots.clone(),
-        )
-    });
+    let owned_sessions = engine.map(|engine| (engine, rows, remote_rows));
     for method in ["brief.append", "brief.archive", "brief.check"] {
         let service = service.clone();
         let hub = hub.clone();
         let owned_sessions = owned_sessions.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let service = service.clone();
             let hub = hub.clone();
             let owned_sessions = owned_sessions.clone();
@@ -324,7 +324,6 @@ pub(crate) fn install(mut options: Options, hub: Handle) -> Options {
             }
         });
     }
-    options
 }
 
 #[cfg(test)]

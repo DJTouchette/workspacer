@@ -17,6 +17,7 @@
 pub mod agent_ops;
 pub mod discovery;
 pub mod external_claudemon;
+pub(crate) mod fleet_hooks;
 pub mod image_preview;
 pub mod kept_sessions;
 pub mod live_controls;
@@ -31,33 +32,74 @@ pub mod snapshots;
 pub mod terminals;
 pub mod uploads;
 
-use crate::{Handle, Options, services::namespaces::Context};
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use crate::{
+    Handle, Registrar,
+    services::{Services, namespaces::Context},
+};
+use std::{path::Path, sync::Arc, time::Instant};
+
+/// The shared open, seen and archive sets of a hub with a data directory.
+/// Built with the shared services: the roster and the runtime read the open
+/// set.
+pub(crate) struct ViewSets {
+    pub archive: Arc<session_archive::SessionArchive>,
+    pub open: Arc<session_open::SessionOpen>,
+    pub unseen: Arc<session_seen::SessionSeen>,
+}
+
+impl ViewSets {
+    pub(crate) fn open(directory: &Path, handle: &Handle) -> Self {
+        let archive = Arc::new(session_archive::SessionArchive::open(
+            Some(directory.join("session-archive.json")),
+            Some(handle.clone()),
+        ));
+        // The shared open set (see `session_open`): every client's Paused
+        // sessions, and the roster always lists its members. Seeded once from
+        // native's legacy per-device `kept_open` settings.
+        let open = Arc::new(session_open::SessionOpen::open(
+            Some(directory.join("session-open.json")),
+            Some(handle.clone()),
+            Some(archive.clone()),
+            kept_sessions::settings_path(),
+        ));
+        // Finished turns nobody has opened yet: shared view state, fed by the
+        // open set's observation.
+        let unseen = Arc::new(session_seen::SessionSeen::open(
+            Some(directory.join("session-seen.json")),
+            Some(handle.clone()),
+        ));
+        open.set_unseen(unseen.clone());
+        Self {
+            archive,
+            open,
+            unseen,
+        }
+    }
+}
 
 /// Registers Sessions: uploads, the shared open/seen/archive sets (with a data
 /// directory), discovery and idle shutdown (on a configured hub), terminals,
-/// the session service, live controls and live streams.
+/// the session service and live controls.
 pub(crate) async fn install(
-    options: Options,
-    handle: &Handle,
-) -> anyhow::Result<(Options, Option<tokio::task::JoinHandle<anyhow::Result<()>>>)> {
-    let mut options = options.enter(Context::Sessions);
-    options = uploads::install_front(options, handle.clone());
-    if let Some(directory) = options.data_dir.clone() {
-        options = install_view_sets(options, handle, directory);
+    registrar: &mut Registrar,
+    services: &Services,
+) -> anyhow::Result<Option<tokio::task::JoinHandle<anyhow::Result<()>>>> {
+    registrar.enter(Context::Sessions);
+    let host = &services.host;
+    let handle = &services.handle;
+    uploads::install_front(registrar, host.uploads_to_worker, handle.clone());
+    if let Some(sets) = &services.view_sets {
+        install_view_sets(registrar, sets, services);
     }
-    if let (Some(_), Some(config)) = (
-        crate::services::configured_dir(&options),
-        options.shared_config.clone(),
-    ) {
-        options = uploads::install(options);
+    if let (Some(_), Some(config)) = (services.configured_dir(), services.config.clone()) {
+        uploads::install(registrar);
         // The sidebar cleanup prompt's threshold (`sessions.cleanupThreshold`).
-        if let Some(open) = &options.session_open {
+        if let Some(open) = services.session_open() {
             open.set_config(config.clone());
         }
         // Idle shutdown (`sessions.idleShutdownMinutes`): the embedded engine
         // reads it live on each idle sweep. See `idle_shutdown_after`.
-        if let Some(engine) = &options.engine {
+        if let Some(engine) = &host.engine {
             let config = config.clone();
             let source: claudemon::session::store::IdleShutdownSource =
                 Arc::new(move || idle_shutdown_after(&config.get()));
@@ -65,55 +107,37 @@ pub(crate) async fn install(
                 eprintln!("idle shutdown unavailable: {error:#}");
             }
         }
-        if let Some(home) = options.home_dir.clone() {
-            options = discovery::install(options, home);
+        if let Some(home) = host.home_dir.clone() {
+            discovery::install(registrar, home);
         }
     }
-    options = terminals::install(options, handle.clone());
-    if let Some(open) = &options.session_open {
+    if let Some(terminals) = services.terminals.clone() {
+        terminals::install(registrar, terminals);
+    }
+    if let Some(open) = services.session_open() {
         open.start(
             handle.clone(),
-            options.terminals.clone(),
-            options.session_snapshots.clone(),
+            services.terminals.clone(),
+            services.session_snapshots.clone(),
         );
     }
     let started = Instant::now();
-    let (configured, session_task) = service::install(options, handle.clone()).await?;
+    let session_task = service::install(registrar, services).await?;
     tracing::info!(
         stage = "sessions",
         elapsed_ms = started.elapsed().as_millis() as u64,
         "hub startup"
     );
-    options = live_controls::install(configured, handle.clone());
-    options = live_streams::install(options);
-    Ok((options.leave(), session_task))
+    live_controls::install(registrar, services);
+    registrar.leave();
+    Ok(session_task)
 }
 
 /// The shared open, seen and archive sets, and the kept list they serve.
-fn install_view_sets(mut options: Options, handle: &Handle, directory: PathBuf) -> Options {
-    let archive = Arc::new(session_archive::SessionArchive::open(
-        Some(directory.join("session-archive.json")),
-        Some(handle.clone()),
-    ));
-    // The shared open set (see `session_open`): every client's Paused
-    // sessions, and the roster always lists its members. Seeded once from
-    // native's legacy per-device `kept_open` settings.
-    let open = Arc::new(session_open::SessionOpen::open(
-        Some(directory.join("session-open.json")),
-        Some(handle.clone()),
-        Some(archive.clone()),
-        kept_sessions::settings_path(),
-    ));
-    // Finished turns nobody has opened yet: shared view state, fed by the
-    // open set's observation.
-    let unseen = Arc::new(session_seen::SessionSeen::open(
-        Some(directory.join("session-seen.json")),
-        Some(handle.clone()),
-    ));
-    open.set_unseen(unseen.clone());
-    options.session_open = Some(open.clone());
+fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Services) {
+    let (archive, open, unseen) = (sets.archive.clone(), sets.open.clone(), sets.unseen.clone());
     let get_unseen = unseen.clone();
-    let options = options
+    registrar
         .handler("sessionSeen.get", move |_, _| {
             let service = get_unseen.clone();
             async move { Ok(service.get()) }
@@ -130,7 +154,7 @@ fn install_view_sets(mut options: Options, handle: &Handle, directory: PathBuf) 
     // known to be live: in the embedded projection, or observed live on the
     // bus (another provider's rows). A live one clears the mark on its next
     // snapshot anyway.
-    let projection = options.session_snapshots.clone();
+    let projection = services.session_snapshots.clone();
     let live_check = {
         let open = open.clone();
         move |id: &str| {
@@ -146,7 +170,7 @@ fn install_view_sets(mut options: Options, handle: &Handle, directory: PathBuf) 
     let many_archive = archive.clone();
     let many_open = open.clone();
     let many_live = live_check.clone();
-    let options = options
+    registrar
         .handler("sessionArchive.get", move |_, _| {
             let service = get.clone();
             async move { Ok(service.get()) }
@@ -196,7 +220,7 @@ fn install_view_sets(mut options: Options, handle: &Handle, directory: PathBuf) 
     let snooze = open.clone();
     let cleanup_open = open.clone();
     let cleanup_archive = archive.clone();
-    let options = options
+    registrar
         .handler("sessionOpen.get", move |_, _| {
             let service = get.clone();
             async move { Ok(service.get()) }
@@ -244,7 +268,6 @@ fn install_view_sets(mut options: Options, handle: &Handle, directory: PathBuf) 
             let service = open.clone();
             async move { Ok(service.kept()) }
         });
-    options
 }
 
 /// Minutes a quiet Claude or Codex session keeps its process when hub config
