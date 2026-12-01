@@ -633,17 +633,19 @@
       window.addEventListener('mouseup', () => { dragging = false; rz.classList.remove('dragging'); });
     })();
 
-    // refresh the Live group when agents come and go
+    // refresh the Live group when agents come and go: a session we do not
+    // list yet, or a live one whose row now says it stopped
     eventHandlers.add((ev) => {
-      if (ev.type === 'sessions.stateChanged') {
+      if (ev.type === 'sessions.snapshot') {
         const d = ev.data || {};
-        if (d.mode === 'stopped' || !sessions.some((s) => s.sessionId === d.sessionId)) loadSessions();
+        const known = sessions.find((s) => s.sessionId === d.sessionId);
+        if (!known || (known.live && d.mode === 'stopped')) loadSessions();
       }
     });
 
     ws.onopen = () => {
       connEl.textContent = 'connected';
-      subscribe('sessions.stateChanged');
+      subscribe('sessions.snapshot');
       loadSessions();
     };
     ws.onclose = () => { connEl.textContent = 'disconnected'; stopPoll(); };

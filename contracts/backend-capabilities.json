@@ -392,6 +392,12 @@
       "reason": "Electron-only sharing info, usage pacing schedule and commit numstat views, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
     }
   },
+  "droppedEvents": {
+    "sessions.stateChanged": {
+      "reason": "Only the hub's external-claudemon link published it, bridged from the daemon's event feed for the Electron app; that link was removed with the app, and native, workspacer serve and Fly Nodes never published it. Its {sessionId, hookEvent, mode, cwd} payload was a strict subset of the sessions.snapshot row (sessionId, last_event, mode, cwd), which every hub publishes on each change, so consumers moved there (domain model, section 5b).",
+      "mergedInto": "sessions.snapshot"
+    }
+  },
   "currentAdditions": {
     "fs.compareWrite": {
       "authority": "fs.write",

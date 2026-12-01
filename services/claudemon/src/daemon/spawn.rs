@@ -1106,8 +1106,8 @@ pub struct ProviderModelsQuery {
 /// The hub installs one that reads its own config through the same reader its
 /// spawns use, on every call, so a Settings edit applies to the next probe and
 /// clearing it goes straight back to `PATH`. A standalone daemon with no host
-/// has no override tier: the deprecated Electron app passes the same config key
-/// as `WKS_<PROVIDER>_BIN` instead.
+/// has no override tier: whoever starts it names a binary with
+/// `WKS_<PROVIDER>_BIN` instead.
 ///
 /// What this must NEVER consult is the caller. `/providers/:provider/models` is
 /// a plain `GET` — the one shape a browser can send cross-origin with no
@@ -1646,8 +1646,8 @@ mod tests {
         assert_eq!(resolve_provider_bin_with("codex", Some(&cleared)), unhosted);
     }
 
-    /// A standalone daemon (no host override) still runs the launcher the
-    /// Electron app exports as `WKS_<PROVIDER>_BIN`; a host override wins.
+    /// A standalone daemon (no host override) runs the launcher named by
+    /// `WKS_<PROVIDER>_BIN` in its environment; a host override wins.
     #[test]
     fn a_standalone_daemon_honours_the_provider_environment_variable() {
         // A provider name no other test or environment uses, so setting its

@@ -1,7 +1,7 @@
 //! Wire and domain types, mirroring claudemon's REST API (`GET /sessions`,
 //! `/sessions/:id`, `/sessions/:id/transcript`). claudemon is the source of
-//! truth for a standalone TUI — the hub-bus capabilities the `/remote` client
-//! uses are registered by the Electron app and absent when it isn't running.
+//! truth for a `--direct` TUI, which has no hub and so none of the hub-bus
+//! capabilities the `/remote` client uses.
 
 use std::collections::{HashMap, HashSet};
 

@@ -51,7 +51,7 @@ lineage, as History already does).
 ## Bus methods
 
 Hub-owned, operator/host only (not view/triage), installed whenever the hub has
-a config directory — including the Electron `--hub-only` control plane.
+a config directory — including a `--hub-only` control plane such as the Fly hub.
 
 | Method | Params | Result |
 |---|---|---|
@@ -91,5 +91,5 @@ Code: `apps/native/src/workspace/project_groups.rs` (model), `src/ui/workspace/p
 
 ## Not yet
 
-- Desktop (Electron), TUI and mobile list folders only; they ignore groups.
+- The TUI and mobile list folders only; they ignore groups.
 - No MCP tool lists projects for agents yet.

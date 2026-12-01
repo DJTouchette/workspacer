@@ -144,7 +144,7 @@ which is how the split is enforced at the Hub.
 |---|---|---|---|---|---|---|
 | K | **Shared kernel** | ids, `Provider`, `Transport`, `SessionStatus`, `PendingRequestId`, wire framing | `protocol.rs` (PTY only today) | `protocol.rs`, `auth::Scope` | `bus.rs` | — |
 | 1 | **Session Engine** | session state machine, provider adapters, transports, conversation capture, PTY, SQLite | `session/`, `providers/`, `daemon/`, `store/`, `wrapper/`, `execution.rs` | (consumed via `EmbeddedClient`) | — | engine REST (internal) |
-| 2 | **Sessions** | live roster, Snapshots, live controls, Message queue, terminals, Pending-request decisions, open/seen/archive/kept sets | — | `sessions*`, `live_controls`, `live_streams`, `message_queue`, `terminals`, `snapshots`, `roster`, `agent_ops`, `session_open/seen/archive`, `kept_sessions`, `discovery`, `uploads`, `image_preview`, `external_claudemon` | `model::Session`, `controller::Action`, `session_controls`, `queue`, `terminal`, `child_agents`, `background_tasks`, `codex_extras`, `provider_status`, `elicitation`, `questions`, `history` | `sessions.*` (absorbs `agents.*` controls and provider-agnostic `claude.*`) |
+| 2 | **Sessions** | live roster, Snapshots, live controls, Message queue, terminals, Pending-request decisions, open/seen/archive/kept sets | — | `sessions*`, `live_controls`, `live_streams`, `message_queue`, `terminals`, `snapshots`, `roster`, `agent_ops`, `session_open/seen/archive`, `kept_sessions`, `discovery`, `uploads`, `image_preview` | `model::Session`, `controller::Action`, `session_controls`, `queue`, `terminal`, `child_agents`, `background_tasks`, `codex_extras`, `provider_status`, `elicitation`, `questions`, `history` | `sessions.*` (absorbs `agents.*` controls and provider-agnostic `claude.*`) |
 | 3 | **Conversation** (native-side read model) | timeline paging, rows, tool previews, diffs, plan, links | `session/conversation.rs`, `transcript.rs` | `live_streams` (feeds) | `model::{Item,Transcript,Row}`, `transcript`, `plan`, `diff`, `tool_preview`, `links`, `document`, `path_detect`, `reading`, `quotes`, `timing` | `sessions.conversation*` (read side of Sessions) |
 | 4 | **Launch** | Spawn plan, lifecycle until ready, Provider CLIs, model catalog, launch instructions, Handoff | `daemon/spawn.rs`, `harness_bin.rs` | `agent_spawn`, `spawn_plan`, `agent_lifecycle`, `session_facade`, `launch_instructions`, `harness_binaries`, `dispatch_templates`, `models` | `launch`, `controller::NewSession`, `handoff`, `harness_binaries`, model naming in `model.rs` | `launch.*` (`spawn`, `fork`, `handoff*`, `models`, `providers.*`) |
 | 5 | **Fleet** | Fleet Manager, Workers, Wakes, progress, thresholds, worker results, review, Dispatch records, Manager replacement, briefs, Workflows | — | `wakes`, `progress`, `thresholds`, `fleet_messages`, `worker_results`, `manager_replacements`, `manager_requests`, `task_store`, `briefs`, `workflows`, `workflow_runtime`, `workflow_artifacts`, `desktop_workflows` | `transcript::Fleet*`, fleet roster in `controller`, `navigation` lineage | `fleet.*`, `workflows.*`, `briefs.*` |
@@ -380,7 +380,7 @@ family; every in-tree caller moved with it.
 | `claude.handoffBrief/handoffAgentBrief/handoffSummaryBrief` | `launch.*` (same verb) |
 | `claude.listModels`, `providers.listModels` | one handler, `launch.models` |
 | `providers.checkAll` | `launch.providers` |
-| events `agent.snapshot`, `agent.state_changed`, `agent.statusline`, `agent.conversation.<id>` | `sessions.snapshot`, `sessions.stateChanged`, `sessions.statusline`, `sessions.conversation.<id>` |
+| events `agent.snapshot`, `agent.state_changed`, `agent.statusline`, `agent.conversation.<id>` | `sessions.snapshot`, `sessions.stateChanged` (since retired, §5b), `sessions.statusline`, `sessions.conversation.<id>` |
 
 Decisions taken on the way:
 
@@ -479,6 +479,15 @@ are dropped with Electron and will not be built in native.
 | Host status panels | `desktop.agentRuntimeStatus`, `desktop.keepWarmHeartbeats`, `desktop.sessionGrantReconcile`, `desktop.toolsStatus`, `desktop.agentSuggestTitle` |
 | Federation peer config editor | `federation.peersConfig`, `federation.savePeersConfig` |
 | Sharing info, usage pacing, commit numstat | `remote.sharingInfo`, `usage.pacingSchedule`, `usage.setPacingSchedule`, `git.commitNumstat` |
+
+One event went the same way after the methods: `sessions.stateChanged`. Its only
+publisher was the hub's external-claudemon link, which only the Electron app
+started, and native, `workspacer serve` and Fly Nodes never published it. Its
+`{sessionId, hookEvent, mode, cwd}` is a subset of the `sessions.snapshot` row
+(`last_event` carries the hook name), so `remote.html` and the example plugins
+moved to `sessions.snapshot`, the topic left `hub-vocabulary.json` and the
+kernel, and `contracts/backend-capabilities.json` records it under
+`droppedEvents` with `mergedInto`.
 
 Not deletable, although Electron is their only *client*: `agents.dispatchPrepare`,
 `agents.dispatchReplay` and `fleet.dispatchCapabilities` are hub-to-hub, and

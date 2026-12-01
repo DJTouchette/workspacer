@@ -104,7 +104,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "raw hook events as SSE — the pre-mapping form of the same feed, carrying the tool inputs a hook reports before the state machine folds them into a snapshot",
-      "twin": "sessions.stateChanged",
+      "twin": "sessions.snapshot",
       "twinKind": "event-topic"
     },
     {
@@ -677,7 +677,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "ingests Claude Code hook events straight into the session state machine, the broadcast fanout and SQLite. On the bus, mayPublish refuses a non-trusted connection the agent.* topics this becomes (EventTopicIsHostOwned) — precisely because internal/push treats sessions.snapshot as authoritative; over HTTP any loopback process forges them for free, and host_guard + origin_guard are what keep a browser out of that set",
-      "twin": "sessions.stateChanged",
+      "twin": "sessions.snapshot",
       "twinKind": "event-topic"
     },
     {
@@ -692,7 +692,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "the same ingress with the event kind taken from the URL segment, overriding the body's own `event` field. Same forging reach as /hook",
-      "twin": "sessions.stateChanged",
+      "twin": "sessions.snapshot",
       "twinKind": "event-topic"
     },
     {

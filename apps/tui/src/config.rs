@@ -1,5 +1,5 @@
 //! User config for the TUI, read from `~/.config/workspacer/tui.json` (the same
-//! `workspacer` config dir the Electron app and `profiles.rs` use). Everything
+//! `workspacer` config dir `workspacer serve` and `profiles.rs` use). Everything
 //! is optional with sane defaults, and a malformed or missing file degrades to
 //! defaults rather than failing startup — a TUI you can't launch because of a
 //! typo'd config is worse than one that ignores it.
@@ -17,8 +17,8 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// The shared `workspacer` config dir — the one the Electron app, the Go brain,
-/// `authtoken.ConfigDir()` and this TUI all have to agree on.
+/// The shared `workspacer` config dir — the one `workspacer serve` and this TUI
+/// have to agree on (and the Electron app and the Go brain did before them).
 ///
 /// This is a FOURTH copy of that rule, and it used a different one.
 /// `directories::BaseDirs::config_dir()` is `~/Library/Application Support` on

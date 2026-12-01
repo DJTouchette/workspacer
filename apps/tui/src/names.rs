@@ -22,7 +22,7 @@ fn read() -> Option<HashMap<ProjectPath, String>> {
 }
 
 /// Persist the map. Returns `Err(message)` rather than swallowing the failure:
-/// `$XDG_CONFIG_HOME/workspacer/` is created by the Electron app, and a machine
+/// `$XDG_CONFIG_HOME/workspacer/` is created by `workspacer serve`, and a machine
 /// that only ever ran the standalone `wks-tui` has no such directory — so the
 /// write failed with ENOENT on EVERY save, forever, while the caller showed a
 /// success toast and the rename was gone on the next launch. Creating the

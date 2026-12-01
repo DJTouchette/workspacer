@@ -1,11 +1,11 @@
 //! `wks-tui` — a terminal client for workspacer.
 //!
-//! Talks directly to the **claudemon** daemon's REST + SSE API to monitor every
-//! live Claude agent, read its transcript, approve permission prompts, answer
-//! questions, send messages, interrupt, and spawn new agents — all with
-//! vim-style keys. It needs only claudemon running; the Electron app does not
-//! have to be open. (The hub bus's `agents.*` capabilities are registered by
-//! the Electron main process, so a standalone client can't rely on them.)
+//! Monitors every live Claude agent, reads its transcript, approves permission
+//! prompts, answers questions, sends messages, interrupts, and spawns new
+//! agents — all with vim-style keys. By default it is a client of the hub bus
+//! (and starts a loopback hub if none is listening); `--direct` talks to the
+//! **claudemon** daemon's REST + SSE API instead and needs nothing else
+//! running.
 
 mod app;
 mod bus;
@@ -65,7 +65,7 @@ struct Cli {
 
     /// Don't auto-launch claudemon if it isn't already listening. By default a
     /// loopback URL starts it and stops it on exit; pass this to connect only
-    /// to a daemon started elsewhere (e.g. the Electron app).
+    /// to a daemon started elsewhere (e.g. by a `workspacer serve`).
     #[arg(long)]
     no_spawn: bool,
 

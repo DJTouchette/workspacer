@@ -42,6 +42,10 @@ pub struct Surface {
     /// old name has no handler and no surface entry.
     #[serde(default)]
     pub renamed_methods: BTreeMap<String, String>,
+    /// Bus events retired with the only thing that published them. Checked
+    /// against the live topic registry by [`check_dropped_events`].
+    #[serde(default)]
+    pub dropped_events: BTreeMap<String, serde_json::Value>,
 }
 #[derive(Debug, Serialize)]
 pub struct Check {
@@ -403,6 +407,38 @@ impl Policy {
     }
 }
 
+/// Each `droppedEvents` entry needs a reason and is no longer a live topic in
+/// the hub vocabulary (`topics[].Pattern`); an event whose facts moved to
+/// another says so with `mergedInto`, which must be a live topic.
+pub fn check_dropped_events(surface: &Surface, hub_vocabulary: &serde_json::Value) -> Vec<String> {
+    let topics: BTreeSet<_> = hub_vocabulary["topics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["Pattern"].as_str())
+        .collect();
+    let mut errors = Vec::new();
+    if topics.is_empty() {
+        errors.push("hub vocabulary topic registry is empty".into());
+    }
+    for (event, evidence) in &surface.dropped_events {
+        if !evidence["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.trim().is_empty())
+        {
+            errors.push(format!("dropped event lacks a reason {event}"))
+        }
+        if topics.contains(event.as_str()) {
+            errors.push(format!("dropped event is still a live topic {event}"))
+        }
+        if let Some(into) = evidence.get("mergedInto")
+            && !into.as_str().is_some_and(|into| topics.contains(into))
+        {
+            errors.push(format!("merged event's target is not a live topic {event}"))
+        }
+    }
+    errors
+}
 /// Runtime spelling ownership is independent of the historical Go snapshot.
 /// All traced roots are reserved, including stripped or conservatively read keys;
 /// membership never means that a provider accepts that field or its value.

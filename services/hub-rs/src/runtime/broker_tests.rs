@@ -137,13 +137,13 @@ async fn denied_and_closed_consumers_cost_no_event_slot_or_desync_bookkeeping() 
         );
     }
     core.publish(Event::new(
-        "sessions.stateChanged",
+        "sessions.snapshot",
         "fixture",
         json!({"id":"public"}),
     ));
     assert_eq!(
         event(&mut denied).topic,
-        "sessions.stateChanged",
+        "sessions.snapshot",
         "admission must not mute allowed events"
     );
     assert!(closed.events.try_recv().is_err());

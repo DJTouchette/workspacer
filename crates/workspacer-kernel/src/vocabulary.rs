@@ -234,7 +234,6 @@ pub const ALL_TOPICS: &[&str] = &[
     "sessionSeen.changed",
     "sessions.conversation.*",
     "sessions.snapshot",
-    "sessions.stateChanged",
     "sessions.statusline",
     "sidecar.*",
     "workflow.agent.finished",
@@ -690,8 +689,6 @@ pub mod events {
     pub const SESSIONS_CONVERSATION_PREFIX: &str = "sessions.conversation.";
     /// `sessions.snapshot`
     pub const SESSIONS_SNAPSHOT: &str = "sessions.snapshot";
-    /// `sessions.stateChanged`
-    pub const SESSIONS_STATE_CHANGED: &str = "sessions.stateChanged";
     /// `sessions.statusline`
     pub const SESSIONS_STATUSLINE: &str = "sessions.statusline";
     /// `sidecar.*`

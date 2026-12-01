@@ -1910,7 +1910,7 @@ fn transport_reads_the_session_and_respawn_falls_back_to_config() {
 
 /// The rename toast must report what actually happened.
 ///
-/// `$XDG_CONFIG_HOME/workspacer/` is created by the Electron app; a machine that
+/// `$XDG_CONFIG_HOME/workspacer/` is created by `workspacer serve`; a machine that
 /// only ever installed the standalone `wks-tui` has no such directory, so every
 /// `names::save` failed with ENOENT — permanently — while this path toasted
 /// "Renamed" and the rename was gone on the next launch. The test harness

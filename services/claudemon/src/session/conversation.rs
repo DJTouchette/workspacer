@@ -2,8 +2,9 @@
 //!
 //! Tails each session's JSONL transcript incrementally (byte offset + partial
 //! line carry) and broadcasts structured `ConversationDelta`s, so clients
-//! (Workspacer's Electron main, the web mirror) render the conversation
-//! without ever re-reading or re-parsing the transcript themselves.
+//! (the hub republishes them as `sessions.conversation.<id>` for native and
+//! the phone) render the conversation without ever re-reading or re-parsing
+//! the transcript themselves.
 //!
 //! This is the *content* channel. Hooks remain the *control* channel (mode,
 //! approvals, questions); the statusLine stream remains the telemetry channel.

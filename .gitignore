@@ -41,3 +41,7 @@ services/hub/*.exe~
 
 # Built shared headless desktop service companion
 /services/hub/desktop-host.cjs
+
+# Python bytecode
+__pycache__/
+*.pyc
