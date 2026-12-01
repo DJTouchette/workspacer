@@ -3,6 +3,7 @@
 //! provider status, and idle shutdown.
 
 use super::*;
+use crate::session::codex_controls::{CodexGoal, WindowsSandboxStatus};
 
 /// A host's live idle-shutdown threshold; `None` = off.
 pub type IdleShutdownSource = Arc<dyn Fn() -> Option<std::time::Duration> + Send + Sync + 'static>;
@@ -232,40 +233,13 @@ impl SessionStore {
         session_id: &str,
         f: impl FnOnce(&mut Vec<crate::session::background_tasks::BackgroundTask>) -> bool,
     ) -> bool {
-        self.update_state(session_id, |entry| {
+        self.mutate_row(session_id, |entry| {
             if !f(&mut entry.background_task_list) {
                 return false;
             }
             entry.background_tasks = entry.managed_background_count();
             true
         })
-    }
-
-    /// Mutate one session row in place; `f` reports whether anything a client
-    /// can see changed, and only then is the row broadcast. For driver-owned
-    /// enrichment fields (Codex goal, thread name, sandbox readiness) — never
-    /// the mode or the pending card, which have their own funnels.
-    pub fn update_state(
-        &self,
-        session_id: &str,
-        f: impl FnOnce(&mut SessionState) -> bool,
-    ) -> bool {
-        let state = {
-            let Some(mut entry) = self.states.get_mut(session_id) else {
-                return false;
-            };
-            if !f(&mut entry) {
-                return false;
-            }
-            entry.updated_at = OffsetDateTime::now_utc();
-            entry.clone()
-        };
-        let _ = self.update_tx.send(SessionUpdate {
-            session_id: session_id.to_string(),
-            event: "Managed".to_string(),
-            state,
-        });
-        true
     }
 
     /// Whether this session is adapter-driven (OpenCode/Codex/Pi), i.e. it has a
@@ -423,7 +397,7 @@ impl SessionStore {
     /// `PreCompact`/`PostCompact` hooks, which `ingest` keeps enrichment-only
     /// for managed sessions. Broadcast only on change.
     pub fn set_compacting(&self, session_id: &str, on: bool) {
-        self.update_managed_row(session_id, |entry| {
+        self.mutate_row(session_id, |entry| {
             if entry.compacting == on {
                 return false;
             }
@@ -435,12 +409,133 @@ impl SessionStore {
     /// A managed driver saw a compaction boundary: compaction is over, and it
     /// counts (same bookkeeping as the `PostCompact` hook).
     pub fn note_compaction(&self, session_id: &str) {
-        self.update_managed_row(session_id, |entry| {
+        self.mutate_row(session_id, |entry| {
             entry.compacting = false;
             entry.last_compact_at = Some(OffsetDateTime::now_utc().unix_timestamp());
             entry.compaction_count = entry.compaction_count.saturating_add(1);
             true
         });
+    }
+
+    // Driver-owned enrichment fields. Each writes exactly one field group and
+    // publishes the row as a `Managed` update; none touches the mode or the
+    // pending card.
+
+    /// Record the thread's goal (Codex `thread/goal/*`); `None` clears it.
+    /// Broadcasts only a change. Returns whether the row changed.
+    pub fn set_goal(&self, session_id: &str, goal: Option<CodexGoal>) -> bool {
+        self.mutate_row(session_id, |entry| {
+            if entry.goal == goal {
+                return false;
+            }
+            entry.goal = goal;
+            true
+        })
+    }
+
+    /// Record the provider's own name for the thread (Codex thread name,
+    /// Antigravity session title). Broadcasts only a change. Returns whether
+    /// the row changed.
+    pub fn set_thread_name(&self, session_id: &str, name: Option<String>) -> bool {
+        self.mutate_row(session_id, |entry| {
+            if entry.thread_name == name {
+                return false;
+            }
+            entry.thread_name = name;
+            true
+        })
+    }
+
+    /// Record the Codex collaboration mode (`"plan"` / `"default"`, `None`
+    /// when the toggle is unavailable and the thread is not in plan mode).
+    /// Broadcasts only a change. Returns whether the row changed.
+    pub fn set_collaboration_mode(&self, session_id: &str, mode: Option<&str>) -> bool {
+        self.mutate_row(session_id, |entry| {
+            if entry.collaboration_mode.as_deref() == mode {
+                return false;
+            }
+            entry.collaboration_mode = mode.map(str::to_owned);
+            true
+        })
+    }
+
+    /// Codex listed a plan collaboration preset, so the toggle is offered,
+    /// currently at `mode`. Unlike [`Self::set_collaboration_mode`] this
+    /// always republishes the row, even when the mode was already recorded.
+    pub fn offer_collaboration_mode(&self, session_id: &str, mode: &str) -> bool {
+        self.mutate_row(session_id, |entry| {
+            entry.collaboration_mode = Some(mode.to_string());
+            true
+        })
+    }
+
+    /// Replace the Codex Windows-sandbox status (`None` forgets it). Always
+    /// republishes the row.
+    pub fn set_windows_sandbox(
+        &self,
+        session_id: &str,
+        status: Option<WindowsSandboxStatus>,
+    ) -> bool {
+        self.mutate_row(session_id, |entry| {
+            entry.windows_sandbox = status;
+            true
+        })
+    }
+
+    /// Record Codex's Windows-sandbox readiness verdict. A not-ready verdict
+    /// keeps the warning detail already shown; a ready one clears it. Always
+    /// republishes the row.
+    pub fn record_windows_sandbox_readiness(
+        &self,
+        session_id: &str,
+        ready: bool,
+        status: String,
+    ) -> bool {
+        self.mutate_row(session_id, |entry| {
+            let detail = entry
+                .windows_sandbox
+                .as_ref()
+                .and_then(|w| w.detail.clone());
+            entry.windows_sandbox = Some(WindowsSandboxStatus {
+                ready,
+                status,
+                detail: if ready { None } else { detail },
+            });
+            true
+        })
+    }
+
+    /// Attach a Windows-sandbox warning to the current status (a ready status
+    /// when none was recorded yet). Always republishes the row.
+    pub fn record_windows_sandbox_warning(&self, session_id: &str, detail: String) -> bool {
+        self.mutate_row(session_id, |entry| {
+            let mut status = entry
+                .windows_sandbox
+                .clone()
+                .unwrap_or(WindowsSandboxStatus {
+                    ready: true,
+                    status: "ready".into(),
+                    detail: None,
+                });
+            status.detail = Some(detail);
+            entry.windows_sandbox = Some(status);
+            true
+        })
+    }
+
+    /// Replace a managed session's subagent and background-task rows with the
+    /// provider's own artifact view of them (Antigravity's brain directory),
+    /// re-deriving the `background_tasks` count. Broadcasts only a change.
+    /// Returns whether the row changed.
+    pub fn record_subagent_artifacts(
+        &self,
+        session_id: &str,
+        subagents: Vec<SubagentInfo>,
+        tasks: Vec<crate::session::background_tasks::BackgroundTask>,
+    ) -> bool {
+        self.mutate_row(session_id, |entry| {
+            entry.replace_subagents_and_tasks(subagents, tasks)
+        })
     }
 
     /// Record the live background-task count (any task type) from the stream

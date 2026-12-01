@@ -396,17 +396,28 @@ impl SessionStore {
             .and_then(|s| s.config_root.clone())
     }
 
-    pub(super) fn update_managed_row(
+    /// Mutate one session row in place and publish it as a `Managed` update;
+    /// `change` reports whether anything a client can see changed, and only
+    /// then is `updated_at` bumped and the row broadcast. Returns whether it
+    /// was.
+    ///
+    /// This is deliberately private to `session::store`: providers and other
+    /// callers write rows through the intention-named methods built on it
+    /// (`set_goal`, `set_thread_name`, `set_windows_sandbox`, …), so every
+    /// field a driver may touch is named here and none of them can reach the
+    /// mode or the pending card, which have their own funnel
+    /// ([`Self::set_managed_mode`]).
+    pub(super) fn mutate_row(
         &self,
         session_id: &str,
         change: impl FnOnce(&mut SessionState) -> bool,
-    ) {
+    ) -> bool {
         let state = {
             let Some(mut entry) = self.states.get_mut(session_id) else {
-                return;
+                return false;
             };
             if !change(&mut entry) {
-                return;
+                return false;
             }
             entry.updated_at = OffsetDateTime::now_utc();
             entry.clone()
@@ -416,6 +427,7 @@ impl SessionStore {
             event: "Managed".to_string(),
             state,
         });
+        true
     }
 
     /// Flip sessions whose process can no longer exist to `Stopped`.

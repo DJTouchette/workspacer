@@ -1399,13 +1399,7 @@ async fn run_driver(
                                 store.set_slash_commands(&session_id, commands);
                             }
                             if let Some(title) = meta.title {
-                                store.update_state(&session_id, |s| {
-                                    if s.thread_name.as_deref() == Some(title.as_str()) {
-                                        return false;
-                                    }
-                                    s.thread_name = Some(title.clone());
-                                    true
-                                });
+                                store.set_thread_name(&session_id, Some(title));
                             }
                             if !updates.is_empty() && !(replaying && suppress_replay) {
                                 apply_updates(
@@ -2239,9 +2233,7 @@ async fn sync_brain_artifacts(
         return;
     };
     *last_stamps = snap.stamps.clone();
-    store.update_state(session_id, |s| {
-        super::antigravity_artifacts::apply_snapshot(s, snap)
-    });
+    store.record_subagent_artifacts(session_id, snap.subagents, snap.tasks);
 }
 
 fn format_rpc_error(err: &Value) -> String {

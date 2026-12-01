@@ -792,13 +792,7 @@ impl SessionStore {
             let plan = mode == "plan";
             c.set_plan(plan);
             let label = if plan { "plan" } else { "default" };
-            self.update_state(session_id, |entry| {
-                if entry.collaboration_mode.as_deref() == Some(label) {
-                    return false;
-                }
-                entry.collaboration_mode = Some(label.to_string());
-                true
-            });
+            self.set_collaboration_mode(session_id, Some(label));
         }
         result
     }

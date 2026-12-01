@@ -606,22 +606,12 @@ pub fn scan_session_in(
 
 /// Apply an [`ArtifactSnapshot`] onto a live Antigravity `SessionState`.
 /// Returns `true` if any visible field changed.
+/// The live path goes through [`SessionStore::record_subagent_artifacts`],
+/// which applies the same replacement to the stored row and publishes it.
+///
+/// [`SessionStore::record_subagent_artifacts`]: crate::session::SessionStore::record_subagent_artifacts
 pub fn apply_snapshot(state: &mut SessionState, snap: ArtifactSnapshot) -> bool {
-    let mut changed = false;
-    if state.subagents != snap.subagents {
-        state.subagents = snap.subagents;
-        changed = true;
-    }
-    if state.background_task_list != snap.tasks {
-        state.background_task_list = snap.tasks;
-        changed = true;
-    }
-    let next_count = state.managed_background_count();
-    if state.background_tasks != next_count {
-        state.background_tasks = next_count;
-        changed = true;
-    }
-    changed
+    state.replace_subagents_and_tasks(snap.subagents, snap.tasks)
 }
 
 /// Strip Antigravity's `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` or
