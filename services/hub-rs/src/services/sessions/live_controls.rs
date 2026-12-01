@@ -1212,12 +1212,15 @@ mod tests {
                 .await?
                 .error_for_status()?;
         }
+        // Wait for the projection of the LAST hook: SessionStart alone already
+        // reads idle, and the Stop refresh landing after the lineage below is
+        // written would replace the row and drop it.
         tokio::time::timeout(Duration::from_secs(3), async {
             while rows
                 .read()
                 .unwrap()
                 .get("manual")
-                .is_none_or(|r| r["ambientState"] != "idle")
+                .is_none_or(|r| r["ambientState"] != "idle" || r["last_event"] != "Stop")
             {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
