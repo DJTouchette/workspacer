@@ -345,30 +345,62 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
         // its own bucket.
         "rate_limit_event" => {
             let info = value.get("rate_limit_info").unwrap_or(&Value::Null);
-            let pct = info.get("utilization").and_then(Value::as_f64);
+            // Newer CLIs (they also send `unifiedWindows`) report utilization
+            // as a 0–1 fraction beside a fractional `surpassedThreshold`;
+            // older ones sent a 0–100 percent. Read both as a percent, or a
+            // 99%-spent window reads as 1% here and to limit-aware routing.
+            let fraction = info.get("unifiedWindows").is_some_and(Value::is_object)
+                || info
+                    .get("surpassedThreshold")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|t| t <= 1.0);
+            let percent = |v: &Value| {
+                v.get("utilization").and_then(Value::as_f64).map(|u| {
+                    if fraction {
+                        u * 100.0
+                    } else {
+                        u
+                    }
+                })
+            };
+            let pct = percent(info);
             let resets = info.get("resetsAt").and_then(Value::as_i64);
             let kind = info.get("rateLimitType").and_then(Value::as_str);
+            // `unifiedWindows` reads every window at once; prefer it per window.
+            let unified = |name: &str| {
+                info.get("unifiedWindows")
+                    .and_then(|w| w.get(name))
+                    .filter(|w| w.is_object())
+                    .map(|w| (percent(w), w.get("resetsAt").and_then(Value::as_i64)))
+            };
             if pct.is_some() || resets.is_some() {
                 let is_seven_day = kind.is_some_and(|t| t.starts_with("seven_day"));
                 let is_overage = kind == Some("overage");
                 let bucket = |on: bool| if on { (pct, resets) } else { (None, None) };
-                let (five_hour_pct, five_hour_resets_at) = bucket(!is_seven_day && !is_overage);
-                let (seven_day_pct, seven_day_resets_at) = bucket(is_seven_day);
+                let (five_hour_pct, five_hour_resets_at) =
+                    unified("five_hour").unwrap_or_else(|| bucket(!is_seven_day && !is_overage));
+                let (seven_day_pct, seven_day_resets_at) =
+                    unified("seven_day").unwrap_or_else(|| bucket(is_seven_day));
                 let (monthly_pct, monthly_resets_at) = bucket(is_overage);
                 // The event names the window but never its length, so stamp the
-                // length the name defines, and only for the bucket this event
+                // length the name defines, and only for the buckets this event
                 // fills. The other buckets carry no reading here.
                 let mins = |on: bool, m: u64| on.then_some(m);
+                let five_hour_filled = five_hour_pct.is_some() || five_hour_resets_at.is_some();
+                let seven_day_filled = seven_day_pct.is_some() || seven_day_resets_at.is_some();
                 out.push(AgentUpdate::RateLimits {
                     five_hour_pct,
                     five_hour_resets_at,
                     five_hour_window_minutes: mins(
-                        !is_seven_day && !is_overage,
+                        five_hour_filled,
                         CLAUDE_FIVE_HOUR_WINDOW_MINUTES,
                     ),
                     seven_day_pct,
                     seven_day_resets_at,
-                    seven_day_window_minutes: mins(is_seven_day, CLAUDE_SEVEN_DAY_WINDOW_MINUTES),
+                    seven_day_window_minutes: mins(
+                        seven_day_filled,
+                        CLAUDE_SEVEN_DAY_WINDOW_MINUTES,
+                    ),
                     monthly_pct,
                     monthly_resets_at,
                     // A calendar month has no fixed length; leave it unreported.
@@ -1614,6 +1646,49 @@ mod tests {
             if w.contains("5-hour") && w.contains("92%"))
         });
         assert!(warned, "expected a 5-hour warning at 92%");
+    }
+
+    /// The shape CLI 2.1.333 sends: utilization as a 0–1 fraction beside a
+    /// fractional threshold, with every window in `unifiedWindows`. A 99%-spent
+    /// 5h window must read 99, not 1, and the weekly window rides along.
+    #[test]
+    fn fractional_utilization_and_unified_windows_read_as_percents() {
+        let updates = t(json!({ "type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed_warning", "resetsAt": 1796151000, "rateLimitType": "five_hour",
+            "utilization": 0.99, "overageStatus": "rejected",
+            "overageDisabledReason": "out_of_credits", "isUsingOverage": false,
+            "surpassedThreshold": 0.9,
+            "unifiedWindows": {
+                "five_hour": { "utilization": 0.99, "resetsAt": 1796151000,
+                    "status": "allowed_warning", "surpassedThreshold": 0.9 },
+                "seven_day": { "utilization": 0.33, "resetsAt": 1796637600, "status": "allowed" }
+            } } }));
+        let limits = updates.iter().find_map(|u| match u {
+            AgentUpdate::RateLimits {
+                five_hour_pct,
+                five_hour_window_minutes,
+                seven_day_pct,
+                seven_day_resets_at,
+                seven_day_window_minutes,
+                ..
+            } => Some((
+                *five_hour_pct,
+                *five_hour_window_minutes,
+                *seven_day_pct,
+                *seven_day_resets_at,
+                *seven_day_window_minutes,
+            )),
+            _ => None,
+        });
+        let (five, five_minutes, seven, seven_resets, seven_minutes) =
+            limits.expect("a rate limit reading");
+        assert!(five.is_some_and(|p| (p - 99.0).abs() < 1e-9), "{five:?}");
+        assert_eq!(five_minutes, Some(CLAUDE_FIVE_HOUR_WINDOW_MINUTES));
+        assert!(seven.is_some_and(|p| (p - 33.0).abs() < 1e-9), "{seven:?}");
+        assert_eq!(seven_resets, Some(1796637600));
+        assert_eq!(seven_minutes, Some(CLAUDE_SEVEN_DAY_WINDOW_MINUTES));
+        assert!(updates.iter().any(|u| matches!(u,
+            AgentUpdate::RateLimitStatus { warning: Some(w), .. } if w.contains("99%"))));
     }
 
     #[test]
