@@ -146,6 +146,7 @@
     "sessions.conversation",
     "sessions.delete",
     "sessions.detachTerminal",
+    "sessions.forDirectory",
     "sessions.forget",
     "sessions.gate",
     "sessions.history",
@@ -169,7 +170,6 @@
     "sessions.rewindFiles",
     "sessions.save",
     "sessions.sendMessage",
-    "sessions.sessionsForDir",
     "sessions.setEffort",
     "sessions.setFastMode",
     "sessions.setGoal",
@@ -214,9 +214,9 @@
     "library.remove",
     "library.save",
     "sessions.delete",
+    "sessions.forDirectory",
     "sessions.list",
     "sessions.load",
-    "sessions.save",
-    "sessions.sessionsForDir"
+    "sessions.save"
   ]
 }

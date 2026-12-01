@@ -22,7 +22,7 @@ const CATALOG: &[&str] = &[
     "sessions.load",
     "sessions.save",
     "sessions.delete",
-    "sessions.sessionsForDir",
+    "sessions.forDirectory",
     "fs.listDir",
     "fs.read",
     "fs.write",

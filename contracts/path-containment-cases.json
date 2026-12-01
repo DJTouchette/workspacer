@@ -212,7 +212,7 @@
         ]
       },
       "projectDirNames.cases": {
-        "why": "sessions.sessionsForDir's encoder. `expect` is the encoded name or null for a refusal — a value, not a verdict word, so there is no verdict vocabulary to close here.",
+        "why": "sessions.forDirectory's encoder. `expect` is the encoded name or null for a refusal — a value, not a verdict word, so there is no verdict vocabulary to close here.",
         "required": [
           "cwd",
           "expect",
@@ -355,10 +355,10 @@
   ],
   "projectDirNames": {
     "_comment": [
-      "sessions.sessionsForDir's encoder, and the one invariant capspec's exemption",
+      "sessions.forDirectory's encoder, and the one invariant capspec's exemption",
       "for it rests on.",
       "",
-      "capspec.unscopedByDecision leaves sessions.sessionsForDir unconfined by the",
+      "capspec.unscopedByDecision leaves sessions.forDirectory unconfined by the",
       "bus on the stated grounds that 'cwd is encoded into a ~/.claude/projects",
       "slug by the provider; the caller's string is never opened as a path'. That",
       "sentence was FALSE in both copies. The encoder maps '/', '\\\\' and ':' to",

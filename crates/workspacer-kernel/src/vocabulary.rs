@@ -166,7 +166,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_REWIND_FILES,
     methods::SESSIONS_SAVE,
     methods::SESSIONS_SEND_MESSAGE,
-    methods::SESSIONS_SESSIONS_FOR_DIR,
+    methods::SESSIONS_FOR_DIRECTORY,
     methods::SESSIONS_SET_EFFORT,
     methods::SESSIONS_SET_FAST_MODE,
     methods::SESSIONS_SET_GOAL,
@@ -568,8 +568,8 @@ pub mod methods {
     pub const SESSIONS_SAVE: &str = "sessions.save";
     /// `sessions.sendMessage`
     pub const SESSIONS_SEND_MESSAGE: &str = "sessions.sendMessage";
-    /// `sessions.sessionsForDir`
-    pub const SESSIONS_SESSIONS_FOR_DIR: &str = "sessions.sessionsForDir";
+    /// `sessions.forDirectory`
+    pub const SESSIONS_FOR_DIRECTORY: &str = "sessions.forDirectory";
     /// `sessions.setEffort`
     pub const SESSIONS_SET_EFFORT: &str = "sessions.setEffort";
     /// `sessions.setFastMode`

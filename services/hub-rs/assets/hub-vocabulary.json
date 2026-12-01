@@ -157,7 +157,7 @@
     "sessions.rewindFiles",
     "sessions.save",
     "sessions.sendMessage",
-    "sessions.sessionsForDir",
+    "sessions.forDirectory",
     "sessions.setEffort",
     "sessions.setFastMode",
     "sessions.setGoal",

@@ -26,7 +26,7 @@
     "claude.profiles.update",
     "sessions.revert",
     "sessions.rewindFiles",
-    "sessions.sessionsForDir",
+    "sessions.forDirectory",
     "sessions.setEffort",
     "sessions.setFastMode",
     "sessions.setModel",

@@ -186,7 +186,7 @@ fn method(name: &str) -> Option<&'static str> {
         "open_terminal" => "terminals.open",
         "notify" => "notifications.post",
         "list_dispatches" => "fleet.dispatches",
-        "list_resumable_sessions" => "sessions.sessionsForDir",
+        "list_resumable_sessions" => "sessions.forDirectory",
         "set_approval_gate" => "sessions.gate",
         "summarize_agent_status" => "agents.summarizeStatus",
         "list_dispatch_targets" => "fleet.dispatchTargets",
