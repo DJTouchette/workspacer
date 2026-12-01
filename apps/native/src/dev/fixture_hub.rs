@@ -162,7 +162,7 @@ struct Fixture {
     /// Fixture shells: id → (cwd, typed line, replay). They only echo.
     shells: BTreeMap<String, (String, String, Vec<u8>)>,
     config: Value,
-    /// Sessions started through `agents.spawn`, and fixture events due
+    /// Sessions started through `launch.spawn`, and fixture events due
     /// later (a reply finishing, the hub's title landing).
     spawned: Vec<Value>,
     openings: BTreeMap<String, String>,
@@ -418,19 +418,26 @@ impl Fixture {
                     {"name": "zsh", "path": "/bin/zsh", "label": "Zsh"},
                 ],
             }),
-            methods::AGENTS_SPAWN => self.spawn(socket, params).await?,
+            methods::LAUNCH_SPAWN => self.spawn(socket, params).await?,
             // Labelled like the hub's catalog: each alias with the version of
             // the newest model of its family the hub has seen run, the family
             // alone when none. The app names aliases from these at connect,
-            // before any session reports.
-            methods::CLAUDE_LIST_MODELS => json!({"aliases": [
-                {"model": "sonnet", "label": "Sonnet 5.5"},
-                {"model": "sonnet[1m]", "label": "Sonnet 5.5"},
-                {"model": "opus", "label": "Opus 5.5"},
-                {"model": "opus[1m]", "label": "Opus 5.5"},
-                {"model": "haiku", "label": "Haiku"},
-            ]}),
-            methods::PROVIDERS_LIST_MODELS => json!([
+            // before any session reports. Without a provider (or with
+            // `claude`) the hub answers Claude's alias catalog.
+            methods::LAUNCH_MODELS
+                if params["provider"]
+                    .as_str()
+                    .is_none_or(|provider| provider == "claude") =>
+            {
+                json!({"aliases": [
+                    {"model": "sonnet", "label": "Sonnet 5.5"},
+                    {"model": "sonnet[1m]", "label": "Sonnet 5.5"},
+                    {"model": "opus", "label": "Opus 5.5"},
+                    {"model": "opus[1m]", "label": "Opus 5.5"},
+                    {"model": "haiku", "label": "Haiku"},
+                ]})
+            }
+            methods::LAUNCH_MODELS => json!([
                 {
                     "id": "gpt-6-astra",
                     "label": "GPT-6 Astra",
@@ -567,9 +574,9 @@ impl Fixture {
             }
             // A fixture brief path: nothing is written and no provider runs;
             // the successor is the fake spawn above.
-            methods::CLAUDE_HANDOFF_BRIEF
-            | methods::CLAUDE_HANDOFF_AGENT_BRIEF
-            | methods::CLAUDE_HANDOFF_SUMMARY_BRIEF => {
+            methods::LAUNCH_HANDOFF_BRIEF
+            | methods::LAUNCH_HANDOFF_AGENT_BRIEF
+            | methods::LAUNCH_HANDOFF_SUMMARY_BRIEF => {
                 json!({
                     "ok": true,
                     "path": "/fixture/home/.workspacer/handoffs/20261005-120000-fixture.md",
@@ -577,7 +584,7 @@ impl Fixture {
             }
             // Overrides saved from Settings → Providers read back as the hub's
             // `customBin`, so a typed path round-trips.
-            methods::PROVIDERS_CHECK_ALL => {
+            methods::LAUNCH_PROVIDERS => {
                 let bin = |provider: &str| {
                     self.config["agents"]["binaries"][provider]
                         .as_str()

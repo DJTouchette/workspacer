@@ -6,9 +6,9 @@
 //! **launch instructions** and skills, **Provider CLIs** (`harness_binaries`),
 //! dispatch templates and the **model catalog** (`models`).
 //!
-//! Bus namespaces: `launch.*` (target: `spawn`, `fork`, `handoff*`,
-//! `models`), `providers.*`. Today's `agents.spawn`/`agents.fork` and
-//! `claude.listModels` are exceptions in `services::namespaces`.
+//! Bus namespace: `launch.*` (`spawn`, `fork`, `models`, `providers`, and
+//! the `handoff*Brief` methods, which the session live controls still
+//! register: exceptions in `services::namespaces`).
 pub mod agent_lifecycle;
 pub mod agent_spawn;
 pub mod dispatch_templates;
@@ -93,7 +93,7 @@ pub(crate) fn remote_execution(
 }
 
 /// Registers Launch on a configured hub: the spawn coordinator's
-/// `agents.spawn` and `agents.fork` (when its inputs exist), the model
+/// `launch.spawn` and `launch.fork` (when its inputs exist), the model
 /// catalog, and the Provider CLI paths the engine shares.
 pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     registrar.enter(Context::Launch);
@@ -103,13 +103,13 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     };
     if let Some(coordinator) = services.spawn_coordinator.clone() {
         let forks = coordinator.clone();
-        registrar.handler(methods::AGENTS_SPAWN, move |caller, params| {
+        registrar.handler(methods::LAUNCH_SPAWN, move |caller, params| {
             let coordinator = coordinator.clone();
             async move { coordinator.spawn_for(caller, params).await }
         });
         // A fork is a launch: same coordinator, admission and journal as
-        // agents.spawn, with the source's launch record as its template.
-        registrar.handler(methods::AGENTS_FORK, move |caller, params| {
+        // launch.spawn, with the source's launch record as its template.
+        registrar.handler(methods::LAUNCH_FORK, move |caller, params| {
             let coordinator = forks.clone();
             async move { coordinator.fork_for(caller, params).await }
         });

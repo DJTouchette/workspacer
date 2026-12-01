@@ -49,19 +49,17 @@ async fn view_usage_report_joins_twelve_readers_preserves_uncertainty_and_has_no
     });
     let catalogs = Arc::new(AtomicUsize::new(0));
     let catalog_count = catalogs.clone();
-    let sink = Hub::start(
-        Options::default().handler("claude.listModels", move |_, _| {
-            let count = catalog_count.clone();
-            async move {
-                count.fetch_add(1, Ordering::SeqCst);
-                Ok(json!({"aliases":[],"seen":[]}))
-            }
-        }),
-    )
+    let sink = Hub::start(Options::default().handler("launch.models", move |_, _| {
+        let count = catalog_count.clone();
+        async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"aliases":[],"seen":[]}))
+        }
+    }))
     .unwrap();
     sink.ready().await.unwrap();
     let watcher = Client::connect(&sink.handle()).await.unwrap();
-    watcher.call("claude.listModels", json!({})).await.unwrap();
+    watcher.call("launch.models", json!({})).await.unwrap();
     assert_eq!(
         catalogs.load(Ordering::SeqCst),
         1,

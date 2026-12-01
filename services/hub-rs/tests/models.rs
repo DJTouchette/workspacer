@@ -147,7 +147,7 @@ async fn provider_rpc_refuses_bad_admission_and_reports_missing_engine() {
     for provider in ["codex", "copilot", "opencode", "pi"] {
         let error = client
             .call(
-                "providers.listModels",
+                "launch.models",
                 json!({"provider":provider,"cwd":root.path()}),
             )
             .await
@@ -155,11 +155,16 @@ async fn provider_rpc_refuses_bad_admission_and_reports_missing_engine() {
         assert!(error.to_string().contains("no execution engine"), "{error}");
     }
     for params in [
-        json!({"provider":"claude","cwd":root.path()}),
+        json!({"provider":"bogus","cwd":root.path()}),
         json!({"provider":"codex"}),
         json!({"provider":"codex","cwd":"relative"}),
     ] {
-        assert!(client.call("providers.listModels", params).await.is_err());
+        assert!(client.call("launch.models", params).await.is_err());
+    }
+    // Claude, named or not, answers its alias catalog without the engine.
+    for params in [json!({}), json!({"provider":"claude","cwd":root.path()})] {
+        let catalog = client.call("launch.models", params).await.unwrap();
+        assert!(catalog["aliases"].is_array(), "{catalog}");
     }
     client.close();
     hub.shutdown().unwrap();

@@ -198,7 +198,7 @@ impl Sessions {
         }
         let resumed = async {
             let client = crate::client::Client::connect_service(&self.hub).await?;
-            client.call(methods::AGENTS_SPAWN, params).await
+            client.call(methods::LAUNCH_SPAWN, params).await
         }
         .await;
         Some(match resumed {

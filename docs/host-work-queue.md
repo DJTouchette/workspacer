@@ -26,7 +26,7 @@ automatic retry of work whose outcome is unknown, Electron desktop UI.
 3. Shell items are host code. Submitting one requires the server owner (the
    same check as `jobs.upsert`), or a federation peer whose credential is this
    hub's own host token (see "Identity" below). Spawn items require the
-   authority that `agents.spawn` requires for that caller.
+   authority that `launch.spawn` requires for that caller.
 4. The queue file is written atomically (0600 on POSIX), like `jobs.json`.
 5. Remote submission goes through the existing qualified call
    `hub:<peer>/queue.submit`, only to peers with `dispatch: true`. Nothing new
@@ -98,7 +98,7 @@ Exactly one of `spawn` or `shell` is present, matching `kind`.
 detail), so a client can order a `queue.list` row against a `queue.changed`
 event: keep whichever has the larger `updatedAt`.
 
-`spawn` fields reach `agents.spawn` unchanged: `permissionMode` passes through
+`spawn` fields reach `launch.spawn` unchanged: `permissionMode` passes through
 as given (including `bypassPermissions` / `yolo`), and `contextWindow`
 (positive integer, optional) is passed as `contextWindow`, so a queued launch
 matches a direct one. `fullAccess: true` launches with `skipPermissions: true`
@@ -113,7 +113,7 @@ kind.
 Slot lifetime:
 - **shell**: from process start to exit (timeout kills it; the default
   `timeoutSec` is 3600, capped at 86400).
-- **spawn**: from `agents.spawn` until the agent first becomes idle after its
+- **spawn**: from `launch.spawn` until the agent first becomes idle after its
   prompt (turn finished or waiting for input), or ends, or is stopped. The
   item is then `done` (`failed` if the spawn or prompt delivery failed, or the
   session ended with an error). An agent waiting for the user does not hold a
@@ -148,7 +148,7 @@ Identity (hub implementation notes):
   scoped token never qualifies, federated or not. The origin additionally
   requires its own caller to be the owner before forwarding a shell item.
 - Spawn authority: the host or an operator credential (`trusted`, local or
-  federated), or a scoped tier that lists `agents.spawn` (none today). Plugin
+  federated), or a scoped tier that lists `launch.spawn` (none today). Plugin
   connections are refused. The item's agent is started by the hub's own bus
   client with only `provider`, `cwd`, `prompt` (as the spawn `message`),
   `model`, `effort`, `permissionMode`, `label` and, for `source.kind == "job"`,
@@ -165,7 +165,7 @@ Identity (hub implementation notes):
 |---|---|---|
 | `host.resources` | authenticated | `{}` → resources object above |
 | `queue.list` | authenticated | `{ "includePeers"?: bool }` → `{ "host": "...", "items": [...], "peers": [{ "peer": "name", "ok": bool, "error"?: "...", "items": [...] }] }`. Peer fan-out uses a 10 s per-peer budget; a failed peer costs only its rows. |
-| `queue.submit` | spawn: as `agents.spawn`; shell: owner (or host-credential peer) | `{ "host"?: "" \| "local" \| "<peer>" \| "any", "kind", "label"?, "priority"?, "spawn"? \| "shell"?, "source"? }` → `{ "host": "<where it landed>", "item": {...} }`. `host` in the result is this hub's name for a local landing and the **configured peer name** for a remote one. |
+| `queue.submit` | spawn: as `launch.spawn`; shell: owner (or host-credential peer) | `{ "host"?: "" \| "local" \| "<peer>" \| "any", "kind", "label"?, "priority"?, "spawn"? \| "shell"?, "source"? }` → `{ "host": "<where it landed>", "item": {...} }`. `host` in the result is this hub's name for a local landing and the **configured peer name** for a remote one. |
 | `queue.cancel` | owner, or the submitter's own peer credential for `source.kind == "remote"`; `host: "<peer>"` is owner only | `{ "id", "host"? }` → `{ "ok": true, "item": {...} }`. Only `queued` items can be cancelled; a running item is refused with a clear error. `host: "<peer>"` forwards to `hub:<peer>/queue.cancel`. |
 | `queue.config` | authenticated | `{}` → `{ "maxAgents": 4, ... }` (effective values) |
 | `queue.setConfig` | owner | partial object of the keys above → effective config |

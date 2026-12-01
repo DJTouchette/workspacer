@@ -152,14 +152,14 @@ and is called out as a phase below, not hand-waved.
 ### 3. Methods are hub-qualified; loop prevention is a tree invariant
 
 `router.providers` is `map[string]uint64` — one method, one provider connection
-(`rpc.go:69`). Two hubs both providing `agents.spawn` is a genuine collision, and
+(`rpc.go:69`). Two hubs both providing `launch.spawn` is a genuine collision, and
 the existing hijack guard (`rpc.go:179`) will correctly refuse the second
 registration rather than silently misroute it. So remote capabilities must be
 registered under a qualified name:
 
 ```
-agents.spawn              → local, unchanged
-hub:work/agents.spawn     → routed over the federation link to peer "work"
+launch.spawn              → local, unchanged
+hub:work/launch.spawn     → routed over the federation link to peer "work"
 ```
 
 Local methods keep their bare names, so nothing existing changes and the
@@ -249,7 +249,7 @@ forward over that peer's `busclient` with a reduced timeout. Relay the result or
 error back to the caller unchanged.
 
 *Done when:* `hub:work/sessions.snapshots` returns the peer's agents; a `view` token can
-call it and cannot call `hub:work/agents.spawn`; an unknown peer prefix is
+call it and cannot call `hub:work/launch.spawn`; an unknown peer prefix is
 refused rather than treated as a literal method name.
 
 ### Phase 4 — Reachability and the unreachable-hub problem

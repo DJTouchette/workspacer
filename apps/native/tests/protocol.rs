@@ -84,6 +84,17 @@ impl Hub {
         .await
         .expect("expected protocol frame")
     }
+
+    /// The next `launch.models` call for `provider` (`None`: Claude's
+    /// catalog, which every connect also reads), skipping the others.
+    async fn models(&mut self, provider: Option<&str>) -> Frame {
+        loop {
+            let frame = self.frame("call", Some("launch.models")).await;
+            if frame.value["params"]["provider"].as_str() == provider {
+                return frame;
+            }
+        }
+    }
 }
 
 async fn serve_connection(stream: tokio::net::TcpStream, send: mpsc::Sender<Frame>) {
@@ -1090,7 +1101,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                     }
                     let method = f["method"].as_str().unwrap();
                     let result = match method {
-                        "agents.spawn" => json!({"sessionId":"disposable"}),
+                        "launch.spawn" => json!({"sessionId":"disposable"}),
                         "sessions.snapshots" => {
                             json!([session("aaa-existing"), session("disposable")])
                         }
@@ -1121,7 +1132,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                         }
                         "usage.report" => json!({"providers":[]}),
                         // The sidebar's install check, also read on connect.
-                        "providers.checkAll" => json!([]),
+                        "launch.providers" => json!([]),
                         // Read on every connect; archiving is never a mutation here.
                         "sessionArchive.get" => json!({"version":0,"archived":{}}),
                         // So is the shared open set (what reads as Paused).
@@ -1134,7 +1145,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                             json!({"ok":false,"error":"no provider for queue.targets"})
                         }
                         // Read on connect for the aliases' versions.
-                        "claude.listModels" => json!({"aliases":[]}),
+                        "launch.models" => json!({"aliases":[]}),
                         other => panic!("unexpected live harness method {other}"),
                     };
                     if ws
@@ -1189,7 +1200,7 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     controller
         .command(Command::Create(launch_request()))
         .unwrap();
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     assert_eq!(
         spawn.value["params"],
         json!({"provider":"codex","cwd":"/work/project",
@@ -1224,7 +1235,7 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     assert_eq!(ready.selected_id(), Some("new"));
     assert!(ready.sessions.roster.iter().any(|s| s.id == "new"));
     while let Ok(frame) = hub.frames.try_recv() {
-        assert_ne!(frame.value["method"], "agents.spawn", "duplicate launch");
+        assert_ne!(frame.value["method"], "launch.spawn", "duplicate launch");
     }
 }
 
@@ -1241,7 +1252,7 @@ async fn unnamed_launch_requests_a_hub_title_and_shows_it_when_published() {
     let mut request = launch_request();
     request.label = "   ".into();
     controller.command(Command::Create(request)).unwrap();
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     assert_eq!(spawn.value["params"]["autoTitle"], true);
     assert!(spawn.value["params"].get("label").is_none());
     spawn
@@ -1294,7 +1305,7 @@ async fn create_session_retains_unconfirmed_prompt_without_resending() {
     controller
         .command(Command::Create(launch_request()))
         .unwrap();
-    hub.frame("call", Some("agents.spawn"))
+    hub.frame("call", Some("launch.spawn"))
         .await
         .result(json!({"sessionId":"new","messageQueued":false}))
         .await;
@@ -1321,7 +1332,7 @@ async fn disconnected_spawn_is_reported_and_never_replayed() {
     controller
         .command(Command::Create(launch_request()))
         .unwrap();
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     spawn.send.send(Message::Close(None)).await.unwrap();
     let failed = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
     assert!(!failed.launch.creating);
@@ -1342,7 +1353,7 @@ async fn disconnected_spawn_is_reported_and_never_replayed() {
         .await;
     view(&controller, |v| v.shell.connected).await;
     while let Ok(frame) = hub.frames.try_recv() {
-        assert_ne!(frame.value["method"], "agents.spawn");
+        assert_ne!(frame.value["method"], "launch.spawn");
     }
 }
 
@@ -1371,7 +1382,7 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
     view(&controller, |v| v.shell.connected).await;
     // Every connect reads the Claude catalog once for its alias versions;
     // that read fills nothing the view shows.
-    hub.frame("call", Some("claude.listModels"))
+    hub.frame("call", Some("launch.models"))
         .await
         .result(json!({"aliases":[{"model":"haiku","label":"Haiku 5"}]}))
         .await;
@@ -1394,14 +1405,14 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
             refresh: false,
         })
         .unwrap();
-    let old = hub.frame("call", Some("claude.listModels")).await;
+    let old = hub.frame("call", Some("launch.models")).await;
     controller
         .command(Command::LoadModels {
             key: codex.clone(),
             refresh: false,
         })
         .unwrap();
-    let current = hub.frame("call", Some("providers.listModels")).await;
+    let current = hub.models(Some("codex")).await;
     assert_eq!(
         current.value["params"],
         json!({"provider":"codex","cwd":"/remote/project","useHomeDirectory":false})
@@ -1422,7 +1433,7 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
             refresh: true,
         })
         .unwrap();
-    let refresh = hub.frame("call", Some("providers.listModels")).await;
+    let refresh = hub.models(Some("codex")).await;
     refresh.result(json!([])).await;
     let failed = view(&controller, |v| v.launch.catalog.error.is_some()).await;
     assert_eq!(failed.launch.catalog.key, codex);
@@ -1434,7 +1445,7 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
             refresh: false,
         })
         .unwrap();
-    hub.frame("call", Some("claude.listModels"))
+    hub.frame("call", Some("launch.models"))
         .await
         .result(json!({"aliases":[{"model":"sonnet","contextWindow":200000}]}))
         .await;
@@ -1459,7 +1470,7 @@ async fn the_connect_seed_renames_a_claude_catalog_already_on_screen() {
     // The connect-time read is slow; the New Agent menu's own read, which
     // carries no versions, lands first. Fable: the alias table is
     // process-wide here, and no other test in this binary names Fable.
-    let seed = hub.frame("call", Some("claude.listModels")).await;
+    let seed = hub.frame("call", Some("launch.models")).await;
     controller
         .command(Command::LoadModels {
             key: CatalogKey {
@@ -1469,7 +1480,7 @@ async fn the_connect_seed_renames_a_claude_catalog_already_on_screen() {
             refresh: false,
         })
         .unwrap();
-    hub.frame("call", Some("claude.listModels"))
+    hub.frame("call", Some("launch.models"))
         .await
         .result(json!({"aliases":[{"model":"fable"},{"model":"fable[1m]"}]}))
         .await;
@@ -1507,7 +1518,7 @@ async fn model_discovery_allows_hub_home_before_project_and_rejects_relative_cod
             refresh: false,
         })
         .unwrap();
-    let initial = hub.frame("call", Some("providers.listModels")).await;
+    let initial = hub.models(Some("codex")).await;
     assert_eq!(initial.value["params"]["cwd"], "");
     assert_eq!(initial.value["params"]["useHomeDirectory"], true);
     initial
@@ -1542,7 +1553,7 @@ async fn model_discovery_allows_hub_home_before_project_and_rejects_relative_cod
         .unwrap();
     let next = hub.frame("call", None).await;
     assert_eq!(
-        next.value["method"], "agents.spawn",
+        next.value["method"], "launch.spawn",
         "invalid catalog cwd must not reach the hub"
     );
 }
@@ -1737,7 +1748,7 @@ async fn recent_session_can_be_read_without_launching_and_resume_is_explicit() {
     let mut resume = launch_request();
     resume.resume_session_id = Some("ended".into());
     controller.command(Command::Create(resume)).unwrap();
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     assert_eq!(spawn.value["params"]["resumeSessionId"], "ended");
     assert_eq!(spawn.value["params"]["permissionMode"], "ask");
 }
@@ -2220,7 +2231,7 @@ async fn ui_events_are_bounded_display_intents_and_terminal_requests_never_spawn
     tokio::time::sleep(Duration::from_millis(60)).await;
     while let Ok(frame) = hub.frames.try_recv() {
         assert_ne!(frame.value["method"], "terminals.create");
-        assert_ne!(frame.value["method"], "agents.spawn");
+        assert_ne!(frame.value["method"], "launch.spawn");
         assert_ne!(frame.value["method"], "sessions.terminalInput");
     }
     controller
@@ -3307,12 +3318,12 @@ fn assert_no_side_effects(hub: &mut Hub) {
         assert!(
             !matches!(
                 method,
-                "agents.spawn"
+                "launch.spawn"
                     | "sessions.sendMessage"
                     | "sessions.signal"
-                    | "claude.handoffBrief"
-                    | "claude.handoffAgentBrief"
-                    | "claude.handoffSummaryBrief"
+                    | "launch.handoffBrief"
+                    | "launch.handoffAgentBrief"
+                    | "launch.handoffSummaryBrief"
                     | "sessions.resume"
             ),
             "unexpected {method}"
@@ -3327,7 +3338,7 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
     controller
         .command(Command::Handoff(handoff_request(Brief::Agent)))
         .unwrap();
-    let brief = hub.frame("call", Some("claude.handoffAgentBrief")).await;
+    let brief = hub.frame("call", Some("launch.handoffAgentBrief")).await;
     assert_eq!(brief.value["params"], json!({"sessionId":"src"}));
     let writing = view(&controller, |v| v.launch.handoff.is_some()).await;
     assert_eq!(
@@ -3355,7 +3366,7 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
         .result(json!({"ok":true,"path":path,"fallback":true,
             "error":"Source agent did not write the brief before the deadline"}))
         .await;
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     assert_eq!(
         spawn.value["params"],
         json!({"provider":"codex","cwd":"/work/repo-wt","transport":"stream",
@@ -3411,7 +3422,7 @@ async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the
     let mut request = handoff_request(Brief::Summary);
     request.successor.provider = "claude".into();
     controller.command(Command::Handoff(request)).unwrap();
-    let brief = hub.frame("call", Some("claude.handoffSummaryBrief")).await;
+    let brief = hub.frame("call", Some("launch.handoffSummaryBrief")).await;
     assert_eq!(brief.value["params"], json!({"sessionId":"src"}));
     let writing = view(&controller, |v| v.launch.handoff.is_some()).await;
     assert_eq!(
@@ -3425,7 +3436,7 @@ async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the
             "error":"The summary model did not answer in time",
             "summary":{"provider":"claude","model":"haiku"}}))
         .await;
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     assert_eq!(spawn.value["params"]["provider"], "claude");
     assert_eq!(spawn.value["params"]["cwd"], "/work/repo-wt");
     assert!(spawn.value["params"].get("resumeSessionId").is_none());
@@ -3497,7 +3508,7 @@ async fn handoff_failure_of_brief_or_launch_is_reported_and_never_a_false_succes
     controller
         .command(Command::Handoff(handoff_request(Brief::Mechanical)))
         .unwrap();
-    hub.frame("call", Some("claude.handoffBrief"))
+    hub.frame("call", Some("launch.handoffBrief"))
         .await
         .result(json!({"ok":false,"error":"conversation not found"}))
         .await;
@@ -3519,11 +3530,11 @@ async fn handoff_failure_of_brief_or_launch_is_reported_and_never_a_false_succes
     controller
         .command(Command::Handoff(handoff_request(Brief::Mechanical)))
         .unwrap();
-    hub.frame("call", Some("claude.handoffBrief"))
+    hub.frame("call", Some("launch.handoffBrief"))
         .await
         .result(json!({"ok":true,"path":"/home/u/.workspacer/handoffs/b.md","markdown":"#"}))
         .await;
-    let spawn = hub.frame("call", Some("agents.spawn")).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
     spawn
         .send
         .send(Message::Text(

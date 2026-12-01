@@ -179,7 +179,7 @@ async fn run(root: PathBuf) {
         .topics(["agent.snapshot".into()].into())
         .await
         .unwrap();
-    let parent=client.call("agents.spawn",json!({"cwd":project,"provider":"claude","transport":"stream","profileId":"isolated","message":"parent-ready-fixture","label":"Fixture parent"})).await.unwrap();
+    let parent=client.call("launch.spawn",json!({"cwd":project,"provider":"claude","transport":"stream","profileId":"isolated","message":"parent-ready-fixture","label":"Fixture parent"})).await.unwrap();
     assert_eq!(parent["messageQueued"], true);
     let parent_id = parent["sessionId"].as_str().unwrap().to_owned();
     until("parent-scoped-mcp-call", async || {
@@ -344,7 +344,7 @@ async fn run(root: PathBuf) {
         let history: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(history["requests"].as_array().is_none_or(Vec::is_empty));
     }
-    let successor=client.call("agents.spawn",json!({"cwd":project,"provider":"claude","transport":"stream","profileId":"isolated","message":"parent-ready-fixture","manager":true,"label":"Successor"})).await.unwrap();
+    let successor=client.call("launch.spawn",json!({"cwd":project,"provider":"claude","transport":"stream","profileId":"isolated","message":"parent-ready-fixture","manager":true,"label":"Successor"})).await.unwrap();
     let successor_id = successor["sessionId"].as_str().unwrap().to_owned();
     until("successor-initial-idle", async || {
         client
@@ -486,7 +486,7 @@ async fn run(root: PathBuf) {
             .any(|row| row["sessionId"] == successor_id)
     );
     let handoff = client
-        .call("claude.handoffBrief", json!({"sessionId":successor_id}))
+        .call("launch.handoffBrief", json!({"sessionId":successor_id}))
         .await
         .unwrap();
     assert_eq!(handoff["ok"], true, "{handoff}");
@@ -631,7 +631,7 @@ async fn run(root: PathBuf) {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let codex = client.call("agents.spawn",json!({"cwd":project,"provider":"codex","transport":"stream","model":"gpt-5.6-luna","message":"fixture subagent parent","trackTask":false})).await.unwrap();
+    let codex = client.call("launch.spawn",json!({"cwd":project,"provider":"codex","transport":"stream","model":"gpt-5.6-luna","message":"fixture subagent parent","trackTask":false})).await.unwrap();
     let codex_id = codex["sessionId"].as_str().unwrap();
     until("codex-parent-idle", async || {
         client

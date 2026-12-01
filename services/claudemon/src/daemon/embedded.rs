@@ -68,7 +68,7 @@ pub struct Options {
     pub usage_poll_on_boot: Option<bool>,
 }
 /// Host-owned daemon operations. Workspacer launch setup belongs to the hub's
-/// agents.spawn service even when that service and this engine share a process.
+/// launch.spawn service even when that service and this engine share a process.
 #[derive(Debug)]
 pub enum Command {
     Sessions,

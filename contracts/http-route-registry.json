@@ -132,7 +132,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "runs a one-shot agent invocation. Spawn-class with no scoped-tier equivalent at all, so it sits with /sessions/spawn behind the same loopback boundary",
-      "twin": "agents.spawn",
+      "twin": "launch.spawn",
       "twinKind": "bus-method"
     },
     {
@@ -147,7 +147,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "forks the resolved provider CLI (`opencode models`) in a caller-supplied cwd. The caller-supplied ?bin= is ignored — an earlier fix, still pinned — but the cwd is honoured, and as a simple GET this was reachable cross-site until origin_guard: no preflight fires, so CORS withheld the response while the process ran anyway",
-      "twin": "agents.spawn",
+      "twin": "launch.spawn",
       "twinKind": "bus-method"
     },
     {
@@ -564,8 +564,8 @@
         "POST": "daemon-policy"
       },
       "disposition": "loopback-confined",
-      "reason": "takes caller-supplied argv + cwd + env and pty::spawn()s it as the desktop user. Its bus twin agents.spawn NEVER lets the caller supply argv: the brain builds it from a vetted profile, forces skipPermissions=false, drops an escalating permissionMode and scrubs the profile's bypass extraArgs. This route is therefore strictly more powerful than the bus one, and nothing but the loopback boundary stands between them",
-      "twin": "agents.spawn",
+      "reason": "takes caller-supplied argv + cwd + env and pty::spawn()s it as the desktop user. Its bus twin launch.spawn NEVER lets the caller supply argv: the brain builds it from a vetted profile, forces skipPermissions=false, drops an escalating permissionMode and scrubs the profile's bypass extraArgs. This route is therefore strictly more powerful than the bus one, and nothing but the loopback boundary stands between them",
+      "twin": "launch.spawn",
       "twinKind": "bus-method"
     },
     {
@@ -580,7 +580,7 @@
       },
       "disposition": "loopback-confined",
       "reason": "passes the provider-native permission mode through; Workspacer does not add a second child-grant clamp",
-      "twin": "agents.spawn",
+      "twin": "launch.spawn",
       "twinKind": "bus-method"
     },
     {

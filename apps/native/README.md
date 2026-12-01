@@ -232,7 +232,7 @@ These are provider-native permissions, separate from Workspacer plugin access.
 the hub's shared `agents.autoTitle` (the same fields desktop Settings → Session
 edits), read when Settings opens and changed one field at a time with a
 readback check. A session you start without a name asks its hub for one
-(`autoTitle: true` on `agents.spawn`); after the first answer the owning hub
+(`autoTitle: true` on `launch.spawn`); after the first answer the owning hub
 writes one title with the chosen harness ("Agent's own" by default, or a pinned
 Claude/Codex) and that harness's model from its live catalog, records it with
 the launch, and the sidebar, title pill and History show it. A name you type at
@@ -281,10 +281,10 @@ URLs**. Config directory rules match the existing clients (`APPDATA` on Windows;
 `XDG_CONFIG_HOME`, otherwise `~/.config`, on Unix including macOS). Local credentials
 are never automatically forwarded to an explicitly remote hub.
 
-The client connects to existing sessions and creates sessions via `agents.spawn`.
+The client connects to existing sessions and creates sessions via `launch.spawn`.
 Existing-hub mode does not own or stop backend processes on exit. The connected hub needs a provider for `sessions.snapshots`,
 `sessions.conversation`, `sessions.sendMessage`, `sessions.approve`, `sessions.answer`,
-`sessions.signal`, and `agents.spawn`; background-task logs and stops use
+`sessions.signal`, and `launch.spawn`; background-task logs and stops use
 `sessions.taskOutput` and `sessions.taskStop` when the hub offers them.
 
 ## Typography
@@ -1123,7 +1123,7 @@ be expanded, and attachment controls share the composer action row.
   from a Codex session in plan mode starts the Claude successor in Plan mode.
 - **Context and history.** Session details has a **Context and history**
   card: **Compact context** (`sessions.compact`, with optional instructions for
-  what the summary keeps) and **Fork session** (`agents.fork`), which opens
+  what the summary keeps) and **Fork session** (`launch.fork`), which opens
   the new session as soon as the hub has made it. At 90% context the title's
   context notice also offers **Compact now**. While the provider compacts, a
   **Compacting…** chip sits in the title capsule; the chat then shows a divider,

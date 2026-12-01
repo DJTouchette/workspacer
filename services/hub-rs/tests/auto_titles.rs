@@ -176,7 +176,7 @@ async fn run(root: PathBuf) {
         for (key, value) in extra.as_object().unwrap() {
             params[key] = value.clone();
         }
-        let receipt = client.call("agents.spawn", params).await.unwrap();
+        let receipt = client.call("launch.spawn", params).await.unwrap();
         receipt["sessionId"].as_str().unwrap().to_owned()
     };
 

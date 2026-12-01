@@ -167,9 +167,9 @@ pub fn provider_timeout(method: &str, base: std::time::Duration) -> std::time::D
         method
     };
     let seconds = match method {
-        "agents.spawn" => 360,
-        "claude.handoffAgentBrief" => 180,
-        "claude.handoffSummaryBrief" => 150,
+        "launch.spawn" => 360,
+        "launch.handoffAgentBrief" => 180,
+        "launch.handoffSummaryBrief" => 150,
         "desktop.diagnose" => 120,
         _ => 0,
     };

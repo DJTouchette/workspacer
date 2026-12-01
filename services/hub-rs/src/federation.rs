@@ -562,13 +562,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("peer".into(), "1".into())]
         );
-        assert_eq!(forwarding_budget("agents.spawn"), Duration::from_secs(355));
+        assert_eq!(forwarding_budget("launch.spawn"), Duration::from_secs(355));
         assert_eq!(
-            forwarding_budget("claude.handoffAgentBrief"),
+            forwarding_budget("launch.handoffAgentBrief"),
             Duration::from_secs(175)
         );
         assert_eq!(
-            forwarding_budget("claude.handoffSummaryBrief"),
+            forwarding_budget("launch.handoffSummaryBrief"),
             Duration::from_secs(145)
         );
         assert_eq!(

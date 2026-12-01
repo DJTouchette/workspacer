@@ -153,8 +153,8 @@ mod access_tests {
     #[test]
     fn hello_lists_methods_and_wildcards_match_whole_namespaces() {
         assert_eq!(
-            hello_methods(&json!({"op":"hello","methods":["agents.*","sessions.approve",3]})),
-            Some(vec!["agents.*".to_owned(), "sessions.approve".to_owned()])
+            hello_methods(&json!({"op":"hello","methods":["launch.*","sessions.approve",3]})),
+            Some(vec!["launch.*".to_owned(), "sessions.approve".to_owned()])
         );
         assert_eq!(hello_methods(&json!({"op":"hello"})), None);
         let view = |methods: Option<Vec<&str>>| View {
@@ -168,12 +168,12 @@ mod access_tests {
             view(None).may_call("sessions.compact"),
             "unknown tier: offered"
         );
-        assert!(view(Some(vec!["*"])).may_call("agents.fork"));
-        let triage = view(Some(vec!["sessions.approve", "agents.*"]));
+        assert!(view(Some(vec!["*"])).may_call("launch.fork"));
+        let triage = view(Some(vec!["sessions.approve", "launch.*"]));
         assert!(triage.may_call("sessions.approve"));
-        assert!(triage.may_call("agents.fork"));
-        assert!(!triage.may_call("agents"));
-        assert!(!triage.may_call("agentsx.fork"));
+        assert!(triage.may_call("launch.fork"));
+        assert!(!triage.may_call("launch"));
+        assert!(!triage.may_call("launchx.fork"));
         assert!(!triage.may_call("sessions.compact"));
         assert!(!view(Some(vec![])).may_call("sessions.approve"));
         assert!(method_matches("git.*", "git.status"));

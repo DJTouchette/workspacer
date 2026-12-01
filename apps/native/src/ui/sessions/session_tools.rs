@@ -343,7 +343,7 @@ impl Workspace {
         // stopped Codex session forks only as a whole (Session details).
         if matches!(session.provider, Provider::Claude | Provider::Codex)
             && !(session.provider == Provider::Codex && session.stopped())
-            && self.view.may_call(methods::AGENTS_FORK)
+            && self.view.may_call(methods::LAUNCH_FORK)
         {
             push(
                 MessageActionKind::Fork,
@@ -715,7 +715,7 @@ impl Workspace {
         let p = self.palette();
         let compact = s.provider.launchable() && self.view.may_call(methods::SESSIONS_COMPACT);
         let fork = matches!(s.provider, Provider::Claude | Provider::Codex)
-            && self.view.may_call(methods::AGENTS_FORK);
+            && self.view.may_call(methods::LAUNCH_FORK);
         if !compact && !fork {
             return None;
         }

@@ -11,7 +11,7 @@ promoted: false
 # Native ordinary-agent skill delivery crosses the provider first-turn boundary
 
 ## Observation
-Native Backend::spawn routes through agents.spawn; SessionFacade installs the same hash-pinned collaboration assets as Electron and injects pointers plus authenticated identity. Codex role/skill instructions are prepended to the first turn, while Claude receives append-system-prompt. Verification must exercise parent-authenticated MCP spawn_agent with trackTask:false and no parentSessionId, not only owner bus agents.spawn.
+Native Backend::spawn routes through launch.spawn; SessionFacade installs the same hash-pinned collaboration assets as Electron and injects pointers plus authenticated identity. Codex role/skill instructions are prepended to the first turn, while Claude receives append-system-prompt. Verification must exercise parent-authenticated MCP spawn_agent with trackTask:false and no parentSessionId, not only owner bus launch.spawn.
 
 ## Impact
 A bus-only child dispatch test misses parent identity derivation and provider instruction delivery.

@@ -46,7 +46,7 @@ dedicated rename PRs listed in §7 of the plan.
 | Canonical term | Meaning | Avoid |
 |---|---|---|
 | **Session status** | `Starting`, `Idle` (engine `Input`), `Responding`, `AwaitingApproval`, `AwaitingAnswer`, `Stopped`, plus the hub overlays `Paused` (stopped and in the open set) and `Archived`. One enum in the kernel. | `state: String`, `mode` (keep `SessionMode` inside the engine only) |
-| **Spawn** | Create a new Session (`agents.spawn`). | `create`, `start`, `launch` for the act |
+| **Spawn** | Create a new Session (`launch.spawn`). | `create`, `start`, `launch` for the act |
 | **Launch** | The UI flow and parameters that assemble a Spawn (provider, model, effort, permission, host). | |
 | **Resume** | Restart a Stopped Session. | `open` for this |
 | **Pending request** | What blocks a Session on a person: an **Approval** (tool permission), a **Question**, or an **Elicitation** (MCP server form). Identified by `PendingRequestId`. | `card` outside UI code; `type Card = Option<String>` |

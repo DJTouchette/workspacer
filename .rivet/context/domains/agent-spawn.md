@@ -17,7 +17,7 @@ last_reviewed: 2026-10-07
 
 ## Current contract
 
-Electron IPC (`claude:spawn`) and the hub method `agents.spawn` both launch the
+Electron IPC (`claude:spawn`) and the hub method `launch.spawn` both launch the
 same provider families. Desktop entry points converge on `claudeSpawn.ts` and
 `managedSpawn.ts`; standalone and native hosts use the owned Rust implementation
 in `services/hub-rs/src/services/{spawn_plan,agent_spawn,agent_lifecycle}.rs`.

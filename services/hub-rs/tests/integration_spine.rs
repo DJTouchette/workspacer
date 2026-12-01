@@ -72,7 +72,7 @@ async fn shipped_editor_pane_reads_ambient_paths_but_cannot_claim_host_authority
     }
     send(
         &mut socket,
-        json!({"op":"register","methods":["fs.read","agents.spawn"]}),
+        json!({"op":"register","methods":["fs.read","launch.spawn"]}),
     )
     .await;
     let refused = frame(&mut socket).await;

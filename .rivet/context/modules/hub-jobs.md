@@ -87,7 +87,7 @@ Actions are `spawn` (cwd and prompt required), `call` (method required), or
 recursion and `hub:` federation. A shell command remains ordinary host code;
 these method restrictions do not sandbox it.
 
-Spawn first runs its context steps, then calls `agents.spawn` with cwd, job
+Spawn first runs its context steps, then calls `launch.spawn` with cwd, job
 name as label, and any provider/model/effort/permissionMode fields. It then
 calls `sessions.sendMessage` with the returned session ID and prepared prompt.
 Calls use the hub's self-dialed bus client, so the selected provider's current

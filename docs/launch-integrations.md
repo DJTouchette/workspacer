@@ -58,6 +58,6 @@ Existing sessions are not reconfigured when settings change.
 
 Current host entry points are Claude PTY/stream and Codex managed/hybrid launches
 from the local desktop. Web and federated launches explicitly reject a selected
-integration. Headless agents.spawn does not implement the contribution. Other
+integration. Headless launch.spawn does not implement the contribution. Other
 harnesses and automatic Fleet dispatch integration defaults are outside this
 initial contract. See the Headroom README for Codex preset/routing restrictions.

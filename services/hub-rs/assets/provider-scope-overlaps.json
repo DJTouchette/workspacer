@@ -4,11 +4,6 @@
   "referenceSha256": "882b6d9cb4ab8181a1d3049e876a50c07a020172928c24d897c5dfe0f5b47e50",
   "overlaps": [
     {
-      "method": "agents.spawn",
-      "rationale": "The serving owner performs real engine admission and returns owned launch identity; per-provider launch controls are reviewed separately.",
-      "requiresAdoptedNote": false
-    },
-    {
       "method": "analytics.recent",
       "rationale": "Rust uses its persistent headless analytics store; Electron has a separate session-history store. Current Rust is not the old all-zero/empty stub.",
       "requiresAdoptedNote": true
@@ -37,16 +32,6 @@
       "method": "brief.check",
       "rationale": "Document parsing is shared, but liveness comes from the serving owner snapshots; desktop-only rows cannot be inferred.",
       "requiresAdoptedNote": true
-    },
-    {
-      "method": "claude.handoffAgentBrief",
-      "rationale": "Both use the same handoff instruction, bounded file completion and fallback contract on the serving host.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "claude.handoffBrief",
-      "rationale": "Both use the engine handoff result with its markdown/path instead of fabricating a local completion.",
-      "requiresAdoptedNote": false
     },
     {
       "method": "fleetWorkflows.request",
@@ -127,16 +112,6 @@
       "method": "notifications.post",
       "rationale": "Full headless fallback logs instead of posting Electron in-app/OS notifications; default desktop hub-only composition deliberately leaves ownership to Electron.",
       "requiresAdoptedNote": true
-    },
-    {
-      "method": "providers.checkAll",
-      "rationale": "The serving host resolves configured provider executables. Environment differences are explicit host observations, not a guessed remote installation.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "providers.listModels",
-      "rationale": "The serving owner requests the selected provider catalog; unsupported/unavailable sources are not invented as launchable models.",
-      "requiresAdoptedNote": false
     },
     {
       "method": "search.project",

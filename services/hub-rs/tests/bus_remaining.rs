@@ -210,7 +210,7 @@ async fn scoped_calls_and_hello_are_exact_while_registered_unknown_methods_fail_
         if scope == "operator" {
             assert_eq!(advertised, &vec![json!("*")]);
         } else {
-            assert!(!advertised.contains(&json!("agents.spawn")));
+            assert!(!advertised.contains(&json!("launch.spawn")));
         }
         for method in methods {
             send(
@@ -240,7 +240,7 @@ async fn scoped_calls_and_hello_are_exact_while_registered_unknown_methods_fail_
         if scope != "operator" {
             send(
                 &mut socket,
-                json!({"op":"call","id":"spawn-denied","method":"agents.spawn"}),
+                json!({"op":"call","id":"spawn-denied","method":"launch.spawn"}),
             )
             .await;
             let denied = receive(&mut socket).await;
@@ -298,7 +298,7 @@ async fn provider_publish_uses_declared_grant_even_when_registration_is_shadowed
     assert_eq!(wide_hello["scope"], "provider");
     let registered = json!([
         "sessions.conversation",
-        "agents.spawn",
+        "launch.spawn",
         "sessions.snapshot",
         "sessions.attachTerminal",
         "terminals.open",
@@ -324,7 +324,7 @@ async fn provider_publish_uses_declared_grant_even_when_registration_is_shadowed
     );
     for method in [
         "nodes.wake",
-        "agents.spawn",
+        "launch.spawn",
         "sessions.approve",
         "config.save",
         "jobs.upsert",
@@ -463,7 +463,7 @@ async fn plugin_ambient_calls_keep_paths_but_host_events_and_foreign_provider_na
     assert_eq!(receive(&mut plugin).await["result"], json!({"path":path}));
     send(
         &mut plugin,
-        json!({"op":"register","methods":["acme.tools.echo","agents.spawn","foreign.echo"]}),
+        json!({"op":"register","methods":["acme.tools.echo","launch.spawn","foreign.echo"]}),
     )
     .await;
     assert_eq!(
@@ -671,12 +671,12 @@ async fn control_plane_provider_keeps_spawn_payloads_but_replaces_asserted_autho
     let (mut provider, _) = connect(address, "bus-fixture-owner", false).await;
     send(
         &mut provider,
-        json!({"op":"register","methods":["agents.spawn","fixture.failure"]}),
+        json!({"op":"register","methods":["launch.spawn","fixture.failure"]}),
     )
     .await;
     assert_eq!(
         receive(&mut provider).await["methods"],
-        json!(["agents.spawn", "fixture.failure"])
+        json!(["launch.spawn", "fixture.failure"])
     );
     for (token, peer, owner) in [
         ("bus-fixture-owner", false, true),
@@ -688,12 +688,12 @@ async fn control_plane_provider_keeps_spawn_payloads_but_replaces_asserted_autho
         let params = json!({"dispatchOwnerSessionId":"manager","retrySourceSessionId":"worker","taskId":"task","stage":"fix","afterDispatchId":"first","skipPermissions":true,"yoloGranted":true,"profileGranted":true,"escalationScrubbed":["forged"],"profileId":"work","toolScope":"operator","pluginTools":["legacy.selection"]});
         send(
             &mut caller,
-            json!({"op":"call","id":"spawn","method":"agents.spawn","params":params}),
+            json!({"op":"call","id":"spawn","method":"launch.spawn","params":params}),
         )
         .await;
         let forwarded = receive(&mut provider).await;
         assert_eq!(forwarded["op"], "call");
-        assert_eq!(forwarded["method"], "agents.spawn");
+        assert_eq!(forwarded["method"], "launch.spawn");
         let got = &forwarded["params"];
         for field in [
             "taskId",
@@ -730,7 +730,7 @@ async fn control_plane_provider_keeps_spawn_payloads_but_replaces_asserted_autho
     let (mut caller, _) = connect(address, "bus-fixture-operator", false).await;
     send(
         &mut caller,
-        json!({"op":"call","id":"nonobject","method":"agents.spawn","params":[1,2,3]}),
+        json!({"op":"call","id":"nonobject","method":"launch.spawn","params":[1,2,3]}),
     )
     .await;
     let forwarded = receive(&mut provider).await;

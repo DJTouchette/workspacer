@@ -2,8 +2,6 @@
   "methods": [
     "agents.dispatchPrepare",
     "agents.dispatchReplay",
-    "agents.fork",
-    "agents.spawn",
     "agents.summarizeStatus",
     "analytics.recent",
     "analytics.summary",
@@ -12,9 +10,6 @@
     "brief.append",
     "brief.archive",
     "brief.check",
-    "claude.handoffAgentBrief",
-    "claude.handoffBrief",
-    "claude.listModels",
     "claude.profiles.add",
     "claude.profiles.list",
     "claude.profiles.remove",
@@ -67,6 +62,13 @@
     "jobs.remove",
     "jobs.run",
     "jobs.upsert",
+    "launch.fork",
+    "launch.handoffAgentBrief",
+    "launch.handoffBrief",
+    "launch.handoffSummaryBrief",
+    "launch.models",
+    "launch.providers",
+    "launch.spawn",
     "layout.get",
     "layout.set",
     "layouts.delete",
@@ -89,8 +91,6 @@
     "projects.links",
     "projects.removeLink",
     "projects.setLink",
-    "providers.checkAll",
-    "providers.listModels",
     "push.key",
     "push.list",
     "push.revoke",
@@ -179,7 +179,6 @@
     "terminals.shells",
     "ui.asset",
     "usage.report",
-    "claude.handoffSummaryBrief",
     "federation.resumePeer",
     "fs.compareWrite",
     "pr.comment",
@@ -264,7 +263,7 @@
       "Pattern": "/oneshot",
       "Disposition": "loopback-confined",
       "Reason": "runs a one-shot agent invocation. Spawn-class with no scoped-tier equivalent at all, so it sits with /sessions/spawn behind the same loopback boundary",
-      "Twin": "agents.spawn",
+      "Twin": "launch.spawn",
       "TwinKind": "bus-method",
       "Gate": ""
     },
@@ -273,7 +272,7 @@
       "Pattern": "/providers/:provider/models",
       "Disposition": "loopback-confined",
       "Reason": "forks the resolved provider CLI (`opencode models`) in a caller-supplied cwd. The caller-supplied ?bin= is ignored — an earlier fix, still pinned — but the cwd is honoured, and as a simple GET this was reachable cross-site until origin_guard: no preflight fires, so CORS withheld the response while the process ran anyway",
-      "Twin": "agents.spawn",
+      "Twin": "launch.spawn",
       "TwinKind": "bus-method",
       "Gate": ""
     },
@@ -560,8 +559,8 @@
       "Server": "claudemon-api",
       "Pattern": "/sessions/spawn",
       "Disposition": "loopback-confined",
-      "Reason": "takes caller-supplied argv + cwd + env and pty::spawn()s it as the desktop user. Its bus twin agents.spawn NEVER lets the caller supply argv: the brain builds it from a vetted profile, forces skipPermissions=false, drops an escalating permissionMode and scrubs the profile's bypass extraArgs. This route is therefore strictly more powerful than the bus one, and nothing but the loopback boundary stands between them",
-      "Twin": "agents.spawn",
+      "Reason": "takes caller-supplied argv + cwd + env and pty::spawn()s it as the desktop user. Its bus twin launch.spawn NEVER lets the caller supply argv: the brain builds it from a vetted profile, forces skipPermissions=false, drops an escalating permissionMode and scrubs the profile's bypass extraArgs. This route is therefore strictly more powerful than the bus one, and nothing but the loopback boundary stands between them",
+      "Twin": "launch.spawn",
       "TwinKind": "bus-method",
       "Gate": ""
     },
@@ -570,7 +569,7 @@
       "Pattern": "/sessions/spawn-managed",
       "Disposition": "loopback-confined",
       "Reason": "passes the provider-native permission mode through; Workspacer does not add a second child-grant clamp",
-      "Twin": "agents.spawn",
+      "Twin": "launch.spawn",
       "TwinKind": "bus-method",
       "Gate": ""
     },
@@ -1130,7 +1129,7 @@
       "Disposition": "host-only",
       "Method": "",
       "Reason": "worker result for the origin operator connection; view, triage and plugins cannot receive its dispatch nonce, and only the local host or spawn provider can publish it",
-      "Publisher": "agents.spawn"
+      "Publisher": "launch.spawn"
     },
     {
       "Pattern": "agent.snapshot",
@@ -1185,7 +1184,7 @@
       "Pattern": "command.open_spawn_dialog",
       "Disposition": "open-by-decision",
       "Method": "",
-      "Reason": "carries an optional directory to pre-fill in the New Agent dialog. Opening the dialog spawns nothing — the spawn itself still goes through agents.spawn and its clamps",
+      "Reason": "carries an optional directory to pre-fill in the New Agent dialog. Opening the dialog spawns nothing — the spawn itself still goes through launch.spawn and its clamps",
       "Publisher": ""
     },
     {

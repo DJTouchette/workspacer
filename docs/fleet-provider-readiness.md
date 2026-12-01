@@ -99,7 +99,7 @@ Primary source evidence for 0.153.4:
 `provider:readiness` is local-only IPC. A free read and an explicit `check=true`
 request are separate operations. Replies contain normalized state and an optional
 timestamp, never completion text/errors, identities, binary paths, tokens or
-environment. No providers.checkAll or headless capability changed. The bridged
+environment. No launch.providers or headless capability changed. The bridged
 desktop retains local preload; web/remote backends return unsupported.
 
 The main cache uses private config/provider/resolved-binary/owner identity. Config

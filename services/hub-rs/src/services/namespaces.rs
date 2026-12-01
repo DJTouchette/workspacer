@@ -6,13 +6,13 @@
 //! registered each handler (`Registrar::enter`), and
 //! [`registration_violations`] holds every registration to this table.
 //!
-//! Today's method names do not all follow their context: `claude.*` and
-//! `agents.*` are registered by Sessions *and* Launch, layout presets answer
-//! as `sessions.*`, project links as `projects.*` inside the work queue.
-//! [`EXCEPTIONS`] lists each such method by name, with the context that
-//! registers it. The bus-rename step (domain model, section 5a) moves those
-//! methods into their owner's namespace and empties the list; it must only
-//! shrink.
+//! Today's method names do not all follow their context: Claude profiles
+//! answer as `claude.profiles.*`, layout presets as `sessions.*`, project
+//! links as `projects.*` inside the work queue, and the hub-to-hub dispatch
+//! methods keep `agents.*` (domain model, section 5). [`EXCEPTIONS`] lists
+//! each such method by name, with the context that registers it. The
+//! bus-rename steps (domain model, section 5a) move those methods into their
+//! owner's namespace; the list must only shrink.
 use std::collections::BTreeMap;
 
 /// A hub context whose `install` registers bus handlers.
@@ -63,7 +63,8 @@ use Context::*;
 /// `desktop` has no owner on purpose: every `desktop.*` method is an
 /// exception until it is renamed or deleted.
 pub const OWNERS: &[(&str, Context)] = &[
-    // Sessions absorbs the agent controls and provider-agnostic `claude.*`.
+    // Sessions absorbed the agent controls and provider-agnostic `claude.*`;
+    // what is left of `agents` and `claude` is listed in the exceptions.
     ("sessions", Sessions),
     ("sessionArchive", Sessions),
     ("sessionOpen", Sessions),
@@ -73,7 +74,6 @@ pub const OWNERS: &[(&str, Context)] = &[
     ("agents", Sessions),
     ("claude", Sessions),
     ("launch", Launch),
-    ("providers", Launch),
     ("fleet", Fleet),
     ("fleetWorkflows", Fleet),
     ("workflows", Fleet),
@@ -121,11 +121,11 @@ pub const OWNERS: &[(&str, Context)] = &[
 /// Only the standalone composition is checked: `fleet.selectDispatchModel`,
 /// which Topology registers with a workers-only pairing, is not listed.
 pub const EXCEPTIONS: &[(&str, Context)] = &[
-    // Spawning is Launch (target `launch.spawn`, `launch.fork`).
-    ("agents.spawn", Launch),
-    ("agents.fork", Launch),
-    // The model catalog is Launch (target `launch.models`).
-    ("claude.listModels", Launch),
+    // Handoff briefs are Launch, but the session live controls compose
+    // them from the live session (target: move the composition into Launch).
+    ("launch.handoffAgentBrief", Sessions),
+    ("launch.handoffBrief", Sessions),
+    ("launch.handoffSummaryBrief", Sessions),
     // Remote dispatch to paired workers is Topology.
     ("agents.dispatchPrepare", Topology),
     ("agents.dispatchReplay", Topology),

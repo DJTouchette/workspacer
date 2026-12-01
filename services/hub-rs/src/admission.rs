@@ -45,7 +45,7 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
         }
         return Ok(params);
     }
-    if !matches!(method, "agents.spawn" | "agents.dispatchPrepare") {
+    if !matches!(method, "launch.spawn" | "agents.dispatchPrepare") {
         return Ok(params);
     }
     let Some(map) = params.as_object_mut() else {
@@ -55,7 +55,7 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
     for key in map.keys() {
         let lower = lower_key(key);
         if let Some(previous) = folded.insert(lower, key) {
-            bail!("agents.spawn: params carry {previous:?} and {key:?}, which differ only by case");
+            bail!("launch.spawn: params carry {previous:?} and {key:?}, which differ only by case");
         }
     }
     for key in map.keys() {
@@ -65,7 +65,7 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
             .find(|known| known.eq_ignore_ascii_case(&lower))
             && key != canonical
         {
-            bail!("agents.spawn: non-canonical param {key:?}; use {canonical:?}");
+            bail!("launch.spawn: non-canonical param {key:?}; use {canonical:?}");
         }
     }
     map.remove("launchIntegrationGranted");
@@ -117,12 +117,12 @@ mod tests {
     #[test]
     fn spawn_identity_stamps_cannot_be_supplied_by_a_scoped_operator() {
         let caller = scoped("operator", false);
-        let p=sanitize(&caller,"agents.spawn",json!({"remoteOrigin":{"ownerKey":"forged"},"dispatchOwnerSessionId":"someone","retrySourceSessionId":"another","profileGranted":true,"yoloGranted":true,"escalationScrubbed":["fake"],"model":"opus"})).unwrap();
+        let p=sanitize(&caller,"launch.spawn",json!({"remoteOrigin":{"ownerKey":"forged"},"dispatchOwnerSessionId":"someone","retrySourceSessionId":"another","profileGranted":true,"yoloGranted":true,"escalationScrubbed":["fake"],"model":"opus"})).unwrap();
         assert_eq!(p, json!({"model":"opus"}));
         assert!(
             sanitize(
                 &caller,
-                "agents.spawn",
+                "launch.spawn",
                 json!({"launchIntegrationId":"plugin"})
             )
             .is_err()
@@ -133,14 +133,14 @@ mod tests {
             "RemoteOrigin",
             "LaunchIntegrationGranted",
         ] {
-            assert!(sanitize(&caller, "agents.spawn", json!({key:true})).is_err());
+            assert!(sanitize(&caller, "launch.spawn", json!({key:true})).is_err());
         }
-        assert!(sanitize(&caller, "agents.spawn", json!({"unknown":1,"UNKNOWN":2})).is_err());
+        assert!(sanitize(&caller, "launch.spawn", json!({"unknown":1,"UNKNOWN":2})).is_err());
     }
     #[test]
     fn canonical_spawn_keys_use_reference_simple_unicode_lowercase() {
         let identity = Identity::host("fixture");
-        for method in ["agents.spawn", "agents.dispatchPrepare"] {
+        for method in ["launch.spawn", "agents.dispatchPrepare"] {
             assert!(spawn_keys().len() >= 46);
             for key in spawn_keys() {
                 let alias = key.to_ascii_uppercase();
@@ -189,20 +189,20 @@ mod tests {
     fn only_local_host_or_provisioned_facade_can_assert_local_session_lineage() {
         let raw = json!({"dispatchOwnerSessionId":"parent"});
         assert_eq!(
-            sanitize(&Identity::host("host"), "agents.spawn", raw.clone()).unwrap(),
+            sanitize(&Identity::host("host"), "launch.spawn", raw.clone()).unwrap(),
             raw
         );
         assert_eq!(
-            sanitize(&scoped("operator", true), "agents.spawn", raw.clone()).unwrap(),
+            sanitize(&scoped("operator", true), "launch.spawn", raw.clone()).unwrap(),
             raw
         );
         assert_eq!(
-            sanitize(&scoped("provider", true), "agents.spawn", raw.clone()).unwrap(),
+            sanitize(&scoped("provider", true), "launch.spawn", raw.clone()).unwrap(),
             json!({})
         );
         let mut peer = Identity::host("peer");
         peer.federated = true;
-        let p=sanitize(&peer,"agents.spawn",json!({"remoteOrigin":{"ownerkey":"forged","dispatchId":"id"},"dispatchOwnerSessionId":"parent"})).unwrap();
+        let p=sanitize(&peer,"launch.spawn",json!({"remoteOrigin":{"ownerkey":"forged","dispatchId":"id"},"dispatchOwnerSessionId":"parent"})).unwrap();
         assert_eq!(p["remoteOrigin"]["ownerKey"], peer.token_id);
         assert!(p.get("dispatchOwnerSessionId").is_none());
         assert!(p["remoteOrigin"].get("ownerkey").is_none());

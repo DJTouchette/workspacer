@@ -821,15 +821,15 @@ point (the turn before U's turn) comes from the LIVE source driver
 needs the source running. The new session is seeded with the source's visible
 history cut at the fork point.
 
-Hub `agents.fork {sessionId, atMessageId?, label?}` (full tier, local only;
+Hub `launch.fork {sessionId, atMessageId?, label?}` (full tier, local only;
 refused for a hub-qualified call and before launch readiness, like
-agents.spawn) returns the agents.spawn receipt (`sessionId` of the new
+launch.spawn) returns the launch.spawn receipt (`sessionId` of the new
 session). It needs this hub's launch record for the source, and takes from it
 provider, cwd, profileId, mcpItemIds, model and parentSessionId; never
 manager, label (pass `label`), permission bypass, or a launch integration
 (such sources are refused). The fork rides OUT OF BAND
 (`SpawnCoordinator::fork_for` → `spawn_admitted(.., Some(ForkSource))`), so
-agents.spawn's wire keys and the spawn-key registries are unchanged and no
-agents.spawn caller can name a fork source. After routing the plan must be a
+launch.spawn's wire keys and the spawn-key registries are unchanged and no
+launch.spawn caller can name a fork source. After routing the plan must be a
 managed stream launch of the source's provider; the coordinator then sets
 `request.{resume, fork, fork_before}` and `metadata.forkedFrom`.

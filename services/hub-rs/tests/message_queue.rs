@@ -230,7 +230,7 @@ async fn run(root: PathBuf) {
 
     let receipt = client
         .call(
-            "agents.spawn",
+            "launch.spawn",
             json!({"cwd":project,"provider":"claude","transport":"stream","message":"first hold:first"}),
         )
         .await

@@ -48,7 +48,7 @@ pub struct SpawnSpec {
     pub effort: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub permission_mode: String,
-    /// Requested context window (tokens), passed to `agents.spawn` as is.
+    /// Requested context window (tokens), passed to `launch.spawn` as is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     /// Launch with the provider's own approval policy (`skipPermissions`)

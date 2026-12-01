@@ -416,7 +416,7 @@ mod tests {
         let routing = Arc::new(
             crate::services::usage::routing::RoutingService::open(directory.path().into()).unwrap(),
         );
-        let mut options = crate::Options::default().handler("claude.listModels", |_, _| async {
+        let mut options = crate::Options::default().handler("launch.models", |_, _| async {
             Ok(json!({"aliases":[{"value":"sonnet"}],"seen":["claude-fixture"]}))
         });
         options.control_plane_only = true;

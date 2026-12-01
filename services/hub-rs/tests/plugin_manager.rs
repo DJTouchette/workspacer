@@ -68,13 +68,13 @@ fn typed_settings_are_atomic_secret_redacted_and_persistent() {
 #[test]
 fn manifests_reject_namespace_secrets_and_ui_escapes() {
     for patch in [
-        json!({"provides":["agents.spawn"]}),
+        json!({"provides":["launch.spawn"]}),
         json!({"ui":"../"}),
         json!({"ui":"C:\\secret"}),
         json!({"ui":"."}),
         json!({"settings":[{"key":"k","type":"string","secret":true,"scope":"project"}]}),
         json!({"settings":[{"key":"k","type":"string","secret":true,"default":"plaintext"}]}),
-        json!({"tools":[{"name":"x","description":"x","method":"agents.spawn"}]}),
+        json!({"tools":[{"name":"x","description":"x","method":"launch.spawn"}]}),
     ] {
         let mut value = json!({"id":"fixture","apiVersion":"1"});
         value

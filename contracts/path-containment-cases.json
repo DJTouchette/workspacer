@@ -712,7 +712,7 @@
       "stripped only '/' and not the other separator, and it answered '' for an empty",
       "cwd where the twins answer the home directory.",
       "",
-      "`cwd` is not confined by the path guard — capspec lists agents.spawn and",
+      "`cwd` is not confined by the path guard — capspec lists launch.spawn and",
       "terminals.create under unscopedByDecision because a process working directory",
       "IS the point of the call. But the two providers still have to hand the daemon",
       "the same string, and they did not:",

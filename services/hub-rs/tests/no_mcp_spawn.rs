@@ -161,7 +161,7 @@ async fn run(root: PathBuf) {
             params["resultSchema"] =
                 json!({"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}});
         }
-        let receipt = client.call("agents.spawn", params).await.unwrap();
+        let receipt = client.call("launch.spawn", params).await.unwrap();
         assert_eq!(receipt["messageQueued"], true);
         let id = receipt["sessionId"].as_str().unwrap();
         until(async || {
@@ -199,7 +199,7 @@ async fn run(root: PathBuf) {
     assert!(
         client
             .call(
-                "agents.spawn",
+                "launch.spawn",
                 json!({"cwd":project,"provider":"pi","message":"must refuse"})
             )
             .await

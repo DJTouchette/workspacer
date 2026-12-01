@@ -1114,11 +1114,11 @@ async fn perform(job: &Job, client: &impl Runner) -> Result<String> {
             if !prompt.trim().is_empty() {
                 params["message"] = json!(prompt);
             }
-            let result = client.invoke("agents.spawn", params).await?;
+            let result = client.invoke("launch.spawn", params).await?;
             let id = result["sessionId"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| anyhow!("agents.spawn returned no sessionId"))?;
+                .ok_or_else(|| anyhow!("launch.spawn returned no sessionId"))?;
             if prompt.trim().is_empty() || result["messageQueued"] == true {
                 return Ok(format!("spawned {id}"));
             }
@@ -1348,7 +1348,7 @@ mod tests {
                 self.calls.lock().unwrap().push((method.into(), params));
                 Ok(match method {
                     "context.read" => json!({"count":1}),
-                    "agents.spawn" => json!({"sessionId":"child"}),
+                    "launch.spawn" => json!({"sessionId":"child"}),
                     "config.get" => self.config.clone(),
                     _ => json!({"ok":true}),
                 })
@@ -1384,7 +1384,7 @@ mod tests {
                 "shell",
                 "context.read",
                 "config.get",
-                "agents.spawn",
+                "launch.spawn",
                 "sessions.sendMessage"
             ]
         );
@@ -1419,7 +1419,7 @@ mod tests {
             let calls = runner.calls.lock().unwrap();
             let spawn = calls
                 .iter()
-                .find(|(name, _)| name == "agents.spawn")
+                .find(|(name, _)| name == "launch.spawn")
                 .unwrap();
             assert_eq!(spawn.1, expected, "jobFullAccess={enabled}");
         }

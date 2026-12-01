@@ -11,8 +11,6 @@ pub const VOCABULARY_VERSION: u64 = 1;
 pub const ALL_METHODS: &[&str] = &[
     methods::AGENTS_DISPATCH_PREPARE,
     methods::AGENTS_DISPATCH_REPLAY,
-    methods::AGENTS_FORK,
-    methods::AGENTS_SPAWN,
     methods::AGENTS_SUMMARIZE_STATUS,
     methods::ANALYTICS_RECENT,
     methods::ANALYTICS_SUMMARY,
@@ -21,9 +19,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::BRIEF_APPEND,
     methods::BRIEF_ARCHIVE,
     methods::BRIEF_CHECK,
-    methods::CLAUDE_HANDOFF_AGENT_BRIEF,
-    methods::CLAUDE_HANDOFF_BRIEF,
-    methods::CLAUDE_LIST_MODELS,
     methods::CLAUDE_PROFILES_ADD,
     methods::CLAUDE_PROFILES_LIST,
     methods::CLAUDE_PROFILES_REMOVE,
@@ -76,6 +71,13 @@ pub const ALL_METHODS: &[&str] = &[
     methods::JOBS_REMOVE,
     methods::JOBS_RUN,
     methods::JOBS_UPSERT,
+    methods::LAUNCH_FORK,
+    methods::LAUNCH_HANDOFF_AGENT_BRIEF,
+    methods::LAUNCH_HANDOFF_BRIEF,
+    methods::LAUNCH_HANDOFF_SUMMARY_BRIEF,
+    methods::LAUNCH_MODELS,
+    methods::LAUNCH_PROVIDERS,
+    methods::LAUNCH_SPAWN,
     methods::LAYOUT_GET,
     methods::LAYOUT_SET,
     methods::LAYOUTS_DELETE,
@@ -98,8 +100,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::PROJECTS_LINKS,
     methods::PROJECTS_REMOVE_LINK,
     methods::PROJECTS_SET_LINK,
-    methods::PROVIDERS_CHECK_ALL,
-    methods::PROVIDERS_LIST_MODELS,
     methods::PUSH_KEY,
     methods::PUSH_LIST,
     methods::PUSH_REVOKE,
@@ -188,7 +188,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::TERMINALS_SHELLS,
     methods::UI_ASSET,
     methods::USAGE_REPORT,
-    methods::CLAUDE_HANDOFF_SUMMARY_BRIEF,
     methods::FEDERATION_RESUME_PEER,
     methods::FS_COMPARE_WRITE,
     methods::PR_COMMENT,
@@ -259,10 +258,6 @@ pub mod methods {
     pub const AGENTS_DISPATCH_PREPARE: &str = "agents.dispatchPrepare";
     /// `agents.dispatchReplay`
     pub const AGENTS_DISPATCH_REPLAY: &str = "agents.dispatchReplay";
-    /// `agents.fork`
-    pub const AGENTS_FORK: &str = "agents.fork";
-    /// `agents.spawn`
-    pub const AGENTS_SPAWN: &str = "agents.spawn";
     /// `agents.summarizeStatus`
     pub const AGENTS_SUMMARIZE_STATUS: &str = "agents.summarizeStatus";
     /// `analytics.recent`
@@ -279,12 +274,6 @@ pub mod methods {
     pub const BRIEF_ARCHIVE: &str = "brief.archive";
     /// `brief.check`
     pub const BRIEF_CHECK: &str = "brief.check";
-    /// `claude.handoffAgentBrief`
-    pub const CLAUDE_HANDOFF_AGENT_BRIEF: &str = "claude.handoffAgentBrief";
-    /// `claude.handoffBrief`
-    pub const CLAUDE_HANDOFF_BRIEF: &str = "claude.handoffBrief";
-    /// `claude.listModels`
-    pub const CLAUDE_LIST_MODELS: &str = "claude.listModels";
     /// `claude.profiles.add`
     pub const CLAUDE_PROFILES_ADD: &str = "claude.profiles.add";
     /// `claude.profiles.list`
@@ -389,6 +378,20 @@ pub mod methods {
     pub const JOBS_RUN: &str = "jobs.run";
     /// `jobs.upsert`
     pub const JOBS_UPSERT: &str = "jobs.upsert";
+    /// `launch.fork`
+    pub const LAUNCH_FORK: &str = "launch.fork";
+    /// `launch.handoffAgentBrief`
+    pub const LAUNCH_HANDOFF_AGENT_BRIEF: &str = "launch.handoffAgentBrief";
+    /// `launch.handoffBrief`
+    pub const LAUNCH_HANDOFF_BRIEF: &str = "launch.handoffBrief";
+    /// `launch.handoffSummaryBrief`
+    pub const LAUNCH_HANDOFF_SUMMARY_BRIEF: &str = "launch.handoffSummaryBrief";
+    /// `launch.models`
+    pub const LAUNCH_MODELS: &str = "launch.models";
+    /// `launch.providers`
+    pub const LAUNCH_PROVIDERS: &str = "launch.providers";
+    /// `launch.spawn`
+    pub const LAUNCH_SPAWN: &str = "launch.spawn";
     /// `layout.get`
     pub const LAYOUT_GET: &str = "layout.get";
     /// `layout.set`
@@ -433,10 +436,6 @@ pub mod methods {
     pub const PROJECTS_REMOVE_LINK: &str = "projects.removeLink";
     /// `projects.setLink`
     pub const PROJECTS_SET_LINK: &str = "projects.setLink";
-    /// `providers.checkAll`
-    pub const PROVIDERS_CHECK_ALL: &str = "providers.checkAll";
-    /// `providers.listModels`
-    pub const PROVIDERS_LIST_MODELS: &str = "providers.listModels";
     /// `push.key`
     pub const PUSH_KEY: &str = "push.key";
     /// `push.list`
@@ -613,8 +612,6 @@ pub mod methods {
     pub const UI_ASSET: &str = "ui.asset";
     /// `usage.report`
     pub const USAGE_REPORT: &str = "usage.report";
-    /// `claude.handoffSummaryBrief`
-    pub const CLAUDE_HANDOFF_SUMMARY_BRIEF: &str = "claude.handoffSummaryBrief";
     /// `federation.resumePeer`
     pub const FEDERATION_RESUME_PEER: &str = "federation.resumePeer";
     /// `fs.compareWrite`

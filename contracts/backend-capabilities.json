@@ -68,7 +68,7 @@
     "sessions.close",
     "agents.dispatchPrepare",
     "agents.dispatchReplay",
-    "agents.fork",
+    "launch.fork",
     "fleet.notifyWhen",
     "sessions.orphans",
     "sessions.reparent",
@@ -79,7 +79,7 @@
     "sessions.clearGoal",
     "sessions.windowsSandboxSetup",
     "sessions.rename",
-    "agents.spawn",
+    "launch.spawn",
     "analytics.recent",
     "analytics.summary",
     "app.getCwd",
@@ -91,10 +91,9 @@
     "sessions.approve",
     "sessions.compact",
     "sessions.gate",
-    "claude.handoffAgentBrief",
-    "claude.handoffBrief",
-    "claude.handoffSummaryBrief",
-    "claude.listModels",
+    "launch.handoffAgentBrief",
+    "launch.handoffBrief",
+    "launch.handoffSummaryBrief",
     "sessions.mcpReconnect",
     "claude.profiles.add",
     "claude.profiles.list",
@@ -161,8 +160,8 @@
     "usage.refresh",
     "pr.threads",
     "pr.unlink",
-    "providers.checkAll",
-    "providers.listModels",
+    "launch.providers",
+    "launch.models",
     "search.project",
     "sessions.attachTerminal",
     "sessions.conversation",
@@ -197,7 +196,7 @@
   ],
   "catalog": [
     "brain.info",
-    "claude.listModels",
+    "launch.models",
     "claude.profiles.add",
     "claude.profiles.list",
     "claude.profiles.remove",
@@ -231,6 +230,10 @@
     },
     "app.supervisorHome": {
       "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "claude.listModels": {
+      "reason": "Merged into launch.models: one model catalog handler, which answers Claude's alias catalog when no other provider is named (domain model, section 5a: one name per method).",
+      "mergedInto": "launch.models"
     },
     "desktop.agentRuntimeStatus": {
       "reason": "Electron-only host status panels, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
@@ -370,12 +373,12 @@
       "authority": "fs.write",
       "reason": "Rust host conditional file write: the same authenticated ambient host-path authority as fs.write. Canonical absolute path selects the file; contents and expected are inert text, force only bypasses the content comparison. None grants provider, process, permission or caller-identity authority."
     },
-    "claude.handoffSummaryBrief": {
-      "authority": "claude.handoffBrief",
+    "launch.handoffSummaryBrief": {
+      "authority": "launch.handoffBrief",
       "reason": "Rust live-controls handoff tier between the mechanical and agent briefs: the caller supplies only a validated session id. The hub builds the same deterministic digest plus a bounded, credential-masked conversation tail, asks its configured title harness (Haiku for Claude) for one tool-less completion, and writes a hub-named file under ~/.workspacer/handoffs, falling back to the mechanical brief. No caller path, argv, model, provider or permission reaches the process, and nothing is sent to the source session."
     },
     "pr.providers": {
-      "authority": "providers.checkAll",
+      "authority": "launch.providers",
       "reason": "Rust pull-request provider status: no params. Reports whether the gh and az CLIs are on the hub's PATH (with that binary path) and signed in, by running their fixed token commands with hub-chosen argv; the token is held only in the hub's memory cache, never persisted or returned. No caller path, argv or provider value reaches a process."
     },
     "pr.detect": {
@@ -419,13 +422,14 @@
       "reason": "Rust session pull-request read: sessionId is validated as one segment and the hub returns that session's stored link from its own pr-links.json, the same pullRequest value the agent.snapshot feed already carries. No path, network or process access."
     },
     "usage.refresh": {
-      "authority": "providers.checkAll",
+      "authority": "launch.providers",
       "reason": "Rust usage refresh: no params. Has the hub's own daemon re-read every configured Claude login's plan usage now, by running the installed claude CLI with daemon-chosen argv and one get_usage control request (no prompt, no model call), then returns the same projection as usage.report. Presses within ten seconds share one refresh. No caller path, argv, account or provider value reaches a process; not offered to the view or triage tiers."
     }
   },
   "renamedMethods": {
     "agents.clearGoal": "sessions.clearGoal",
     "agents.close": "sessions.close",
+    "agents.fork": "launch.fork",
     "agents.notifyWhen": "fleet.notifyWhen",
     "agents.orphans": "sessions.orphans",
     "agents.rename": "sessions.rename",
@@ -434,11 +438,15 @@
     "agents.review": "sessions.review",
     "agents.sendMessage": "sessions.sendMessage",
     "agents.setGoal": "sessions.setGoal",
+    "agents.spawn": "launch.spawn",
     "agents.windowsSandboxSetup": "sessions.windowsSandboxSetup",
     "claude.answer": "sessions.answer",
     "claude.approve": "sessions.approve",
     "claude.compact": "sessions.compact",
     "claude.gate": "sessions.gate",
+    "claude.handoffAgentBrief": "launch.handoffAgentBrief",
+    "claude.handoffBrief": "launch.handoffBrief",
+    "claude.handoffSummaryBrief": "launch.handoffSummaryBrief",
     "claude.mcpReconnect": "sessions.mcpReconnect",
     "claude.revert": "sessions.revert",
     "claude.rewindFiles": "sessions.rewindFiles",
@@ -447,6 +455,8 @@
     "claude.setFastMode": "sessions.setFastMode",
     "claude.setModel": "sessions.setModel",
     "claude.setPermissionMode": "sessions.setPermissionMode",
-    "claude.signal": "sessions.signal"
+    "claude.signal": "sessions.signal",
+    "providers.checkAll": "launch.providers",
+    "providers.listModels": "launch.models"
   }
 }

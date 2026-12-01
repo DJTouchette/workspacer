@@ -99,7 +99,7 @@ has finished. A bus caller's timeout may also expire before the service's
 
 ## Summary brief (cheap model, for cold sessions)
 
-`claude.handoffSummaryBrief` (`live_controls/summary.rs`, hub-rs only; no
+`launch.handoffSummaryBrief` (`live_controls/summary.rs`, hub-rs only; no
 desktop or TUI caller yet) exists so a paused session whose prompt cache has
 gone cold is never resumed just to describe itself. Params `{sessionId}`. The
 hub fetches the mechanical digest with `no_persist` (failure → `ok:false`, no
@@ -130,7 +130,7 @@ the same `retained_conversation` helper as `GET /conversation`, so a stopped
 Claude session whose live log was released hands off from its transcript
 (previously a 404), and a Codex rollout is replayed.
 
-`claude.handoffBrief` and `claude.handoffAgentBrief` are bus methods; desktop
+`launch.handoffBrief` and `launch.handoffAgentBrief` are bus methods; desktop
 preload exposes the corresponding `claudeHandoff*` methods. The headless rich
 tier exists now; older comments describing it as desktop-only are obsolete.
 
@@ -153,12 +153,12 @@ access carries the source's `livePermissionMode`/`settings.permissionMode`
 (bypass↔yolo kept, anything the target lacks → Ask, never the wider device
 default); model/effort start on the target's catalog defaults. The page reuses
 the New Agent pickers like Change model does, scoping the Codex catalog to the
-source folder, and checks `providers.checkAll` (no test request) to disable a
+source folder, and checks `launch.providers` (no test request) to disable a
 missing target. Continue is the page header's trailing action, so it stays on
 screen in short windows; progress and failures render above the cards.
 
 `Command::Handoff` in the controller calls the brief method (180 s client
-budget for the agent tier), then normal `agents.spawn` in the exact source cwd
+budget for the agent tier), then normal `launch.spawn` in the exact source cwd
 with no message. The takeover prompt (desktop wording) reaches the successor's
 composer via `SpawnReceipt.unsent_message`; nothing is sent for the user. One
 handoff per connection: concurrent requests, launches and validation failures

@@ -6,13 +6,13 @@ fn declarations_do_not_export_arbitrary_installed_handlers() {
         "config.get".into(),
         "jobs.upsert".into(),
         "plugin.private".into(),
-        "agents.spawn".into(),
+        "launch.spawn".into(),
         "files.upload".into(),
     ]);
     let catalog = methods::offered(Scope::Catalog, &available);
     assert!(catalog.contains_key("config.get"));
     assert!(!catalog.contains_key("jobs.upsert"));
-    assert!(!catalog.contains_key("agents.spawn"));
+    assert!(!catalog.contains_key("launch.spawn"));
     let full = methods::offered(Scope::Full, &available);
     assert_eq!(full["files.receiveUpload"], "files.upload");
     assert!(!full.contains_key("plugin.private"));
@@ -624,7 +624,7 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     assert_eq!(catalog, expected_catalog);
     assert!(catalog.is_subset(&full) && catalog.len() < full.len());
     for method in [
-        "agents.spawn",
+        "launch.spawn",
         "sessions.transcript",
         "sessions.approve",
         "notifications.post",
@@ -675,7 +675,7 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     // the frozen Electron app still declares the old name.
     assert_eq!(
         rows.len(),
-        43,
+        38,
         "review the declared overlap contract, do not silently shrink it"
     );
     let allowed: BTreeSet<String> = rows

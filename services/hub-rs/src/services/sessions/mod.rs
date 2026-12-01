@@ -6,14 +6,13 @@
 //! decisions, the **Message queue**, terminals, live conversation streams,
 //! uploads and image previews, discovery of resumable sessions, the
 //! external-daemon bridge, and the shared **open / seen / archive / kept**
-//! sets. `service` is the session service itself (the `sessions.*` and
-//! provider-agnostic `claude.*` calls against the engine).
+//! sets. `service` is the session service itself (the `sessions.*` calls
+//! against the engine).
 //!
 //! Bus namespaces: `sessions.*`, `sessionOpen.*`, `sessionSeen.*`,
-//! `sessionArchive.*`, `terminals.*`, `files.*` (uploads), and today's
-//! `agents.*` controls and provider-agnostic `claude.*`, which `sessions.*`
-//! absorbs. Today also `pr.link`/`pr.session`/`pr.unlink` (see
-//! `services::namespaces`).
+//! `sessionArchive.*`, `terminals.*`, `files.*` (uploads). Today also
+//! `pr.link`/`pr.session`/`pr.unlink` and the `launch.handoff*Brief` methods
+//! the live controls compose (see `services::namespaces`).
 pub mod agent_ops;
 pub mod discovery;
 pub mod external_claudemon;

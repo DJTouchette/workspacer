@@ -195,7 +195,7 @@ async fn run(root: PathBuf) {
 
     let receipt = client
         .call(
-            "agents.spawn",
+            "launch.spawn",
             json!({"cwd":project,"provider":"claude","transport":"stream","message":"hello"}),
         )
         .await
@@ -353,7 +353,7 @@ async fn run(root: PathBuf) {
     .await;
     let forked = client
         .call(
-            "agents.fork",
+            "launch.fork",
             json!({"sessionId":id,"atMessageId":second,"label":"forked"}),
         )
         .await
@@ -416,7 +416,7 @@ async fn run(root: PathBuf) {
         json!({}),
     ] {
         assert!(
-            client.call("agents.fork", bad.clone()).await.is_err(),
+            client.call("launch.fork", bad.clone()).await.is_err(),
             "{bad}"
         );
     }
@@ -426,7 +426,7 @@ async fn run(root: PathBuf) {
     //     worktree, routed and recorded against the source's PROJECT.
     let planned = client
         .call(
-            "agents.spawn",
+            "launch.spawn",
             json!({"cwd":project,"provider":"claude","transport":"stream",
                    "permissionMode":"plan","worktree":true,"message":"plan it"}),
         )
@@ -461,7 +461,7 @@ async fn run(root: PathBuf) {
         json!({"cwd":project,"provider":"claude","transport":"stream",
                "parentSessionId":id,"message":"child"}),
     ] {
-        let receipt = client.call("agents.spawn", source.clone()).await.unwrap();
+        let receipt = client.call("launch.spawn", source.clone()).await.unwrap();
         let source_id = receipt["sessionId"].as_str().unwrap().to_owned();
         let source_argv = argv_of(&root, &source_id).await;
         assert!(
@@ -517,7 +517,7 @@ async fn spawn_and_fork(client: &Client, root: &Path, source: &str) -> Forked {
     })
     .await;
     let forked = client
-        .call("agents.fork", json!({"sessionId":source}))
+        .call("launch.fork", json!({"sessionId":source}))
         .await
         .unwrap();
     let id = forked["sessionId"].as_str().unwrap().to_owned();

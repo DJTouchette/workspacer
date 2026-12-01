@@ -1,5 +1,5 @@
 //! A New session launch's settings as the user entered them, and the
-//! `agents.spawn` params they become.
+//! `launch.spawn` params they become.
 use anyhow::Result;
 use serde_json::{Value, json};
 

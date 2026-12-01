@@ -426,7 +426,7 @@ async fn enabled_plugin_tools_are_ambient_but_only_delegate_to_the_declared_plug
     let mut options = Options::default().handler("fixture.echo", |caller, params| async move {
         Ok(json!({"host":caller.authenticated_host,"message":params["message"]}))
     });
-    options = options.handler("agents.spawn", |_, _| async {
+    options = options.handler("launch.spawn", |_, _| async {
         Ok(json!({"sessionId":"unused-fixture"}))
     });
     options.token = "host-fixture".into();
@@ -981,7 +981,7 @@ async fn spawn_first_message_receipts_preserve_legacy_fallback_without_replaying
     assert_eq!(provider.recv().await.unwrap().op, "hello");
     provider
         .send(Frame {
-            methods: vec!["agents.spawn".into(), "sessions.sendMessage".into()],
+            methods: vec!["launch.spawn".into(), "sessions.sendMessage".into()],
             ..Frame::op("register")
         })
         .unwrap();
@@ -999,7 +999,7 @@ async fn spawn_first_message_receipts_preserve_legacy_fallback_without_replaying
                 .unwrap()
                 .push((frame.method.clone(), params.clone()));
             let response = match frame.method.as_str() {
-                "agents.spawn" => match params["label"].as_str().unwrap() {
+                "launch.spawn" => match params["label"].as_str().unwrap() {
                     "confirmed" => json!({"sessionId":"confirmed","messageQueued":true}),
                     "uncertain" => json!({"sessionId":"uncertain","messageQueued":false}),
                     "missing-id" => json!({}),
@@ -1086,7 +1086,7 @@ async fn spawn_first_message_receipts_preserve_legacy_fallback_without_replaying
         let calls = seen.lock().unwrap();
         let spawns: Vec<_> = calls
             .iter()
-            .filter(|(method, _)| method == "agents.spawn")
+            .filter(|(method, _)| method == "launch.spawn")
             .collect();
         assert_eq!(spawns.len(), 1, "{label}: no automatic spawn replay");
         assert_eq!(spawns[0].1.get("message").is_some(), message, "{label}");

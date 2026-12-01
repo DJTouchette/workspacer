@@ -277,7 +277,7 @@ impl UsageSampler {
                                 let client = crate::client::Client::connect_service(&hub).await?;
                                 let result = client
                                     .call_with_timeout(
-                                        "claude.listModels",
+                                        "launch.models",
                                         json!({}),
                                         Duration::from_secs(20),
                                     )

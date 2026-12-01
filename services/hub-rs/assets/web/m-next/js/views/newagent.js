@@ -12,7 +12,7 @@ const AGENTS = [
   { id: 'claude', name: 'Claude', sub: 'Claude Code' },
   { id: 'codex', name: 'Codex', sub: 'OpenAI Codex' },
 ];
-let probe = null;   // providers.checkAll, once per app run
+let probe = null;   // launch.providers, once per app run
 
 export function mount(root, ctx, params) {
   const st = {
@@ -38,7 +38,7 @@ export function mount(root, ctx, params) {
 
   async function loadModels(force) {
     st.models = null; st.modelsError = ''; render();
-    if (!can('agents.spawn')) { st.models = []; render(); return; }
+    if (!can('launch.spawn')) { st.models = []; render(); return; }
     try { st.models = await act.listModels(st.provider, st.cwd); }
     catch (e) { st.models = []; st.modelsError = 'Could not load models: ' + errText(e); }
     if (st.model && !st.models.some((m) => m.id === st.model.id && m.contextWindow === st.model.contextWindow)) st.model = null;
@@ -77,7 +77,7 @@ export function mount(root, ctx, params) {
     const efforts = act.effortsFor(st.provider);
     const modes = act.modesFor(st.provider === 'claude' ? 'claude' : 'other');
     const installed = (p) => !probe || !probe.find((x) => x.provider === p) || probe.find((x) => x.provider === p).found;
-    const allowed = can('agents.spawn');
+    const allowed = can('launch.spawn');
     page.innerHTML = `
       <div class="ptitle"><span class="overline">New agent</span><h1>Start an agent</h1></div>
       ${projectCard()}
@@ -114,7 +114,7 @@ export function mount(root, ctx, params) {
     void modes;
   }
   function renderFooter() {
-    const ok = can('agents.spawn') && absoluteDir(st.cwd) && !st.busy && !(st.inspection && st.inspection.exists === false);
+    const ok = can('launch.spawn') && absoluteDir(st.cwd) && !st.busy && !(st.inspection && st.inspection.exists === false);
     $('[data-footer]').innerHTML = `<span class="sum">${esc(providerName(st.provider))} · ${esc(st.model ? st.model.label : 'Provider default')}${st.effort ? ' · ' + esc(st.effort) : ''}<br>${esc(basename(st.cwd) || 'No project')}</span>
       <button class="btn primary big" data-start${ok ? '' : ' disabled'}>${st.busy ? 'Starting…' : st.resume ? 'Resume' : 'Start agent'} ${ic('arrow-right', 's16')}</button>`;
     $('[data-start]').onclick = start;
@@ -205,7 +205,7 @@ export function mount(root, ctx, params) {
     if (st.resume) params.resumeSessionId = st.resume.id;
     st.busy = true; renderFooter();
     try {
-      const r = await call('agents.spawn', params, 60000);
+      const r = await call('launch.spawn', params, 60000);
       const id = r && r.sessionId;
       // An older host answers without messageQueued: send the task the old way.
       if (id && task && !(r && r.messageQueued)) {
@@ -220,8 +220,8 @@ export function mount(root, ctx, params) {
     } finally { st.busy = false; if (root.isConnected) renderFooter(); }
   }
 
-  if (!probe && can('providers.checkAll')) {
-    call('providers.checkAll', {}).then((r) => { probe = Array.isArray(r) ? r : null; render(); }).catch(() => {});
+  if (!probe && can('launch.providers')) {
+    call('launch.providers', {}).then((r) => { probe = Array.isArray(r) ? r : null; render(); }).catch(() => {});
   }
   render();
   loadModels();

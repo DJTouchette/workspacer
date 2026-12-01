@@ -81,7 +81,7 @@ export const fullAccess = (mode) => mode === 'bypassPermissions' || mode === 'yo
 export async function resumeWith(id, text) {
   const s = sessions.get(id);
   if (!s || offline(id)) return false;
-  if (!can('agents.spawn')) { notice('Resuming needs an operator token', 'warning'); return false; }
+  if (!can('launch.spawn')) { notice('Resuming needs an operator token', 'warning'); return false; }
   const provider = providerOf(s) === 'codex' ? 'codex' : 'claude';
   const mode = accessWire(provider, permissionOf(s));
   if (fullAccess(mode) && !bus.scope.fullAccess) {
@@ -96,7 +96,7 @@ export async function resumeWith(id, text) {
   if (s.label) params.label = s.label;
   if (text) params.message = text;
   try {
-    const r = await call(qualify(id, 'agents.spawn'), params, 60000);
+    const r = await call(qualify(id, 'launch.spawn'), params, 60000);
     if (text && !(r && r.messageQueued) && r && r.sessionId) {
       try { await call(qualify(r.sessionId, 'sessions.sendMessage'), { sessionId: r.sessionId, text }); }
       catch (e) { notice('Resumed, but the message was not sent: ' + errText(e), 'warning'); }
@@ -178,7 +178,7 @@ export function claudeModelWire(model, contextWindow) {
 export async function listModels(provider, cwd, sessionId) {
   const method = (m) => (sessionId ? qualify(sessionId, m) : m);
   if (provider === 'claude') {
-    const r = await call(method('claude.listModels'), {});
+    const r = await call(method('launch.models'), {});
     const rows = [
       ...((r && r.aliases) || []).map((a) => ({ value: a.model || a.value, cw: a.contextWindow ?? null, legacy: a.value, label: a.label })),
       ...((r && r.seen) || []).map((value) => ({ value, cw: null })),
@@ -199,7 +199,7 @@ export async function listModels(provider, cwd, sessionId) {
     }
     return out;
   }
-  const list = await call(method('providers.listModels'), { provider, cwd });
+  const list = await call(method('launch.models'), { provider, cwd });
   return (Array.isArray(list) ? list : []).filter((m) => m && typeof m.id === 'string')
     .map((m) => ({ id: m.id, legacy: m.id, contextWindow: m.contextWindow ?? null, label: m.label || m.id }));
 }
@@ -210,7 +210,7 @@ export const successorPrompt = (path) =>
   `You are taking over an in-progress session from another AI coding agent. First read the handoff brief at ${path}, ` +
   "then continue the work from where it left off — don't start over or redo completed steps. Reply with a one-paragraph " +
   'summary of the state and your next step.';
-export const BRIEF_METHOD = { agent: 'claude.handoffAgentBrief', summary: 'claude.handoffSummaryBrief', mechanical: 'claude.handoffBrief' };
+export const BRIEF_METHOD = { agent: 'launch.handoffAgentBrief', summary: 'launch.handoffSummaryBrief', mechanical: 'launch.handoffBrief' };
 
 /** Write a brief on the source's hub, then start the successor in the
  *  source's exact folder with no message sent. Resolves {sessionId, prompt}
@@ -231,7 +231,7 @@ export async function handoff(sourceId, { provider, brief, model, contextWindow,
   if (contextWindow != null) params.contextWindow = contextWindow;
   if (effort) params.effort = effort;
   try {
-    const r = await call(qualify(sourceId, 'agents.spawn'), params, 60000);
+    const r = await call(qualify(sourceId, 'launch.spawn'), params, 60000);
     const id = r && r.sessionId;
     if (!id) throw new Error('the hub returned no session');
     const who = brief === 'agent' ? 'The source agent' : brief === 'summary' ? 'The summary model' : 'The hub';

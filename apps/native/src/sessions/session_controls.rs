@@ -11,7 +11,7 @@
 //!   allow; the user picks exactly one by its id. Legacy `"always"` is a
 //!   plain allow, so no generic "Allow all" control exists here.
 //! - `sessions.rewindFiles` restores FILES to a user message (Claude stream),
-//!   `sessions.revert` drops TURNS from one (Codex), `agents.fork` starts a new
+//!   `sessions.revert` drops TURNS from one (Codex), `launch.fork` starts a new
 //!   session from the source, optionally before a message. Each needs that
 //!   message's provider `uuid`, which steered messages never carry.
 use crate::kernel::{Provider, Transport, methods};

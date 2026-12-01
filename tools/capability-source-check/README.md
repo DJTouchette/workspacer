@@ -14,7 +14,7 @@ cargo fmt --manifest-path tools/capability-source-check/Cargo.toml --check
 cargo test --locked --manifest-path tools/capability-source-check/Cargo.toml
 cargo run --locked --manifest-path tools/capability-source-check/Cargo.toml -- --root . --check
 # Diagnostics:
-cargo run --locked --manifest-path tools/capability-source-check/Cargo.toml -- --root . --method agents.spawn
+cargo run --locked --manifest-path tools/capability-source-check/Cargo.toml -- --root . --method launch.spawn
 cargo run --locked --manifest-path tools/capability-source-check/Cargo.toml -- --root . --summary
 ```
 
@@ -93,7 +93,7 @@ the old name are required of the new one. The policy file keeps the old names.
 Spawn-key closure is checked separately from dangerous-parameter policy.
 `contracts/spawn-parameter-keys.json` is the runtime's authoritative spelling
 registry: it preserves all46 historical keys plus5 reviewed reservations and
-must cover every source-traced `agents.spawn` root. The historical Go vocabulary
+must cover every source-traced `launch.spawn` root. The historical Go vocabulary
 is unchanged. The desktop AST guard checks the same registry. Membership only
 reserves spelling; it does not authorize a parameter or enable an operation.
 

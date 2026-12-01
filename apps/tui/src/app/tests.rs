@@ -1404,7 +1404,7 @@ async fn managed_provider_spawn_flow_selects_provider() {
 // ── the spawn modal offers only what is installed ───────────────────────────
 //
 // Five harnesses, one or two installed: cycling the other three is cycling
-// spawn failures. `providers.checkAll` is the answer and `provider_idx` indexes
+// spawn failures. `launch.providers` is the answer and `provider_idx` indexes
 // the FILTERED list, so these pin both halves — the narrowing, and the
 // fail-open that keeps a harness visible when nothing has answered.
 

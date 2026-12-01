@@ -233,7 +233,7 @@ caller   → hub: {"op":"call","id":"req-1","method":"myplugin.lookup","params":
 hub → provider: {"op":"call","id":"&lt;global&gt;","method":"myplugin.lookup","params":{...}}
 provider → hub: {"op":"result","id":"&lt;global&gt;","result":{...}}
 hub → caller:   {"op":"result","id":"req-1","result":{...}}</code></pre>
-<p>The router is <strong>single-owner per method</strong>, and a registration is released when its connection drops. Most methods a client calls (<code>agents.spawn</code>, <code>sessions.sendMessage</code>, <code>sessions.snapshots</code>, <code>sessions.conversation</code>, <code>sessions.approve</code>, <code>sessions.answer</code>) are answered by the hub's own services, which take precedence over anything registered from outside. External providers add to that: a plugin sidecar answering methods in its own namespace, for example. The MCP facade is just another caller, re-exposing capabilities as MCP tools.</p>
+<p>The router is <strong>single-owner per method</strong>, and a registration is released when its connection drops. Most methods a client calls (<code>launch.spawn</code>, <code>sessions.sendMessage</code>, <code>sessions.snapshots</code>, <code>sessions.conversation</code>, <code>sessions.approve</code>, <code>sessions.answer</code>) are answered by the hub's own services, which take precedence over anything registered from outside. External providers add to that: a plugin sidecar answering methods in its own namespace, for example. The MCP facade is just another caller, re-exposing capabilities as MCP tools.</p>
 <h3>tokens</h3>
 <p>The bus is authenticated, and different credentials carry different provenance:</p>
 <ul>
@@ -251,7 +251,7 @@ hub → caller:   {"op":"result","id":"req-1","result":{...}}</code></pre>
     <section id="providers" class="doc">
 <h2>how agents are driven</h2>
 <p>The hub launches four coding agents: Claude Code, Codex, GitHub Copilot and OpenCode. A spawn that names no provider gets Claude. A spawn that names <code>pi</code> is refused, because Pi's CLI has no MCP bridge and so cannot receive the work{spacer} tools every agent is given. The planning and launch code is <code>services/hub-rs/src/services/{spawn_plan,agent_spawn,agent_lifecycle}.rs</code>.</p>
-<p>Who can start what depends on the client. The native app's New Agent offers Claude Code and Codex. All four are reachable through the <code>agents.spawn</code> capability and the <code>spawn_agent</code> tool, which is how an agent spawns a child on another provider.</p>
+<p>Who can start what depends on the client. The native app's New Agent offers Claude Code and Codex. All four are reachable through the <code>launch.spawn</code> capability and the <code>spawn_agent</code> tool, which is how an agent spawns a child on another provider.</p>
 <h3>two transports</h3>
 <p>A session is either a terminal or a managed stream.</p>
 <p><strong>PTY.</strong> The provider's own interactive CLI runs inside a pseudo-terminal the engine owns, and clients attach a terminal view to it.</p>

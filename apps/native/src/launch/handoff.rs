@@ -1,10 +1,10 @@
 //! "Continue with…": hand a session's work to a new agent of the other
 //! provider, or "Start fresh from a summary" with a new agent of the same one.
-//! The owning hub writes a brief (`claude.handoffAgentBrief`, the source
-//! agent's own, with its mechanical fallback; `claude.handoffSummaryBrief`, a
-//! cheap model's summary, with the same fallback; or `claude.handoffBrief`,
+//! The owning hub writes a brief (`launch.handoffAgentBrief`, the source
+//! agent's own, with its mechanical fallback; `launch.handoffSummaryBrief`, a
+//! cheap model's summary, with the same fallback; or `launch.handoffBrief`,
 //! the mechanical digest) and the successor starts through the ordinary
-//! `agents.spawn` path in the source's exact folder. The takeover message is
+//! `launch.spawn` path in the source's exact folder. The takeover message is
 //! staged in the successor's composer for review, never sent for the user.
 //!
 //! Only the agent tier touches the source (it takes one turn). The summary
@@ -39,9 +39,9 @@ pub enum Brief {
 impl Brief {
     pub fn method(self) -> &'static str {
         match self {
-            Self::Agent => methods::CLAUDE_HANDOFF_AGENT_BRIEF,
-            Self::Summary => methods::CLAUDE_HANDOFF_SUMMARY_BRIEF,
-            Self::Mechanical => methods::CLAUDE_HANDOFF_BRIEF,
+            Self::Agent => methods::LAUNCH_HANDOFF_AGENT_BRIEF,
+            Self::Summary => methods::LAUNCH_HANDOFF_SUMMARY_BRIEF,
+            Self::Mechanical => methods::LAUNCH_HANDOFF_BRIEF,
         }
     }
 
@@ -467,9 +467,9 @@ mod tests {
 
     #[test]
     fn summary_brief_has_its_own_method_and_same_provider_targets() {
-        assert_eq!(Brief::Summary.method(), "claude.handoffSummaryBrief");
-        assert_eq!(Brief::Mechanical.method(), "claude.handoffBrief");
-        assert_eq!(Brief::Agent.method(), "claude.handoffAgentBrief");
+        assert_eq!(Brief::Summary.method(), "launch.handoffSummaryBrief");
+        assert_eq!(Brief::Mechanical.method(), "launch.handoffBrief");
+        assert_eq!(Brief::Agent.method(), "launch.handoffAgentBrief");
         let mut stopped = session("claude");
         stopped.mode = Some("stopped".into());
         assert_eq!(targets(&stopped).unwrap(), ["codex", "claude"]);

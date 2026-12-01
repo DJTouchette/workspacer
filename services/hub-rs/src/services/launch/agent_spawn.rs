@@ -27,7 +27,7 @@ use std::{
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
-/// What an `agents.fork` launch resumes: the source session, and the user
+/// What an `launch.fork` launch resumes: the source session, and the user
 /// message it continues before (absent = the whole conversation).
 #[derive(Clone, Debug)]
 struct ForkSource {
@@ -38,7 +38,7 @@ struct ForkSource {
     /// The source's execution cwd, which the fork runs in.
     cwd: String,
 }
-/// A session or message id as `agents.fork` accepts it: bounded and plain,
+/// A session or message id as `launch.fork` accepts it: bounded and plain,
 /// never a path segment that could climb.
 fn plain_id(value: &str) -> bool {
     !value.is_empty()
@@ -113,7 +113,7 @@ impl SpawnCoordinator {
     ) -> Result<Value> {
         self.spawn_admitted(params, Some(caller), None, None).await
     }
-    /// `agents.fork {sessionId, atMessageId?, label?}`: launch a NEW stream
+    /// `launch.fork {sessionId, atMessageId?, label?}`: launch a NEW stream
     /// session that continues a session this hub launched — the whole
     /// conversation, or only what came before the user message `atMessageId`
     /// (the `uuid` its conversation item carries). Claude resumes the source
@@ -122,7 +122,7 @@ impl SpawnCoordinator {
     /// The fork takes the source's launch record as its template: provider,
     /// working directory, profile, library MCP servers, parent and model.
     /// Never its manager role, label, permission bypass or launch
-    /// integration, and the fork source rides out of band — no agents.spawn
+    /// integration, and the fork source rides out of band — no launch.spawn
     /// caller can name one.
     pub async fn fork_for(self: &Arc<Self>, caller: crate::Caller, params: Value) -> Result<Value> {
         let (spawn, fork) = self.fork_plan(&params)?;
@@ -131,13 +131,13 @@ impl SpawnCoordinator {
     }
     fn fork_plan(&self, params: &Value) -> Result<(Value, ForkSource)> {
         if !params.is_object() {
-            bail!("agents.fork parameters must be an object");
+            bail!("launch.fork parameters must be an object");
         }
         let id = |key: &str, required: bool| -> Result<Option<String>> {
             match params.get(key) {
                 None | Some(Value::Null) if !required => Ok(None),
                 Some(Value::String(value)) if plain_id(value) => Ok(Some(value.clone())),
-                _ => bail!("agents.fork requires {{ sessionId, atMessageId? }} as plain ids"),
+                _ => bail!("launch.fork requires {{ sessionId, atMessageId? }} as plain ids"),
             }
         };
         let session = id("sessionId", true)?.unwrap_or_default();
@@ -148,13 +148,13 @@ impl SpawnCoordinator {
             Some(_) => bail!("label must be a string"),
         };
         let source = self.lifecycle.record(&session).ok_or_else(|| {
-            anyhow!("agents.fork: this hub has no launch record for that session")
+            anyhow!("launch.fork: this hub has no launch record for that session")
         })?;
         if !matches!(source.provider.as_str(), "claude" | "codex") {
-            bail!("agents.fork supports Claude and Codex sessions");
+            bail!("launch.fork supports Claude and Codex sessions");
         }
         if !text(&source.metadata["settings"], "launchIntegrationId").is_empty() {
-            bail!("agents.fork: a session launched through a launch integration cannot be forked");
+            bail!("launch.fork: a session launched through a launch integration cannot be forked");
         }
         // Never more permissive than the source: its own permission mode,
         // with a bypass demoted to the provider default, and skipPermissions
@@ -743,7 +743,7 @@ impl SpawnCoordinator {
             admission = Some(claim);
         } else if !text(&params, "template").is_empty() {
             if !text(&params, "message").trim().is_empty() {
-                bail!("agents.spawn: pass template OR message, not both");
+                bail!("launch.spawn: pass template OR message, not both");
             }
             let items = self
                 .library
@@ -754,7 +754,7 @@ impl SpawnCoordinator {
                 .iter()
                 .find(|i| i["scope"] != "claude")
                 .ok_or_else(|| {
-                    anyhow!("agents.spawn: requested library template is unavailable")
+                    anyhow!("launch.spawn: requested library template is unavailable")
                 })?;
             if item["kind"] != "dispatch" {
                 bail!("only dispatch templates render into a spawn");
@@ -794,7 +794,7 @@ impl SpawnCoordinator {
             // spawn-managed `{resume, fork, fork_before}`); only a managed
             // stream launch of the source's own provider can do that.
             if let Some(fork)=&fork{
-                if plan.endpoint=="/sessions/spawn"||plan.provider!=text(&params,"provider"){bail!("agents.fork needs a stream launch of the source session's provider");}
+                if plan.endpoint=="/sessions/spawn"||plan.provider!=text(&params,"provider"){bail!("launch.fork needs a stream launch of the source session's provider");}
                 plan.request["resume"]=json!(fork.session);plan.request["fork"]=json!(true);
                 if let Some(before)=&fork.before{plan.request["fork_before"]=json!(before);}
                 plan.metadata["forkedFrom"]=json!({"sessionId":fork.session,"atMessageId":fork.before});

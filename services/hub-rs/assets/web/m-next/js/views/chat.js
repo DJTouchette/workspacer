@@ -341,7 +341,7 @@ export function mount(root, ctx, sessionId) {
       const when = ago(Date.now() - cold.expiresAt);
       const head = cold.estimated ? `Cache likely expired ${when} (estimate)` : `Cache expired ${when}`;
       const cost = cold.coldCostUSD != null ? ` (≈${fmtUSD(cold.coldCostUSD)}${cold.warmCostUSD != null ? `, vs ${fmtUSD(cold.warmCostUSD)} warm` : ''})` : '';
-      const fresh = ['claude', 'codex'].includes(providerOf(s)) && !s.isWakeTarget && can('agents.spawn');
+      const fresh = ['claude', 'codex'].includes(providerOf(s)) && !s.isWakeTarget && can('launch.spawn');
       notes.push(`<div class="ns cold" data-cold>${ic('snowflake', 's16')}<div class="grow"><div class="nt">${esc(head)}</div>` +
         `<div class="nb">Your next message re-sends ~${esc(fmtTokens(cold.contextTokens))} tokens${esc(cost)}.</div>` +
         (fresh ? `<div class="na"><button class="btn sm" data-fresh>${ic('sparkles', 's14')}Start fresh from a summary</button></div>` : '') +
@@ -418,7 +418,7 @@ export function mount(root, ctx, sessionId) {
     const typing = document.activeElement && document.activeElement.matches('[data-qtext]');
     if (cards !== lastCards && !typing) { $('[data-cards]').innerHTML = cards; lastCards = cards; }
     const live = isLive(s), working = isWorking(s), resumable = !live && canResume(s);
-    const readOnly = hubDown(s) || (!live && !resumable) || !can(resumable ? 'agents.spawn' : 'sessions.sendMessage');
+    const readOnly = hubDown(s) || (!live && !resumable) || !can(resumable ? 'launch.spawn' : 'sessions.sendMessage');
     input.disabled = readOnly;
     input.placeholder = hubDown(s) ? 'Hub offline' : !live && !resumable ? 'This session has ended' : resumable ? 'Send a message to resume…' : working ? 'Add to the queue…' : 'Ask anything, or describe a task…';
     const hasText = !!input.value.trim() || attach.some((a) => a.path);

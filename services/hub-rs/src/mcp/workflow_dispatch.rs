@@ -41,7 +41,7 @@ pub(super) async fn call(client: &Client, params: Value, session: &str) -> Resul
         }),
         Arc::new(move |params| {
             let client = launch_client.clone();
-            Box::pin(async move { super::spawn::call(&client, "agents.spawn", params).await })
+            Box::pin(async move { super::spawn::call(&client, "launch.spawn", params).await })
         }),
     )
     .await

@@ -429,11 +429,11 @@ impl Driver {
                         }
                     }
                 }
-                let res = b.call(methods::AGENTS_SPAWN, params).await?;
+                let res = b.call(methods::LAUNCH_SPAWN, params).await?;
                 res.get("sessionId")
                     .and_then(|s| s.as_str())
                     .map(String::from)
-                    .ok_or_else(|| anyhow!("agents.spawn returned no sessionId"))
+                    .ok_or_else(|| anyhow!("launch.spawn returned no sessionId"))
             }
             None if stream => {
                 let session_id = resume_session_id
@@ -552,13 +552,13 @@ impl Driver {
         }
     }
 
-    /// Build a cross-provider handoff brief. Bus path is `claude.handoffBrief`,
+    /// Build a cross-provider handoff brief. Bus path is `launch.handoffBrief`,
     /// REST otherwise. Returns the markdown + persisted path.
     pub async fn handoff(&self, sid: &str) -> Result<crate::claudemon::HandoffBrief> {
         match &self.bus {
             Some(b) => {
                 let v = check_ok(
-                    b.call(methods::CLAUDE_HANDOFF_BRIEF, json!({ "sessionId": sid }))
+                    b.call(methods::LAUNCH_HANDOFF_BRIEF, json!({ "sessionId": sid }))
                         .await?,
                 )?;
                 Ok(crate::claudemon::HandoffBrief {
@@ -575,7 +575,7 @@ impl Driver {
     }
 
     /// Spawn a managed (Codex/OpenCode/Pi) session and return its id. On the bus
-    /// this rides `agents.spawn` with a `provider` param (which routes to the
+    /// this rides `launch.spawn` with a `provider` param (which routes to the
     /// managed spawn path); note the bus path forces approvals *on* — a remote
     /// caller can't auto-bypass, so `yolo` is honoured only over REST.
     pub async fn spawn_managed(
@@ -603,11 +603,11 @@ impl Driver {
                 if let Some(e) = effort {
                     params["effort"] = json!(e);
                 }
-                let res = check_ok(b.call(methods::AGENTS_SPAWN, params).await?)?;
+                let res = check_ok(b.call(methods::LAUNCH_SPAWN, params).await?)?;
                 res.get("sessionId")
                     .and_then(|s| s.as_str())
                     .map(String::from)
-                    .ok_or_else(|| anyhow!("agents.spawn returned no sessionId"))
+                    .ok_or_else(|| anyhow!("launch.spawn returned no sessionId"))
             }
             None => {
                 self.claudemon
@@ -872,7 +872,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "agents.spawn");
+        assert_eq!(method, "launch.spawn");
         assert_eq!(params["cwd"], json!("/tmp/proj"));
         assert_eq!(params["profileId"], json!("work"));
         assert_eq!(params["model"], json!("opus[1m]"));
@@ -991,7 +991,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "agents.spawn");
+        assert_eq!(method, "launch.spawn");
         assert_eq!(params["transport"], json!("stream"));
         assert_eq!(params["cwd"], json!("/w"));
     }
@@ -1030,7 +1030,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "claude.handoffBrief");
+        assert_eq!(method, "launch.handoffBrief");
         assert_eq!(params["sessionId"], json!("s1"));
     }
 
@@ -1050,7 +1050,7 @@ mod tests {
             .await
             .expect("call within 3s")
             .expect("recorder open");
-        assert_eq!(method, "agents.spawn");
+        assert_eq!(method, "launch.spawn");
         assert_eq!(params["provider"], json!("codex"));
         assert_eq!(params["cwd"], json!("/w"));
         assert_eq!(params["model"], json!("gpt-5"));

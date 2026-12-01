@@ -474,7 +474,7 @@ impl Controls {
             }
         }
     }
-    /// `claude.handoffBrief`: the daemon's own digest of the session.
+    /// `launch.handoffBrief`: the daemon's own digest of the session.
     async fn handoff_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
         self.live(id)?;
@@ -490,13 +490,13 @@ impl Controls {
             },
         )
     }
-    /// `claude.handoffAgentBrief`.
+    /// `launch.handoffAgentBrief`.
     async fn handoff_agent_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
         self.live(id)?;
         self.agent_brief(id).await
     }
-    /// `claude.handoffSummaryBrief`.
+    /// `launch.handoffSummaryBrief`.
     async fn handoff_summary_brief(&self, params: Target) -> Result<Value> {
         let id = session(&params.session_id);
         self.live(id)?;
@@ -929,19 +929,19 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
     );
     route(
         registrar,
-        methods::CLAUDE_HANDOFF_BRIEF,
+        methods::LAUNCH_HANDOFF_BRIEF,
         &service,
         |s, p| async move { s.handoff_brief(p).await },
     );
     route(
         registrar,
-        methods::CLAUDE_HANDOFF_AGENT_BRIEF,
+        methods::LAUNCH_HANDOFF_AGENT_BRIEF,
         &service,
         |s, p| async move { s.handoff_agent_brief(p).await },
     );
     route(
         registrar,
-        methods::CLAUDE_HANDOFF_SUMMARY_BRIEF,
+        methods::LAUNCH_HANDOFF_SUMMARY_BRIEF,
         &service,
         |s, p| async move { s.handoff_summary_brief(p).await },
     );

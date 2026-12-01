@@ -33,10 +33,10 @@ fn scopes() -> BTreeMap<String, BTreeSet<String>> {
 fn closed_pair(proof: &str) -> Option<(&'static str, &'static str)> {
     Some(match proof {
         "jobs-owner" => ("jobs.upsert", "jobs.run"),
-        "layout-scrub" => ("layout.set", "agents.spawn"),
+        "layout-scrub" => ("layout.set", "launch.spawn"),
         "terminal-topics" => ("sessions.attachTerminal", "pty.bytes.*"),
-        "saved-session-scrub" => ("sessions.save", "agents.spawn"),
-        "saved-layout-scrub" => ("layouts.save", "agents.spawn"),
+        "saved-session-scrub" => ("sessions.save", "launch.spawn"),
+        "saved-layout-scrub" => ("layouts.save", "launch.spawn"),
         "push-endpoint" => ("push.subscribe", "sessions.sendMessage"),
         _ => return None,
     })
@@ -113,7 +113,7 @@ fn check(policy: &Value, tiers: &BTreeMap<String, BTreeSet<String>>) -> Vec<Stri
         }
     }
     for absent in [
-        "agents.spawn",
+        "launch.spawn",
         "terminals.create",
         "sessions.terminalInput",
         "sessions.attachTerminal",
@@ -230,7 +230,7 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
         "sessions.save",
         "sessions.setPermissionMode",
         "fs.write",
-        "agents.spawn",
+        "launch.spawn",
     ] {
         options = options.handler(method, |caller, _| async move {
             Ok(json!({"scope":caller.scope,"host":caller.authenticated_host}))
@@ -262,7 +262,7 @@ async fn triage_composition_is_real_authorization_but_does_not_grant_other_actor
             "sessions.save",
             "sessions.setPermissionMode",
             "fs.write",
-            "agents.spawn",
+            "launch.spawn",
         ] {
             assert!(
                 client.call(method, json!({})).await.is_err(),

@@ -4,7 +4,7 @@
 //! The spawn modal and the handoff picker used to cycle a hardcoded list of all
 //! five harnesses whether or not their CLI existed, so four of the five choices
 //! were spawn failures waiting to happen. The hub answers this
-//! (`providers.checkAll`), and the desktop pickers already filter on it; this
+//! (`launch.providers`), and the desktop pickers already filter on it; this
 //! is the same rule for the TUI.
 
 use super::*;
@@ -18,7 +18,7 @@ impl App {
         crate::providers::offered(self.installed_providers.as_deref(), keep)
     }
 
-    /// Re-probe `providers.checkAll`. Fired when a provider picker opens, so
+    /// Re-probe `launch.providers`. Fired when a provider picker opens, so
     /// installing a CLI mid-session is picked up without restarting the TUI.
     /// No-op without a bus (`--direct` claudemon mode), which leaves the list
     /// unanswered and every harness on offer.

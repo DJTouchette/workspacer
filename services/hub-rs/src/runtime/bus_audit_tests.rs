@@ -630,7 +630,7 @@ async fn registered_private_desktop_names_remain_unreachable_even_to_owner() {
 async fn canonical_key_refusal_precedes_both_local_and_qualified_execution() {
     let mut core = core();
     let mut caller = peer(&mut core, 1, scoped(Scope::Operator, vec![]), 16);
-    for method in ["agents.spawn", "hub:worker/agents.spawn"] {
+    for method in ["launch.spawn", "hub:worker/launch.spawn"] {
         for key in ["YoloGranted", "Model", "tasKId"] {
             call(&mut core, 1, "alias", method, json!({key:"value"}));
             let refusal = take(&mut caller);
@@ -891,7 +891,7 @@ async fn editing_legacy_profile_metadata_neither_disconnects_nor_narrows_spawn_s
     );
     core.peers.get_mut(&1).unwrap().credential = Some(record.token.clone());
     let mut provider = peer(&mut core, 2, Identity::host("fixture"), 8);
-    register(&mut core, 2, "agents.spawn");
+    register(&mut core, 2, "launch.spawn");
     take(&mut provider);
     for changed in [false, true] {
         if changed {
@@ -909,7 +909,7 @@ async fn editing_legacy_profile_metadata_neither_disconnects_nor_narrows_spawn_s
             &mut core,
             1,
             "spawn",
-            "agents.spawn",
+            "launch.spawn",
             json!({"profileId":"work"}),
         );
         let forwarded = take(&mut provider);

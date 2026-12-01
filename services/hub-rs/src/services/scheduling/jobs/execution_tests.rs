@@ -46,7 +46,7 @@ impl Runner for Fixture {
                     bail!("daemon returned 404 Not Found: no wrapper attached to that session");
                 }
             }
-            Ok(if method == "agents.spawn" {
+            Ok(if method == "launch.spawn" {
                 if self.failure == Failure::MissingSession {
                     json!({})
                 } else {
@@ -158,7 +158,7 @@ async fn full_output_guards_precede_middle_elision_and_spawn_is_never_replayed()
         assert_eq!(
             calls
                 .iter()
-                .filter(|(method, _)| method == "agents.spawn")
+                .filter(|(method, _)| method == "launch.spawn")
                 .count(),
             1
         );
@@ -281,7 +281,7 @@ async fn prompt_rides_the_spawn_and_only_older_hosts_get_a_separate_send() {
         .lock()
         .unwrap()
         .iter()
-        .find(|(m, _)| m == "agents.spawn")
+        .find(|(m, _)| m == "launch.spawn")
         .unwrap()
         .1
         .clone();

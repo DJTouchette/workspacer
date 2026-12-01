@@ -94,7 +94,7 @@ pub enum AppMsg {
     /// error. See [`crate::nodes`].
     Nodes(Option<Vec<crate::nodes::NodeView>>),
     /// Provider ids whose CLI the host reports as installed
-    /// (`providers.checkAll`). Sets the app's list, which starts as `None` =
+    /// (`launch.providers`). Sets the app's list, which starts as `None` =
     /// "no answer, offer everything". See [`crate::providers`].
     InstalledProviders(Vec<String>),
     /// The outcome of a confirmed `nodes.wake`. `node` is the hub's answer

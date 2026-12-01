@@ -139,7 +139,7 @@ impl ControllerLoop {
         self.push_in_flight(Box::pin(async move {
             Completion::Installed(
                 epoch,
-                backend.call(methods::PROVIDERS_CHECK_ALL, json!({})).await,
+                backend.call(methods::LAUNCH_PROVIDERS, json!({})).await,
             )
         }));
     }

@@ -63,8 +63,8 @@ pub fn is_owner(caller: &Caller) -> bool {
     caller.authenticated_host && caller.trusted && caller.scope == "operator"
 }
 /// Whether this caller may start agents, i.e. what the bus requires of an
-/// `agents.spawn` call: the host or an operator credential (`trusted`, local
-/// or federated), or a scoped tier that lists `agents.spawn` (none does
+/// `launch.spawn` call: the host or an operator credential (`trusted`, local
+/// or federated), or a scoped tier that lists `launch.spawn` (none does
 /// today). Plugins are not admitted here: their spawns go through their own
 /// launch path.
 pub fn may_spawn(caller: &Caller) -> bool {
@@ -74,7 +74,7 @@ pub fn may_spawn(caller: &Caller) -> bool {
                 scope
                     .methods()
                     .iter()
-                    .any(|m| m == "*" || m == "agents.*" || m == "agents.spawn")
+                    .any(|m| m == "*" || m == "launch.*" || m == "launch.spawn")
             }))
 }
 
@@ -292,7 +292,7 @@ impl WorkQueue {
                 )
             }
             "spawn" if !may_spawn(caller) => {
-                bail!("queue.submit of a spawn item requires the authority to call agents.spawn")
+                bail!("queue.submit of a spawn item requires the authority to call launch.spawn")
             }
             _ => {}
         }
@@ -803,8 +803,8 @@ async fn run_shell(spec: &ShellSpec) -> Result<(String, Option<i32>, bool)> {
     ))
 }
 
-/// The `agents.spawn` parameters for a spawn item: only the fields any
-/// `agents.spawn` caller may set. The prompt rides the spawn as `message`
+/// The `launch.spawn` parameters for a spawn item: only the fields any
+/// `launch.spawn` caller may set. The prompt rides the spawn as `message`
 /// (see jobs.rs `perform`), so it is queued before the wrapper registers.
 fn spawn_params(item: &Item) -> Value {
     let spec = item.spawn.clone().unwrap_or_default();
@@ -839,12 +839,12 @@ async fn start_spawn(item: &Item, client: &Client) -> Result<String> {
     let params = spawn_params(item);
     let prompt = params["message"].as_str().unwrap_or("").to_owned();
     let result = client
-        .call_with_timeout("agents.spawn", params, Duration::from_secs(900))
+        .call_with_timeout("launch.spawn", params, Duration::from_secs(900))
         .await?;
     let id = result["sessionId"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("agents.spawn returned no sessionId"))?
+        .ok_or_else(|| anyhow!("launch.spawn returned no sessionId"))?
         .to_owned();
     if result["messageQueued"] == true {
         return Ok(id);

@@ -241,7 +241,7 @@ the page is open and folded into a live overlay; a 10s re-read is the fallback.
 Unknown metrics render as "—", never 0, and a hub without the methods reads as
 "Not supported by this hub". New Agent gains a Run on picker (This machine with
 "Queue if busy", each peer, Best fit), shown only when the hub answers
-`queue.targets`; This machine without queueing keeps the direct `agents.spawn`
+`queue.targets`; This machine without queueing keeps the direct `launch.spawn`
 path. Queued launches submit `queue.submit {kind:"spawn"}` and open Hosts with
 where the item landed. Jobs show a job's host (inline when blank) and priority.
 
@@ -754,7 +754,7 @@ The complete serialized native suite on the merged source passed **152 tests**
 (62 library, 59 UI/lifetime, 28 protocol, 3 Rust-host). The captures above record
 the earlier parsing batch; they were not regenerated for the merged UI.
 The 13 selected shared-hub checks also passed on the merged source. Reviewed the
-new `providers.listModels.useHomeDirectory` selector in the parameter-policy
+new `launch.models.useHomeDirectory` selector in the parameter-policy
 fixture; the source scanner and all 34 capability-checker tests passed.
 
 ## Inline Workspacer and provider-native child cards (2026-10-01)
@@ -1704,7 +1704,7 @@ No production app/state, provider session, release or #25 work was changed.
 
 Native sessions started without a name are now named after their first
 exchange, like desktop agents, by the **owning hub**. Native sends
-`autoTitle: true` on `agents.spawn` only when no label was typed. hub-rs records
+`autoTitle: true` on `launch.spawn` only when no label was typed. hub-rs records
 `autoTitle: {state: pending, prompt}` in the launch journal
 (`spawn_plan::resolve`; the prompt stays private, never in snapshots). The
 sessions service offers each published row to a bounded titler
@@ -1779,7 +1779,7 @@ HOME/XDG, debug build. [Settings, dark](docs/ui-auto-titles-settings-dark.png),
 [Catppuccin Latte 900×500](docs/ui-auto-titles-short-latte.png).
 
 Limits: no real provider was called (no paid titles). Sessions launched by the
-desktop host's own `agents.spawn` (Electron-hosted hub) ignore the flag;
+desktop host's own `launch.spawn` (Electron-hosted hub) ignore the flag;
 Electron titles its agents in the renderer as before. Native's device-saved
 name is local, so the hub may still spend one title call for a session renamed
 only on this device before its first answer. The restart check reads the hub
@@ -2113,7 +2113,7 @@ Real windows: private Xvfb `:147`, Openbox, lavapipe, debug build, against
 captured against an embedded `--rust-local-dir` backend so Version/Update run
 on this machine. The fixture now carries MCP prompts in the first session's
 `slashCommands`, a third session reporting "Opus 5.5 (1M context)", and
-round-trips `agents.binaries` through `providers.checkAll`.
+round-trips `agents.binaries` through `launch.providers`.
 
 Fine as built: the New Agent composer row at 1400 and 1000 (it wraps onto two
 rows at 800), each menu, the model search ("son" leaves Sonnet), Codex's access
@@ -2143,7 +2143,7 @@ A bare alias (`opus`, `sonnet[1m]`) now reads with its version ("Opus 5.5")
 from the first frame instead of only after a live session reports. Live
 reports are saved to `native-model-versions.json` beside
 `native-settings.json` and loaded at startup (not in `--demo`); at every
-connect the controller reads `claude.listModels` once and takes the hub's
+connect the controller reads `launch.models` once and takes the hub's
 transcript-derived labels as an in-memory guess (never saved). Newest wins
 across both, so neither a stale report nor an older guess downgrades a name.
 With nothing known the family alone is shown. A generation counter renames

@@ -138,7 +138,7 @@ fn scheduling_and_context_rules_match_the_existing_job_contract() {
         assert!(empty_output(empty));
     }
     assert!(!empty_output("0"));
-    for method in ["jobs.run", "hub:peer/agents.spawn"] {
+    for method in ["jobs.run", "hub:peer/launch.spawn"] {
         let mut value = spec();
         value["action"]["call"]["method"] = json!(method);
         assert!(validate(&serde_json::from_value::<Job>(value).unwrap()).is_err());

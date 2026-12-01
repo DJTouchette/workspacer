@@ -12,7 +12,7 @@ async fn every_recognized_spawn_root_requires_its_canonical_spelling_on_the_real
     let mut provider = hub.handle().connect().await.unwrap();
     provider.recv().await.unwrap();
     provider
-        .send(serde_json::from_value(json!({"op":"register","methods":["agents.spawn"]})).unwrap())
+        .send(serde_json::from_value(json!({"op":"register","methods":["launch.spawn"]})).unwrap())
         .unwrap();
     let registered = serde_json::to_value(provider.recv().await.unwrap()).unwrap();
     assert_eq!(registered["op"], "registered");
@@ -40,14 +40,14 @@ async fn every_recognized_spawn_root_requires_its_canonical_spelling_on_the_real
         let canonical = json!({key:null});
         assert_eq!(
             client
-                .call("agents.spawn", canonical.clone())
+                .call("launch.spawn", canonical.clone())
                 .await
                 .unwrap(),
             canonical
         );
         let alias = case["alias"].as_str().unwrap();
         assert_eq!(alias, key.to_ascii_uppercase());
-        let result = client.call("agents.spawn", json!({alias:null})).await;
+        let result = client.call("launch.spawn", json!({alias:null})).await;
         assert!(
             result.is_err(),
             "noncanonical {alias} reached provider: {result:?}"
@@ -65,7 +65,7 @@ async fn every_recognized_spawn_root_requires_its_canonical_spelling_on_the_real
     // Unknown extension keys are still opaque to this spelling gate.
     assert_eq!(
         client
-            .call("agents.spawn", json!({"futureExtension":"kept"}))
+            .call("launch.spawn", json!({"futureExtension":"kept"}))
             .await
             .unwrap(),
         json!({"futureExtension":"kept"})

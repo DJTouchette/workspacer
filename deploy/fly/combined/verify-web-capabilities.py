@@ -45,7 +45,7 @@ const checks = [
     }
   }
   const ws = new WebSocket(base.replace('http', 'ws') + '/bus?token=' + encodeURIComponent(token));
-  const probes = ['machine.power', 'remote.pairingInfo', 'providers.checkAll', 'claude.listModels',
+  const probes = ['machine.power', 'remote.pairingInfo', 'launch.providers', 'launch.models',
     'sessions.snapshots', 'sessions.recent', 'usage.report',
     'routing.preferences.get', 'federation.peers', 'nodes.list', 'jobs.list', 'config.get'];
   if (expectParity) probes.push('remote.tailscaleInfo','analytics.summary');

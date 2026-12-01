@@ -341,12 +341,12 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
     let captured_conversation = conversation.clone();
     let captured_seen = seen.clone();
     let captured_behavior = behavior.clone();
-    let worker=provider(&facade,&["sessions.snapshot","sessions.conversation","config.get","agents.spawn","sessions.sendMessage"],move|method,params|{
+    let worker=provider(&facade,&["sessions.snapshot","sessions.conversation","config.get","launch.spawn","sessions.sendMessage"],move|method,params|{
             captured_seen.lock().unwrap().push((method.into(),params));
             let behavior=captured_behavior.lock().unwrap().clone();
             match method{
                 "sessions.snapshot"=>Ok(captured_snapshot.lock().unwrap().clone()),"sessions.conversation"=>Ok(captured_conversation.lock().unwrap().clone()),"config.get"=>Ok(json!({"claude":{"skipPermissionsDefault":true}})),
-                "agents.spawn"=>match behavior.as_str(){"spawn-fails"=>anyhow::bail!("spawn refused"),"bare"=>Ok(json!("successor")),"legacy"|"send-fails"=>Ok(json!({"sessionId":"successor"})),"missing-id"=>Ok(json!({"messageQueued":true})),"no-history"=>Ok(json!({"sessionId":"successor","messageQueued":true})),_=>Ok(json!({"sessionId":"successor","messageQueued":true,"taskId":"task","dispatchId":"dispatch"}))},
+                "launch.spawn"=>match behavior.as_str(){"spawn-fails"=>anyhow::bail!("spawn refused"),"bare"=>Ok(json!("successor")),"legacy"|"send-fails"=>Ok(json!({"sessionId":"successor"})),"missing-id"=>Ok(json!({"messageQueued":true})),"no-history"=>Ok(json!({"sessionId":"successor","messageQueued":true})),_=>Ok(json!({"sessionId":"successor","messageQueued":true,"taskId":"task","dispatchId":"dispatch"}))},
                 "sessions.sendMessage" if behavior=="send-fails"=>anyhow::bail!("delivery acknowledgement lost"),"sessions.sendMessage"=>Ok(json!({"ok":true})),_=>unreachable!()
             }
     }).await;
@@ -363,7 +363,7 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
         .lock()
         .unwrap()
         .iter()
-        .find(|(m, _)| m == "agents.spawn")
+        .find(|(m, _)| m == "launch.spawn")
         .unwrap()
         .1
         .clone();
@@ -423,7 +423,7 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
         }
         let calls = seen.lock().unwrap();
         assert_eq!(
-            calls.iter().filter(|(m, _)| m == "agents.spawn").count(),
+            calls.iter().filter(|(m, _)| m == "launch.spawn").count(),
             spawn_count
         );
         assert_eq!(
@@ -446,7 +446,7 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
         .lock()
         .unwrap()
         .iter()
-        .find(|(m, _)| m == "agents.spawn")
+        .find(|(m, _)| m == "launch.spawn")
         .unwrap()
         .1
         .clone();
@@ -480,7 +480,7 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
             .lock()
             .unwrap()
             .iter()
-            .any(|(m, _)| m == "agents.spawn")
+            .any(|(m, _)| m == "launch.spawn")
     );
     facade.close();
     worker.await.unwrap();
@@ -513,7 +513,7 @@ async fn spawn_defaults_and_legacy_grant_metadata_preserve_the_provider_wire() {
     });
     options.scoped_tokens = Some(tokens);
     let facade = Facade::start(options).await;
-    let worker = provider(&facade, &["agents.spawn"], |_, params| {
+    let worker = provider(&facade, &["launch.spawn"], |_, params| {
         Ok(json!({"sessionId":"worker","params":params}))
     })
     .await;
@@ -647,7 +647,7 @@ async fn routing_forecast_fields_reach_weighted_selection_and_help_tracks_live_t
     let facade = Facade::start(options).await;
     let worker = provider(
         &facade,
-        &["agents.spawn", "fleetWorkflows.request"],
+        &["launch.spawn", "fleetWorkflows.request"],
         |_, _| Ok(json!({})),
     )
     .await;
@@ -974,7 +974,7 @@ async fn composed_workflow_inputs_cannot_forge_host_metadata_or_start_unbounded_
     let count = calls.clone();
     let worker = provider(
         &facade,
-        &["fleetWorkflows.request", "agents.spawn"],
+        &["fleetWorkflows.request", "launch.spawn"],
         move |_, _| {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(json!({}))
@@ -1103,14 +1103,14 @@ async fn explicit_null_context_remains_provider_default_across_canonical_mcp_spa
     let facade = Facade::start(options).await;
     let seen = Arc::new(Mutex::new(Vec::new()));
     let calls = seen.clone();
-    let worker=provider(&facade,&["config.get","agents.spawn","sessions.snapshot","sessions.conversation","sessions.setModel","fleetWorkflows.request","fleet.notifyWhen"],move|method,params|{
+    let worker=provider(&facade,&["config.get","launch.spawn","sessions.snapshot","sessions.conversation","sessions.setModel","fleetWorkflows.request","fleet.notifyWhen"],move|method,params|{
         calls.lock().unwrap().push((method.to_owned(),params.clone()));
         match method{
             "config.get"=>Ok(json!({"claude":{}})),
             "sessions.snapshot"=>Ok(json!({"provider":"codex","cwd":"/repo","requestedSelection":{"model":"gpt-fixture","contextWindow":400000}})),
             "sessions.conversation"=>Ok(json!({"items":[{"kind":"user_message","text":"original task"}]})),
             "fleetWorkflows.request"=>Ok(json!({"ok":true,"dispatch":{"taskId":"task","cwd":"/repo","stepId":"implement","expectedTaskRevision":0,"role":"implementer","stage":"implement","template":"ship-task","toolScope":"operator"}})),
-            "agents.spawn"=>Ok(json!({"sessionId":"successor","messageQueued":true,"params":params})),
+            "launch.spawn"=>Ok(json!({"sessionId":"successor","messageQueued":true,"params":params})),
             "sessions.setModel"|"fleet.notifyWhen"=>Ok(params),_=>panic!("unexpected composed call")
         }
     }).await;

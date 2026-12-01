@@ -289,7 +289,7 @@ fn headless_port_keeps_explicit_scope_standing_and_shared_client_wire_markers() 
         ("sessions.setPermissionMode", false),
         ("sessions.setModel", false),
         ("sessions.setEffort", false),
-        ("claude.handoffBrief", false),
+        ("launch.handoffBrief", false),
     ]
     .into();
     for method in declared_brief_methods() {

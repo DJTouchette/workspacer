@@ -64,7 +64,7 @@ impl Reply for CliUpdated {
     }
 }
 
-/// `agents.fork`: the new session's id.
+/// `launch.fork`: the new session's id.
 impl Reply for Forked {
     fn parse(reply: &Value) -> Option<Self> {
         Some(Forked {

@@ -91,7 +91,7 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
     );
     assert!(
         owner
-            .call("hub:worker/agents.spawn", json!({}))
+            .call("hub:worker/launch.spawn", json!({}))
             .await
             .unwrap_err()
             .to_string()

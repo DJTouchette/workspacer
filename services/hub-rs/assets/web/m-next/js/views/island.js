@@ -31,7 +31,7 @@ export function openMenu(s, { go }) {
     const model = modelName(modelOf(cur)) || 'Provider default';
     const provider = providerOf(cur);
     const other = provider === 'codex' ? 'claude' : 'codex';
-    const handoffOk = ['claude', 'codex'].includes(provider) && !cur.isWakeTarget && can('agents.spawn') && !!cur.cwd;
+    const handoffOk = ['claude', 'codex'].includes(provider) && !cur.isWakeTarget && can('launch.spawn') && !!cur.cwd;
     const cost = costOf(cur);
     return `<div class="scrim" data-x></div>
     <div class="islandx" role="dialog" aria-modal="true" aria-label="Session menu">

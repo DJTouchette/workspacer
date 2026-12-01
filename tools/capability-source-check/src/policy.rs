@@ -414,8 +414,8 @@ pub fn check_spawn_keys(
             errors.push(format!("spawn key reservation lacks review: {key}"));
         }
     }
-    let Some(bound) = report.methods.get("agents.spawn") else {
-        errors.push("agents.spawn source binding missing".into());
+    let Some(bound) = report.methods.get("launch.spawn") else {
+        errors.push("launch.spawn source binding missing".into());
         return errors;
     };
     let roots: BTreeSet<_> = bound
@@ -425,14 +425,14 @@ pub fn check_spawn_keys(
         .collect();
     if roots.len() < 40 {
         errors.push(format!(
-            "agents.spawn source root population collapsed: {}",
+            "launch.spawn source root population collapsed: {}",
             roots.len()
         ));
     }
     for field in roots {
         if !keys.contains(field) {
             errors.push(format!(
-                "agents.spawn caller root missing canonical spelling: {field}"
+                "launch.spawn caller root missing canonical spelling: {field}"
             ));
         }
     }

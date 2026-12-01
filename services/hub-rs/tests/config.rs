@@ -518,7 +518,7 @@ async fn config_bus_reports_refused_maps_and_roundtrips_unknown_object_settings(
         )
         .await
         .unwrap();
-    let models = client.call("claude.listModels", json!({})).await.unwrap();
+    let models = client.call("launch.models", json!({})).await.unwrap();
     assert_eq!(models["defaultModel"], "opus");
     assert_eq!(models["seen"], json!(["sonnet"]));
     assert_eq!(models["aliases"].as_array().unwrap().len(), 6);

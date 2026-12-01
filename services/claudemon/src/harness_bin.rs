@@ -1,12 +1,12 @@
 //! The one rule for which harness binary a launch or probe runs.
 //!
 //! Every place that starts a harness CLI resolves it here: the hub's session
-//! spawns, keep-warm pings, one-shot completions and `providers.checkAll`
+//! spawns, keep-warm pings, one-shot completions and `launch.providers`
 //! (`services/hub-rs/src/services/models.rs`), and the probes this daemon
-//! starts on its own: the model list behind `providers.listModels` and the
+//! starts on its own: the model list behind `launch.models` and the
 //! Claude account-usage probe ([`crate::daemon::spawn::resolve_provider_bin`]).
 //! The native Settings tab shows, probes and updates the path
-//! `providers.checkAll` reports from here; its own detection and `~/`
+//! `launch.providers` reports from here; its own detection and `~/`
 //! handling are cross-checked against this module by a test.
 //!
 //! Precedence, first match wins:
@@ -109,7 +109,7 @@ pub enum Tier {
 }
 
 impl Tier {
-    /// The tier as `providers.checkAll` reports it (`source`).
+    /// The tier as `launch.providers` reports it (`source`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Override => "override",

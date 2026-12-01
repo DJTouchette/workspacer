@@ -112,7 +112,7 @@ pub struct App {
     /// What the last cleanup hid, and when — for its short-lived Undo.
     pub cleanup_undo: Option<(Vec<String>, Instant)>,
     /// Provider ids whose CLI the HOST has installed, from
-    /// `providers.checkAll`. `None` = no answer yet (or a hub/transport that
+    /// `launch.providers`. `None` = no answer yet (or a hub/transport that
     /// can't answer), which means every harness is offered — see
     /// [`crate::providers`]. Re-probed each time a provider picker opens, so a
     /// CLI installed mid-session shows up without a restart.

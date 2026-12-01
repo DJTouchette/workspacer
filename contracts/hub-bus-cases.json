@@ -43,7 +43,7 @@
       "name": "view cannot register providers or call unknown methods",
       "steps": [
         {"connect":"viewer","token":"migration-view-only","scope":"view"},
-        {"send":"viewer","frame":{"op":"register","methods":["sessions.approve"]}},
+        {"send":"viewer","frame":{"op":"register","methods":["claude.approve"]}},
         {"expect":"viewer","frame":{"op":"registered"}},
         {"send":"viewer","frame":{"op":"call","id":"denied","method":"future.unknown"}},
         {"expect":"viewer","frame":{"op":"error","id":"denied","error":"not authorized: method \"future.unknown\" is outside this token's \"view\" scope (mint a broader token with `workspacer token create`)"}},

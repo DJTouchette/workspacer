@@ -40,11 +40,11 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
     provider.recv().await.unwrap();
     provider
         .send(Frame {
-            methods: vec!["agents.spawn".into()],
+            methods: vec!["launch.spawn".into()],
             ..Frame::op("register")
         })
         .unwrap();
-    assert_eq!(provider.recv().await.unwrap().methods, vec!["agents.spawn"]);
+    assert_eq!(provider.recv().await.unwrap().methods, vec!["launch.spawn"]);
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = calls.clone();
     let provider_task = tokio::spawn(async move {
@@ -108,12 +108,12 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
     // Floor: this exact destination permits the request, proving source refusal
     // is not a denied destination, absent provider or broken federation link.
     assert_eq!(
-        direct.call("agents.spawn", fresh.clone()).await.unwrap()["resumeSessionId"],
+        direct.call("launch.spawn", fresh.clone()).await.unwrap()["resumeSessionId"],
         "remote-existing-session"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let refused = client
-        .call("hub:destination/agents.spawn", fresh)
+        .call("hub:destination/launch.spawn", fresh)
         .await
         .unwrap_err()
         .to_string();
@@ -126,15 +126,15 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
         1,
         "source-refused request reached destination provider"
     );
-    let clamped=client.call("hub:destination/agents.spawn",json!({"cwd":root.path(),"provider":"claude","model":"fable","modelIdentity":"fable","contextWindow":1_000_000,"capability":"frontier_plus","decisionId":"clamped-origin","message":"SECRET_REMOTE_PROMPT","env":{"KEY":"SECRET_REMOTE_ENV"}})).await.unwrap();
+    let clamped=client.call("hub:destination/launch.spawn",json!({"cwd":root.path(),"provider":"claude","model":"fable","modelIdentity":"fable","contextWindow":1_000_000,"capability":"frontier_plus","decisionId":"clamped-origin","message":"SECRET_REMOTE_PROMPT","env":{"KEY":"SECRET_REMOTE_ENV"}})).await.unwrap();
     assert_eq!(clamped["model"], "sonnet");
     assert_eq!(clamped["capability"], "cheap");
     assert!(clamped.get("modelIdentity").is_none() && clamped.get("contextWindow").is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    let exact=client.call("hub:destination/agents.spawn",json!({"cwd":root.path(),"provider":"claude","model":"fable","capability":"frontier_plus","exactModel":true,"decisionId":"exact-origin"})).await.unwrap_err().to_string();
+    let exact=client.call("hub:destination/launch.spawn",json!({"cwd":root.path(),"provider":"claude","model":"fable","capability":"frontier_plus","exactModel":true,"decisionId":"exact-origin"})).await.unwrap_err().to_string();
     assert!(exact.contains("no substitute was launched"));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    let ordinary=client.call("hub:destination/agents.spawn",json!({"cwd":root.path(),"provider":"codex","model":"gpt-5.6-luna","capability":"cheap","role":"implementer","resumeSessionId":"ordinary-resume","decisionId":"allowed-origin"})).await.unwrap();
+    let ordinary=client.call("hub:destination/launch.spawn",json!({"cwd":root.path(),"provider":"codex","model":"gpt-5.6-luna","capability":"cheap","role":"implementer","resumeSessionId":"ordinary-resume","decisionId":"allowed-origin"})).await.unwrap();
     assert_eq!(ordinary["resumeSessionId"], "ordinary-resume");
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     // Canonical-only high selection has an explicit positive destination floor.
@@ -142,14 +142,14 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
     let mut canonical = json!({"cwd":root.path(),"provider":"claude","modelIdentity":"fable","contextWindow":1_000_000,"capability":"cheap","exactModel":true,"decisionId":"canonical-origin"});
     assert_eq!(
         direct
-            .call("agents.spawn", canonical.clone())
+            .call("launch.spawn", canonical.clone())
             .await
             .unwrap()["modelIdentity"],
         "fable"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 4);
     let refused = client
-        .call("hub:destination/agents.spawn", canonical.clone())
+        .call("hub:destination/launch.spawn", canonical.clone())
         .await
         .unwrap_err()
         .to_string();
@@ -158,13 +158,13 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
     canonical["exactModel"] = json!(false);
     canonical["decisionId"] = json!("canonical-clamped-origin");
     let canonical = client
-        .call("hub:destination/agents.spawn", canonical)
+        .call("hub:destination/launch.spawn", canonical)
         .await
         .unwrap();
     assert_eq!(canonical["model"], "sonnet");
     assert!(canonical.get("modelIdentity").is_none() && canonical.get("contextWindow").is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 5);
-    let conflicting = client.call("hub:destination/agents.spawn",json!({"cwd":root.path(),"provider":"claude","model":"sonnet","modelIdentity":"fable","contextWindow":1_000_000,"capability":"cheap","decisionId":"conflicting-origin"})).await.unwrap_err().to_string();
+    let conflicting = client.call("hub:destination/launch.spawn",json!({"cwd":root.path(),"provider":"claude","model":"sonnet","modelIdentity":"fable","contextWindow":1_000_000,"capability":"cheap","decisionId":"conflicting-origin"})).await.unwrap_err().to_string();
     assert!(
         conflicting.contains("conflicting-model-identity"),
         "{conflicting}"
@@ -229,7 +229,7 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
         provider.recv().await.unwrap();
         provider
             .send(Frame {
-                methods: vec!["agents.spawn".into(), "fixture.barrier".into()],
+                methods: vec!["launch.spawn".into(), "fixture.barrier".into()],
                 ..Frame::op("register")
             })
             .unwrap();
@@ -239,7 +239,7 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
         let task = tokio::spawn(async move {
             while let Some(frame) = provider.recv().await {
                 assert_eq!(frame.op, "call");
-                if frame.method == "agents.spawn" {
+                if frame.method == "launch.spawn" {
                     observed.fetch_add(1, Ordering::SeqCst);
                 }
                 provider
@@ -295,11 +295,11 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
     let fresh = json!({"cwd":root.path(),"role":"reviewer","resumeSessionId":"implementer-existing","decisionId":"fresh-peer"});
     // Same source admits the request locally; only destination policy refuses.
     assert_eq!(
-        client.call("agents.spawn", fresh.clone()).await.unwrap(),
+        client.call("launch.spawn", fresh.clone()).await.unwrap(),
         fresh
     );
     let error = client
-        .call("hub:destination/agents.spawn", fresh)
+        .call("hub:destination/launch.spawn", fresh)
         .await
         .unwrap_err()
         .to_string();
@@ -311,7 +311,7 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
     assert_eq!(destination_calls.load(Ordering::SeqCst), 0);
     let ordinary = json!({"cwd":root.path(),"role":"implementer","resumeSessionId":"ordinary-existing","yoloGranted":true,"skipPermissions":true,"decisionId":"ordinary-peer"});
     let result = client
-        .call("hub:destination/agents.spawn", ordinary)
+        .call("hub:destination/launch.spawn", ordinary)
         .await
         .unwrap();
     assert_eq!(result["resumeSessionId"], "ordinary-existing");
@@ -320,13 +320,13 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
     let expensive = json!({"cwd":root.path(),"provider":"claude","model":"fable","capability":"frontier_plus","effort":"max","decisionId":"clamped-peer"});
     assert_eq!(
         client
-            .call("agents.spawn", expensive.clone())
+            .call("launch.spawn", expensive.clone())
             .await
             .unwrap(),
         expensive
     );
     let result = client
-        .call("hub:destination/agents.spawn", expensive)
+        .call("hub:destination/launch.spawn", expensive)
         .await
         .unwrap();
     assert_eq!(result["model"], "opus");
@@ -338,7 +338,7 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
             .contains(&json!("model"))
     );
     let error = client
-        .call("hub:destination/agents.spawn", json!({"YoloGranted":true}))
+        .call("hub:destination/launch.spawn", json!({"YoloGranted":true}))
         .await
         .unwrap_err()
         .to_string();
