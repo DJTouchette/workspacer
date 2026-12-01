@@ -827,7 +827,11 @@ impl Workspace {
                 .size(px(12.))
                 .text_color(rgb(if searching { p.disabled } else { p.muted })),
             )
-            .child(self.project_mark(project, &group.path, 20.))
+            .child(self.project_mark(
+                project.map(KnownProject::as_mark).as_ref(),
+                &group.path,
+                20.,
+            ))
             .child(
                 div()
                     .flex_shrink_0()

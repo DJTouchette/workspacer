@@ -15,8 +15,7 @@ use serde_json::{Value, json};
 
 use crate::sessions::session::Session;
 use crate::workspace::projects::{
-    self, KnownProject, MAX_ICON_CHARS, MAX_LABEL_CHARS, Source, WorktreeRepo, project_key,
-    same_dir,
+    self, MAX_ICON_CHARS, MAX_LABEL_CHARS, ProjectMark, WorktreeRepo, project_key, same_dir,
 };
 
 /// Folders one project may hold (the hub enforces the same bound).
@@ -106,25 +105,26 @@ impl Group {
         &self.name
     }
 
-    /// The identity `project_mark` draws: the group's name, colour and icon,
-    /// with a stable hue seed (`group:<id>`) when no colour is set.
-    pub fn as_known(&self) -> KnownProject {
-        KnownProject {
-            path: format!("group:{}", self.id).into(),
-            label: Some(self.name.clone()),
+    /// The identity `project_mark` draws: the group's name, colour and icon.
+    /// A group with no colour takes the hue of [`Self::hue_key`].
+    pub fn as_mark(&self) -> ProjectMark {
+        let title = if self.name.trim().is_empty() {
+            self.hue_key()
+        } else {
+            self.name.clone()
+        };
+        ProjectMark {
+            title,
             color: self.color,
             icon: self.icon.clone(),
-            favicon: None,
             icon_file: None,
-            favourite: false,
-            last_opened: None,
-            sessions: 0,
-            live_sessions: 0,
-            source: Source::Hub,
-            worktree: false,
-            configured: true,
-            git: Default::default(),
         }
+    }
+
+    /// The stable seed of the group's default hue (`group:<id>`): never a
+    /// project path, so it never sits in a [`crate::kernel::ProjectPath`].
+    pub fn hue_key(&self) -> String {
+        format!("group:{}", self.id)
     }
 
     /// The length of this group's longest folder containing `path`.
@@ -318,7 +318,7 @@ mod tests {
         let acme = &groups.groups[0];
         assert_eq!(acme.folders, ["/w/acme-api", "/w/acme-web"]);
         assert_eq!(acme.color, Some(0x5b8def));
-        assert_eq!(acme.as_known().mark(), "🚀");
+        assert_eq!(acme.as_mark().mark(), "🚀");
         assert!(parse(&json!({"jobs":[]})).is_none());
     }
 

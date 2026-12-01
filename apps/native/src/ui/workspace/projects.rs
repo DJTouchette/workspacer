@@ -5,7 +5,7 @@ use super::*;
 use gpui_component::input::{MoveDown, MoveUp};
 use wks_native::requests::WorkspaceRequest;
 use wks_native::workspace::projects::{
-    self, GitSettings, Identity, Inspection, KnownProject, Patch, Source,
+    self, GitSettings, Identity, Inspection, KnownProject, Patch, ProjectMark, Source,
 };
 
 /// Rows the picker offers, in keyboard order.
@@ -621,8 +621,8 @@ impl Workspace {
     /// derived from the path so it is stable everywhere.
     pub(in crate::ui) fn project_mark(
         &self,
-        project: Option<&KnownProject>,
-        path: &str,
+        project: Option<&ProjectMark>,
+        hue: &str,
         size: f32,
     ) -> Div {
         let p = self.palette();
@@ -633,14 +633,14 @@ impl Workspace {
                 (solid.opacity(0.22), solid)
             }
             None => {
-                let h = projects::hue(path) / 360.;
+                let h = projects::hue(hue) / 360.;
                 let fg = gpui::hsla(h, 0.55, if light { 0.38 } else { 0.68 }, 1.);
                 (gpui::hsla(h, 0.5, if light { 0.9 } else { 0.24 }, 1.), fg)
             }
         };
         let mark = project
-            .map(KnownProject::mark)
-            .unwrap_or_else(|| projects::initials(projects::basename(path)));
+            .map(ProjectMark::mark)
+            .unwrap_or_else(|| projects::initials(projects::basename(hue)));
         // A downloaded icon wins over the emoji/initials once it has loaded,
         // as on desktop; until then (or if it cannot be read) the mark stays.
         let icon = project
@@ -894,7 +894,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(self.project_mark(Some(&preview), &editor.path, 40.))
+                        .child(self.project_mark(Some(&preview.as_mark()), &editor.path, 40.))
                         .child(
                             div()
                                 .flex_1()
@@ -1077,7 +1077,11 @@ impl Workspace {
                             .justify_center()
                             .child(Icon::new(IconName::FolderOpen).size(px(icon_size::LG)))
                     } else {
-                        self.project_mark(project.as_ref(), &cwd, 20.)
+                        self.project_mark(
+                            project.as_ref().map(KnownProject::as_mark).as_ref(),
+                            &cwd,
+                            20.,
+                        )
                     })
                     .child(
                         div()
@@ -1446,7 +1450,7 @@ impl Workspace {
                     (0, n) => Some(format!("{n} ended")),
                     (live, _) => Some(format!("{live} running")),
                 };
-                base.child(self.project_mark(Some(project), project.path.as_str(), 32.))
+                base.child(self.project_mark(Some(&project.as_mark()), project.path.as_str(), 32.))
                     .child(
                         div()
                             .flex_1()

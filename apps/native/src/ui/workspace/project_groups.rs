@@ -444,11 +444,7 @@ impl Workspace {
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open_group(&open, window, cx)),
                     )
-                    .child(self.project_mark(
-                        Some(&group.as_known()),
-                        group.as_known().path.as_str(),
-                        32.,
-                    ))
+                    .child(self.project_mark(Some(&group.as_mark()), &group.hue_key(), 32.))
                     .child(
                         div()
                             .flex_1()
@@ -612,7 +608,7 @@ impl Workspace {
         let suggestions: Vec<String> = self
             .known_projects()
             .into_iter()
-            .filter(|k| k.listed("") && !k.path.as_str().starts_with("group:"))
+            .filter(|k| k.listed(""))
             .filter(|k| {
                 !draft
                     .folders
@@ -732,8 +728,7 @@ impl Workspace {
             folders: draft.folders.clone(),
             color: colour,
             icon: (!icon.is_empty()).then_some(icon),
-        }
-        .as_known();
+        };
         chrome::card(p)
             .debug_selector(|| "project-group-editor".into())
             .p_4()
@@ -745,7 +740,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(self.project_mark(Some(&preview), preview.path.as_str(), 32.))
+                    .child(self.project_mark(Some(&preview.as_mark()), &preview.hue_key(), 32.))
                     .child(
                         div()
                             .flex_1()
