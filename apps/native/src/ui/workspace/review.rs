@@ -292,7 +292,7 @@ impl Workspace {
             return;
         };
         let owner = self.view.selected.clone().unwrap_or_default();
-        if let Err(message) = self.request_preview(&owner, target, cx) {
+        if let Err(message) = self.request_preview(owner.as_str(), target, cx) {
             self.extras.notice = message;
             cx.notify();
         }
@@ -464,7 +464,7 @@ impl Workspace {
                     self.quiet_button("review-editor", "Open editor", IconName::FolderOpen, true)
                         .debug_selector(|| "review-editor".into())
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_editor(&session, &root, window, cx)
+                            this.open_editor(session.as_str(), &root, window, cx)
                         })),
                 )
                 .child(

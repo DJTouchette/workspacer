@@ -9,6 +9,7 @@ use crate::ui::workspace::projects;
 use gpui::AnyElement;
 use wks_native::{
     features::Request,
+    kernel::Provider,
     launch::handoff::{self, Brief, Stage},
 };
 
@@ -44,8 +45,8 @@ impl Workspace {
         if self.spawn_pending || self.view.creating {
             return;
         }
-        if self.view.selected.as_ref() != Some(&session.id) {
-            self.extras.summary_pending = Some(session.id.clone());
+        if !self.view.is_selected(session.id.as_str()) {
+            self.extras.summary_pending = Some(session.id.to_string());
             self.command(Command::Select(session.id.clone()), cx);
             return;
         }
@@ -76,7 +77,7 @@ impl Workspace {
         let Some(id) = self.extras.summary_pending.clone() else {
             return;
         };
-        if self.view.selected.as_ref() != Some(&id) {
+        if !self.view.is_selected(&id) {
             if !self.view.sessions.iter().any(|s| s.id == id) {
                 self.extras.summary_pending = None;
             }
@@ -89,7 +90,7 @@ impl Workspace {
 
     /// The successor `fresh` names for `source`: its own provider afresh, or
     /// the other one. `None` where the session cannot be handed off.
-    pub(in crate::ui) fn handoff_target(&self, source: &Session) -> Option<&'static str> {
+    pub(in crate::ui) fn handoff_target(&self, source: &Session) -> Option<Provider> {
         let [other, same] = handoff::targets(source).ok()?;
         Some(if self.extras.handoff_fresh {
             same
@@ -110,7 +111,7 @@ impl Workspace {
         let Some(target) = self.handoff_target(source) else {
             return;
         };
-        self.choose_provider(target, window, cx);
+        self.choose_provider(target.clone(), window, cx);
         // Codex lists models for the folder the successor will run in.
         self.projects.cwd = source.cwd.clone();
         self.model_choice.clear();
@@ -120,7 +121,7 @@ impl Workspace {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.reset_model_picker(window, cx);
         self.reconcile_effort(window, cx);
-        self.permission = handoff::carry_permission(target, handoff::source_mode(source));
+        self.permission = handoff::carry_permission(&target, handoff::source_mode(source));
         // Starting fresh exists to leave the source's context alone, and an
         // ended agent cannot write its own brief: both default to the summary.
         self.extras.handoff_brief = if source.stopped() || fresh {
@@ -132,7 +133,7 @@ impl Workspace {
         // Installed check only: no test request to the provider.
         self.request(
             Request::Setup {
-                provider: target.into(),
+                provider: target,
                 check: false,
             },
             cx,
@@ -155,7 +156,7 @@ impl Workspace {
     pub(in crate::ui) fn handoff_title(&self) -> String {
         match self.selected_session().and_then(|s| self.handoff_target(s)) {
             Some(_) if self.extras.handoff_fresh => "Start fresh from a summary".into(),
-            Some(target) => format!("Continue with {}", handoff::provider_name(target)),
+            Some(target) => format!("Continue with {}", target.label()),
             None => "Continue with another provider".into(),
         }
     }
@@ -185,7 +186,7 @@ impl Workspace {
             source: source.id.clone(),
             brief: self.extras.handoff_brief,
             successor: wks_native::controller::NewSession {
-                provider: target.into(),
+                provider: target,
                 cwd: source.cwd.clone(),
                 model,
                 context_window: self.context_window,
@@ -216,7 +217,7 @@ impl Workspace {
 
     /// The installed check for `target`: (in flight, found). `None` found is
     /// unknown (not checked, failed, or an older hub), which never blocks.
-    fn handoff_detection(&self, target: &str) -> (bool, Option<bool>) {
+    fn handoff_detection(&self, target: &Provider) -> (bool, Option<bool>) {
         let setup = self.view.requests.get("setup").filter(
             |state| matches!(&state.request, Request::Setup { provider, .. } if provider == target),
         );
@@ -224,7 +225,7 @@ impl Workspace {
             state.value["installed"]
                 .as_array()?
                 .iter()
-                .find(|row| row["provider"] == target)?["found"]
+                .find(|row| row["provider"] == target.as_str())?["found"]
                 .as_bool()
         });
         (setup.is_some_and(|state| state.loading), found)
@@ -237,11 +238,11 @@ impl Workspace {
         let enabled = !self.handoff_busy()
             && self.view.connected
             && !self.demo
-            && self.handoff_detection(target).1 != Some(false);
+            && self.handoff_detection(&target).1 != Some(false);
         let label = SharedString::from(if self.extras.handoff_fresh {
             "Start fresh".into()
         } else {
-            format!("Continue with {}", handoff::provider_name(target))
+            format!("Continue with {}", target.label())
         });
         Some(
             self.primary_button("handoff-continue", label, enabled)
@@ -263,18 +264,18 @@ impl Workspace {
             ));
         };
         let target = match handoff::targets(&source) {
-            Ok(_) => self.handoff_target(&source).unwrap_or("claude"),
+            Ok(_) => self.handoff_target(&source).unwrap_or(Provider::Claude),
             Err(error) => {
                 return div().debug_selector(|| "handoff-unavailable".into()).child(
                     chrome::notice_line(error.to_string(), chrome::Tone::Warning, p),
                 );
             }
         };
-        let name = handoff::provider_name(target);
-        let source_name = handoff::provider_name(&source.provider);
+        let name = target.label();
+        let source_name = source.provider.label();
         let fresh = self.extras.handoff_fresh;
         let busy = self.handoff_busy() || !self.view.connected;
-        let (checking, found) = self.handoff_detection(target);
+        let (checking, found) = self.handoff_detection(&target);
         let missing = found == Some(false);
 
         let fact = |label: &'static str, value: AnyElement| {
@@ -338,7 +339,7 @@ impl Workspace {
                         )
                     }),
             );
-        let other = handoff::target(&source).unwrap_or("codex");
+        let other = handoff::target(&source).unwrap_or(Provider::Codex);
         // Which handoff: a segmented control above everything it changes.
         let way = |id: &'static str, label: String, value: bool| {
             let active = fresh == value;
@@ -380,7 +381,7 @@ impl Workspace {
                 .bg(rgb(p.selected))
                 .child(way(
                     "handoff-way-other",
-                    format!("Continue with {}", handoff::provider_name(other)),
+                    format!("Continue with {}", other.label()),
                     false,
                 ))
                 .child(way(
@@ -422,7 +423,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(chrome::provider_mark(target, 32., p))
+                    .child(chrome::provider_mark(&target, 32., p))
                     .child(
                         div()
                             .flex_1()
@@ -662,7 +663,7 @@ mod tests {
         let mut s = Session {
             id: "a".into(),
             label: "Alpha".into(),
-            state: "input".into(),
+            mode: Some("input".into()),
             cwd: "/work/repo-wt".into(),
             ..Default::default()
         };
@@ -812,7 +813,7 @@ mod tests {
                         id: "c".into(),
                         provider: "codex".into(),
                         cwd: "/work/repo-wt".into(),
-                        state: "idle".into(),
+                        mode: Some("idle".into()),
                         ..Default::default()
                     },
                 ]);
@@ -861,7 +862,7 @@ mod tests {
             workspace.update(cx, |this, cx| {
                 this.demo = false;
                 let mut stopped = source("codex");
-                stopped.state = "stopped".into();
+                stopped.mode = Some("stopped".into());
                 stopped.permission_mode = "yolo".into();
                 this.update_view(Arc::new(view(vec![stopped])), window, cx);
                 this.open_feature(Screen::Handoff, window, cx);
@@ -970,7 +971,7 @@ mod tests {
     fn stopped(id: &str) -> Session {
         let mut s = source("claude");
         s.id = id.into();
-        s.state = "stopped".into();
+        s.mode = Some("stopped".into());
         s
     }
 

@@ -1,5 +1,5 @@
 //! Bounded child-agent projection. Provider agent IDs and session IDs are distinct.
-use crate::{conversation::transcript::Row, sessions::session::Session};
+use crate::{conversation::transcript::Row, kernel::SessionId, sessions::session::Session};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChildKind {
@@ -158,7 +158,7 @@ impl Telemetry {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChildAgent {
     pub id: String,
-    pub session_id: Option<String>,
+    pub session_id: Option<SessionId>,
     pub label: String,
     pub description: String,
     pub agent_type: String,
@@ -221,7 +221,7 @@ fn from_session(s: &Session) -> ChildAgent {
         } else if s.questions.is_some() {
             "waiting_input".into()
         } else {
-            s.state.clone()
+            s.mode_str().to_owned()
         },
         model: s.telemetry.observed_model.clone(),
         telemetry: s.telemetry.clone(),
@@ -281,7 +281,7 @@ pub fn project<'a>(
                 .map(from_session)
                 .unwrap_or_else(|| ChildAgent {
                     id: format!("session:{id}"),
-                    session_id: Some(id.clone()),
+                    session_id: Some(id.as_str().into()),
                     label: id,
                     status: "unknown".into(),
                     ..Default::default()
@@ -315,7 +315,7 @@ pub fn project<'a>(
         .enumerate()
         .filter(|(i, (a, _))| a.is_empty() && !claimed_native.contains(i))
         .collect();
-    if parent.provider == "claude"
+    if parent.provider.is_claude()
         && !free.is_empty()
         && free.len() == candidates.len()
         && free.iter().zip(&candidates).all(|(row, (_, (_, child)))| {
@@ -358,7 +358,7 @@ pub fn project<'a>(
         .filter(|s| s.parent_session_id == parent.id && s.id != parent.id)
         .take(32)
     {
-        if sessions.insert(child.id.clone()) {
+        if sessions.insert(child.id.to_string()) {
             out.unanchored.push(from_session(child));
         }
     }
@@ -474,10 +474,8 @@ pub fn clear_key_session(id: &str) -> String {
 /// or ended, nothing pending, and none of its own provider-native children
 /// still running.
 pub fn session_finished(session: &Session) -> bool {
-    matches!(
-        session.state.as_str(),
-        "input" | "idle" | "stopped" | "ended"
-    ) && session.approval.is_none()
+    matches!(session.mode_str(), "input" | "idle" | "stopped" | "ended")
+        && session.approval.is_none()
         && session.questions.is_none()
         && !session
             .subagents
@@ -582,7 +580,7 @@ mod tests {
         let session = |id: &str, parent: &str, state: &str| Session {
             id: id.into(),
             parent_session_id: parent.into(),
-            state: state.into(),
+            mode: Some(state.into()),
             ..Default::default()
         };
         let idle = session("p", "", "input");
@@ -619,7 +617,7 @@ mod tests {
             {"id":"t2","taskType":"local_workflow","status":"running"}
         ]));
         assert_eq!(delegated(&tasks, &[]), Some(Delegated::Agents));
-        tasks.state = "stopped".into();
+        tasks.mode = Some("stopped".into());
         assert_eq!(delegated(&tasks, &[]), None);
     }
     #[test]
@@ -732,7 +730,10 @@ mod tests {
         assert_eq!(result.by_tool["collab"][1].duration_ms(9000), Some(2000));
         assert_eq!(result.by_tool["managed"][0].telemetry.tokens, Some(30));
         assert_eq!(
-            result.by_tool["managed"][0].session_id.as_deref(),
+            result.by_tool["managed"][0]
+                .session_id
+                .as_ref()
+                .map(|id| id.as_str()),
             Some("child")
         );
         assert_eq!(result.unanchored[0].id, "missing");

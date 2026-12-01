@@ -119,7 +119,7 @@ pub(in crate::ui) fn link_events(
                 }
                 this.links.menu = Some(LinkMenu {
                     link,
-                    owner,
+                    owner: owner.to_string(),
                     position,
                 });
                 this.links.hovered = None;

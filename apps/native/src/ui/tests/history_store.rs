@@ -45,7 +45,7 @@ fn history_fixture(
                     id: "live".into(),
                     label: "Live one".into(),
                     cwd: "/work/app".into(),
-                    state: "input".into(),
+                    mode: Some("input".into()),
                     provider: "claude".into(),
                     ..Default::default()
                 }]),
@@ -65,7 +65,7 @@ fn ids(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Vec<String>
         this.recent_page(cx)
             .groups
             .iter()
-            .flat_map(|g| g.entries.iter().map(|e| e.session.id.clone()))
+            .flat_map(|g| g.entries.iter().map(|e| e.session.id.to_string()))
             .collect()
     })
 }

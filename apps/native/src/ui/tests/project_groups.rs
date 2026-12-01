@@ -16,7 +16,7 @@ fn sessions() -> View {
         label: id.into(),
         cwd: cwd.into(),
         parent_session_id: parent.into(),
-        state: "input".into(),
+        mode: Some("input".into()),
         ..Default::default()
     };
     View {
@@ -205,7 +205,7 @@ fn filtering_the_sidebar_to_a_project_shows_every_folder_and_its_workers(cx: &mu
         let visible: Vec<_> = this
             .visible_sessions(cx)
             .into_iter()
-            .map(|ix| this.view.sessions[ix].id.clone())
+            .map(|ix| this.view.sessions[ix].id.to_string())
             .collect();
         assert!(visible.contains(&"api".to_owned()));
         assert!(visible.contains(&"web".to_owned()));

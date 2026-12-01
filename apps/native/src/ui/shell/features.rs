@@ -10,6 +10,7 @@ use crate::ui::workspace::pull_request;
 use gpui::AnyElement;
 use serde_json::Value;
 use wks_native::features::{Request, attention_transition};
+use wks_native::kernel::{Provider, methods};
 
 const HANDOFF_DESCRIPTION: &str = "Start a new session in this session’s folder with a brief of its work. The handoff message waits in the new session’s composer for you to review and send.";
 const MODEL_DESCRIPTION: &str = "Choose the model, reasoning effort and access for this session.";
@@ -56,7 +57,7 @@ pub(in crate::ui) struct Extras {
     pub deny_open: bool,
     /// The limit card the user closed: (session, window, reset). A different
     /// window or reset shows it again.
-    pub limit_dismissed: Option<(String, &'static str, Option<i64>)>,
+    pub limit_dismissed: Option<(wks_native::kernel::SessionId, &'static str, Option<i64>)>,
     _alert_clicks: Task<()>,
     pub return_launch: bool,
     pub approval_details: bool,
@@ -119,7 +120,7 @@ pub(in crate::ui) struct Extras {
     pub group_icon: Entity<InputState>,
     pub group_color: Entity<InputState>,
     pub group_folder: Entity<InputState>,
-    pub confirm_end: Option<String>,
+    pub confirm_end: Option<wks_native::kernel::SessionId>,
     pub resume: Option<String>,
     pub local_paths: bool,
     /// The data folder and whether an import is already recorded there, when
@@ -230,7 +231,7 @@ pub(in crate::ui) struct Extras {
     pub provider_cli_update_seen: HashMap<&'static str, u64>,
     /// Harness whose title model is edited while titles follow each agent;
     /// seeded from the default agent on the first Settings visit.
-    pub title_harness: &'static str,
+    pub title_harness: String,
     pub title_harness_seeded: bool,
     pub title_picker: Entity<SelectState<SearchableVec<super::launch::PickerItem>>>,
     pub _title_picker_subscription: gpui::Subscription,
@@ -407,7 +408,7 @@ impl Extras {
             binary_applied: vec![None; wks_native::launch::provider_cli::PROVIDERS.len()],
             binary_error: None,
             provider_cli_update_seen: HashMap::new(),
-            title_harness: "claude",
+            title_harness: Provider::Claude.to_string(),
             title_harness_seeded: false,
             title_picker,
             _title_picker_subscription,
@@ -579,7 +580,7 @@ impl Workspace {
         self.settings
             .names
             .get(&self.project_scope)
-            .and_then(|m| m.get(&session.id))
+            .and_then(|m| m.get(session.id.as_str()))
             .cloned()
             .unwrap_or_else(|| session.title().into())
     }
@@ -623,7 +624,7 @@ impl Workspace {
                     self.extras.history_page = 0;
                     self.request(
                         Request::History {
-                            session: s.id.clone(),
+                            session: s.id.to_string(),
                         },
                         cx,
                     );
@@ -640,7 +641,7 @@ impl Workspace {
             }
             Screen::Setup => self.request(
                 Request::Setup {
-                    provider: self.provider.into(),
+                    provider: self.provider.clone(),
                     check: false,
                 },
                 cx,
@@ -653,12 +654,7 @@ impl Workspace {
                     return;
                 }
                 if let Some(s) = self.selected_session().cloned() {
-                    let provider = match s.provider.as_str() {
-                        "codex" => "codex",
-                        "antigravity" => "antigravity",
-                        _ => "claude",
-                    };
-                    self.choose_provider(provider, window, cx);
+                    self.choose_provider(wks_native::launch::handoff::same(&s), window, cx);
                     // The catalog is scoped to the session's own folder.
                     self.projects.cwd = s.cwd.clone();
                     self.model_choice = "__custom".into();
@@ -701,7 +697,7 @@ impl Workspace {
     }
     pub(in crate::ui) fn supported_session(&self) -> bool {
         self.selected_session()
-            .is_some_and(|s| matches!(s.provider.as_str(), "claude" | "codex" | "antigravity" | ""))
+            .is_some_and(|s| s.provider.launchable())
     }
     pub(in crate::ui) fn sync_features(
         &mut self,
@@ -823,7 +819,7 @@ impl Workspace {
                 Some(Alert {
                     title: title.to_owned(),
                     body: self.session_title(s),
-                    session: s.id.clone(),
+                    session: s.id.to_string(),
                 })
             })
             .collect();
@@ -851,7 +847,7 @@ impl Workspace {
         }
         self.project_filter = None;
         self.show_screen(Screen::Conversation, window, cx);
-        self.command(Command::Select(id), cx);
+        self.command(Command::Select(id.into()), cx);
     }
     /// The request's loading or error line, toned; empty when settled.
     pub(in crate::ui) fn feature_message(&self, key: &str) -> Div {
@@ -943,7 +939,7 @@ impl Workspace {
                         .debug_selector(|| "setup-refresh".into())
                         .when(can_check, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| {
-                                let provider = this.provider.into();
+                                let provider = this.provider.clone();
                                 this.request(
                                     Request::Setup {
                                         provider,
@@ -1044,25 +1040,14 @@ impl Workspace {
         if self.requested_session.is_some() {
             return;
         }
-        if !matches!(
-            session.provider.as_str(),
-            "claude" | "codex" | "antigravity" | ""
-        ) {
+        if !session.provider.launchable() {
             self.extras.notice = "This provider cannot be resumed by the native client yet.".into();
             cx.notify();
             return;
         }
         self.show_new_session(window, cx);
-        self.extras.resume = Some(session.id.clone());
-        self.choose_provider(
-            match session.provider.as_str() {
-                "codex" => "codex",
-                "antigravity" => "antigravity",
-                _ => "claude",
-            },
-            window,
-            cx,
-        );
+        self.extras.resume = Some(session.id.to_string());
+        self.choose_provider(wks_native::launch::handoff::same(session), window, cx);
         self.seed_project(&session.cwd, cx);
         self.label.update(cx, |input, cx| {
             input.set_value(session.title().to_owned(), window, cx)
@@ -1098,9 +1083,9 @@ impl Workspace {
                 .entry(self.project_scope.clone())
                 .or_default();
             if name.is_empty() {
-                names.remove(&id);
+                names.remove(id.as_str());
             } else {
-                names.insert(id, name.clone());
+                names.insert(id.to_string(), name.clone());
             }
             self.save_settings(cx);
             self.extras.notice = "Name saved".into();
@@ -1108,7 +1093,7 @@ impl Workspace {
             // where the hub offers it; the device name above stays either way.
             if !name.is_empty()
                 && self.view.connected
-                && self.view.may_call("agents.rename")
+                && self.view.may_call(methods::AGENTS_RENAME)
                 && self.selected_session().is_some_and(|s| s.label != name)
             {
                 self.act(Action::Rename(name), cx);
@@ -1189,7 +1174,7 @@ impl Workspace {
         let end = id.clone();
         let resume = s.clone();
         let busy = self.view.busy || !self.view.connected;
-        let archived = self.archived(&s.id);
+        let archived = self.archived(s.id.as_str());
         let confirming = self.extras.confirm_end.as_ref() == Some(&s.id);
         // One rhythm for every fact: a fixed label column, the value, and an
         // optional action at the row's end. Rows share a height and divider.
@@ -1392,10 +1377,7 @@ impl Workspace {
             carry_on.push(
                 self.button(
                     "handoff-session",
-                    format!(
-                        "Continue with {}…",
-                        wks_native::launch::handoff::provider_name(target)
-                    ),
+                    format!("Continue with {}…", target.label()),
                     !busy,
                 )
                 .debug_selector(|| "handoff-session".into())
@@ -1478,7 +1460,7 @@ impl Workspace {
                     )
                     .debug_selector(|| "archive-session".into())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.archive_from_ui(&archive, window, cx)
+                        this.archive_from_ui(archive.as_str(), window, cx)
                     }))
                     .into_any_element(),
                 )
@@ -1684,7 +1666,7 @@ impl Workspace {
             .flex_col()
             .gap_4()
             .children(
-                ["claude", "codex", "antigravity"]
+                wks_native::launch::LAUNCH_PROVIDERS
                     .into_iter()
                     .map(|provider| self.render_setup_card(provider, cx)),
             )
@@ -1696,20 +1678,20 @@ impl Workspace {
     }
 
     /// One provider: whether it is installed, and its connection check.
-    fn render_setup_card(&self, provider: &'static str, cx: &mut Context<Self>) -> Div {
+    fn render_setup_card(&self, provider: Provider, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let state = self.view.requests.get("setup");
         let busy = state.is_some_and(|s| s.loading);
         let can_check = !busy && self.view.connected;
         let value = state.map(|s| s.value.as_ref()).unwrap_or(&Value::Null);
         let (title, subtitle, install, command) = match provider {
-            "claude" => (
+            Provider::Claude => (
                 "Claude",
                 "Claude Code",
                 "Install Claude Code, then sign in by running",
                 "claude",
             ),
-            "antigravity" => (
+            Provider::Antigravity => (
                 "Antigravity",
                 "Antigravity CLI",
                 "Install Antigravity CLI, then sign in by running",
@@ -1724,10 +1706,10 @@ impl Workspace {
         };
         let found = value["installed"]
             .as_array()
-            .and_then(|rows| rows.iter().find(|r| r["provider"] == provider))
+            .and_then(|rows| rows.iter().find(|r| r["provider"] == provider.as_str()))
             .and_then(|r| r["found"].as_bool());
         let current = state.is_some_and(|s| {
-            matches!(&s.request, Request::Setup { provider: checked, .. } if checked == provider)
+            matches!(&s.request, Request::Setup { provider: checked, .. } if *checked == provider)
         });
         let checking = busy && current;
         let status = if current && !busy {
@@ -1765,7 +1747,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap_3()
-            .child(chrome::provider_mark(provider, 40., p))
+            .child(chrome::provider_mark(&provider, 40., p))
             .child(
                 div()
                     .flex_1()
@@ -1788,7 +1770,10 @@ impl Workspace {
             )
             .child(
                 div()
-                    .debug_selector(move || format!("setup-installed-{provider}"))
+                    .debug_selector({
+                        let provider = provider.clone();
+                        move || format!("setup-installed-{provider}")
+                    })
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -1856,8 +1841,8 @@ impl Workspace {
             .child(
                 self.button(
                     match provider {
-                        "claude" => "setup-claude",
-                        "antigravity" => "setup-antigravity",
+                        Provider::Claude => "setup-claude",
+                        Provider::Antigravity => "setup-antigravity",
                         _ => "setup-codex",
                     },
                     if checking {
@@ -1868,11 +1853,11 @@ impl Workspace {
                     can_check,
                 )
                 .when(can_check, |d| {
+                    let provider = provider.clone();
                     d.on_click(cx.listener(move |this, _, _, cx| {
-                        let provider = provider.into();
                         this.request(
                             Request::Setup {
-                                provider,
+                                provider: provider.clone(),
                                 check: true,
                             },
                             cx,
@@ -2042,7 +2027,7 @@ impl Workspace {
         let Some(session) = self.selected_session() else {
             return div();
         };
-        let provider = session.provider_id().to_owned();
+        let provider = session.provider.clone();
         let current = Permission::from_wire(&provider, session.access_mode());
         let switching = self.view.busy && self.extras.access_switching;
         // One segmented control, the current mode chosen. The chosen mode is

@@ -4,6 +4,7 @@ use gpui_component::tooltip::Tooltip;
 use wks_native::{
     conversation::transcript::Row,
     features::Request,
+    kernel::Provider,
     sessions::child_agents::{ChildAgent, ChildAgents},
 };
 
@@ -172,18 +173,14 @@ impl Workspace {
         for child in children {
             let child_key = format!("{key}-child-{}", child.id);
             let managed = child.session_id.is_some();
-            let provider = self
-                .selected_session()
-                .map(|s| s.provider.as_str())
-                .unwrap_or("");
+            let provider = self.selected_session().map(|s| &s.provider);
             let source = if managed {
                 "Workspacer child session".to_owned()
             } else {
                 format!(
                     "{} native subagent",
                     match provider {
-                        "claude" => "Claude",
-                        "codex" => "Codex",
+                        Some(known @ (Provider::Claude | Provider::Codex)) => known.label(),
                         _ => "Provider",
                     }
                 )
@@ -295,8 +292,7 @@ impl Workspace {
                     d.cursor_pointer()
                         .hover(|s| s.bg(rgb(p.selected)))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.view.selected.as_deref() != Some(&owner) || !this.view.connected
-                            {
+                            if this.view.selected_id() != Some(&owner) || !this.view.connected {
                                 return;
                             }
                             if let Some(id) = &target {
@@ -312,8 +308,8 @@ impl Workspace {
                                 this.child_ui.closed = None;
                                 this.request(
                                     Request::SubagentHistory {
-                                        session: owner.clone(),
-                                        agent: child_id.clone(),
+                                        session: owner.as_str().into(),
+                                        agent: child_id.as_str().into(),
                                     },
                                     cx,
                                 );
@@ -479,8 +475,8 @@ impl Workspace {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 this.request(
                                     Request::SubagentHistory {
-                                        session: owner.clone(),
-                                        agent: target.clone(),
+                                        session: owner.as_str().into(),
+                                        agent: target.as_str().into(),
                                     },
                                     cx,
                                 )
@@ -600,7 +596,13 @@ impl Workspace {
                 .child(
                     chrome::chat_column()
                         .child("Child sessions")
-                        .child(self.render_children(&owner, "unanchored", &children, window, cx)),
+                        .child(self.render_children(
+                            owner.as_str(),
+                            "unanchored",
+                            &children,
+                            window,
+                            cx,
+                        )),
                 ),
         )
     }
@@ -719,8 +721,8 @@ impl Workspace {
                         .text_size(px(scale::CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .child(chrome::brand_badge(
-                            wks_native::launch::model_catalog::model_provider(&model)
-                                .unwrap_or(&parent.provider),
+                            &wks_native::launch::model_catalog::model_provider(&model)
+                                .unwrap_or_else(|| parent.provider.clone()),
                             wks_native::launch::model_catalog::model_display_name(&model),
                             p,
                             12.,

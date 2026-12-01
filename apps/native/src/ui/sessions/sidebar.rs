@@ -5,6 +5,7 @@ use crate::ui::shell::settings;
 use crate::ui::usage::cache;
 use gpui_component::tooltip::Tooltip;
 use std::collections::BTreeMap;
+use wks_native::kernel::Provider;
 use wks_native::sessions::child_agents::{
     ChildAgent, ClearMark, clear_key_provider, clear_key_session,
 };
@@ -32,7 +33,7 @@ fn provider_clear(parent: &str, child: &ChildAgent) -> (String, ClearMark) {
 
 fn session_clear(session: &Session) -> (String, ClearMark) {
     (
-        clear_key_session(&session.id),
+        clear_key_session(session.id.as_str()),
         ClearMark::session(session, super::timing::now_ms()),
     )
 }
@@ -149,7 +150,7 @@ fn rail_spinner(p: Palette) -> Div {
 }
 
 /// The session's provider, a small mark on the ring's lower right.
-fn rail_provider(provider: &str, p: Palette) -> Div {
+fn rail_provider(provider: &Provider, p: Palette) -> Div {
     div()
         .absolute()
         .bottom(px(-3.))
@@ -207,7 +208,7 @@ impl Workspace {
                 // turn and focus change, finished or not, until the user clears
                 // them. The one being viewed stays put so its highlight has a home.
                 for child in native.iter().filter(|child| {
-                    !self.provider_cleared(&parent.id, child)
+                    !self.provider_cleared(parent.id.as_str(), child)
                         || self
                             .view
                             .child
@@ -215,7 +216,7 @@ impl Workspace {
                             .is_some_and(|t| t.parent == parent.id && t.agent == child.id)
                 }) {
                     rows.push(SidebarRow::Provider {
-                        parent: parent.id.clone(),
+                        parent: parent.id.to_string(),
                         child: Box::new(child.clone()),
                         depth: depth + 1,
                     });
@@ -229,7 +230,7 @@ impl Workspace {
     /// inventory once per change rather than on every frame.
     fn native_children(&self, parent: &Session) -> std::rc::Rc<Vec<ChildAgent>> {
         let mut held = self.sidebar_children.borrow_mut();
-        if let Some((inventory, children)) = held.get(&parent.id)
+        if let Some((inventory, children)) = held.get(parent.id.as_str())
             && Arc::ptr_eq(inventory, &parent.subagents)
         {
             return children.clone();
@@ -241,7 +242,7 @@ impl Workspace {
             wks_native::sessions::child_agents::project(parent, &[], std::iter::empty()).unanchored,
         );
         held.insert(
-            parent.id.clone(),
+            parent.id.to_string(),
             (parent.subagents.clone(), children.clone()),
         );
         children
@@ -344,7 +345,7 @@ impl Workspace {
             .sessions
             .iter()
             .find(|s| s.id == parent)
-            .map_or("", |s| s.provider.as_str());
+            .map_or_else(|| Provider::from(""), |s| s.provider.clone());
         let viewing = self.view.child.as_ref().is_some_and(|t| {
             t.parent == parent && t.agent == child.id && self.navigation_selected.is_none()
         });
@@ -494,8 +495,10 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .child(chrome::brand_badge(
-                                    wks_native::launch::model_catalog::model_provider(&child.model)
-                                        .unwrap_or(provider),
+                                    &wks_native::launch::model_catalog::model_provider(
+                                        &child.model,
+                                    )
+                                    .unwrap_or_else(|| provider.clone()),
                                     wks_native::launch::model_catalog::model_display_name(
                                         &child.model,
                                     ),
@@ -554,7 +557,7 @@ impl Workspace {
             && wks_native::sessions::child_agents::session_finished(session)
             && self
                 .child_clears()
-                .and_then(|marks| marks.get(&clear_key_session(&session.id)))
+                .and_then(|marks| marks.get(&clear_key_session(session.id.as_str())))
                 .is_some_and(|mark| mark.covers(&ClearMark::session(session, 0)))
     }
 
@@ -571,19 +574,19 @@ impl Workspace {
         let sessions = self.view.sessions.iter().filter(|s| {
             s.parent_session_id == parent.id
                 && s.id != parent.id
-                && !self.archived(&s.id)
+                && !self.archived(s.id.as_str())
                 && wks_native::sessions::child_agents::session_finished(s)
                 && !self.session_cleared(s)
         });
         let native = wks_native::sessions::child_agents::project(parent, &[], std::iter::empty());
         sessions
-            .map(|s| (clear_key_session(&s.id), ClearMark::session(s, now)))
+            .map(|s| (clear_key_session(s.id.as_str()), ClearMark::session(s, now)))
             .chain(
                 native
                     .unanchored
                     .iter()
-                    .filter(|c| c.settled() && !self.provider_cleared(&parent.id, c))
-                    .map(|c| provider_clear(&parent.id, c)),
+                    .filter(|c| c.settled() && !self.provider_cleared(parent.id.as_str(), c))
+                    .map(|c| provider_clear(parent.id.as_str(), c)),
             )
             .collect()
     }
@@ -651,7 +654,7 @@ impl Workspace {
         };
         let mut working = std::collections::BTreeSet::new();
         for s in self.view.sessions.iter() {
-            let key = clear_key_session(&s.id);
+            let key = clear_key_session(s.id.as_str());
             if s.working()
                 || s.subagents.as_array().into_iter().flatten().any(|child| {
                     wks_native::sessions::child_agents::provider_active(
@@ -661,7 +664,7 @@ impl Workspace {
                 || s.approval.is_some()
                 || s.questions.is_some()
                 || matches!(
-                    s.state.as_str(),
+                    s.mode_str(),
                     "approval" | "question" | "waiting_approval" | "waiting_input" | "background"
                 )
                 || marks
@@ -673,7 +676,7 @@ impl Workspace {
             for child in
                 wks_native::sessions::child_agents::project(s, &[], std::iter::empty()).unanchored
             {
-                let key = clear_key_provider(&s.id, &child.id);
+                let key = clear_key_provider(s.id.as_str(), &child.id);
                 if child.running()
                     || matches!(
                         child.status.as_str(),
@@ -734,15 +737,15 @@ impl Workspace {
             .as_ref()
             .is_some_and(|id| id != parent)
         {
-            self.command(Command::Select(parent.to_owned()), cx);
+            self.command(Command::Select(parent.into()), cx);
             return;
         }
         self.new_session = false;
         self.screen = Screen::Conversation;
         self.command(
             Command::ViewChild(Some(wks_native::controller::ChildTarget {
-                parent: parent.to_owned(),
-                agent: agent.to_owned(),
+                parent: parent.into(),
+                agent: agent.into(),
             })),
             cx,
         );
@@ -1154,7 +1157,7 @@ impl Workspace {
                             .view
                             .sessions
                             .iter()
-                            .filter(|s| !self.archived(&s.id) && !self.session_cleared(s))
+                            .filter(|s| !self.archived(s.id.as_str()) && !self.session_cleared(s))
                             .count();
                         format!("{} / {total}", self.visible_sessions(cx).len())
                     } else {
@@ -1314,12 +1317,9 @@ impl Workspace {
                                 } else {
                                     ("Offline", p.muted)
                                 };
-                                let provider = match session.provider.as_str() {
-                                    "claude" => "Claude",
-                                    "codex" => "Codex",
-                                    "antigravity" => "Antigravity",
+                                let provider = match session.provider.label() {
                                     "" => "Agent",
-                                    other => other,
+                                    label => label,
                                 };
                                 let model = session.display_model();
                                 let model = if model.is_empty() {
@@ -1346,12 +1346,12 @@ impl Workspace {
                                     session.cwd
                                 );
                                 let details = format!("{details}{}", child_limit_note(session));
-                                let details = if session.job_id.is_empty() {
+                                let details = if session.job_id.is_none() {
                                     details
                                 } else {
                                     format!("{details}\nStarted by a job · its runs are under Jobs → Runs")
                                 };
-                                let job = !session.job_id.is_empty();
+                                let job = session.job_id.is_some();
                                 let now = cache::now();
                                 let cold = cache::cold(session, now)
                                     .map(|cold| cache::marker_tooltip(cold, now));
@@ -1469,7 +1469,7 @@ impl Workspace {
                                                         let id = id.clone();
                                                         move |this, _, window, cx| {
                                                             cx.stop_propagation();
-                                                            this.archive_from_ui(&id, window, cx);
+                                                            this.archive_from_ui(id.as_str(), window, cx);
                                                         }
                                                     }))
                                                 }),

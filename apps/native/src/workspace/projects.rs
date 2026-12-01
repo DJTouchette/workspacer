@@ -863,7 +863,7 @@ mod tests {
             ..Default::default()
         };
         if stopped {
-            s.state = "stopped".into();
+            s.mode = Some("stopped".into());
         }
         s
     }

@@ -6,6 +6,7 @@
 use super::*;
 use gpui_component::tooltip::Tooltip;
 use wks_native::conversation::presentation::{Fleet, FleetEntry, FleetKind};
+use wks_native::kernel::Provider;
 
 /// How the card reads at a glance: overline, icon and tone.
 fn kind_face(kind: FleetKind, p: Palette) -> (&'static str, Icon, u32) {
@@ -249,11 +250,11 @@ impl Workspace {
         for (index, entry) in fleet.entries.iter().enumerate() {
             let live = lookup(&entry.session_id);
             let (status, status_tone) = entry_status(fleet.kind, entry, live.as_ref(), p);
-            let openable = self.fleet_openable(&owner, &entry.session_id);
+            let openable = self.fleet_openable(owner.as_str(), &entry.session_id);
+            // No live row: an unknown provider, drawn with the generic mark.
             let provider = live
                 .as_ref()
-                .map(|s| s.provider.clone())
-                .unwrap_or_default();
+                .map_or_else(|| Provider::from(""), |s| s.provider.clone());
             let model = live
                 .as_ref()
                 .map(Session::display_model)
@@ -367,10 +368,10 @@ impl Workspace {
                                 let owner = owner.clone();
                                 let id = id.clone();
                                 d.on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.view.selected.as_deref() == Some(owner.as_str())
-                                        && this.fleet_openable(&owner, &id)
+                                    if this.view.selected_id() == Some(owner.as_str())
+                                        && this.fleet_openable(owner.as_str(), &id)
                                     {
-                                        this.command(Command::Select(id.clone()), cx);
+                                        this.command(Command::Select(id.as_str().into()), cx);
                                     }
                                 }))
                             }),

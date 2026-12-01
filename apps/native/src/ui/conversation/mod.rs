@@ -762,9 +762,9 @@ impl Workspace {
                     // ("Denied …: note"). Other providers have no field for it.
                     .when(
                         !self.extras.deny_open
-                            && self.selected_session().is_some_and(|s| {
-                                matches!(s.provider_id(), "claude" | "codex" | "antigravity")
-                            }),
+                            && self
+                                .selected_session()
+                                .is_some_and(|s| s.provider.launchable()),
                         |d| {
                             d.child(
                                 self.button("deny-with-note", "Deny with note…", enabled)
@@ -917,11 +917,9 @@ impl Workspace {
         {
             return None;
         }
-        let provider = match session.provider_id() {
-            "codex" => "Codex",
-            "antigravity" => "Antigravity",
-            _ => "Claude",
-        };
+        let provider = wks_native::launch::handoff::same(session)
+            .label()
+            .to_owned();
         let when = resets_at
             .map(|at| {
                 let now = wks_native::conversation::timing::now_ms() / 1000;
@@ -1306,7 +1304,7 @@ impl Workspace {
         self.view
             .selected
             .as_ref()
-            .and_then(|id| self.extras.attachments.get(id))
+            .and_then(|id| self.extras.attachments.get(id.as_str()))
             .cloned()
             .unwrap_or_default()
             .into_iter()
@@ -1331,7 +1329,7 @@ impl Workspace {
             .view
             .selected
             .as_ref()
-            .and_then(|id| self.turn_clocks.get(id));
+            .and_then(|id| self.turn_clocks.get(id.as_str()));
         let animate = (!self.view.connected && self.connection_copy().animated)
             || self.view.loading
             || self.view.busy

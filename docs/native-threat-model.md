@@ -67,7 +67,7 @@ Serve, set up from Settings → Remote, which proxies to the loopback port.
 ### The native client's own credential
 
 When the app attaches to an existing hub instead of owning one
-(`apps/native/src/main.rs`, `apps/native/src/bus.rs`):
+(`apps/native/src/main.rs`, `apps/native/src/wire/bus.rs`):
 
 - The hub URL must be `ws://` or `wss://` and may not carry credentials, a
   query or a fragment. The token travels only in the `Authorization` header.

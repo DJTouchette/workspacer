@@ -494,7 +494,7 @@ impl Workspace {
                     .py_1()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.open_alerted_session(id.clone(), window, cx)
+                        this.open_alerted_session(id.to_string(), window, cx)
                     })),
                 )
             })

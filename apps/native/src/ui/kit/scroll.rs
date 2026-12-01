@@ -15,7 +15,7 @@ impl Workspace {
         // painted last row, and reject deferred observations from stale views.
         if self.follow
             || self.view.loading
-            || self.view.selected.as_deref() != Some(session)
+            || self.view.selected_id() != Some(session)
             || !self
                 .view
                 .transcript

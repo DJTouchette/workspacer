@@ -34,13 +34,13 @@ fn hour_options(presets: &[f64], current: f64) -> Vec<(f64, String)> {
     options
 }
 
-fn provider_label(id: &str) -> &'static str {
-    match id {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        "antigravity" => "Antigravity",
-        "copilot" => "Copilot",
-        "opencode" => "OpenCode",
+fn provider_label(provider: &Provider) -> &'static str {
+    match provider {
+        Provider::Claude => "Claude",
+        Provider::Codex => "Codex",
+        Provider::Antigravity => "Antigravity",
+        Provider::Copilot => "Copilot",
+        Provider::OpenCode => "OpenCode",
         _ => "Other",
     }
 }
@@ -344,7 +344,7 @@ impl Workspace {
                     settings_enabled,
                     |this, choice, _, cx| {
                         let list: Vec<&str> = match choice {
-                            "both" => KEEP_WARM_PROVIDERS.to_vec(),
+                            "both" => KEEP_WARM_PROVIDERS.iter().map(Provider::as_str).collect(),
                             one => vec![one],
                         };
                         this.change_hub(
@@ -490,8 +490,9 @@ impl Workspace {
         let current = self
             .hub_value()
             .and_then(|v| v["managerProvider"].as_str())
-            .and_then(|id| MANAGER_PROVIDERS.iter().copied().find(|p| *p == id))
-            .unwrap_or("claude");
+            .map(Provider::from)
+            .filter(|p| MANAGER_PROVIDERS.contains(p))
+            .unwrap_or(Provider::Claude);
         div()
             .flex()
             .flex_col()
@@ -501,12 +502,15 @@ impl Workspace {
                     "manager-provider",
                     MANAGER_PROVIDERS
                         .iter()
-                        .map(|id| (*id, provider_label(id).to_owned()))
+                        .map(|id| (id.clone(), provider_label(id).to_owned()))
                         .collect(),
                     current,
                     self.hub_writable(),
                     |this, provider, _, cx| {
-                        this.change_hub(HubChange::new("/agents/managerProvider", provider), cx)
+                        this.change_hub(
+                            HubChange::new("/agents/managerProvider", provider.as_str()),
+                            cx,
+                        )
                     },
                     cx,
                 ),
@@ -579,7 +583,7 @@ impl Workspace {
             provider,
             |id| match id {
                 "" => "Same as the error".into(),
-                id => provider_label(id).into(),
+                id => provider_label(&Provider::from(id)).into(),
             },
             cx,
         );
@@ -627,7 +631,7 @@ impl Workspace {
             self.diagnose_value("provider"),
             |id| match id {
                 "" => "Same as the error".into(),
-                id => provider_label(id).into(),
+                id => provider_label(&Provider::from(id)).into(),
             },
             cx,
         );

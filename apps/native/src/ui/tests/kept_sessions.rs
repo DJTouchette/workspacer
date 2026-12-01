@@ -27,7 +27,7 @@ fn session(id: &str, state: &str) -> Session {
     Session {
         id: id.into(),
         label: id.to_uppercase(),
-        state: state.into(),
+        mode: Some(state.into()),
         provider: "claude".into(),
         cwd: "/work/project".into(),
         model: "sonnet".into(),

@@ -7,6 +7,40 @@ pub mod provider_cli;
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
+use crate::kernel::Provider;
+
+/// The providers native launches offer, in picker order.
+pub const LAUNCH_PROVIDERS: [Provider; 3] =
+    [Provider::Claude, Provider::Codex, Provider::Antigravity];
+
+/// Launch-side questions about a [`Provider`]; the kernel enum itself stays
+/// free of any one client's choices.
+pub trait LaunchProvider {
+    /// Native launches start this provider ([`LAUNCH_PROVIDERS`]).
+    fn launchable(&self) -> bool;
+    /// Speaks Claude Code's permission vocabulary (Claude, and Antigravity
+    /// through the same adapter): `default`, `acceptEdits`, `auto`, `plan`,
+    /// `bypassPermissions`.
+    fn claude_permissions(&self) -> bool;
+    /// The launchable provider after this one, wrapping around.
+    fn next_launchable(&self) -> Provider;
+}
+
+impl LaunchProvider for Provider {
+    fn launchable(&self) -> bool {
+        LAUNCH_PROVIDERS.contains(self)
+    }
+
+    fn claude_permissions(&self) -> bool {
+        matches!(self, Provider::Claude | Provider::Antigravity)
+    }
+
+    fn next_launchable(&self) -> Provider {
+        let at = LAUNCH_PROVIDERS.iter().position(|p| p == self);
+        LAUNCH_PROVIDERS[at.map_or(0, |at| (at + 1) % LAUNCH_PROVIDERS.len())].clone()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Permission {
@@ -19,9 +53,9 @@ pub enum Permission {
 }
 
 impl Permission {
-    pub fn choices(provider: &str) -> &'static [Self] {
-        match provider {
-            "claude" | "antigravity" => &[
+    pub fn choices(provider: &Provider) -> &'static [Self] {
+        match provider.claude_permissions() {
+            true => &[
                 Self::Ask,
                 Self::AcceptEdits,
                 Self::Auto,
@@ -54,7 +88,7 @@ impl Permission {
 
     /// The choice a session's reported mode (`livePermissionMode` or its
     /// launch setting) names, if it is one this client offers.
-    pub fn from_wire(provider: &str, mode: &str) -> Option<Self> {
+    pub fn from_wire(provider: &Provider, mode: &str) -> Option<Self> {
         let normalized = match mode {
             "accept-edits" => "acceptEdits",
             other => other,
@@ -65,14 +99,14 @@ impl Permission {
             .find(|choice| choice.wire(provider).is_ok_and(|wire| wire == normalized))
     }
 
-    pub fn wire(self, provider: &str) -> Result<&'static str> {
+    pub fn wire(self, provider: &Provider) -> Result<&'static str> {
         ensure!(
             Self::choices(provider).contains(&self),
             "Permission mode is unavailable for this provider"
         );
-        Ok(match (provider, self) {
-            ("claude" | "antigravity", Self::Ask) => "default",
-            ("claude" | "antigravity", Self::FullAccess) => "bypassPermissions",
+        Ok(match (provider.claude_permissions(), self) {
+            (true, Self::Ask) => "default",
+            (true, Self::FullAccess) => "bypassPermissions",
             (_, Self::Ask) => "ask",
             (_, Self::FullAccess) => "yolo",
             (_, Self::AcceptEdits) => "acceptEdits",
@@ -119,11 +153,11 @@ pub const CODEX_FALLBACK_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"]
 /// or a custom ID. Provider default uses the catalog's default model when one
 /// is marked, since that is the model the launch will actually run.
 pub fn effort_levels(
-    provider: &str,
+    provider: &Provider,
     model: Option<&ModelChoice>,
     catalog: &[ModelChoice],
 ) -> Vec<String> {
-    if provider == "claude" {
+    if provider.is_claude() {
         return CLAUDE_EFFORTS.iter().map(|s| (*s).to_owned()).collect();
     }
     let row = model.or_else(|| catalog.iter().find(|m| m.is_default));
@@ -169,7 +203,7 @@ impl ModelChoice {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CatalogKey {
-    pub provider: String,
+    pub provider: Provider,
     pub cwd: String,
 }
 
@@ -249,8 +283,9 @@ pub fn apply_alias_guesses(guesses: &[(String, String)]) {
     }
 }
 
-pub fn parse_models(provider: &str, value: Value) -> Result<Vec<ModelChoice>> {
-    let rows = if provider == "claude" {
+pub fn parse_models(provider: &Provider, value: Value) -> Result<Vec<ModelChoice>> {
+    let claude = provider.is_claude();
+    let rows = if claude {
         value.get("aliases")
     } else {
         Some(&value)
@@ -259,7 +294,7 @@ pub fn parse_models(provider: &str, value: Value) -> Result<Vec<ModelChoice>> {
     .ok_or_else(|| anyhow::anyhow!("Hub returned an invalid model catalog"))?;
     let mut models: Vec<ModelChoice> = Vec::new();
     for row in rows.iter().take(500) {
-        let raw = if provider == "claude" {
+        let raw = if claude {
             row["model"].as_str().or_else(|| row["value"].as_str())
         } else {
             row["id"].as_str()
@@ -267,12 +302,12 @@ pub fn parse_models(provider: &str, value: Value) -> Result<Vec<ModelChoice>> {
         let Some(raw) = raw.filter(|id| !id.trim().is_empty() && !id.starts_with('<')) else {
             continue;
         };
-        let id = if provider == "claude" {
+        let id = if claude {
             raw.strip_suffix("[1m]").unwrap_or(raw)
         } else {
             raw
         };
-        let window = if provider == "claude" {
+        let window = if claude {
             row["contextWindow"]
                 .as_u64()
                 .filter(|w| *w > 0)
@@ -290,7 +325,7 @@ pub fn parse_models(provider: &str, value: Value) -> Result<Vec<ModelChoice>> {
         }
         // Named the way every other label names the alias: the newer of the
         // hub's guess and what a session showed it resolving to.
-        let label = if provider == "claude" {
+        let label = if claude {
             crate::launch::model_catalog::model_display_name(id)
         } else {
             row["label"]
@@ -352,7 +387,7 @@ mod tests {
     #[test]
     fn claude_families_group_windows() {
         let models = parse_models(
-            "claude",
+            &Provider::Claude,
             json!({"aliases": [
             {"model":"opus","contextWindow":200000},
             {"model":"opus","contextWindow":1000000},
@@ -382,7 +417,7 @@ mod tests {
     fn claude_rows_name_the_version_a_session_saw_the_alias_run_as() {
         crate::launch::model_catalog::learn_alias_version("opus", "claude-opus-5-5");
         let models = parse_models(
-            "claude",
+            &Provider::Claude,
             json!({"aliases": [{"model":"opus","label":"Opus 4.99"}, {"model":"haiku"}]}),
         )
         .unwrap();
@@ -406,7 +441,7 @@ mod tests {
         ]});
         // Parsing alone applies nothing: only the controller, once it knows
         // the answer is the connected hub's, applies the guesses.
-        let mut models = parse_models("claude", catalog.clone()).unwrap();
+        let mut models = parse_models(&Provider::Claude, catalog.clone()).unwrap();
         let labels =
             |models: &[ModelChoice]| models.iter().map(|m| m.label.clone()).collect::<Vec<_>>();
         assert_eq!(labels(&models), ["Opus", "Haiku", "Sonnet"]);
@@ -447,7 +482,7 @@ mod tests {
     #[test]
     fn live_models_preserve_exact_ids_and_labels() {
         let models = parse_models(
-            "codex",
+            &Provider::Codex,
             json!([
                 {"id":"model-a","label":"Model A","default":true},
                 {"id":"model-a","label":"Duplicate"},
@@ -460,13 +495,13 @@ mod tests {
         assert_eq!(models[0].label, "Model A");
         assert_eq!(models[0].picker_label(), "Model A · model-a");
         assert_eq!(models[1].id, "model-b[1m]");
-        assert!(parse_models("codex", json!({"error":"no catalog"})).is_err());
+        assert!(parse_models(&Provider::Codex, json!({"error":"no catalog"})).is_err());
     }
 
     #[test]
     fn codex_catalog_uses_live_display_labels_without_rewriting_launch_ids() {
         let models = parse_models(
-            "codex",
+            &Provider::Codex,
             json!([
                 {"id":"gpt-6.1-sol","label":"GPT-6.1-Sol","default":true},
                 {"id":"account-special","label":"GPT-6-Astra","default":false}
@@ -489,7 +524,7 @@ mod tests {
     fn permissions_and_context_reach_spawn_without_cross_provider_modes() {
         use crate::controller::NewSession;
         for provider in ["claude", "codex"] {
-            for &permission in Permission::choices(provider) {
+            for &permission in Permission::choices(&Provider::from(provider)) {
                 let request = NewSession {
                     provider: provider.into(),
                     cwd: "/project".into(),
@@ -499,7 +534,10 @@ mod tests {
                     ..Default::default()
                 };
                 let params = request.params().unwrap();
-                assert_eq!(params["permissionMode"], permission.wire(provider).unwrap());
+                assert_eq!(
+                    params["permissionMode"],
+                    permission.wire(&Provider::from(provider)).unwrap()
+                );
                 assert_eq!(
                     params["skipPermissions"],
                     permission == Permission::FullAccess
@@ -508,31 +546,42 @@ mod tests {
                 assert_eq!(params["contextWindow"], 1000000);
             }
         }
-        assert!(Permission::Plan.wire("codex").is_err());
-        assert!(Permission::AcceptEdits.wire("claude").is_ok());
-        assert_eq!(Permission::Auto.wire("claude").unwrap(), "auto");
+        assert!(Permission::Plan.wire(&Provider::Codex).is_err());
+        assert!(Permission::AcceptEdits.wire(&Provider::Claude).is_ok());
+        assert_eq!(Permission::Auto.wire(&Provider::Claude).unwrap(), "auto");
         assert_eq!(
-            Permission::from_wire("claude", "auto"),
+            Permission::from_wire(&Provider::Claude, "auto"),
             Some(Permission::Auto)
         );
-        assert!(Permission::Auto.wire("codex").is_err());
-        assert_eq!(Permission::Ask.wire("antigravity").unwrap(), "default");
+        assert!(Permission::Auto.wire(&Provider::Codex).is_err());
         assert_eq!(
-            Permission::AcceptEdits.wire("antigravity").unwrap(),
+            Permission::Ask.wire(&Provider::Antigravity).unwrap(),
+            "default"
+        );
+        assert_eq!(
+            Permission::AcceptEdits
+                .wire(&Provider::Antigravity)
+                .unwrap(),
             "acceptEdits"
         );
-        assert_eq!(Permission::Auto.wire("antigravity").unwrap(), "auto");
-        assert_eq!(Permission::Plan.wire("antigravity").unwrap(), "plan");
         assert_eq!(
-            Permission::FullAccess.wire("antigravity").unwrap(),
+            Permission::Auto.wire(&Provider::Antigravity).unwrap(),
+            "auto"
+        );
+        assert_eq!(
+            Permission::Plan.wire(&Provider::Antigravity).unwrap(),
+            "plan"
+        );
+        assert_eq!(
+            Permission::FullAccess.wire(&Provider::Antigravity).unwrap(),
             "bypassPermissions"
         );
         assert_eq!(
-            Permission::from_wire("antigravity", "accept-edits"),
+            Permission::from_wire(&Provider::Antigravity, "accept-edits"),
             Some(Permission::AcceptEdits)
         );
         assert_eq!(
-            Permission::from_wire("antigravity", "auto"),
+            Permission::from_wire(&Provider::Antigravity, "auto"),
             Some(Permission::Auto)
         );
     }
@@ -540,7 +589,7 @@ mod tests {
     #[test]
     fn effort_follows_the_model_catalog_and_reaches_spawn_only_when_chosen() {
         let models = parse_models(
-            "codex",
+            &Provider::Codex,
             json!([
                 {"id":"sol","label":"Sol","default":true,"effortLevels":["low","medium","high","xhigh"],"defaultEffort":"medium"},
                 {"id":"mini","label":"Mini","effortLevels":["minimal","low","bad effort!"],"defaultEffort":"low"},
@@ -555,19 +604,19 @@ mod tests {
         );
         assert_eq!(models[0].default_effort.as_deref(), Some("medium"));
         assert_eq!(
-            effort_levels("codex", Some(&models[1]), &models),
+            effort_levels(&Provider::Codex, Some(&models[1]), &models),
             ["minimal", "low"]
         );
         assert_eq!(
-            effort_levels("codex", None, &models),
+            effort_levels(&Provider::Codex, None, &models),
             ["low", "medium", "high", "xhigh"],
             "provider default runs the catalog's default model"
         );
         assert_eq!(
-            effort_levels("codex", Some(&models[2]), &models),
+            effort_levels(&Provider::Codex, Some(&models[2]), &models),
             CODEX_FALLBACK_EFFORTS
         );
-        assert_eq!(effort_levels("claude", None, &[]), CLAUDE_EFFORTS);
+        assert_eq!(effort_levels(&Provider::Claude, None, &[]), CLAUDE_EFFORTS);
         use crate::controller::NewSession;
         let mut request = NewSession {
             provider: "codex".into(),
@@ -582,6 +631,6 @@ mod tests {
         assert_eq!(request.params().unwrap()["effort"], "xhigh");
         request.effort = "x; rm".into();
         assert!(request.params().is_err());
-        assert!(Permission::AcceptEdits.wire("codex").is_err());
+        assert!(Permission::AcceptEdits.wire(&Provider::Codex).is_err());
     }
 }

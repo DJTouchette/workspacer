@@ -585,7 +585,7 @@ fn nothing_reported_means_no_status_chips_and_no_plan_toggle(cx: &mut TestAppCon
 fn asking(card: &str, server: Option<&str>, questions: serde_json::Value) -> View {
     let mut view = state("a");
     let session = &mut Arc::make_mut(&mut view.sessions)[0];
-    session.state = "question".into();
+    session.mode = Some("question".into());
     let mut row = json!({"pendingRequestId":card,"pendingQuestions":questions,
         "pendingQuestionSource":"question"});
     if let Some(server) = server {
@@ -761,7 +761,10 @@ fn a_card_that_changes_before_the_click_gets_a_fresh_answer(cx: &mut TestAppCont
     // The same words on a new card: the pick is gone and Send binds c-2.
     show(&workspace, &mut visual, asking("c-2", None, questions));
     workspace.read_with(&visual, |this, cx| {
-        assert_eq!(this.tools.question_card.as_deref(), Some("c-2"));
+        assert_eq!(
+            this.tools.question_card.as_ref().map(|id| id.as_str()),
+            Some("c-2")
+        );
         assert!(!this.answers_ready(cx));
     });
     effects(&mut commands);
@@ -781,7 +784,10 @@ fn a_card_that_changes_before_the_click_gets_a_fresh_answer(cx: &mut TestAppCont
     tap(&mut visual, "deny-with-note");
     workspace.read_with(&visual, |this, _| {
         assert!(this.extras.deny_open);
-        assert_eq!(this.tools.deny_card.as_deref(), Some("r-1"));
+        assert_eq!(
+            this.tools.deny_card.as_ref().map(|id| id.as_str()),
+            Some("r-1")
+        );
     });
     show(&workspace, &mut visual, approval("r-2"));
     workspace.read_with(&visual, |this, _| assert!(!this.extras.deny_open));

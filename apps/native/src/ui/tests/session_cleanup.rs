@@ -23,7 +23,7 @@ fn base(cleanup: Option<Value>) -> View {
         sessions: Arc::new(vec![Session {
             id: "a".into(),
             label: "A".into(),
-            state: "stopped".into(),
+            mode: Some("stopped".into()),
             provider: "claude".into(),
             ..Default::default()
         }]),

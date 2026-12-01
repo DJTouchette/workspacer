@@ -1,7 +1,8 @@
 //! Remote access over Tailscale: the hub is served at `https://<node>.ts.net`
 //! by Tailscale Serve, and phones pair with scoped, revocable tokens. Every
 //! change runs on the connected hub as its owner; nothing here shells out.
-use crate::backend::Backend;
+use crate::kernel::methods;
+use crate::wire::backend::Backend;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
@@ -140,12 +141,12 @@ pub fn scope_label(scope: &str) -> &'static str {
 
 pub async fn state(backend: &Backend) -> Result<Value> {
     let (tailscale, pairing) = tokio::join!(
-        backend.call("remote.tailscaleInfo", json!({})),
-        backend.call("remote.pairingInfo", json!({}))
+        backend.call(methods::REMOTE_TAILSCALE_INFO, json!({})),
+        backend.call(methods::REMOTE_PAIRING_INFO, json!({}))
     );
     let pairing = pairing?;
     let tokens = if pairing["canManageTokens"] == true {
-        backend.call("remote.tokensList", json!({})).await?
+        backend.call(methods::REMOTE_TOKENS_LIST, json!({})).await?
     } else {
         json!([])
     };
@@ -163,7 +164,7 @@ pub async fn apply(backend: &Backend, action: &Action) -> Result<Value> {
     match action {
         Action::Serve(enabled) => {
             backend
-                .call("remote.tailscaleServe", json!({"enabled":enabled}))
+                .call(methods::REMOTE_TAILSCALE_SERVE, json!({"enabled":enabled}))
                 .await?
         }
         Action::Pair(scope) => {
@@ -173,14 +174,14 @@ pub async fn apply(backend: &Backend, action: &Action) -> Result<Value> {
             );
             backend
                 .call(
-                    "remote.tokenGetOrCreate",
+                    methods::REMOTE_TOKEN_GET_OR_CREATE,
                     json!({"scope":scope,"label":pairing_label(scope)}),
                 )
                 .await?
         }
         Action::Revoke(token) => {
             backend
-                .call("remote.tokenRevoke", json!({"token":token}))
+                .call(methods::REMOTE_TOKEN_REVOKE, json!({"token":token}))
                 .await?
         }
     };

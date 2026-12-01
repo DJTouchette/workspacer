@@ -54,7 +54,7 @@ pub(in crate::ui) struct LayoutUi {
     pub(in crate::ui) peek: Option<Peek>,
     /// What the flyout opened over; a change (a session chosen, a page
     /// opened) closes it.
-    peek_over: Option<(Option<String>, Screen, bool)>,
+    peek_over: Option<(Option<wks_native::kernel::SessionId>, Screen, bool)>,
     /// The session search when the flyout opened, put back when it closes:
     /// the search filters the rail too, and a switcher query should not
     /// outlive the flyout.
@@ -336,7 +336,7 @@ impl Workspace {
         true
     }
 
-    fn peek_context(&self) -> (Option<String>, Screen, bool) {
+    fn peek_context(&self) -> (Option<wks_native::kernel::SessionId>, Screen, bool) {
         (
             self.navigation_selected
                 .clone()

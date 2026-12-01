@@ -13,8 +13,8 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use wks_native::shell::appearance::{Appearance, preference_path};
 use wks_native::shell::navigation::{Settings, settings_path};
 use wks_native::{
-    bus::Config,
     embedded::{EmbeddedBackend, Mode},
+    wire::bus::Config,
 };
 
 #[derive(Parser)]

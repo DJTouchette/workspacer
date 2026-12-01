@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::{hint::black_box, time::Instant};
+use wks_native::kernel::methods;
 use wks_native::{
     conversation::transcript::ConversationSnapshot, conversation::transcript::Delta,
     conversation::transcript::Item, conversation::transcript::MAX_ROWS,
@@ -126,15 +127,12 @@ async fn main() -> Result<()> {
             keep_open,
         } => {
             let token = std::fs::read_to_string(token_file)?.trim().to_owned();
-            let config = wks_native::bus::Config::new(bus, Some(token))?;
+            let config = wks_native::wire::bus::Config::new(bus, Some(token))?;
             let report = wks_native::dev::live::run(config, provider, cwd, keep_open).await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::Probe { bus, token_file } => {
-            use wks_native::{
-                bus::{Client, Config, Event},
-                sessions::session::Session,
-            };
+            use wks_native::wire::bus::{Client, Config, Event};
             let token = match token_file {
                 Some(path) => Some(std::fs::read_to_string(path)?.trim().to_owned()),
                 None => std::env::var("HUB_TOKEN").ok(),
@@ -154,7 +152,7 @@ async fn main() -> Result<()> {
                 anyhow::Ok(())
             })
             .await??;
-            let rows = client.call("sessions.snapshots", json!({})).await?;
+            let rows = client.call(methods::SESSIONS_SNAPSHOTS, json!({})).await?;
             let rows = rows
                 .as_array()
                 .ok_or_else(|| anyhow::anyhow!("Expected session array"))?;
@@ -166,10 +164,10 @@ async fn main() -> Result<()> {
                         .and_then(serde_json::Value::as_str)
                         .is_none_or(str::is_empty)
                 })
-                .find_map(Session::id_of)
+                .find_map(wks_native::wire::dto::session_id)
             {
                 let wire = client
-                    .call("sessions.conversation", json!({"sessionId":id}))
+                    .call(methods::SESSIONS_CONVERSATION, json!({"sessionId":id}))
                     .await?;
                 let conversation: ConversationSnapshot = serde_json::from_value(wire)?;
                 let mut transcript = Transcript::default();
@@ -378,7 +376,7 @@ async fn rust_probe(directory: std::path::PathBuf) -> Result<()> {
         while !views.borrow_and_update().connected {
             views.changed().await.context("Controller closed before connection")?;
         }
-        let key=CatalogKey{provider:"claude".into(),cwd:String::new()};
+        let key=CatalogKey{provider:wks_native::kernel::Provider::Claude,cwd:String::new()};
         controller.command(BackendCommand::LoadModels{key:key.clone(),refresh:true})?;
         loop {
             {let view=views.borrow_and_update();if view.catalog.key==key && !view.catalog.loading {

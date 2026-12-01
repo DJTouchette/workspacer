@@ -192,14 +192,15 @@ impl Workspace {
     ) {
         let open = self
             .navigation_selected
-            .as_deref()
-            .or(self.view.selected.as_deref())
+            .as_ref()
+            .map(|id| id.as_str())
+            .or(self.view.selected_id())
             == Some(id);
         let archiving = !self.archived(id);
         let before: Vec<String> = self
             .visible_sessions(cx)
             .into_iter()
-            .map(|ix| self.view.sessions[ix].id.clone())
+            .map(|ix| self.view.sessions[ix].id.to_string())
             .collect();
         self.toggle_archive(id, cx);
         if !open || !archiving || !self.archived(id) {
@@ -208,7 +209,7 @@ impl Workspace {
         let after: Vec<String> = self
             .visible_sessions(cx)
             .into_iter()
-            .map(|ix| self.view.sessions[ix].id.clone())
+            .map(|ix| self.view.sessions[ix].id.to_string())
             .collect();
         let next = wks_native::shell::navigation::next_after_removal(&before, &after, id);
         let on_chat = matches!(self.screen, Screen::Conversation | Screen::Session);
@@ -217,7 +218,7 @@ impl Workspace {
                 if on_chat && self.screen != Screen::Conversation {
                     self.show_screen(Screen::Conversation, window, cx);
                 }
-                self.command(Command::Select(next), cx);
+                self.command(Command::Select(next.into()), cx);
             }
             None if on_chat => self.show_new_session(window, cx),
             None => {}

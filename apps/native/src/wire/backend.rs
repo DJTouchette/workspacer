@@ -1,9 +1,10 @@
 //! Shared native backend boundary. Hub projections and launch setup stay intact;
 //! an owned local engine can execute session controls through in-process channels.
+use crate::kernel::{Provider, methods};
 use crate::{
-    bus::{Client, Config, Event},
     controller::Action,
     launch::CatalogKey,
+    wire::bus::{Client, Config, Event},
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -152,7 +153,7 @@ impl Backend {
                 };
                 self.hub
                     .call_with_timeout(
-                        "fs.read",
+                        methods::FS_READ,
                         json!({"path": probe.path}),
                         Duration::from_secs(10),
                     )
@@ -177,7 +178,7 @@ impl Backend {
     /// caller can say which harness and model failed. The hub allows 120 s.
     pub async fn diagnose(&self, params: Value) -> Result<Value> {
         self.hub
-            .call_with_timeout("desktop.diagnose", params, Duration::from_secs(125))
+            .call_with_timeout(methods::DESKTOP_DIAGNOSE, params, Duration::from_secs(125))
             .await
     }
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -196,11 +197,11 @@ impl Backend {
 
     /// This hub's resource sample, slots and gate (`host.resources`).
     pub async fn host_resources(&self) -> Result<Value> {
-        self.call("host.resources", json!({})).await
+        self.call(methods::HOST_RESOURCES, json!({})).await
     }
     /// This hub's queue, and each peer's when `include_peers` (`queue.list`).
     pub async fn queue_list(&self, include_peers: bool) -> Result<Value> {
-        self.call("queue.list", json!({"includePeers": include_peers}))
+        self.call(methods::QUEUE_LIST, json!({"includePeers": include_peers}))
             .await
     }
     /// Where a spawn could run, scored (`queue.targets`); with `cwd`, each
@@ -213,17 +214,17 @@ impl Backend {
         if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
             params["cwd"] = json!(cwd);
         }
-        self.call("queue.targets", params).await
+        self.call(methods::QUEUE_TARGETS, params).await
     }
     // ---- project links (docs/host-work-queue.md, "Project links") -------
 
     /// The saved links (`projects.links`).
     pub async fn project_links(&self) -> Result<Value> {
-        self.call("projects.links", json!({})).await
+        self.call(methods::PROJECTS_LINKS, json!({})).await
     }
     /// Every local project against every peer (`projects.linkMatrix`).
     pub async fn project_link_matrix(&self) -> Result<Value> {
-        self.call("projects.linkMatrix", json!({})).await
+        self.call(methods::PROJECTS_LINK_MATRIX, json!({})).await
     }
     /// Use `peer_path` on `peer` for `local_path` (owner only).
     pub async fn project_set_link(
@@ -233,7 +234,7 @@ impl Backend {
         peer_path: &str,
     ) -> Result<Value> {
         self.call(
-            "projects.setLink",
+            methods::PROJECTS_SET_LINK,
             json!({"localPath": local_path, "peer": peer, "peerPath": peer_path}),
         )
         .await
@@ -241,7 +242,7 @@ impl Backend {
     /// Forget the link for (`local_path`, `peer`) (owner only).
     pub async fn project_remove_link(&self, local_path: &str, peer: &str) -> Result<Value> {
         self.call(
-            "projects.removeLink",
+            methods::PROJECTS_REMOVE_LINK,
             json!({"localPath": local_path, "peer": peer}),
         )
         .await
@@ -257,7 +258,7 @@ impl Backend {
     }
     /// Enqueue an item here, on a peer, or wherever fits (`queue.submit`).
     pub async fn queue_submit(&self, params: Value) -> Result<Value> {
-        self.call("queue.submit", params).await
+        self.call(methods::QUEUE_SUBMIT, params).await
     }
     /// Cancel a queued item on `host` (`local` or a peer).
     pub async fn queue_cancel(&self, id: &str, host: &str) -> Result<Value> {
@@ -265,15 +266,15 @@ impl Backend {
         if !host.is_empty() && host != crate::topology::hosts::LOCAL {
             params["host"] = json!(host);
         }
-        self.call("queue.cancel", params).await
+        self.call(methods::QUEUE_CANCEL, params).await
     }
     /// The effective `queue.*` limits (`queue.config`).
     pub async fn queue_config(&self) -> Result<Value> {
-        self.call("queue.config", json!({})).await
+        self.call(methods::QUEUE_CONFIG, json!({})).await
     }
     /// Change some limits; answers the effective config (`queue.setConfig`).
     pub async fn queue_set_config(&self, patch: Value) -> Result<Value> {
-        self.call("queue.setConfig", patch).await
+        self.call(methods::QUEUE_SET_CONFIG, patch).await
     }
     /// Everything the Hosts view shows, read together; each part is the
     /// method's result or `{"error": "..."}`, so one failing (or missing on
@@ -394,7 +395,7 @@ impl Backend {
 
     /// Account usage windows for every provider; see [`crate::usage::accounts`].
     pub async fn usage_report(&self) -> Result<Value> {
-        self.hub.call("usage.report", json!({})).await
+        self.hub.call(methods::USAGE_REPORT, json!({})).await
     }
 
     /// The same report, after the hub has re-read every account now. A hub
@@ -412,13 +413,13 @@ impl Backend {
     }
 
     pub async fn snapshots(&self) -> Result<Value> {
-        self.hub.call("sessions.snapshots", json!({})).await
+        self.hub.call(methods::SESSIONS_SNAPSHOTS, json!({})).await
     }
 
     /// One session's row by id, including one the fleet list no longer shows.
     pub async fn snapshot(&self, id: &str) -> Result<Value> {
         self.hub
-            .call("sessions.snapshot", json!({"sessionId": id}))
+            .call(methods::SESSIONS_SNAPSHOT, json!({"sessionId": id}))
             .await
     }
 
@@ -428,7 +429,7 @@ impl Backend {
         if let Some(limit) = limit {
             params["limit"] = json!(limit);
         }
-        self.hub.call("sessions.conversation", params).await
+        self.hub.call(methods::SESSIONS_CONVERSATION, params).await
     }
 
     /// The `limit` items just older than sequence `before` (the first item of
@@ -437,20 +438,20 @@ impl Backend {
     pub async fn conversation_before(&self, id: &str, before: u64, limit: usize) -> Result<Value> {
         self.hub
             .call(
-                "sessions.conversation",
+                methods::SESSIONS_CONVERSATION,
                 json!({"sessionId":id,"beforeSeq":before,"limit":limit}),
             )
             .await
     }
 
     pub async fn models(&self, key: &CatalogKey) -> Result<Value> {
-        let (method, params) = if key.provider == "claude" {
-            ("claude.listModels", json!({}))
+        let (method, params) = if key.provider.is_claude() {
+            (methods::CLAUDE_LIST_MODELS, json!({}))
         } else {
             (
-                "providers.listModels",
+                methods::PROVIDERS_LIST_MODELS,
                 json!({"provider":key.provider,"cwd":key.cwd,
-                    "useHomeDirectory": matches!(key.provider.as_str(), "codex" | "antigravity") && key.cwd.is_empty()}),
+                    "useHomeDirectory": matches!(key.provider, Provider::Codex | Provider::Antigravity) && key.cwd.is_empty()}),
             )
         };
         self.hub
@@ -485,7 +486,7 @@ impl Backend {
     pub async fn spawn(&self, params: Value) -> Result<Value> {
         // Never bypass facade injection, worktrees, skills, or owner registration.
         self.hub
-            .call_with_timeout("agents.spawn", params, Duration::from_secs(360))
+            .call_with_timeout(methods::AGENTS_SPAWN, params, Duration::from_secs(360))
             .await
     }
 

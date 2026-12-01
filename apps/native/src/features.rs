@@ -1,5 +1,6 @@
 //! Small, typed requests for the native workspace's secondary views.
-use crate::{backend::Backend, sessions::session::Session};
+use crate::kernel::{Provider, methods};
+use crate::{sessions::session::Session, wire::backend::Backend};
 use anyhow::{Result, bail, ensure};
 use base64::Engine;
 use serde_json::{Value, json};
@@ -225,15 +226,15 @@ pub enum Request {
     /// Stage, unstage, commit or push. Never superseded while in flight.
     Git(GitAction),
     Setup {
-        provider: String,
+        provider: Provider,
         check: bool,
     },
     History {
         session: String,
     },
     SubagentHistory {
-        session: String,
-        agent: String,
+        session: crate::kernel::SessionId,
+        agent: crate::kernel::AgentId,
     },
     /// One read of a background task's log (`sessions.taskOutput`): from
     /// `offset` when following, else the tail. The daemon resolves the file
@@ -499,10 +500,10 @@ pub enum TitleChange {
 /// Whether `model` can be a `provider` id (the hub's `text::serves`, desktop's
 /// `isForeignModel`): decides when the legacy single `autoTitle.model` means
 /// something for that harness.
-pub fn title_model_serves(provider: &str, model: &str) -> bool {
+pub fn title_model_serves(provider: &Provider, model: &str) -> bool {
     let model = model.trim().to_lowercase();
     match provider {
-        "claude" => {
+        Provider::Claude => {
             [
                 "default",
                 "haiku",
@@ -515,7 +516,7 @@ pub fn title_model_serves(provider: &str, model: &str) -> bool {
             .contains(&model.as_str())
                 || model.starts_with("claude-")
         }
-        "codex" => {
+        Provider::Codex => {
             model.starts_with("gpt-")
                 || model.starts_with("codex-")
                 || model
@@ -523,7 +524,7 @@ pub fn title_model_serves(provider: &str, model: &str) -> bool {
                     .or_else(|| model.strip_prefix("gpt"))
                     .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
         }
-        "antigravity" => !model.is_empty(),
+        Provider::Antigravity => !model.is_empty(),
         _ => false,
     }
 }
@@ -531,8 +532,8 @@ pub fn title_model_serves(provider: &str, model: &str) -> bool {
 /// The title model a harness actually uses: its own row, else the legacy
 /// field where it can serve it, else "" (the harness default; Claude's is
 /// Haiku on both the hub and desktop).
-pub fn effective_title_model(settings: &Value, provider: &str) -> String {
-    let own = settings["models"][provider].as_str().unwrap_or("");
+pub fn effective_title_model(settings: &Value, provider: &Provider) -> String {
+    let own = settings["models"][provider.as_str()].as_str().unwrap_or("");
     if !own.is_empty() {
         return own.to_owned();
     }
@@ -553,7 +554,8 @@ impl TitleChange {
             // while it means the same thing on this harness, so an older
             // client reading it never disagrees.
             Self::Model { provider, model }
-                if model.is_empty() || title_model_serves(provider, model) =>
+                if model.is_empty()
+                    || title_model_serves(&Provider::from(provider.as_str()), model) =>
             {
                 json!({"models":{provider:model},"model":model})
             }
@@ -631,25 +633,31 @@ impl HubChange {
 /// The request key of one provider CLI's Update: one per provider, so updating
 /// Codex never supersedes a Claude update still running.
 pub fn provider_cli_update_key(provider: &str) -> &'static str {
-    match provider {
-        "claude" => "provider-cli-update-claude",
-        "codex" => "provider-cli-update-codex",
-        "antigravity" => "provider-cli-update-antigravity",
+    match Provider::from(provider) {
+        Provider::Claude => "provider-cli-update-claude",
+        Provider::Codex => "provider-cli-update-codex",
+        Provider::Antigravity => "provider-cli-update-antigravity",
         _ => "provider-cli-update-other",
     }
 }
 
 /// Providers keep-warm can warm (the hub's `WARMABLE_PROVIDERS`).
-pub const KEEP_WARM_PROVIDERS: [&str; 2] = ["claude", "codex"];
+pub const KEEP_WARM_PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
 /// Providers the hub accepts as `agents.managerProvider` for a Fleet Manager.
-pub const MANAGER_PROVIDERS: [&str; 5] = ["claude", "codex", "antigravity", "copilot", "opencode"];
+pub const MANAGER_PROVIDERS: [Provider; 5] = [
+    Provider::Claude,
+    Provider::Codex,
+    Provider::Antigravity,
+    Provider::Copilot,
+    Provider::OpenCode,
+];
 
 /// The hub settings native shows in Settings → Background and Agents, with
 /// the hub's own defaults applied so a missing key reads as what it does.
 pub fn hub_settings(config: &Value) -> Value {
     let warm = &config["claude"]["keepWarm"];
     let providers: Vec<String> = match &warm["providers"] {
-        Value::Null => vec!["claude".into()],
+        Value::Null => vec![Provider::Claude.as_str().into()],
         Value::Array(list) => list
             .iter()
             .filter_map(Value::as_str)
@@ -661,8 +669,8 @@ pub fn hub_settings(config: &Value) -> Value {
     let manager = config["agents"]["managerProvider"]
         .as_str()
         .map(str::trim)
-        .filter(|p| MANAGER_PROVIDERS.contains(p))
-        .unwrap_or("claude");
+        .filter(|p| MANAGER_PROVIDERS.contains(&Provider::from(*p)))
+        .unwrap_or(Provider::Claude.as_str());
     json!({
         "keepWarm": {
             "enabled": warm["enabled"] == true,
@@ -800,10 +808,10 @@ impl Request {
     pub fn method(&self) -> Option<&'static str> {
         match self {
             // Hubs before shared finished-turn marks do not list these.
-            Self::Unseen => Some("sessionSeen.get"),
-            Self::MarkSeen { .. } => Some("sessionSeen.mark"),
-            Self::RewindFiles { .. } => Some("claude.rewindFiles"),
-            Self::Fork { .. } => Some("agents.fork"),
+            Self::Unseen => Some(methods::SESSION_SEEN_GET),
+            Self::MarkSeen { .. } => Some(methods::SESSION_SEEN_MARK),
+            Self::RewindFiles { .. } => Some(methods::CLAUDE_REWIND_FILES),
+            Self::Fork { .. } => Some(methods::AGENTS_FORK),
             Self::PrThreads { .. } => Some("pr.threads"),
             Self::PrForBranch { .. } => Some("pr.forBranch"),
             Self::PrLink { url: Some(_), .. } => Some("pr.link"),
@@ -813,13 +821,13 @@ impl Request {
             Self::PrAction(PrAction::Resolve { .. }) => Some("pr.resolve"),
             Self::PrDetect { .. } => Some("pr.detect"),
             Self::PrProviders => Some("pr.providers"),
-            Self::HistoryPage { .. } => Some("sessions.history"),
-            Self::ForgetSession { .. } => Some("sessions.forget"),
-            Self::EndSession { .. } => Some("claude.signal"),
-            Self::ProjectGroups => Some("projectGroups.list"),
-            Self::Diagnose(_) => Some("desktop.diagnose"),
-            Self::SaveProjectGroup { .. } => Some("projectGroups.save"),
-            Self::RemoveProjectGroup { .. } => Some("projectGroups.remove"),
+            Self::HistoryPage { .. } => Some(methods::SESSIONS_HISTORY),
+            Self::ForgetSession { .. } => Some(methods::SESSIONS_FORGET),
+            Self::EndSession { .. } => Some(methods::CLAUDE_SIGNAL),
+            Self::ProjectGroups => Some(methods::PROJECT_GROUPS_LIST),
+            Self::Diagnose(_) => Some(methods::DESKTOP_DIAGNOSE),
+            Self::SaveProjectGroup { .. } => Some(methods::PROJECT_GROUPS_SAVE),
+            Self::RemoveProjectGroup { .. } => Some(methods::PROJECT_GROUPS_REMOVE),
             _ => None,
         }
     }
@@ -835,7 +843,7 @@ impl Request {
                 match target.kind {
                     crate::conversation::links::FileKind::Text => {
                         let value = backend
-                            .call("fs.read", json!({"path":target.path}))
+                            .call(methods::FS_READ, json!({"path":target.path}))
                             .await
                             .map_err(fail)?;
                         let contents = value["contents"]
@@ -846,7 +854,7 @@ impl Request {
                     }
                     crate::conversation::links::FileKind::Image => {
                         let value = backend
-                            .call("fs.readImage", json!({"path":target.path}))
+                            .call(methods::FS_READ_IMAGE, json!({"path":target.path}))
                             .await
                             .map_err(fail)?;
                         tokio::task::spawn_blocking(move || full_image(value))
@@ -868,7 +876,7 @@ impl Request {
             } => {
                 let value = backend
                     .call(
-                        "fs.listEntries",
+                        methods::FS_LIST_ENTRIES,
                         json!({"path":path,"includeIgnored":include_ignored,"markTracked":true}),
                     )
                     .await?;
@@ -881,7 +889,9 @@ impl Request {
             Self::Previews { paths } => {
                 let mut previews = serde_json::Map::new();
                 for path in paths.iter().take(8) {
-                    let preview = backend.call("fs.readImage", json!({"path":path})).await;
+                    let preview = backend
+                        .call(methods::FS_READ_IMAGE, json!({"path":path}))
+                        .await;
                     let preview = match preview {
                         Ok(value) => tokio::task::spawn_blocking(move || thumbnail(value))
                             .await
@@ -898,7 +908,9 @@ impl Request {
             Self::DocumentImages { paths } => {
                 let mut pictures = serde_json::Map::new();
                 for path in paths.iter().take(crate::conversation::document::MAX_IMAGES) {
-                    let picture = backend.call("fs.readImage", json!({"path":path})).await;
+                    let picture = backend
+                        .call(methods::FS_READ_IMAGE, json!({"path":path}))
+                        .await;
                     let picture = match picture {
                         Ok(value) => tokio::task::spawn_blocking(move || document_picture(value))
                             .await
@@ -915,22 +927,22 @@ impl Request {
             Self::CardDiff { session, path } => {
                 backend
                     .call(
-                        "desktop.htmlCardReadDiff",
+                        methods::DESKTOP_HTML_CARD_READ_DIFF,
                         json!({"ownerId":session,"target":path}),
                     )
                     .await
             }
             Self::TurnChanges { cwd, .. } => {
                 let (status, staged, unstaged) = tokio::join!(
-                    backend.call("git.status", json!({"cwd":cwd})),
-                    backend.call("git.numstat", json!({"cwd":cwd,"staged":true})),
-                    backend.call("git.numstat", json!({"cwd":cwd,"staged":false}))
+                    backend.call(methods::GIT_STATUS, json!({"cwd":cwd})),
+                    backend.call(methods::GIT_NUMSTAT, json!({"cwd":cwd,"staged":true})),
+                    backend.call(methods::GIT_NUMSTAT, json!({"cwd":cwd,"staged":false}))
                 );
                 Ok(json!({"status":status?,"staged":staged?,"unstaged":unstaged?}))
             }
             Self::Recent => {
                 match backend
-                    .call("sessions.history", json!({"limit": HISTORY_PAGE}))
+                    .call(methods::SESSIONS_HISTORY, json!({"limit": HISTORY_PAGE}))
                     .await
                     .ok()
                     .and_then(|page| history_page(page, "", None))
@@ -938,7 +950,7 @@ impl Request {
                     Some(page) => Ok(page),
                     // An older hub (or one that refuses this connection the
                     // method) still has the in-memory recent list.
-                    None => backend.call("sessions.recent", json!({})).await,
+                    None => backend.call(methods::SESSIONS_RECENT, json!({})).await,
                 }
             }
             Self::HistoryPage { query, cursor } => {
@@ -949,48 +961,55 @@ impl Request {
                 if let Some(cursor) = cursor {
                     params["cursor"] = json!(cursor);
                 }
-                let page = backend.call("sessions.history", params).await?;
+                let page = backend.call(methods::SESSIONS_HISTORY, params).await?;
                 history_page(page, query.trim(), cursor.as_deref())
                     .ok_or_else(|| anyhow::anyhow!("The hub returned an invalid history page."))
             }
             Self::ForgetSession { session } => {
                 backend
-                    .call("sessions.forget", json!({"sessionId": session}))
+                    .call(methods::SESSIONS_FORGET, json!({"sessionId": session}))
                     .await
             }
-            Self::ProjectGroups => backend.call("projectGroups.list", json!({})).await,
+            Self::ProjectGroups => backend.call(methods::PROJECT_GROUPS_LIST, json!({})).await,
             Self::SaveProjectGroup { params } => {
-                let saved = backend.call("projectGroups.save", params.clone()).await?;
-                let mut list = backend.call("projectGroups.list", json!({})).await?;
+                let saved = backend
+                    .call(methods::PROJECT_GROUPS_SAVE, params.clone())
+                    .await?;
+                let mut list = backend
+                    .call(methods::PROJECT_GROUPS_LIST, json!({}))
+                    .await?;
                 list["saved"] = saved["id"].clone();
                 Ok(list)
             }
             Self::RemoveProjectGroup { id, revision } => {
                 backend
-                    .call("projectGroups.remove", json!({"id":id,"revision":revision}))
+                    .call(
+                        methods::PROJECT_GROUPS_REMOVE,
+                        json!({"id":id,"revision":revision}),
+                    )
                     .await?;
-                backend.call("projectGroups.list", json!({})).await
+                backend.call(methods::PROJECT_GROUPS_LIST, json!({})).await
             }
-            Self::Jobs => backend.call("jobs.list", json!({})).await,
-            Self::JobHistory { id } => backend.call("jobs.history", json!({"id":id})).await,
-            Self::JobRuns => backend.call("jobs.history", json!({})).await,
+            Self::Jobs => backend.call(methods::JOBS_LIST, json!({})).await,
+            Self::JobHistory { id } => backend.call(methods::JOBS_HISTORY, json!({"id":id})).await,
+            Self::JobRuns => backend.call(methods::JOBS_HISTORY, json!({})).await,
             Self::JobAction(action) => {
                 match action {
                     JobAction::Save(spec) => {
-                        backend.call("jobs.upsert", spec.clone()).await?;
+                        backend.call(methods::JOBS_UPSERT, spec.clone()).await?;
                     }
                     JobAction::Remove(id) => {
-                        backend.call("jobs.remove", json!({"id":id})).await?;
+                        backend.call(methods::JOBS_REMOVE, json!({"id":id})).await?;
                     }
                     JobAction::Run(id) => {
-                        let started = backend.call("jobs.run", json!({"id":id})).await?;
+                        let started = backend.call(methods::JOBS_RUN, json!({"id":id})).await?;
                         if started["started"] != true {
                             let reason = started["reason"].as_str().unwrap_or("it did not start");
                             bail!("The job did not run: {reason}");
                         }
                     }
                 }
-                backend.call("jobs.list", json!({})).await
+                backend.call(methods::JOBS_LIST, json!({})).await
             }
             Self::Hosts => Ok(backend.hosts_snapshot().await),
             Self::HostAction(action) => {
@@ -1055,7 +1074,7 @@ impl Request {
                 );
                 backend
                     .call(
-                        "claude.rewindFiles",
+                        methods::CLAUDE_REWIND_FILES,
                         json!({"sessionId":session,"userMessageId":message,"preview":preview}),
                     )
                     .await
@@ -1072,7 +1091,7 @@ impl Request {
                 if let Some(label) = label.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
                     params["label"] = json!(label);
                 }
-                let value = backend.call("agents.fork", params).await?;
+                let value = backend.call(methods::AGENTS_FORK, params).await?;
                 ensure!(
                     value["sessionId"].as_str().is_some_and(|id| !id.is_empty()),
                     "The fork returned no session id; refresh before trying again"
@@ -1125,12 +1144,20 @@ impl Request {
                     .call("pr.threads", json!({"url":action.url()}))
                     .await
             }
-            Self::Archive => archive_document(backend.call("sessionArchive.get", json!({})).await?),
-            Self::OpenSessions => open_document(backend.call("sessionOpen.get", json!({})).await?),
-            Self::Unseen => unseen_document(backend.call("sessionSeen.get", json!({})).await?),
+            Self::Archive => archive_document(
+                backend
+                    .call(methods::SESSION_ARCHIVE_GET, json!({}))
+                    .await?,
+            ),
+            Self::OpenSessions => {
+                open_document(backend.call(methods::SESSION_OPEN_GET, json!({})).await?)
+            }
+            Self::Unseen => {
+                unseen_document(backend.call(methods::SESSION_SEEN_GET, json!({})).await?)
+            }
             Self::MarkSeen { session } => unseen_document(
                 backend
-                    .call("sessionSeen.mark", json!({"sessionId": session}))
+                    .call(methods::SESSION_SEEN_MARK, json!({"sessionId": session}))
                     .await?,
             ),
             Self::CleanupSessions { older_than_ms } => {
@@ -1138,7 +1165,7 @@ impl Request {
                     Some(ms) => json!({"olderThanMs": ms}),
                     None => json!({}),
                 };
-                let value = backend.call("sessionOpen.cleanup", params).await?;
+                let value = backend.call(methods::SESSION_OPEN_CLEANUP, params).await?;
                 ensure!(
                     value["hidden"]
                         .as_array()
@@ -1147,13 +1174,15 @@ impl Request {
                 );
                 Ok(value)
             }
-            Self::SnoozeCleanup => {
-                open_document(backend.call("sessionOpen.snoozeCleanup", json!({})).await?)
-            }
+            Self::SnoozeCleanup => open_document(
+                backend
+                    .call(methods::SESSION_OPEN_SNOOZE_CLEANUP, json!({}))
+                    .await?,
+            ),
             Self::UndoCleanup { sessions } => archive_document(
                 backend
                     .call(
-                        "sessionArchive.setMany",
+                        methods::SESSION_ARCHIVE_SET_MANY,
                         json!({"sessionIds":sessions,"archived":false}),
                     )
                     .await?,
@@ -1161,7 +1190,7 @@ impl Request {
             Self::EndSession { session } => {
                 backend
                     .call(
-                        "claude.signal",
+                        methods::CLAUDE_SIGNAL,
                         json!({"sessionId":session,"signal":"SIGTERM"}),
                     )
                     .await
@@ -1170,7 +1199,7 @@ impl Request {
                 let document = archive_document(
                     backend
                         .call(
-                            "sessionArchive.set",
+                            methods::SESSION_ARCHIVE_SET,
                             json!({"sessionId":session,"archived":archived}),
                         )
                         .await?,
@@ -1183,7 +1212,7 @@ impl Request {
             }
             Self::Projects => {
                 let mut revision = backend.project_write().await;
-                let config = backend.call("config.get", json!({})).await?;
+                let config = backend.call(methods::CONFIG_GET, json!({})).await?;
                 Ok(project_snapshot(&config, &mut revision))
             }
             Self::SaveProject { path, change } => save_project(backend, path, change).await,
@@ -1196,13 +1225,20 @@ impl Request {
                 .await
             }
             Self::InspectProject { path } => inspect_project(backend, path).await,
-            Self::BrowseFolders { path } => backend.call("fs.listDir", json!({"path":path})).await,
+            Self::BrowseFolders { path } => {
+                backend
+                    .call(methods::FS_LIST_DIR, json!({"path":path}))
+                    .await
+            }
             Self::ChildAccess { set } => {
                 let config = match set {
                     // `agents` deep-merges on save, so only this key changes.
                     Some(enabled) => {
                         let saved = backend
-                            .call("config.save", json!({"agents":{"childFullAccess":enabled}}))
+                            .call(
+                                methods::CONFIG_SAVE,
+                                json!({"agents":{"childFullAccess":enabled}}),
+                            )
                             .await?;
                         ensure!(
                             (saved["agents"]["childFullAccess"] == true) == *enabled,
@@ -1210,7 +1246,7 @@ impl Request {
                         );
                         saved
                     }
-                    None => backend.call("config.get", json!({})).await?,
+                    None => backend.call(methods::CONFIG_GET, json!({})).await?,
                 };
                 Ok(json!({
                     "childFullAccess": config["agents"]["childFullAccess"] == true,
@@ -1222,7 +1258,10 @@ impl Request {
                     // `agents` deep-merges on save, so only this key changes.
                     Some(enabled) => {
                         let saved = backend
-                            .call("config.save", json!({"agents":{"jobFullAccess":enabled}}))
+                            .call(
+                                methods::CONFIG_SAVE,
+                                json!({"agents":{"jobFullAccess":enabled}}),
+                            )
                             .await?;
                         ensure!(
                             (saved["agents"]["jobFullAccess"] == true) == *enabled,
@@ -1230,7 +1269,7 @@ impl Request {
                         );
                         saved
                     }
-                    None => backend.call("config.get", json!({})).await?,
+                    None => backend.call(methods::CONFIG_GET, json!({})).await?,
                 };
                 Ok(json!({"jobFullAccess": config["agents"]["jobFullAccess"] == true}))
             }
@@ -1240,7 +1279,7 @@ impl Request {
                     Some(ignore) => {
                         let saved = backend
                             .call(
-                                "config.save",
+                                methods::CONFIG_SAVE,
                                 json!({"agents":{"ignoreExternalMcp":ignore}}),
                             )
                             .await?;
@@ -1250,7 +1289,7 @@ impl Request {
                         );
                         saved
                     }
-                    None => backend.call("config.get", json!({})).await?,
+                    None => backend.call(methods::CONFIG_GET, json!({})).await?,
                 };
                 Ok(json!({"ignoreExternalMcp": config["agents"]["ignoreExternalMcp"] == true}))
             }
@@ -1258,14 +1297,14 @@ impl Request {
                 let config = match set {
                     // Objects deep-merge on save, so only this path changes.
                     Some(change) => {
-                        let saved = backend.call("config.save", change.patch()).await?;
+                        let saved = backend.call(methods::CONFIG_SAVE, change.patch()).await?;
                         ensure!(
                             change.kept(&saved),
                             "The hub did not save the setting (its config may be busy); try again"
                         );
                         saved
                     }
-                    None => backend.call("config.get", json!({})).await?,
+                    None => backend.call(methods::CONFIG_GET, json!({})).await?,
                 };
                 Ok(hub_settings(&config))
             }
@@ -1273,14 +1312,14 @@ impl Request {
                 let config = match set {
                     // `agents` deep-merges on save, so only this field changes.
                     Some(change) => {
-                        let saved = backend.call("config.save", change.patch()).await?;
+                        let saved = backend.call(methods::CONFIG_SAVE, change.patch()).await?;
                         ensure!(
                             change.kept(&title_settings(&saved)),
                             "The hub did not save the setting (its config may be busy); try again"
                         );
                         saved
                     }
-                    None => backend.call("config.get", json!({})).await?,
+                    None => backend.call(methods::CONFIG_GET, json!({})).await?,
                 };
                 Ok(title_settings(&config))
             }
@@ -1289,7 +1328,7 @@ impl Request {
                     Some(shell) => {
                         let saved = backend
                             .call(
-                                "desktop.saveConfig",
+                                methods::DESKTOP_SAVE_CONFIG,
                                 json!({"partial":{"terminal":{"shell":shell}}}),
                             )
                             .await?;
@@ -1299,9 +1338,9 @@ impl Request {
                         );
                         saved
                     }
-                    None => backend.call("config.get", json!({})).await?,
+                    None => backend.call(methods::CONFIG_GET, json!({})).await?,
                 };
-                let listed = backend.call("terminals.shells", json!({})).await;
+                let listed = backend.call(methods::TERMINALS_SHELLS, json!({})).await;
                 Ok(crate::sessions::terminal::shell_settings(&config, listed))
             }
             Self::ProviderClis { set } => {
@@ -1323,7 +1362,7 @@ impl Request {
                     };
                     let saved = backend
                         .call(
-                            "desktop.saveConfig",
+                            methods::DESKTOP_SAVE_CONFIG,
                             json!({"partial":{"agents":{"binaries":{provider.as_str(): &value}}}}),
                         )
                         .await?;
@@ -1336,7 +1375,9 @@ impl Request {
                         "The hub did not save the setting (its config may be busy); try again"
                     );
                 }
-                let checks = backend.call("providers.checkAll", json!({})).await?;
+                let checks = backend
+                    .call(methods::PROVIDERS_CHECK_ALL, json!({}))
+                    .await?;
                 Ok(bins::report(&checks, local).await)
             }
             Self::ProviderCliUpdate { provider } => {
@@ -1344,7 +1385,9 @@ impl Request {
                     backend.on_this_machine().await,
                     "Updates run only when the hub is on this machine; run the command on the hub's machine."
                 );
-                let checks = backend.call("providers.checkAll", json!({})).await?;
+                let checks = backend
+                    .call(methods::PROVIDERS_CHECK_ALL, json!({}))
+                    .await?;
                 crate::launch::provider_cli::update(provider, &checks)
                     .await
                     .map_err(|e| anyhow::anyhow!(e))
@@ -1353,7 +1396,7 @@ impl Request {
                 let mut icons = serde_json::Map::new();
                 for file in files.iter().take(16) {
                     let icon = match backend
-                        .call("ui.asset", json!({"file":file,"kind":"icon"}))
+                        .call(methods::UI_ASSET, json!({"file":file,"kind":"icon"}))
                         .await
                     {
                         Ok(value) => tokio::task::spawn_blocking(move || project_icon(&value))
@@ -1370,7 +1413,7 @@ impl Request {
             }
             Self::Remote => crate::topology::remote::state(backend).await,
             Self::RemoteAction(action) => crate::topology::remote::apply(backend, action).await,
-            Self::Changes { cwd } => backend.call("git.status", json!({"cwd":cwd})).await,
+            Self::Changes { cwd } => backend.call(methods::GIT_STATUS, json!({"cwd":cwd})).await,
             Self::Diff {
                 cwd,
                 path,
@@ -1379,42 +1422,42 @@ impl Request {
             } => {
                 backend
                     .call(
-                        "git.diff",
+                        methods::GIT_DIFF,
                         json!({"cwd":cwd,"path":path,"staged":staged,"untracked":untracked}),
                     )
                     .await
             }
             Self::Log { cwd } => {
                 let value = backend
-                    .call("git.log", json!({"cwd":cwd,"limit":50}))
+                    .call(methods::GIT_LOG, json!({"cwd":cwd,"limit":50}))
                     .await?;
                 ensure!(value["commits"].is_array(), "The hub returned no commits.");
                 Ok(value)
             }
             Self::CommitDiff { cwd, hash } => {
                 backend
-                    .call("git.commitDiff", json!({"cwd":cwd,"hash":hash}))
+                    .call(methods::GIT_COMMIT_DIFF, json!({"cwd":cwd,"hash":hash}))
                     .await
             }
             Self::Git(action) => {
                 let (method, params) = match action {
                     GitAction::Stage { cwd, path } => (
-                        "git.stage",
+                        methods::GIT_STAGE,
                         json!({"cwd":cwd,"path":path.as_deref().unwrap_or("")}),
                     ),
                     GitAction::Unstage { cwd, path } => (
-                        "git.unstage",
+                        methods::GIT_UNSTAGE,
                         json!({"cwd":cwd,"path":path.as_deref().unwrap_or("")}),
                     ),
                     GitAction::Commit { cwd, message } => {
                         ensure!(!message.trim().is_empty(), "Write a commit message first.");
-                        ("git.commit", json!({"cwd":cwd,"message":message}))
+                        (methods::GIT_COMMIT, json!({"cwd":cwd,"message":message}))
                     }
-                    GitAction::Push { cwd } => ("git.push", json!({"cwd":cwd})),
-                    GitAction::Pull { cwd } => ("git.pull", json!({"cwd":cwd})),
+                    GitAction::Push { cwd } => (methods::GIT_PUSH, json!({"cwd":cwd})),
+                    GitAction::Pull { cwd } => (methods::GIT_PULL, json!({"cwd":cwd})),
                     GitAction::Discard { cwd, path } => {
                         ensure!(!path.is_empty(), "Choose a file to discard.");
-                        ("git.discard", json!({"cwd":cwd,"path":path}))
+                        (methods::GIT_DISCARD, json!({"cwd":cwd,"path":path}))
                     }
                 };
                 let value = backend.call(method, params).await?;
@@ -1433,7 +1476,7 @@ impl Request {
             Self::SubagentHistory { session, agent } => {
                 let value = backend
                     .call(
-                        "sessions.subagentConversation",
+                        methods::SESSIONS_SUBAGENT_CONVERSATION,
                         json!({"sessionId":session,"agentId":agent}),
                     )
                     .await?;
@@ -1466,7 +1509,7 @@ impl Request {
                 if *source == crate::sessions::background_tasks::Source::Redirect {
                     params["source"] = json!("redirect");
                 }
-                let value = backend.call("sessions.taskOutput", params).await?;
+                let value = backend.call(methods::SESSIONS_TASK_OUTPUT, params).await?;
                 ensure!(
                     value["task_id"].as_str() == Some(task.as_str())
                         && value["session_id"].as_str().is_none_or(|id| id == session),
@@ -1478,16 +1521,18 @@ impl Request {
             Self::TaskStop { session, task } => {
                 backend
                     .call(
-                        "sessions.taskStop",
+                        methods::SESSIONS_TASK_STOP,
                         json!({"sessionId":session,"taskId":task}),
                     )
                     .await
             }
             Self::Setup { provider, check } => {
-                let installed = backend.call("providers.checkAll", json!({})).await?;
+                let installed = backend
+                    .call(methods::PROVIDERS_CHECK_ALL, json!({}))
+                    .await?;
                 let readiness = backend
                     .call(
-                        "desktop.providerReadiness",
+                        methods::DESKTOP_PROVIDER_READINESS,
                         json!({"provider":provider,"check":check}),
                     )
                     .await;
@@ -1542,7 +1587,7 @@ impl Request {
                 })
                 .await??;
                 validate_attachment(&name, bytes.len())?;
-                let response = backend.call("files.upload", json!({"name":name,"dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes)})).await?;
+                let response = backend.call(methods::FILES_UPLOAD, json!({"name":name,"dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes)})).await?;
                 let path = response["path"]
                     .as_str()
                     .filter(|s| !s.is_empty())
@@ -1592,7 +1637,7 @@ async fn save_project(
             if !identity.favicon.is_empty() && identity.icon_file.is_empty() {
                 let stored = backend
                     .call(
-                        "desktop.downloadProjectIcon",
+                        methods::DESKTOP_DOWNLOAD_PROJECT_ICON,
                         json!({"url":identity.favicon}),
                     )
                     .await
@@ -1614,9 +1659,9 @@ async fn save_project(
         other => other,
     };
     let mut revision = backend.project_write().await;
-    let current = backend.call("config.get", json!({})).await?;
+    let current = backend.call(methods::CONFIG_GET, json!({})).await?;
     let partial = crate::workspace::projects::patch(&current, path, change)?;
-    let saved = backend.call("config.save", partial).await?;
+    let saved = backend.call(methods::CONFIG_SAVE, partial).await?;
     crate::workspace::projects::verify(&saved, path, change)?;
     Ok(project_snapshot(&saved, &mut revision))
 }
@@ -1649,7 +1694,7 @@ async fn save_file(
             saved["contents"].as_str() == Some(contents),
             "The hub returned an invalid save acknowledgement."
         );
-        let readback = backend.call("fs.read", json!({"path":path})).await?;
+        let readback = backend.call(methods::FS_READ, json!({"path":path})).await?;
         ensure!(
             readback["contents"].as_str() == Some(contents),
             "The file changed again after saving. Reload to see the current contents."
@@ -1666,11 +1711,14 @@ async fn save_file(
 /// `exists` comes from listing the folder; `git` from `git.status`, whose
 /// failure on an existing folder is reported, not treated as a missing one.
 async fn inspect_project(backend: &Backend, path: &str) -> Result<Value> {
-    if let Err(error) = backend.call("fs.listDir", json!({"path":path})).await {
+    if let Err(error) = backend
+        .call(methods::FS_LIST_DIR, json!({"path":path}))
+        .await
+    {
         return Ok(json!({"path":path,"exists":false,"error":error.to_string()}));
     }
     Ok(
-        match backend.call("git.status", json!({"cwd":path})).await {
+        match backend.call(methods::GIT_STATUS, json!({"cwd":path})).await {
             Ok(status) => json!({"path":path,"exists":true,"git":{
                 "branch":status["branch"],
                 "changes":status["files"].as_array().map_or(0, Vec::len)
@@ -1914,9 +1962,9 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
     } else if new.questions.is_some() && new.questions != old.questions {
         Some("Your answer is needed")
     } else if matches!(
-        old.state.as_str(),
+        old.mode_str(),
         "working" | "thinking" | "running" | "responding" | "tool" | "executing"
-    ) && matches!(new.state.as_str(), "idle" | "done" | "input")
+    ) && matches!(new.mode_str(), "idle" | "done" | "input")
     {
         Some("Work completed")
     } else {
@@ -2076,14 +2124,17 @@ mod tests {
             "enabled":false,"provider":" codex ","model":"haiku","models":{"codex":" gpt-5.4-mini "}}}}));
         assert_eq!(settings["enabled"], false);
         assert_eq!(settings["provider"], "codex");
-        assert_eq!(effective_title_model(&settings, "codex"), "gpt-5.4-mini");
+        assert_eq!(
+            effective_title_model(&settings, &Provider::Codex),
+            "gpt-5.4-mini"
+        );
         // Claude has no row: the legacy alias is what the hub uses.
-        assert_eq!(effective_title_model(&settings, "claude"), "haiku");
+        assert_eq!(effective_title_model(&settings, &Provider::Claude), "haiku");
         let legacy_codex = title_settings(&json!({"agents":{"autoTitle":{"model":"haiku"}}}));
-        assert_eq!(effective_title_model(&legacy_codex, "codex"), "");
-        assert!(title_model_serves("codex", "o4-mini"));
-        assert!(title_model_serves("claude", "claude-haiku-4-5"));
-        assert!(!title_model_serves("codex", "sonnet"));
+        assert_eq!(effective_title_model(&legacy_codex, &Provider::Codex), "");
+        assert!(title_model_serves(&Provider::Codex, "o4-mini"));
+        assert!(title_model_serves(&Provider::Claude, "claude-haiku-4-5"));
+        assert!(!title_model_serves(&Provider::Codex, "sonnet"));
     }
 
     #[test]
@@ -2134,11 +2185,11 @@ mod tests {
     #[test]
     fn attention_only_notifies_new_decisions_and_completed_work() {
         let old = Session {
-            state: "working".into(),
+            mode: Some("working".into()),
             ..Default::default()
         };
         let new = Session {
-            state: "idle".into(),
+            mode: Some("idle".into()),
             ..Default::default()
         };
         assert_eq!(attention_transition(&old, &new), Some("Work completed"));

@@ -10065,6 +10065,7 @@ dependencies = [
  "vt100",
  "windows-sys 0.61.2",
  "workspacer-hub",
+ "workspacer-kernel",
  "x11rb",
 ]
 

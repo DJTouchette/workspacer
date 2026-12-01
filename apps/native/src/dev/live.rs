@@ -1,7 +1,8 @@
 //! Explicit live-provider exercise for the `native-harness` CLI. Never used by demo or tests.
+use crate::kernel::methods;
 use crate::{
-    bus::{Client, Config, Event},
     controller::{Action, Command, Controller, View},
+    wire::bus::{Client, Config, Event},
 };
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
@@ -34,14 +35,11 @@ async fn wait_for(controller: &Controller, predicate: impl Fn(&View) -> bool) ->
 async fn select(controller: &Controller, id: &str) -> Result<Arc<View>> {
     wait_for(controller, |v| v.sessions.iter().any(|s| s.id == id)).await?;
     controller.command(Command::Select(id.into()))?;
-    wait_for(controller, |v| {
-        v.selected.as_deref() == Some(id) && !v.loading
-    })
-    .await
+    wait_for(controller, |v| v.selected_id() == Some(id) && !v.loading).await
 }
 
 fn answered(view: &View, session: &str, marker: &str) -> bool {
-    view.selected.as_deref() == Some(session)
+    view.selected_id() == Some(session)
         && view
             .transcript
             .rows
@@ -80,7 +78,7 @@ pub async fn run(
     })
     .await??;
     let started = Instant::now();
-    let spawn = bus.call("agents.spawn",json!({"provider":provider,"transport":"stream","cwd":cwd,
+    let spawn = bus.call(methods::AGENTS_SPAWN,json!({"provider":provider,"transport":"stream","cwd":cwd,
         "label":"Native client live test","skipPermissions":false,
         "message":"This is a disposable native-client integration test. Do not use tools or modify files. Reply with exactly NATIVE_TEST_READY."})).await?;
     let id = spawn["sessionId"]
@@ -95,7 +93,7 @@ pub async fn run(
             wait_for(&controller, |v| answered(v,&id,"NATIVE_TEST_READY")).await?;
         }
         let first_reply_ms = started.elapsed().as_millis();
-        controller.command(Command::Act {session:id.clone(),action:Action::Send(
+        controller.command(Command::Act {session:id.as_str().into(),action:Action::Send(
             "Do not use tools. Reply with exactly NATIVE_FOLLOWUP_OK.".into())})?;
         let reply = wait_for(&controller, |v| answered(v,&id,"NATIVE_FOLLOWUP_OK") && v.receipt.as_ref().is_some_and(|r| r.error.is_none() && r.session == id)).await?;
         let transcript_rows = reply.transcript.rows.len();
@@ -114,7 +112,10 @@ pub async fn run(
     }.await;
     if !keep_open || result.is_err() {
         let cleanup = bus
-            .call("claude.signal", json!({"sessionId":id,"signal":"SIGTERM"}))
+            .call(
+                methods::CLAUDE_SIGNAL,
+                json!({"sessionId":id,"signal":"SIGTERM"}),
+            )
             .await;
         if let Err(error) = cleanup {
             return Err(anyhow!(

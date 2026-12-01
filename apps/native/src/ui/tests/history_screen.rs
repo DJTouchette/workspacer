@@ -72,7 +72,7 @@ fn history_fixture(
                 id: "manager".into(),
                 label: "Manager".into(),
                 cwd: "/srv/notes".into(),
-                state: "input".into(),
+                mode: Some("input".into()),
                 ..Default::default()
             });
             sessions.push(Session {
@@ -81,7 +81,7 @@ fn history_fixture(
                 cwd: "/trees/elsewhere/worker".into(),
                 parent_session_id: "manager".into(),
                 model: "claude-opus-5-5".into(),
-                state: "input".into(),
+                mode: Some("input".into()),
                 ..Default::default()
             });
             this.update_view(Arc::new(view), window, cx);
@@ -100,7 +100,7 @@ fn page(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Vec<(Strin
             .map(|g| {
                 (
                     g.name.clone(),
-                    g.entries.iter().map(|e| e.session.id.clone()).collect(),
+                    g.entries.iter().map(|e| e.session.id.to_string()).collect(),
                 )
             })
             .collect()
@@ -293,7 +293,7 @@ fn history_keyboard_cursor_opens_the_highlighted_session(cx: &mut TestAppContext
     let opened: Vec<String> = effects(&mut commands)
         .into_iter()
         .filter_map(|c| match c {
-            Command::OpenRecent(s) => Some(s.id),
+            Command::OpenRecent(s) => Some(s.id.into_string()),
             _ => None,
         })
         .collect();
@@ -311,7 +311,7 @@ fn history_rows_open_on_click_and_their_actions_stay_their_own(cx: &mut TestAppC
         effects(commands)
             .into_iter()
             .filter_map(|c| match c {
-                Command::OpenRecent(s) => Some(s.id),
+                Command::OpenRecent(s) => Some(s.id.into_string()),
                 _ => None,
             })
             .collect()
@@ -445,7 +445,7 @@ fn history_nests_sessions_under_the_parent_listed_with_them(cx: &mut TestAppCont
         this.recent_page(cx).groups[0]
             .entries
             .iter()
-            .map(|e| (e.session.id.clone(), e.depth))
+            .map(|e| (e.session.id.to_string(), e.depth))
             .collect::<Vec<_>>()
     });
     // The lineage keeps the place its newest member (w1) earns it.

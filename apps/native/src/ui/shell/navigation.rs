@@ -33,8 +33,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.provider = settings.default_provider.id();
-        self.permission = settings.default_access(self.provider);
+        self.provider = settings.default_provider.clone();
+        self.permission = settings.default_access(&self.provider);
         self.settings = settings;
         self.settings_path = path;
         self.project_scope = scope;
@@ -116,7 +116,7 @@ impl Workspace {
             .or(self.view.selected.as_ref());
         let cleared = wks_native::shell::navigation::cleared_hidden(
             sessions,
-            |ix| !self.archived(&sessions[ix].id),
+            |ix| !self.archived(sessions[ix].id.as_str()),
             |ix| Some(&sessions[ix].id) != open && self.session_cleared(&sessions[ix]),
         );
         // Project and search each match a lineage, so workers in their own
@@ -124,7 +124,7 @@ impl Workspace {
         let groups = self.project_groups();
         let in_project = wks_native::shell::navigation::lineage_filter(
             sessions,
-            |ix| !self.archived(&sessions[ix].id) && !cleared[ix],
+            |ix| !self.archived(sessions[ix].id.as_str()) && !cleared[ix],
             |ix| self.filter_holds(&groups, ix),
         );
         let visible = wks_native::shell::navigation::lineage_filter(
@@ -227,7 +227,7 @@ impl Workspace {
         if screen == Screen::Settings {
             if !self.extras.title_harness_seeded {
                 self.extras.title_harness_seeded = true;
-                self.extras.title_harness = self.settings.default_provider.id();
+                self.extras.title_harness = self.settings.default_provider.to_string();
             }
             self.load_titles(cx);
         }
@@ -534,7 +534,8 @@ impl Workspace {
             }))
             .on_action(cx.listener(|this, _: &CycleProvider, _, cx| {
                 if this.screen == Screen::Settings {
-                    this.settings.default_provider = this.settings.default_provider.next();
+                    this.settings.default_provider =
+                        this.settings.default_provider.next_launchable();
                     this.save_settings(cx);
                 }
             }))
@@ -643,7 +644,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        self.open_editor(&session.id, &session.cwd, window, cx);
+        self.open_editor(session.id.as_str(), &session.cwd, window, cx);
     }
 
     pub(in crate::ui) fn render_projects(&self, window: &Window, cx: &mut Context<Self>) -> Div {

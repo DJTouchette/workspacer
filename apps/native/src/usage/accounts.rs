@@ -74,12 +74,10 @@ const WINDOWS: [(&str, &str); 3] = [
 ];
 
 fn provider_name(provider: &str) -> String {
-    match provider {
-        "claude" => "Claude".into(),
-        "codex" => "Codex".into(),
-        "antigravity" => "Antigravity".into(),
-        "copilot" => "Copilot".into(),
-        other => {
+    match crate::kernel::Provider::known(provider) {
+        Some(known) => known.label().into(),
+        None => {
+            let other = provider;
             let mut chars = other.chars();
             chars
                 .next()

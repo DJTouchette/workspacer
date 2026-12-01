@@ -106,13 +106,13 @@ fn state(id: &str) -> View {
             Session {
                 id: "a".into(),
                 label: "Alpha".into(),
-                state: "input".into(),
+                mode: Some("input".into()),
                 ..Default::default()
             },
             Session {
                 id: "b".into(),
                 label: "Beta".into(),
-                state: "input".into(),
+                mode: Some("input".into()),
                 ..Default::default()
             },
         ]),
@@ -240,7 +240,7 @@ fn archive_effects(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<C
 fn question_state() -> View {
     let mut next = state("a");
     let session = &mut Arc::make_mut(&mut next.sessions)[0];
-    session.state = "question".into();
+    session.mode = Some("question".into());
     session.questions = Some(serde_json::json!([
         {"header":"Approach","question":"Which migration strategy?","multiSelect":false,"options":[
             {"label":"Online backfill","description":"Copy rows in batches while the hub keeps serving."},
@@ -340,7 +340,7 @@ fn fleet_sessions() -> Vec<Session> {
         model: "claude-opus-4-5".into(),
         parent_session_id: "manager".into(),
         cwd: format!("/home/u/.workspacer/worktrees/workspacer/{tree}"),
-        state: "responding".into(),
+        mode: Some("responding".into()),
         ..Default::default()
     };
     vec![
@@ -363,7 +363,7 @@ fn fleet_sessions() -> Vec<Session> {
             id: "unrelated".into(),
             label: "Other project".into(),
             cwd: "/home/u/Work/other".into(),
-            state: "input".into(),
+            mode: Some("input".into()),
             ..Default::default()
         },
         Session {
@@ -371,7 +371,7 @@ fn fleet_sessions() -> Vec<Session> {
             label: "Fleet manager".into(),
             provider: "codex".into(),
             cwd: "/home/u/Work/worky/workspacer".into(),
-            state: "input".into(),
+            mode: Some("input".into()),
             ..Default::default()
         },
     ]

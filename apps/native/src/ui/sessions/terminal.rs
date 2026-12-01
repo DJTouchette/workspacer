@@ -19,7 +19,7 @@ pub(in crate::ui) struct TerminalUi {
     pub open: bool,
     pub tall: bool,
     /// The agent whose terminal the panel shows.
-    pub agent: Option<String>,
+    pub agent: Option<wks_native::kernel::SessionId>,
     views: HashMap<String, Entity<TerminalView>>,
     /// agent → shell id for this hub, mirrored to disk.
     remembered: BTreeMap<String, String>,
@@ -584,7 +584,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        if self.terminal_popped_out(&session.id)
+        if self.terminal_popped_out(session.id.as_str())
             && let Some((handle, _)) = &self.terminal.popout
         {
             let _ = handle.update(cx, |_, window, _| window.activate_window());
@@ -593,8 +593,8 @@ impl Workspace {
         self.terminal.open = true;
         self.terminal.agent = Some(session.id.clone());
         self.screen = Screen::Conversation;
-        self.start_terminal(&session.id, &session.cwd, cx);
-        if let Some(view) = self.terminal.views.get(&session.id) {
+        self.start_terminal(session.id.as_str(), &session.cwd, cx);
+        if let Some(view) = self.terminal.views.get(session.id.as_str()) {
             view.read(cx).focus(window);
         }
         cx.notify();
@@ -633,9 +633,14 @@ impl Workspace {
         let focused = self.terminal_has_focus(window, cx);
         self.terminal.open = false;
         if let Some(agent) = self.terminal.agent.clone()
-            && !self.terminal_popped_out(&agent)
+            && !self.terminal_popped_out(agent.as_str())
         {
-            self.command(Command::Terminal(term::Command::Hide { agent }), cx);
+            self.command(
+                Command::Terminal(term::Command::Hide {
+                    agent: agent.to_string(),
+                }),
+                cx,
+            );
         }
         if focused {
             self.focus_editor(window, cx);
@@ -653,25 +658,30 @@ impl Workspace {
             .iter()
             .find(|s| s.id == agent)
             .map(|s| s.cwd.clone())
-            .or_else(|| self.view.terminals.get(&agent).map(|t| t.cwd.clone()))
+            .or_else(|| {
+                self.view
+                    .terminals
+                    .get(agent.as_str())
+                    .map(|t| t.cwd.clone())
+            })
             .unwrap_or_default();
         let (cols, rows) = self
             .terminal
             .views
-            .get(&agent)
+            .get(agent.as_str())
             .map(|v| v.read(cx).sent)
             .filter(|s| s.0 > 0)
             .unwrap_or((term::DEFAULT_COLS, term::DEFAULT_ROWS));
         self.command(
             Command::Terminal(term::Command::Restart {
-                agent: agent.clone(),
+                agent: agent.to_string(),
                 cwd,
                 cols,
                 rows,
             }),
             cx,
         );
-        if let Some(view) = self.terminal.views.get(&agent) {
+        if let Some(view) = self.terminal.views.get(agent.as_str()) {
             view.read(cx).focus(window);
         }
     }
@@ -680,7 +690,7 @@ impl Workspace {
         self.terminal
             .agent
             .as_ref()
-            .and_then(|a| self.terminal.views.get(a))
+            .and_then(|a| self.terminal.views.get(a.as_str()))
             .is_some_and(|v| v.read(cx).has_focus(window))
     }
 
@@ -699,7 +709,7 @@ impl Workspace {
             .terminal
             .agent
             .as_ref()
-            .and_then(|a| self.terminal.views.get(a))
+            .and_then(|a| self.terminal.views.get(a.as_str()))
             .cloned()
         else {
             return false;
@@ -728,7 +738,7 @@ impl Workspace {
     pub(in crate::ui) fn drain_terminals(&mut self, cx: &mut Context<Self>) {
         let feed = self.view.terminal_feed.clone();
         for (agent, view) in &self.terminal.views {
-            let state = self.view.terminals.get(agent);
+            let state = self.view.terminals.get(agent.as_str());
             view.update(cx, |view, cx| view.sync(state, &feed, cx));
         }
     }
@@ -755,9 +765,14 @@ impl Workspace {
         if self.terminal.open && self.view.selected != self.terminal.agent {
             let focused = self.terminal_has_focus(window, cx);
             if let Some(agent) = self.terminal.agent.take()
-                && !self.terminal_popped_out(&agent)
+                && !self.terminal_popped_out(agent.as_str())
             {
-                self.command(Command::Terminal(term::Command::Hide { agent }), cx);
+                self.command(
+                    Command::Terminal(term::Command::Hide {
+                        agent: agent.to_string(),
+                    }),
+                    cx,
+                );
             }
             self.terminal.agent = self.view.selected.clone();
             if let Some(session) = self.selected_session().cloned()
@@ -767,8 +782,8 @@ impl Workspace {
                     .get(&session.id)
                     .is_some_and(term::Terminal::running)
             {
-                self.start_terminal(&session.id, &session.cwd, cx);
-                if focused && let Some(view) = self.terminal.views.get(&session.id) {
+                self.start_terminal(session.id.as_str(), &session.cwd, cx);
+                if focused && let Some(view) = self.terminal.views.get(session.id.as_str()) {
                     view.read(cx).focus(window);
                 }
             }
@@ -782,18 +797,18 @@ impl Workspace {
             .as_ref()
             .map(|(_, agent)| agent.clone());
         let shown = self.terminal.agent.clone();
-        self.terminal
-            .views
-            .retain(|agent, _| Some(agent) == shown.as_ref() || Some(agent) == popped.as_ref());
+        self.terminal.views.retain(|agent, _| {
+            shown.as_ref().is_some_and(|s| s == agent) || Some(agent) == popped.as_ref()
+        });
         // Persist agent → shell for this hub.
         let mut remembered = self.terminal.remembered.clone();
         for (agent, state) in &self.view.terminals {
             match (&state.shell, state.status) {
                 (Some(shell), _) => {
-                    remembered.insert(agent.clone(), shell.clone());
+                    remembered.insert(agent.to_string(), shell.clone());
                 }
                 (None, Status::Exited | Status::Failed) => {
-                    remembered.remove(agent);
+                    remembered.remove(agent.as_str());
                 }
                 _ => {}
             }
@@ -822,9 +837,9 @@ impl Workspace {
             return None;
         }
         let agent = self.terminal.agent.as_ref()?;
-        let state = self.view.terminals.get(agent)?;
+        let state = self.view.terminals.get(agent.as_str())?;
         (state.running() || state.status == Status::Failed)
-            .then(|| self.terminal.views.get(agent).cloned())
+            .then(|| self.terminal.views.get(agent.as_str()).cloned())
             .flatten()
     }
 
@@ -866,8 +881,8 @@ impl Workspace {
         self.set_terminal_palette(cx);
         let agent = self.terminal.agent.clone()?;
         let session = self.view.sessions.iter().find(|s| s.id == agent).cloned();
-        let state = self.view.terminals.get(&agent).cloned();
-        let view = self.terminal.views.get(&agent).cloned();
+        let state = self.view.terminals.get(agent.as_str()).cloned();
+        let view = self.terminal.views.get(agent.as_str()).cloned();
         let height = window.viewport_size().height
             * if self.terminal.tall {
                 PANEL_SHARE_TALL
@@ -1060,8 +1075,8 @@ impl Workspace {
                         .when(can_start, |d| {
                             d.on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(session) = this.selected_session().cloned() {
-                                    this.start_terminal(&session.id, &session.cwd, cx);
-                                    if let Some(view) = this.terminal.views.get(&session.id) {
+                                    this.start_terminal(session.id.as_str(), &session.cwd, cx);
+                                    if let Some(view) = this.terminal.views.get(session.id.as_str()) {
                                         view.read(cx).focus(window);
                                     }
                                 }
@@ -1124,7 +1139,7 @@ impl Workspace {
         let Some(agent) = self.terminal.agent.clone() else {
             return;
         };
-        let Some(view) = self.terminal.views.get(&agent).cloned() else {
+        let Some(view) = self.terminal.views.get(agent.as_str()).cloned() else {
             return;
         };
         self.close_terminal_popout(cx);
@@ -1144,11 +1159,11 @@ impl Workspace {
         let main = window.window_handle();
         cx.defer(move |cx| {
             let opened =
-                open_terminal_window(workspace.downgrade(), agent.clone(), view, title, cx);
+                open_terminal_window(workspace.downgrade(), agent.to_string(), view, title, cx);
             let _ = main.update(cx, |_, _, cx| {
                 workspace.update(cx, |ws, cx| {
                     match opened {
-                        Ok(handle) => ws.terminal.popout = Some((handle, agent)),
+                        Ok(handle) => ws.terminal.popout = Some((handle, agent.to_string())),
                         Err(error) => {
                             ws.extras.notice = format!("Couldn’t open a terminal window: {error}");
                             ws.terminal.open = true;
@@ -1170,7 +1185,7 @@ impl Workspace {
             return;
         }
         self.terminal.popout = None;
-        if !(self.terminal.open && self.terminal.agent.as_ref() == Some(&agent)) {
+        if !(self.terminal.open && self.terminal.agent.as_ref().is_some_and(|a| *a == agent)) {
             self.command(Command::Terminal(term::Command::Hide { agent }), cx);
         }
         cx.notify();
@@ -1186,11 +1201,11 @@ impl Workspace {
         }
         self.terminal.popout = None;
         let _ = handle.update(cx, |_, window, _| window.remove_window());
-        if self.view.selected.as_ref() != Some(&agent) {
-            self.command(Command::Select(agent.clone()), cx);
+        if !self.view.is_selected(&agent) {
+            self.command(Command::Select(agent.as_str().into()), cx);
         }
         self.terminal.open = true;
-        self.terminal.agent = Some(agent.clone());
+        self.terminal.agent = Some(agent.as_str().into());
         self.screen = Screen::Conversation;
         if let Some(view) = self.terminal.views.get(&agent) {
             view.read(cx).focus(window);
@@ -1221,7 +1236,7 @@ impl Render for TerminalWindow {
         let (status, cwd) = self
             .workspace
             .upgrade()
-            .and_then(|ws| ws.read(cx).view.terminals.get(&self.agent).cloned())
+            .and_then(|ws| ws.read(cx).view.terminals.get(self.agent.as_str()).cloned())
             .map(|t| {
                 (
                     match t.status {

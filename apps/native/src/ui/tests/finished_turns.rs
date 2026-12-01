@@ -66,7 +66,7 @@ fn a_finished_turn_needs_you_until_it_is_looked_at_on_a_focused_window(cx: &mut 
     });
     // A session that is working again is Working, whatever its old mark.
     let mut working = view.clone();
-    Arc::make_mut(&mut working.sessions)[1].state = "responding".into();
+    Arc::make_mut(&mut working.sessions)[1].mode = Some("responding".into());
     show(working, &mut visual);
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.session_sections(cx)[0].0, SessionSection::Working);
@@ -88,7 +88,7 @@ fn a_session_waiting_on_delegated_work_says_so(cx: &mut TestAppContext) {
         sessions.push(Session {
             id: "worker".into(),
             parent_session_id: "b".into(),
-            state: "responding".into(),
+            mode: Some("responding".into()),
             ..Default::default()
         });
         // a only runs a background shell.
@@ -115,7 +115,7 @@ fn a_session_waiting_on_delegated_work_says_so(cx: &mut TestAppContext) {
     });
     // Seen, the shell's session names its task; the worker done, b is Finished.
     view.session_unseen = unseen(2, &["b"]);
-    Arc::make_mut(&mut view.sessions)[2].state = "input".into();
+    Arc::make_mut(&mut view.sessions)[2].mode = Some("input".into());
     show(view.clone(), &mut visual);
     workspace.read_with(&visual, |this, cx| {
         let p = this.palette();
@@ -127,7 +127,7 @@ fn a_session_waiting_on_delegated_work_says_so(cx: &mut TestAppContext) {
     });
     // Offline, the last fleet seen proves nothing.
     view.connected = false;
-    Arc::make_mut(&mut view.sessions)[2].state = "responding".into();
+    Arc::make_mut(&mut view.sessions)[2].mode = Some("responding".into());
     show(view, &mut visual);
     workspace.read_with(&visual, |this, _| {
         assert!(!this.shows_working(&this.view.sessions[1]));
