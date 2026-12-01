@@ -179,26 +179,24 @@ pub(crate) fn install_config(
             Ok(info)
         }
     });
-    if !options.has_handler("notifications.post") {
-        // No host claimed the notification, so it goes to every attached
-        // client as `notify.post` (the topic jobs already use). A client
-        // decides how to show it; with none attached it is only logged.
-        let notifier = handle.clone();
-        options = options.handler("notifications.post", move |_, params| {
-            let notifier = notifier.clone();
-            async move {
-                let event = notification_event(&params)?;
-                let data = event.data.clone().unwrap_or_default();
-                eprintln!(
-                    "hub: notification: {} — {}",
-                    data["title"].as_str().unwrap_or_default(),
-                    data["body"].as_str().unwrap_or_default()
-                );
-                notifier.publish(event)?;
-                Ok(serde_json::json!({"ok":true}))
-            }
-        });
-    }
+    // Unless a host claimed it first, a notification goes to every attached
+    // client as `notify.post` (the topic jobs already use). A client
+    // decides how to show it; with none attached it is only logged.
+    let notifier = handle.clone();
+    options = options.fallback_handler("notifications.post", move |_, params| {
+        let notifier = notifier.clone();
+        async move {
+            let event = notification_event(&params)?;
+            let data = event.data.clone().unwrap_or_default();
+            eprintln!(
+                "hub: notification: {} — {}",
+                data["title"].as_str().unwrap_or_default(),
+                data["body"].as_str().unwrap_or_default()
+            );
+            notifier.publish(event)?;
+            Ok(serde_json::json!({"ok":true}))
+        }
+    });
     options = library::install(options, directory.clone(), handle.clone());
     options = stores::install(options, directory.clone());
     options = profiles::install(options, directory.clone());

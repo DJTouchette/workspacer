@@ -329,7 +329,6 @@ pub fn handlers(mut options: Options, manager: SharedManager) -> Options {
     for method in [
         "plugins.list",
         "plugins.manifests",
-        "plugins.tools",
         "plugins.settings",
         "plugins.setSettings",
         "plugins.setEnabled",
@@ -347,9 +346,6 @@ pub fn handlers(mut options: Options, manager: SharedManager) -> Options {
                         bail!("full plugin manifests require host identity");
                     }
                     return Ok(serde_json::to_value(m.list())?);
-                }
-                if method == "plugins.tools" {
-                    return Ok(m.tools());
                 }
                 let id = params
                     .get("pluginId")

@@ -107,8 +107,7 @@ impl SpawnCoordinator {
         caller: crate::Caller,
         params: Value,
     ) -> Result<Value> {
-        self.spawn_admitted(params, Some(caller), None, None)
-            .await
+        self.spawn_admitted(params, Some(caller), None, None).await
     }
     /// `agents.fork {sessionId, atMessageId?, label?}`: launch a NEW stream
     /// session that continues a session this hub launched — the whole
@@ -284,10 +283,7 @@ impl SpawnCoordinator {
         }
         let active = Active(self.clone());
         tokio::spawn(async move {
-            let result = active
-                .0
-                .spawn_owned(params, caller, remote, fork)
-                .await;
+            let result = active.0.spawn_owned(params, caller, remote, fork).await;
             drop(active);
             result
         })

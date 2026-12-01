@@ -62,11 +62,7 @@ fn resolved_tasks(request: &Value, tasks: &[Value]) -> Vec<Value> {
 }
 impl ManagerRequests {
     pub fn new(store: Arc<TaskStore>, owner: OwnerLookup, pin: WorkflowPin) -> Self {
-        Self {
-            store,
-            owner,
-            pin,
-        }
+        Self { store, owner, pin }
     }
     fn manager(&self, id: &str) -> Result<Value> {
         let owner = (self.owner)(id)

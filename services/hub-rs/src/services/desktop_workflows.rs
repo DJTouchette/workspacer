@@ -159,7 +159,8 @@ mod tests {
                 (id == "manager").then(||json!({"sessionId":"manager","isWakeTarget":true,"cwd":"/tmp","status":"active"}))
             }),
         )));
-        let hub = Hub::start(install(options)).unwrap();
+        // Hub::start runs this module's install itself.
+        let hub = Hub::start(options).unwrap();
         hub.ready().await.unwrap();
         let client = Client::connect(&hub.handle()).await.unwrap();
         let listed = client

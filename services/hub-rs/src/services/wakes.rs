@@ -561,10 +561,8 @@ impl Wakes {
                 && let Some(history) = self.history.clone()
             {
                 let session = id.clone();
-                tokio::task::spawn_blocking(move || {
-                    history.validated(&session, contract, outcome)
-                })
-                .await??;
+                tokio::task::spawn_blocking(move || history.validated(&session, contract, outcome))
+                    .await??;
             }
             let item = (entry, signature, reply);
             if contract == "escalated" {

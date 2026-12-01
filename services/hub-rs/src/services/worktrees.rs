@@ -237,8 +237,7 @@ impl Worktrees {
             )
             .await;
             drop(source_lease);
-            let mut result =
-                json!({"ok":true,"path":destination,"branch":branch});
+            let mut result = json!({"ok":true,"path":destination,"branch":branch});
             if let Some(setup) = setup {
                 result["setup"] = setup;
             }

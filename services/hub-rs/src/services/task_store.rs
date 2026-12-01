@@ -434,12 +434,7 @@ impl TaskStore {
             Ok(())
         })
     }
-    pub fn validated(
-        &self,
-        session: &str,
-        contract: &str,
-        outcome: Option<Value>,
-    ) -> Result<()> {
+    pub fn validated(&self, session: &str, contract: &str, outcome: Option<Value>) -> Result<()> {
         if !["absent", "valid", "invalid", "escalated"].contains(&contract) {
             bail!("invalid result contract state");
         }

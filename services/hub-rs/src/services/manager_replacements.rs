@@ -631,8 +631,7 @@ impl ReplacementState {
             let id = text(&op["operationId"]);
             let source = text(&op["sourceSessionId"]);
             let successor = text(&op["successorSessionId"]);
-            let mut successor_owns =
-                op["committed"] == true || op["taskTransferCommitted"] == true;
+            let mut successor_owns = op["committed"] == true || op["taskTransferCommitted"] == true;
             let mut refused = None;
             if !successor_owns && op["transferIntent"] == true {
                 match tasks.adopt(source, successor) {
@@ -673,9 +672,9 @@ impl ReplacementState {
                 Ok(())
             })?;
             match refused {
-                Some(error) => eprintln!(
-                    "manager handoff {id} stays fenced: task transfer refused: {error}"
-                ),
+                Some(error) => {
+                    eprintln!("manager handoff {id} stays fenced: task transfer refused: {error}")
+                }
                 None => eprintln!(
                     "settled unfinished manager handoff {id} ({} owns the fleet; {held} held message(s) not delivered)",
                     if successor_owns { successor } else { source }
