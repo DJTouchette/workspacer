@@ -417,8 +417,8 @@ fn main() -> Result<()> {
     // first frame, not only once a session reports again. The demo's
     // fixture sessions are not the person's, so it neither reads nor saves.
     if !args.demo
-        && let Some(path) = wks_native::model::alias_versions_path()
-        && let Err(error) = wks_native::model::remember_alias_versions(path)
+        && let Some(path) = wks_native::launch::model_catalog::alias_versions_path()
+        && let Err(error) = wks_native::launch::model_catalog::remember_alias_versions(path)
     {
         eprintln!("Could not load model versions: {error}");
     }

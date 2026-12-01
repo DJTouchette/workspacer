@@ -1,6 +1,6 @@
 //! The composer's `/` menu: the selected session's commands and skills
 //! (`slashCommands` on its snapshot), filtered by the token being typed.
-//! Matching lives in `wks_native::model::slash_matches`; this is the list,
+//! Matching lives in `wks_native::sessions::slash_commands::slash_matches`; this is the list,
 //! its highlighted row and the keys it takes while it is open.
 //!
 //! The menu owns Up, Down, Enter, Tab and Esc only while it shows rows (its
@@ -9,7 +9,11 @@
 //! composition keeps those keys, and Enter on a draft that already is the
 //! highlighted command sends it rather than inserting it again.
 use super::*;
-use wks_native::model::{SLASH_MENU_ROWS, SlashCommand, SlashGroup, slash_matches, slash_sections};
+use wks_native::{
+    sessions::slash_commands::SLASH_MENU_ROWS, sessions::slash_commands::SlashCommand,
+    sessions::slash_commands::SlashGroup, sessions::slash_commands::slash_matches,
+    sessions::slash_commands::slash_sections,
+};
 
 /// A menu row's height, fixed so the list's cap and scroll are in rows.
 const ROW_HEIGHT: f32 = 26.;

@@ -126,7 +126,7 @@ impl SelectItem for PickerItem {
 pub(super) fn model_name(model: &ModelChoice) -> String {
     let label = model.label.trim();
     if label.is_empty() || label.eq_ignore_ascii_case(model.id.trim()) {
-        let name = wks_native::model::model_display_name(&model.id);
+        let name = wks_native::launch::model_catalog::model_display_name(&model.id);
         if name.is_empty() {
             model.id.clone()
         } else {
@@ -147,7 +147,7 @@ pub(super) fn model_items(models: &[ModelChoice]) -> Vec<PickerItem> {
             let name = model_name(m);
             // The ID adds nothing when the name is just its pretty name (the
             // same rule as `ModelChoice::picker_label`).
-            let pretty = wks_native::model::model_display_name;
+            let pretty = wks_native::launch::model_catalog::model_display_name;
             let same = name.eq_ignore_ascii_case(&m.id) || pretty(&name) == pretty(&m.id);
             let detail = if same { String::new() } else { m.id.clone() };
             PickerItem::new(m.id.clone(), name, "model-option").detail(detail)
@@ -1679,7 +1679,7 @@ const ACCESS_MENU: f32 = 430.;
 
 /// `200K`, `1M`.
 pub(super) fn context_label(tokens: u64) -> String {
-    wks_native::model::context_window_label(tokens)
+    wks_native::launch::model_catalog::context_window_label(tokens)
 }
 
 impl Workspace {

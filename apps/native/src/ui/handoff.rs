@@ -634,7 +634,7 @@ mod tests {
         controller::SpawnReceipt,
         launch::Permission,
         launch::handoff::{HandoffReceipt, Written},
-        model::Session,
+        sessions::session::Session,
     };
 
     fn fixture(

@@ -10,7 +10,7 @@ use super::motion::{Spring, Tune};
 use super::*;
 use gpui_component::tooltip::Tooltip;
 use std::time::Instant;
-use wks_native::model::ContextReading;
+use wks_native::usage::context_usage::ContextReading;
 
 /// The gauge turns amber here, the same as the desktop status bar's `ctx`.
 const WARN_PCT: f64 = 70.;

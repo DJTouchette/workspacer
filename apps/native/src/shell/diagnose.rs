@@ -160,7 +160,10 @@ pub struct Diagnosis {
 pub fn read_reply(value: &Value) -> Result<Diagnosis, String> {
     let by = match (value["provider"].as_str(), value["model"].as_str()) {
         (Some(provider), Some(model)) => {
-            format!("{provider} · {}", crate::model::model_display_name(model))
+            format!(
+                "{provider} · {}",
+                crate::launch::model_catalog::model_display_name(model)
+            )
         }
         (Some(provider), None) => provider.to_owned(),
         _ => String::new(),

@@ -1,6 +1,6 @@
 //! Server message timestamps and observed turn durations; never infer a finish
 //! from the timestamp on the first streamed assistant fragment.
-use crate::model::{Session, Transcript};
+use crate::{conversation::transcript::Transcript, sessions::session::Session};
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -171,7 +171,7 @@ impl TurnClock {
             if !active.resolved_start
                 && let Some(transcript) = transcript
             {
-                let eligible = |row: &&std::sync::Arc<crate::model::Row>| {
+                let eligible = |row: &&std::sync::Arc<crate::conversation::transcript::Row>| {
                     row.role == "You"
                         && row.timestamp_ms.is_some_and(|t| {
                             t <= now && self.last_idle_ms.is_none_or(|idle| t >= idle)
@@ -278,7 +278,7 @@ impl TurnClock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ConversationSnapshot, Item};
+    use crate::{conversation::transcript::ConversationSnapshot, conversation::transcript::Item};
     fn transcript() -> Transcript {
         let mut t = Transcript::default();
         t.snapshot(ConversationSnapshot {
@@ -338,7 +338,7 @@ mod tests {
         clock.update(&session, Some(&t), true, base + 20_000);
         assert_eq!(clock.elapsed_label(base + 25_000).as_deref(), Some("25s"));
         t.delta(
-            crate::model::Delta {
+            crate::conversation::transcript::Delta {
                 seq: 3,
                 items: vec![Item {
                     kind: "user_message".into(),

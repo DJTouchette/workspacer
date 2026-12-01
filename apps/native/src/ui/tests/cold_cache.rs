@@ -3,7 +3,7 @@
 //! note saying what the next message will cost.
 use super::*;
 use std::time::Duration;
-use wks_native::model::{ContextUsage, PromptCache};
+use wks_native::{usage::context_usage::ContextUsage, usage::prompt_cache::PromptCache};
 
 /// 2026-10-07 10:00 UTC.
 const T0: i64 = 1_791_367_200_000;

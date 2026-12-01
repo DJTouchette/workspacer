@@ -1065,7 +1065,7 @@ fn stream_sessions_send_small_images_as_images_and_refuse_to_queue_them(cx: &mut
 /// it for that draft, and once an argument is typed Tab queues again.
 #[gpui::test]
 fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppContext) {
-    use wks_native::model::SlashCommand;
+    use wks_native::sessions::slash_commands::SlashCommand;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let command = |name: &str, insert: &str| SlashCommand {
         name: name.into(),
@@ -1171,7 +1171,7 @@ fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppCo
 /// A session with more `/` entries than the menu shows at once: built-ins,
 /// two skills and two MCP servers' prompts, listed last by the catalog.
 fn slash_catalog_view() -> View {
-    use wks_native::model::SlashCommand;
+    use wks_native::sessions::slash_commands::SlashCommand;
     let entry = |name: &str, kind: &str, description: &str| SlashCommand {
         name: name.into(),
         insert: format!("/{name}"),
@@ -1298,7 +1298,7 @@ fn slash_menu_scrolls_to_the_highlight_and_jumps_to_mcp_prompts(cx: &mut TestApp
 /// A session's `/` catalog: `commands` built-ins, then two prompts from
 /// the `demo` MCP server.
 fn slash_view_with_mcp_after(commands: usize) -> View {
-    use wks_native::model::SlashCommand;
+    use wks_native::sessions::slash_commands::SlashCommand;
     let entry = |name: String| SlashCommand {
         insert: format!("/{name}"),
         name,

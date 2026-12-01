@@ -1488,7 +1488,7 @@ fn seed_runs(now: i64) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Session;
+    use crate::sessions::session::Session;
 
     fn live(count: usize) -> Vec<Value> {
         (0..count)

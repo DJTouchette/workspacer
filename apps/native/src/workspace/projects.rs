@@ -24,7 +24,7 @@
 use anyhow::{Result, bail, ensure};
 use serde_json::{Map, Value, json};
 
-use crate::{launch::absolute_directory, model::Session};
+use crate::{launch::absolute_directory, sessions::session::Session};
 
 /// The key a directory has in `config.projects`: forward slashes, no trailing
 /// separator. Mirrors the desktop's `projectKey`, except that a filesystem

@@ -225,7 +225,7 @@ impl Workspace {
     }
 
     /// The card's question row, by its key, from the selected transcript.
-    fn async_row(&self, key: &str) -> Option<Arc<wks_native::model::Row>> {
+    fn async_row(&self, key: &str) -> Option<Arc<wks_native::conversation::transcript::Row>> {
         let session = self.view.selected.as_deref()?;
         self.view
             .transcript
@@ -266,7 +266,7 @@ impl Workspace {
     /// child's transcript) it is read-only.
     pub(super) fn render_async_questions(
         &mut self,
-        row: &wks_native::model::Row,
+        row: &wks_native::conversation::transcript::Row,
         live: bool,
         window: &mut Window,
         cx: &mut Context<Self>,

@@ -4,9 +4,9 @@ use super::*;
 use gpui::{TestAppContext, VisualTestContext, size};
 use gpui_component::Root;
 use wks_native::{
-    controller::ActionReceipt,
-    features::Request,
-    model::{ConversationSnapshot, Item, Session, Transcript},
+    controller::ActionReceipt, conversation::transcript::ConversationSnapshot,
+    conversation::transcript::Item, conversation::transcript::Transcript, features::Request,
+    sessions::session::Session,
 };
 
 mod archiving;

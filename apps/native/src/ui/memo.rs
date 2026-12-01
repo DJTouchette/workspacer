@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use wks_native::model::Row;
+use wks_native::conversation::transcript::Row;
 
 /// Entries kept before the memo starts over (long sessions, many cards).
 const MAX_ENTRIES: usize = 2048;

@@ -390,7 +390,9 @@ pub struct WorkSummary {
     pub duration_ms: Option<i64>,
 }
 
-pub fn summarize_work<'a>(rows: impl IntoIterator<Item = &'a crate::model::Row>) -> WorkSummary {
+pub fn summarize_work<'a>(
+    rows: impl IntoIterator<Item = &'a crate::conversation::transcript::Row>,
+) -> WorkSummary {
     let mut summary = WorkSummary::default();
     let mut files = std::collections::BTreeSet::new();
     let (mut commands, mut reads, mut searches, mut other) = (0, 0, 0, 0);
@@ -458,7 +460,7 @@ const MERGED_GROUP_CAP: usize = 48;
 /// card as narration, so a turn's work reads as one card; text before the first
 /// call or after the last stays a normal message.
 pub fn group_span(
-    rows: &std::collections::VecDeque<std::sync::Arc<crate::model::Row>>,
+    rows: &std::collections::VecDeque<std::sync::Arc<crate::conversation::transcript::Row>>,
     ix: usize,
     merge_turn: bool,
 ) -> Option<std::ops::Range<usize>> {
@@ -502,7 +504,7 @@ pub fn group_span(
 }
 
 /// Assistant prose that a merged work card shows as narration between calls.
-pub fn is_note(row: &std::sync::Arc<crate::model::Row>) -> bool {
+pub fn is_note(row: &std::sync::Arc<crate::conversation::transcript::Row>) -> bool {
     row.tool.is_none() && row.role == "Assistant"
 }
 
@@ -544,7 +546,7 @@ mod tests {
 
     #[test]
     fn grouping_stops_at_prose_and_dispatches() {
-        use crate::{conversation::presentation::Tool, model::Row};
+        use crate::{conversation::presentation::Tool, conversation::transcript::Row};
         use std::{collections::VecDeque, sync::Arc};
         let tool = |name: &str| {
             Arc::new(Row {
@@ -577,7 +579,7 @@ mod tests {
 
     #[test]
     fn merged_turns_carry_notes_between_calls_only() {
-        use crate::{conversation::presentation::Tool, model::Row};
+        use crate::{conversation::presentation::Tool, conversation::transcript::Row};
         use std::{collections::VecDeque, sync::Arc};
         let tool = |name: &str| {
             Arc::new(Row {
@@ -636,7 +638,7 @@ mod tests {
 
     #[test]
     fn work_summary_counts_like_the_desktop_card() {
-        use crate::{conversation::presentation::Tool, model::Row};
+        use crate::{conversation::presentation::Tool, conversation::transcript::Row};
         let row = |name: &str, input: serde_json::Value, at: i64, done: Option<i64>| Row {
             timestamp_ms: Some(at),
             tool: Some(Tool {

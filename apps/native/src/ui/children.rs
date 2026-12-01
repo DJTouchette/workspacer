@@ -2,8 +2,8 @@
 use super::*;
 use gpui_component::tooltip::Tooltip;
 use wks_native::{
+    conversation::transcript::Row,
     features::Request,
-    model::Row,
     sessions::child_agents::{ChildAgent, ChildAgents},
 };
 
@@ -712,8 +712,9 @@ impl Workspace {
                         .text_size(px(scale::CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .child(chrome::brand_badge(
-                            wks_native::model::model_provider(&model).unwrap_or(&parent.provider),
-                            wks_native::model::model_display_name(&model),
+                            wks_native::launch::model_catalog::model_provider(&model)
+                                .unwrap_or(&parent.provider),
+                            wks_native::launch::model_catalog::model_display_name(&model),
                             p,
                             12.,
                         )),

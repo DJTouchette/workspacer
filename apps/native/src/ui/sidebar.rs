@@ -491,9 +491,11 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .child(chrome::brand_badge(
-                                    wks_native::model::model_provider(&child.model)
+                                    wks_native::launch::model_catalog::model_provider(&child.model)
                                         .unwrap_or(provider),
-                                    wks_native::model::model_display_name(&child.model),
+                                    wks_native::launch::model_catalog::model_display_name(
+                                        &child.model,
+                                    ),
                                     p,
                                     11.,
                                 )),

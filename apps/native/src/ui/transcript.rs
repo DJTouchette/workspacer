@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use wks_native::{
     conversation::presentation::{self as content, AssistantBlock, CardAction, FileChange},
     conversation::reading::Anchor,
+    conversation::transcript::Row,
     features::Request,
-    model::Row,
 };
 
 #[derive(Default)]
@@ -994,7 +994,7 @@ impl Workspace {
         if !continued
             && row.role == "Command"
             && let Some((server, prompt, args)) =
-                wks_native::model::mcp_prompt_invocation(&row.text)
+                wks_native::sessions::slash_commands::mcp_prompt_invocation(&row.text)
         {
             let raw = SharedString::from(row.text.trim().to_owned());
             let shown = match args.is_empty() {
@@ -1578,7 +1578,9 @@ impl Workspace {
 /// A cheap fingerprint of a transcript's contents, for caches of what is
 /// worked out from it: its revision (bumped by every read and delta) plus
 /// its extent, which tells apart transcripts that share a revision count.
-pub(super) fn transcript_stamp(transcript: &wks_native::model::Transcript) -> u64 {
+pub(super) fn transcript_stamp(
+    transcript: &wks_native::conversation::transcript::Transcript,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (

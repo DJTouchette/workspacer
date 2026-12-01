@@ -1,5 +1,5 @@
 //! Shared transcript presentation data. Never interpret tool output as assistant UI.
-use crate::model::{Item, Row};
+use crate::{conversation::transcript::Item, conversation::transcript::Row};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;

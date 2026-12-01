@@ -17,7 +17,7 @@
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
 
-use crate::{controller::NewSession, launch::Permission, model::Session};
+use crate::{controller::NewSession, launch::Permission, sessions::session::Session};
 
 /// Who writes the brief.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

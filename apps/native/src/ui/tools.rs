@@ -2,7 +2,7 @@ use super::*;
 use gpui::{AnyElement, WeakEntity};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, IconName};
-use wks_native::{conversation::tool_preview, model::Row};
+use wks_native::{conversation::tool_preview, conversation::transcript::Row};
 
 pub(super) fn identity(row: &Row) -> String {
     row.tool

@@ -8,5 +8,7 @@ pub mod history;
 pub mod message_queue;
 pub mod provider_status;
 pub mod questions;
+pub mod session;
 pub mod session_controls;
+pub mod slash_commands;
 pub mod terminal;

@@ -1,5 +1,5 @@
 //! Small, typed requests for the native workspace's secondary views.
-use crate::{backend::Backend, model::Session};
+use crate::{backend::Backend, sessions::session::Session};
 use anyhow::{Result, bail, ensure};
 use base64::Engine;
 use serde_json::{Value, json};
@@ -1443,9 +1443,10 @@ impl Request {
                         && value["agent_id"].as_str().is_none_or(|id| id == agent),
                     "Child transcript belongs to another session"
                 );
-                let snapshot: crate::model::ConversationSnapshot = serde_json::from_value(value)?;
+                let snapshot: crate::conversation::transcript::ConversationSnapshot =
+                    serde_json::from_value(value)?;
                 let first_seq = snapshot.first_seq;
-                let mut transcript = crate::model::Transcript::default();
+                let mut transcript = crate::conversation::transcript::Transcript::default();
                 transcript.snapshot(snapshot);
                 let rows: Vec<_> = transcript.rows.iter().map(AsRef::as_ref).collect();
                 Ok(json!({"rows":rows,"first_seq":first_seq,
@@ -1925,15 +1926,16 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
 
 /// Chunk long messages before display, so pagination never loses their beginning.
 fn history_document(value: Value) -> Result<Value> {
-    let snapshot: crate::model::ConversationSnapshot = serde_json::from_value(value)?;
+    let snapshot: crate::conversation::transcript::ConversationSnapshot =
+        serde_json::from_value(value)?;
     let first_seq = snapshot.first_seq;
-    let mut transcript = crate::model::Transcript::default();
+    let mut transcript = crate::conversation::transcript::Transcript::default();
     for item in snapshot.items {
         transcript.append_history(item);
     }
     let mut rows = Vec::new();
     for row in &transcript.rows {
-        if row.tool.is_none() && row.text.len() > crate::model::MAX_ROW_BYTES {
+        if row.tool.is_none() && row.text.len() > crate::conversation::transcript::MAX_ROW_BYTES {
             let mut offset = 0;
             let mut part = 1;
             while offset < row.text.len() {

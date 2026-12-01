@@ -13,7 +13,7 @@
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
-use crate::model::Session;
+use crate::sessions::session::Session;
 use crate::workspace::projects::{
     self, KnownProject, MAX_ICON_CHARS, MAX_LABEL_CHARS, Source, WorktreeRepo, project_key,
     same_dir,

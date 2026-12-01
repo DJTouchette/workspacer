@@ -1,5 +1,5 @@
 //! Bounded child-agent projection. Provider agent IDs and session IDs are distinct.
-use crate::model::{Row, Session};
+use crate::{conversation::transcript::Row, sessions::session::Session};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChildKind {

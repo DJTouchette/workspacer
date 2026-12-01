@@ -9,7 +9,6 @@ pub mod embedded;
 pub mod features;
 pub mod fleet;
 pub mod launch;
-pub mod model;
 pub mod sessions;
 pub mod shell;
 pub mod topology;

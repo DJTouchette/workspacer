@@ -17,8 +17,12 @@ use tokio::time::Instant;
 use crate::{
     backend::Backend,
     bus::{Config, Event},
+    conversation::transcript::ConversationSnapshot,
+    conversation::transcript::Delta,
+    conversation::transcript::Fold,
+    conversation::transcript::Transcript,
     launch::{Catalog, CatalogKey, Permission, absolute_directory, parse_models},
-    model::{ConversationSnapshot, Delta, Fold, Session, Transcript},
+    sessions::session::Session,
 };
 
 const MAX_SESSIONS: usize = 10_000;
@@ -663,7 +667,7 @@ mod republish_tests {
     /// already left teaches nothing.
     #[tokio::test]
     async fn a_hubs_alias_guesses_end_with_its_connection() {
-        let name = || crate::model::model_display_name("haiku");
+        let name = || crate::launch::model_catalog::model_display_name("haiku");
         let seed =
             |epoch| Completion::ModelSeed(epoch, Ok(vec![("haiku".into(), "Haiku 7.3".into())]));
         let mut ctl = controller_loop();
@@ -897,7 +901,7 @@ struct ControllerLoop {
     /// a fresh list. The engine's list does not depend on the project, so one
     /// per provider is reused for any.
     catalogs: BTreeMap<String, Catalog>,
-    /// [`crate::model::alias_versions_generation`] the Claude catalogs were
+    /// [`crate::launch::model_catalog::alias_versions_generation`] the Claude catalogs were
     /// last named at.
     alias_generation: u64,
     request_aborts: BTreeMap<&'static str, AbortHandle>,
@@ -960,7 +964,7 @@ impl ControllerLoop {
             catalog_number: 0,
             catalog_abort: None,
             catalogs: BTreeMap::new(),
-            alias_generation: crate::model::alias_versions_generation(),
+            alias_generation: crate::launch::model_catalog::alias_versions_generation(),
             request_aborts: BTreeMap::new(),
             created_row: None,
             last_fleet: Instant::now(),
@@ -1186,7 +1190,7 @@ impl ControllerLoop {
     /// 5.5"): rename the cached Claude catalogs so the model menus rebuild.
     /// Everything else names models as it draws.
     fn rename_aliases(&mut self) {
-        let generation = crate::model::alias_versions_generation();
+        let generation = crate::launch::model_catalog::alias_versions_generation();
         if generation == self.alias_generation {
             return;
         }
@@ -1926,7 +1930,7 @@ impl ControllerLoop {
     fn disconnected(&mut self, reason: String, power_paused: bool) {
         self.epoch += 1;
         // The hub that guessed the alias versions is gone; its guesses go too.
-        crate::model::forget_alias_guesses();
+        crate::launch::model_catalog::forget_alias_guesses();
         self.view.connected = false;
         self.view.ui_requests.clear();
         for state in self.view.requests.values_mut() {
@@ -1965,7 +1969,7 @@ impl ControllerLoop {
             Event::Connected => {
                 self.epoch += 1;
                 // Only this hub's own seed (fetched below) names the aliases.
-                crate::model::forget_alias_guesses();
+                crate::launch::model_catalog::forget_alias_guesses();
                 self.connected_at = Instant::now();
                 self.first_replies.clear();
                 self.archive_resync = true;
@@ -2206,7 +2210,8 @@ impl ControllerLoop {
                         // Contiguous token chunks fold into one held delta,
                         // so only a 2 MiB backlog or a run of unrelated
                         // deltas forces a re-read.
-                        if crate::model::buffer_delta(&mut self.buffered, delta) > 64
+                        if crate::conversation::transcript::buffer_delta(&mut self.buffered, delta)
+                            > 64
                             || self.buffered_bytes > 2 * 1024 * 1024
                         {
                             self.buffered.clear();
@@ -3148,7 +3153,7 @@ impl ControllerLoop {
                     } else {
                         match &action {
                             Action::SetModel { model, effort, .. } => {
-                                let model = crate::model::model_display_name(model);
+                                let model = crate::launch::model_catalog::model_display_name(model);
                                 match effort {
                                     Some(effort) => format!(
                                         "Model change accepted: {model} · {} effort",

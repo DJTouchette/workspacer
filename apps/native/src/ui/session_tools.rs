@@ -7,8 +7,8 @@ use super::*;
 use gpui::AnyElement;
 use gpui_component::tooltip::Tooltip;
 use wks_native::{
+    conversation::transcript::Row,
     features::Request,
-    model::Row,
     sessions::codex_extras::{GoalChange, ReviewTarget},
     sessions::session_controls::{GoBack, Rewind, refusal, usable_uuid},
 };

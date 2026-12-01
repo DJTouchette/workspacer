@@ -6,7 +6,7 @@
 //! expires; this judges against the clock, so a row turns cold while you
 //! watch, and a timer redraws at the moment it does.
 use super::*;
-use wks_native::model::PromptCache;
+use wks_native::usage::prompt_cache::PromptCache;
 
 /// The composer note speaks up from this context size. Below it a cold
 /// resend costs cents, and the marker alone says enough.

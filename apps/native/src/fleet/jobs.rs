@@ -192,7 +192,9 @@ impl Job {
                 let using: Vec<String> = ["provider", "model", "effort", "permissionMode"]
                     .iter()
                     .map(|key| match *key {
-                        "model" => crate::model::model_display_name(&text(spawn, key)),
+                        "model" => {
+                            crate::launch::model_catalog::model_display_name(&text(spawn, key))
+                        }
                         _ => text(spawn, key),
                     })
                     .filter(|v| !v.is_empty())

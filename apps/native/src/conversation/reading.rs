@@ -1,5 +1,5 @@
 //! Reading anchors survive list virtualization, snapshot replacement and front eviction.
-use crate::model::Row;
+use crate::conversation::transcript::Row;
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, sync::Arc};
 

@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::VecDeque;
-use wks_native::model::Row;
+use wks_native::conversation::transcript::Row;
 
 impl Workspace {
     pub(super) fn resume_at_visible_tail(

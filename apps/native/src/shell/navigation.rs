@@ -1,5 +1,5 @@
 //! Client-local settings and exact-path project grouping. No hub mutations.
-use crate::{model::Session, shell::appearance::preference_path};
+use crate::{sessions::session::Session, shell::appearance::preference_path};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,

@@ -1279,7 +1279,7 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
         .result(json!({"aliases":[{"model":"haiku","label":"Haiku 5"}]}))
         .await;
     let seeded = view(&controller, |_| {
-        wks_native::model::model_display_name("haiku") == "Haiku 5"
+        wks_native::launch::model_catalog::model_display_name("haiku") == "Haiku 5"
     })
     .await;
     assert!(seeded.catalog.models.is_empty());
@@ -1598,13 +1598,15 @@ async fn recent_session_can_be_read_without_launching_and_resume_is_explicit() {
         .await;
     view(&controller, |v| v.connected).await;
     controller
-        .command(Command::OpenRecent(Box::new(wks_native::model::Session {
-            id: "ended".into(),
-            cwd: "/project".into(),
-            state: "stopped".into(),
-            provider: "codex".into(),
-            ..Default::default()
-        })))
+        .command(Command::OpenRecent(Box::new(
+            wks_native::sessions::session::Session {
+                id: "ended".into(),
+                cwd: "/project".into(),
+                state: "stopped".into(),
+                provider: "codex".into(),
+                ..Default::default()
+            },
+        )))
         .unwrap();
     let history = hub.frame("call", Some("sessions.conversation")).await;
     assert_eq!(history.value["params"]["sessionId"], "ended");

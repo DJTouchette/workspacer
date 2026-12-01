@@ -1641,9 +1641,10 @@ impl Workspace {
                     .track_scroll(&self.extras.history_scroll)
                     .children(items.into_iter().flatten().skip(start).take(50).filter_map(
                         |value| {
-                            let row =
-                                serde_json::from_value::<wks_native::model::Row>(value.clone())
-                                    .ok()?;
+                            let row = serde_json::from_value::<
+                                wks_native::conversation::transcript::Row,
+                            >(value.clone())
+                            .ok()?;
                             Some(
                                 div()
                                     .when(value["continued"] == true, |d| {

@@ -127,7 +127,7 @@ use std::{collections::HashMap, sync::Arc};
 use wks_native::controller::{Action, Command, Controller, NewSession, View};
 use wks_native::conversation::timing::{self, TurnClock};
 use wks_native::launch::{CatalogKey, ModelChoice, Permission};
-use wks_native::model::Session;
+use wks_native::sessions::session::Session;
 use wks_native::shell::appearance::{Appearance, Palette, preference_path};
 use wks_native::shell::navigation::{Provider, Settings};
 use wks_native::workspace::projects::KnownProject;
