@@ -17,6 +17,7 @@ pub mod adapter;
 pub mod antigravity;
 pub mod antigravity_artifacts;
 pub mod antigravity_usage;
+pub mod claude_pty;
 pub(crate) mod claude_status;
 pub mod claude_stream;
 pub mod codex;

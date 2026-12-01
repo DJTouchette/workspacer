@@ -23,6 +23,7 @@
 //! The pure `translate` (event → [`AgentUpdate`]s) is unit-tested; the live
 //! driver needs a real `claude` binary.
 
+mod adapter;
 mod config;
 mod control;
 mod driver;
@@ -39,6 +40,7 @@ use driver::*;
 use test_support::*;
 use translate::*;
 
+pub use adapter::{ClaudeStreamAdapter, ADAPTER};
 pub(crate) use config::cli_version;
 pub(crate) use config::todo_tools_env;
 pub use config::CliProtocol;

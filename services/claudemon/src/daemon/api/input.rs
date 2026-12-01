@@ -119,7 +119,7 @@ pub(super) async fn post_message(
     // Only the Claude stream driver stamps the uuid on its frame; reporting
     // one for any other session would name a message no receipt will name.
     let stamped = store.get(&id).is_some_and(|state| {
-        state.provider.is_claude() && state.transport == crate::session::Transport::Stream
+        crate::providers::adapter::session_adapter(&state).stamps_message_uuids()
     });
     use crate::session::images::{self, ImageUse};
     let paths: Vec<String> = payload.images.into_iter().map(|i| i.path).collect();

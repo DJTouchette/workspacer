@@ -912,9 +912,6 @@ async fn resolve_fork(
     conv: &ConversationStore,
     payload: &SpawnManagedPayload,
 ) -> Result<ForkPlan, (StatusCode, String)> {
-    use crate::session::conversation::{
-        items_before_user, replay_transcript, transcript_parent_of,
-    };
     let bad = |status: StatusCode, problem: &str| (status, problem.to_string());
     let source = payload.resume.as_deref().ok_or_else(|| {
         bad(
@@ -926,137 +923,175 @@ async fn resolve_fork(
         return Err(bad(StatusCode::BAD_REQUEST, "invalid source session id"));
     }
     let before = payload.fork_before.as_deref().filter(|b| !b.is_empty());
-    let live = conv
-        .snapshot(source)
+    let plan = match &payload.provider {
+        Provider::Codex => Some(Box::pin(codex_fork_plan(store, conv, source, before))
+            as crate::providers::adapter::BoxFuture<'_, _>),
+        provider => crate::providers::adapter::managed_adapter(provider)
+            .and_then(|adapter| adapter.fork_plan(store, conv, payload, source, before)),
+    };
+    match plan {
+        Some(plan) => plan.await,
+        None => Err((
+            StatusCode::BAD_REQUEST,
+            format!("forking is not supported for {} sessions", payload.provider),
+        )),
+    }
+}
+
+/// The source's live conversation log, the history a fork starts from when
+/// the provider has nothing better.
+fn fork_live_log(
+    conv: &ConversationStore,
+    source: &str,
+) -> Vec<crate::session::conversation::ConversationItem> {
+    conv.snapshot(source)
         .map(|(_, items)| items)
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Claude's fork: `--resume-session-at` the transcript entry before the fork
+/// point, seeded from the live log or the transcript. The Claude stream
+/// adapter's `fork_plan`.
+pub(crate) async fn claude_fork_plan(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    payload: &SpawnManagedPayload,
+    source: &str,
+    before: Option<&str>,
+) -> Result<ForkPlan, (StatusCode, String)> {
+    use crate::session::conversation::{
+        items_before_user, replay_transcript, transcript_parent_of,
+    };
+    let bad = |status: StatusCode, problem: &str| (status, problem.to_string());
+    let live = fork_live_log(conv, source);
     let mut plan = ForkPlan::default();
-    match payload.provider.as_str() {
-        "claude" => {
-            let state = store.get(source).unwrap_or_else(|| {
-                let mut state = crate::session::SessionState::new(
-                    source.to_string(),
-                    Some(payload.cwd.clone()),
-                );
-                state.provider = "claude".into();
-                state
-            });
-            let path = match state.transcript_path.clone() {
-                Some(path) => Some(path),
-                None => crate::session::claude_subagents::discover_parent(&state).await,
-            };
-            if let Some(before) = before {
-                let path = path.as_deref().ok_or_else(|| {
-                    bad(
-                        StatusCode::CONFLICT,
-                        "the source session's transcript was not found",
-                    )
-                })?;
-                match transcript_parent_of(path, before).await {
-                    Ok(Some(Some(parent))) => plan.resume_at = Some(parent),
-                    Ok(Some(None)) => {
-                        return Err(bad(
-                            StatusCode::BAD_REQUEST,
-                            "nothing comes before that message: start a fresh session instead",
-                        ))
-                    }
-                    Ok(None) => {
-                        return Err(bad(
-                            StatusCode::NOT_FOUND,
-                            "no message with that id in the source transcript",
-                        ))
-                    }
-                    Err(err) => return Err((StatusCode::CONFLICT, err.to_string())),
-                }
-            }
-            let replayed = || async {
-                match &path {
-                    Some(path) => replay_transcript(path).await.unwrap_or_default(),
-                    None => Vec::new(),
-                }
-            };
-            plan.seed = match before {
-                // The live log first, then the transcript (whose rows carry
-                // their own uuids). A fork point neither shows is refused
-                // rather than seeding an empty history.
-                Some(before) => match items_before_user(&live, before) {
-                    Some(seed) => seed,
-                    None => items_before_user(&replayed().await, before).ok_or_else(|| {
-                        bad(
-                            StatusCode::CONFLICT,
-                            "that message is not in the source's visible history",
-                        )
-                    })?,
-                },
-                None if live.is_empty() => replayed().await,
-                None => live,
-            };
-        }
-        "codex" => {
-            plan.thread = crate::providers::codex_rollout::thread_for(source);
-            if plan.thread.is_none() {
+    let state = store.get(source).unwrap_or_else(|| {
+        let mut state =
+            crate::session::SessionState::new(source.to_string(), Some(payload.cwd.clone()));
+        state.provider = Provider::Claude;
+        state
+    });
+    let path = match state.transcript_path.clone() {
+        Some(path) => Some(path),
+        None => crate::session::claude_subagents::discover_parent(&state).await,
+    };
+    if let Some(before) = before {
+        let path = path.as_deref().ok_or_else(|| {
+            bad(
+                StatusCode::CONFLICT,
+                "the source session's transcript was not found",
+            )
+        })?;
+        match transcript_parent_of(path, before).await {
+            Ok(Some(Some(parent))) => plan.resume_at = Some(parent),
+            Ok(Some(None)) => {
                 return Err(bad(
+                    StatusCode::BAD_REQUEST,
+                    "nothing comes before that message: start a fresh session instead",
+                ))
+            }
+            Ok(None) => {
+                return Err(bad(
+                    StatusCode::NOT_FOUND,
+                    "no message with that id in the source transcript",
+                ))
+            }
+            Err(err) => return Err((StatusCode::CONFLICT, err.to_string())),
+        }
+    }
+    let replayed = || async {
+        match &path {
+            Some(path) => replay_transcript(path).await.unwrap_or_default(),
+            None => Vec::new(),
+        }
+    };
+    plan.seed = match before {
+        // The live log first, then the transcript (whose rows carry
+        // their own uuids). A fork point neither shows is refused
+        // rather than seeding an empty history.
+        Some(before) => match items_before_user(&live, before) {
+            Some(seed) => seed,
+            None => items_before_user(&replayed().await, before).ok_or_else(|| {
+                bad(
                     StatusCode::CONFLICT,
-                    "no codex thread is recorded for the source session",
-                ));
+                    "that message is not in the source's visible history",
+                )
+            })?,
+        },
+        None if live.is_empty() => replayed().await,
+        None => live,
+    };
+    Ok(plan)
+}
+
+/// Codex's fork: `thread/fork` from the source's recorded thread, cut at the
+/// turn its live driver names. The Codex adapter's `fork_plan`.
+pub(crate) async fn codex_fork_plan(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    source: &str,
+    before: Option<&str>,
+) -> Result<ForkPlan, (StatusCode, String)> {
+    use crate::session::conversation::items_before_user;
+    let bad = |status: StatusCode, problem: &str| (status, problem.to_string());
+    let live = fork_live_log(conv, source);
+    let mut plan = ForkPlan {
+        thread: crate::providers::codex_rollout::thread_for(source),
+        ..ForkPlan::default()
+    };
+    if plan.thread.is_none() {
+        return Err(bad(
+            StatusCode::CONFLICT,
+            "no codex thread is recorded for the source session",
+        ));
+    }
+    if let Some(before) = before {
+        let control = store.managed_session_control(source).ok_or_else(|| {
+            bad(
+                StatusCode::CONFLICT,
+                "forking a Codex session from a message needs the source session running",
+            )
+        })?;
+        let (reply, verdict) = tokio::sync::oneshot::channel();
+        control
+            .send(crate::session::store::ManagedSessionControl {
+                action: crate::session::store::SessionControlAction::ForkPoint {
+                    user_message_id: before.to_string(),
+                },
+                reply,
+            })
+            .map_err(|_| bad(StatusCode::GONE, "the source session's driver is gone"))?;
+        let point = match tokio::time::timeout(FORK_POINT_TIMEOUT, verdict).await {
+            Ok(Ok(Ok(point))) => point,
+            Ok(Ok(Err(problem))) => return Err((StatusCode::CONFLICT, problem)),
+            Ok(Err(_)) => return Err(bad(StatusCode::GONE, "the source session's driver is gone")),
+            Err(_) => {
+                return Err(bad(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "the source session did not name a fork point",
+                ))
             }
-            if let Some(before) = before {
-                let control = store.managed_session_control(source).ok_or_else(|| {
-                    bad(
-                        StatusCode::CONFLICT,
-                        "forking a Codex session from a message needs the source session running",
-                    )
-                })?;
-                let (reply, verdict) = tokio::sync::oneshot::channel();
-                control
-                    .send(crate::session::store::ManagedSessionControl {
-                        action: crate::session::store::SessionControlAction::ForkPoint {
-                            user_message_id: before.to_string(),
-                        },
-                        reply,
-                    })
-                    .map_err(|_| bad(StatusCode::GONE, "the source session's driver is gone"))?;
-                let point = match tokio::time::timeout(FORK_POINT_TIMEOUT, verdict).await {
-                    Ok(Ok(Ok(point))) => point,
-                    Ok(Ok(Err(problem))) => return Err((StatusCode::CONFLICT, problem)),
-                    Ok(Err(_)) => {
-                        return Err(bad(StatusCode::GONE, "the source session's driver is gone"))
-                    }
-                    Err(_) => {
-                        return Err(bad(
-                            StatusCode::GATEWAY_TIMEOUT,
-                            "the source session did not name a fork point",
-                        ))
-                    }
-                };
-                plan.last_turn_id = point
-                    .get("lastTurnId")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                plan.seed = items_before_user(&live, before).ok_or_else(|| {
-                    bad(
-                        StatusCode::CONFLICT,
-                        "that message is not in the source's visible history",
-                    )
-                })?;
-            } else if live.is_empty() {
-                if let Some(path) = plan
-                    .thread
-                    .as_deref()
-                    .and_then(crate::providers::codex_rollout::rollout_for_thread)
-                {
-                    plan.seed = crate::providers::codex_rollout::replay_conversation(&path);
-                }
-            } else {
-                plan.seed = live;
-            }
+        };
+        plan.last_turn_id = point
+            .get("lastTurnId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        plan.seed = items_before_user(&live, before).ok_or_else(|| {
+            bad(
+                StatusCode::CONFLICT,
+                "that message is not in the source's visible history",
+            )
+        })?;
+    } else if live.is_empty() {
+        if let Some(path) = plan
+            .thread
+            .as_deref()
+            .and_then(crate::providers::codex_rollout::rollout_for_thread)
+        {
+            plan.seed = crate::providers::codex_rollout::replay_conversation(&path);
         }
-        other => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                format!("forking is not supported for {other} sessions"),
-            ))
-        }
+    } else {
+        plan.seed = live;
     }
     Ok(plan)
 }
@@ -1073,6 +1108,7 @@ pub(crate) fn start_native_managed(
     persisted_selection: Option<crate::session::windows::PersistedModelSelection>,
 ) -> bool {
     let session_id = session_id.to_string();
+    let adapter = crate::providers::adapter::managed_adapter(&payload.provider);
     // Codex row publication and driver ownership are one transaction. Other
     // providers retain their existing claim points and lifecycle behavior.
     let is_codex = payload.provider == Provider::Codex;
@@ -1081,7 +1117,7 @@ pub(crate) fn start_native_managed(
         // Same attribution stamp as the PTY path, and for the same reason. Only
         // Claude has per-config-root accounts, so recording it for a codex/copilot
         // session would assert something that has no meaning there.
-        if payload.provider.is_claude() {
+        if adapter.is_some_and(|adapter| adapter.bills_claude_account()) {
             store.set_config_root(
                 &session_id,
                 &crate::session::account_usage::root_from_spawn_env(&payload.env),
@@ -1118,32 +1154,6 @@ pub(crate) fn start_native_managed(
             }
         }
         match payload.provider.as_str() {
-            // Claude over the headless stream-json transport (2nd claude
-            // transport; the PTY path on `/sessions/spawn` is untouched). The
-            // transport is stamped *before* the driver starts so `ingest`'s hooks
-            // guard and the first snapshot already see it.
-            "claude" => {
-                store.set_transport(&session_id, crate::session::state::Transport::Stream);
-                crate::providers::claude_stream::spawn_session(
-                    store.clone(),
-                    conv.clone(),
-                    crate::providers::claude_stream::SpawnConfig {
-                        session_id: session_id.clone(),
-                        cwd: payload.cwd.clone(),
-                        bin,
-                        model: payload.model.clone(),
-                        effort: payload.effort.clone(),
-                        permission_mode: payload.permission_mode.clone(),
-                        resume: payload.resume.clone(),
-                        fork_session: fork.is_some(),
-                        resume_at: fork.as_ref().and_then(|plan| plan.resume_at.clone()),
-                        extra_args: payload.extra_args.clone(),
-                        env: payload.env.clone(),
-                        yolo: payload.yolo,
-                        facade,
-                    },
-                );
-            }
             "codex" => {
                 // Resume: rejoin the prior life's app-server thread (persisted in
                 // the codex-threads sidecar) and pre-seed the conversation from its
@@ -1220,7 +1230,7 @@ pub(crate) fn start_native_managed(
                     },
                 )
             }
-            _ => crate::providers::adapter::managed_adapter(&payload.provider)
+            _ => adapter
                 .expect("handle_managed admits only providers with a managed adapter")
                 .spawn(crate::providers::adapter::ManagedLaunch {
                     store,

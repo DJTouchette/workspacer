@@ -233,8 +233,12 @@ static UNKNOWN: UnknownAdapter = UnknownAdapter;
 ///
 /// Claude over anything but the stream transport is the PTY driver (the
 /// engine only ever stamps `Pty` or `Stream`).
-pub fn adapter_for(provider: &Provider, _transport: &Transport) -> &'static dyn ProviderAdapter {
-    managed_adapter(provider).unwrap_or(&UNKNOWN)
+pub fn adapter_for(provider: &Provider, transport: &Transport) -> &'static dyn ProviderAdapter {
+    match provider {
+        Provider::Claude if transport.is_stream() => &super::claude_stream::ADAPTER,
+        Provider::Claude => &super::claude_pty::ADAPTER,
+        other => managed_adapter(other).unwrap_or(&UNKNOWN),
+    }
 }
 
 /// The adapter driving `state`.
@@ -248,6 +252,7 @@ pub fn session_adapter(state: &SessionState) -> &'static dyn ProviderAdapter {
 /// through `/sessions/spawn`).
 pub fn managed_adapter(provider: &Provider) -> Option<&'static dyn ProviderAdapter> {
     Some(match provider {
+        Provider::Claude => &super::claude_stream::ADAPTER,
         Provider::Copilot => &super::copilot::ADAPTER,
         Provider::Antigravity => &super::antigravity::ADAPTER,
         Provider::OpenCode => &super::opencode::ADAPTER,
@@ -273,5 +278,23 @@ mod tests {
         assert!(managed_adapter(&Provider::from("gemini")).is_none());
         let unknown = adapter_for(&Provider::from("gemini"), &Transport::Stream);
         assert!(!unknown.lists_models() && !unknown.stops_when_idle());
+
+        // Claude has two drivers; a managed Claude launch is the stream one.
+        let pty = adapter_for(&Provider::Claude, &Transport::Pty);
+        let stream = adapter_for(&Provider::Claude, &Transport::Stream);
+        assert!(std::ptr::eq(
+            managed_adapter(&Provider::Claude).unwrap() as *const dyn ProviderAdapter as *const u8,
+            stream as *const dyn ProviderAdapter as *const u8,
+        ));
+        assert!(pty.pty_model_command() && !stream.pty_model_command());
+        assert!(stream.interrupt_receipts() && !pty.interrupt_receipts());
+        assert!(stream.stamps_message_uuids() && !pty.stamps_message_uuids());
+        assert!(stream.stops_when_idle() && !pty.stops_when_idle());
+        assert_eq!(stream.image_use(), ImageUse::Inline);
+        assert_eq!(pty.image_use(), ImageUse::Markers);
+        for claude in [pty, stream] {
+            assert!(claude.writes_claude_transcript() && claude.bills_claude_account());
+            assert!(!claude.lists_models());
+        }
     }
 }
