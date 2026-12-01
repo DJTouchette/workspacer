@@ -7,3 +7,5 @@ pub struct TopologyState {
     /// snapshot, local and forwarded from peers; see [`Live`].
     pub hosts_live: Live,
 }
+
+crate::typed_slots!(TopologyState {});

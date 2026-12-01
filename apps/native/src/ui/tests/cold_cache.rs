@@ -67,8 +67,11 @@ fn show(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, session: 
                     view.sessions.selected = Some("a".into());
                     view.sessions.roster = Arc::new(vec![session]);
                     // The hub's open set lists it, not ended: Paused.
-                    view.sessions.open = Some(Arc::new(
-                        serde_json::json!({"version":1,"open":{"a":1},"ended":{}}),
+                    view.sessions.set_open(Some(
+                        wks_native::wire::dto::session_sets::open_set(
+                            &serde_json::json!({"version":1,"open":{"a":1},"ended":{}}),
+                        )
+                        .unwrap(),
                     ));
                     view
                 }),

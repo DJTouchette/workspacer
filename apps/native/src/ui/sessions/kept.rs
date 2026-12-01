@@ -19,12 +19,7 @@ impl Workspace {
     pub(in crate::ui) fn paused(&self, session: &Session) -> bool {
         session.stopped()
             && session.provider.launchable()
-            && self
-                .view
-                .sessions
-                .open
-                .as_ref()
-                .is_some_and(|open| wks_native::features::open_paused(open, session.id.as_str()))
+            && self.view.sessions.is_paused(session.id.as_str())
     }
 
     /// The composer's next message resumes this stopped session: it is
@@ -68,9 +63,11 @@ impl Workspace {
     pub(in crate::ui) fn finished_unseen(&self, session: &Session) -> bool {
         !session.busy()
             && !session.starting()
-            && self.view.sessions.unseen.as_ref().is_some_and(|doc| {
-                wks_native::features::unseen_since(doc, session.id.as_str()).is_some()
-            })
+            && self
+                .view
+                .sessions
+                .unseen_since(session.id.as_str())
+                .is_some()
     }
 
     pub(in crate::ui) fn status_of<'a>(&self, session: &'a Session, p: Palette) -> (&'a str, u32) {

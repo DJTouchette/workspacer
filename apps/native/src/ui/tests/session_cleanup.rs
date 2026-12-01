@@ -9,12 +9,12 @@ use super::*;
 use serde_json::Value;
 use wks_native::features::{Request, RequestState};
 
-fn open_doc(cleanup: Option<Value>) -> Arc<Value> {
+fn open_doc(cleanup: Option<Value>) -> wks_native::sessions::sets::OpenSet {
     let mut doc = serde_json::json!({"version":3,"open":{"a":1},"ended":{"a":2}});
     if let Some(cleanup) = cleanup {
         doc["cleanup"] = cleanup;
     }
-    Arc::new(doc)
+    wks_native::wire::dto::session_sets::open_set(&doc).unwrap()
 }
 
 fn base(cleanup: Option<Value>) -> View {
@@ -28,7 +28,7 @@ fn base(cleanup: Option<Value>) -> View {
         ..Default::default()
     }]);
     view.sessions.selected = Some("a".into());
-    view.sessions.open = Some(open_doc(cleanup));
+    view.sessions.set_open(Some(open_doc(cleanup)));
     view
 }
 
@@ -72,16 +72,14 @@ fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Request>
 }
 
 fn reply(view: &mut View, key: &'static str, number: u64, request: Request, value: Value) {
-    view.requests.insert(
-        key,
-        RequestState {
-            number,
-            request,
-            loading: false,
-            value: Arc::new(value),
-            error: None,
-        },
-    );
+    assert_eq!(key, request.key());
+    view.put_request(RequestState {
+        number,
+        request,
+        loading: false,
+        value: Arc::new(value),
+        error: None,
+    });
 }
 
 #[gpui::test]
@@ -100,7 +98,7 @@ fn the_banner_follows_the_hub_document(cx: &mut TestAppContext) {
     }
     // A hub without the open set at all.
     let mut view = base(None);
-    view.sessions.open = None;
+    view.sessions.set_open(None);
     show(&workspace, &mut visual, view);
     assert_eq!(prompt(&workspace, &visual), None);
     assert!(visual.debug_bounds("cleanup-banner").is_none());

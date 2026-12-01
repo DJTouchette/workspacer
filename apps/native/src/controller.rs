@@ -424,6 +424,74 @@ impl View {
     pub fn may_call(&self, method: &str) -> bool {
         self.shell.may_call(method)
     }
+
+    /// Where request `key` stands, whether its slot is typed (on a context's
+    /// slice) or still keyed in [`Self::requests`].
+    pub fn status(&self, key: &str) -> Option<crate::features::Status<'_>> {
+        match self.slot(key) {
+            Some(slot) => slot.status(),
+            None => self
+                .requests
+                .get(key)
+                .map(crate::features::RequestState::status),
+        }
+    }
+
+    /// Request `key` is in flight.
+    pub fn loading(&self, key: &str) -> bool {
+        self.status(key).is_some_and(|s| s.loading)
+    }
+
+    /// Hold `state` in its request's slot, typed or keyed, as the controller
+    /// does when a request finishes (tests and fixtures build views this way).
+    pub fn put_request(&mut self, state: crate::features::RequestState) {
+        let key = state.request.key();
+        if matches!(key, "projects" | "project-save" | "project-touch") && state.error.is_none() {
+            self.workspace
+                .adopt_registry(crate::wire::dto::workspace::registry(&state.value));
+        }
+        match self.slot_mut(key) {
+            Some(slot) => slot.put(state),
+            None => {
+                self.requests.insert(key, state);
+            }
+        }
+    }
+
+    /// The typed slot for request `key`, on whichever slice owns it.
+    fn slot(&self, key: &str) -> Option<&dyn crate::features::AnySlot> {
+        None.or_else(|| self.fleet.slot(key))
+            .or_else(|| self.topology.slot(key))
+            .or_else(|| self.workspace.slot(key))
+            .or_else(|| self.sessions.slot(key))
+            .or_else(|| self.launch.slot(key))
+            .or_else(|| self.shell.slot(key))
+    }
+
+    /// [`Self::slot`], to drive.
+    fn slot_mut(&mut self, key: &str) -> Option<&mut dyn crate::features::AnySlot> {
+        None.or(self.fleet.slot_mut(key))
+            .or(self.topology.slot_mut(key))
+            .or(self.workspace.slot_mut(key))
+            .or(self.sessions.slot_mut(key))
+            .or(self.launch.slot_mut(key))
+            .or(self.shell.slot_mut(key))
+    }
+
+    /// Every typed slot's key.
+    fn slot_keys() -> impl Iterator<Item = &'static str> {
+        [
+            crate::fleet::state::FleetState::SLOT_KEYS,
+            crate::topology::state::TopologyState::SLOT_KEYS,
+            crate::workspace::state::WorkspaceState::SLOT_KEYS,
+            crate::sessions::state::SessionsState::SLOT_KEYS,
+            crate::launch::state::LaunchState::SLOT_KEYS,
+            crate::shell::state::ShellState::SLOT_KEYS,
+        ]
+        .into_iter()
+        .flatten()
+        .copied()
+    }
 }
 
 /// One entry of a hello's method list: `*` (everything), an exact method, or
@@ -1259,7 +1327,7 @@ impl ControllerLoop {
                 | "provider-cli-update-claude"
                 | "provider-cli-update-codex"
                 | "provider-cli-update-antigravity"
-        ) && self.view.requests.get(key).is_some_and(|s| {
+        ) && self.view.status(key).is_some_and(|s| {
             // A rewind PREVIEW changes nothing: a newer one (another message,
             // or a retry) supersedes it. Only a real rewind is never recalled.
             s.loading
@@ -1289,46 +1357,46 @@ impl ControllerLoop {
         }
         // Re-checking the same folder keeps the last answer up (the New Agent
         // form asks on every open) instead of blanking it to a spinner.
-        let previous = match (&request, self.view.requests.get(key)) {
-            (
-                crate::features::Request::InspectProject { path },
-                Some(crate::features::RequestState {
-                    request: crate::features::Request::InspectProject { path: before },
-                    value,
-                    error: None,
-                    ..
-                }),
-            ) if path == before => value.clone(),
-            // A refresh of the same pull request keeps its threads on screen.
-            (
-                crate::features::Request::PrThreads { url },
-                Some(crate::features::RequestState {
-                    request: crate::features::Request::PrThreads { url: before },
-                    value,
-                    ..
-                }),
-            ) if url == before => value.clone(),
-            // Hosts' launch targets and project links stay on screen while a
-            // re-read (another folder, a refresh, a link change) is running.
-            (
-                crate::features::Request::QueueTargets { .. }
-                | crate::features::Request::ProjectLinks,
-                Some(crate::features::RequestState {
-                    value, error: None, ..
-                }),
-            ) => value.clone(),
-            _ => Arc::new(Value::Null),
-        };
-        self.view.requests.insert(
-            key,
-            crate::features::RequestState {
-                number,
-                request: request.clone(),
-                loading: true,
-                value: previous,
-                error: None,
-            },
-        );
+        let keep = self.view.status(key).is_some_and(|before| {
+            match (&request, before.request) {
+                (
+                    crate::features::Request::InspectProject { path },
+                    crate::features::Request::InspectProject { path: was },
+                ) => path == was && before.error.is_none(),
+                // A refresh of the same pull request keeps its threads on screen.
+                (
+                    crate::features::Request::PrThreads { url },
+                    crate::features::Request::PrThreads { url: was },
+                ) => url == was,
+                // Hosts' launch targets and project links stay on screen while a
+                // re-read (another folder, a refresh, a link change) is running.
+                (
+                    crate::features::Request::QueueTargets { .. }
+                    | crate::features::Request::ProjectLinks,
+                    _,
+                ) => before.error.is_none(),
+                _ => false,
+            }
+        });
+        match self.view.slot_mut(key) {
+            Some(slot) => slot.begin(number, request.clone(), keep),
+            None => {
+                let previous = match self.view.requests.get(key) {
+                    Some(before) if keep => before.value.clone(),
+                    _ => Arc::new(Value::Null),
+                };
+                self.view.requests.insert(
+                    key,
+                    crate::features::RequestState {
+                        number,
+                        request: request.clone(),
+                        loading: true,
+                        value: previous,
+                        error: None,
+                    },
+                );
+            }
+        }
         let backend = self.backend.clone();
         let epoch = self.epoch;
         self.push_in_flight(Box::pin(async move {
@@ -1693,6 +1761,9 @@ impl ControllerLoop {
             "file-preview",
         ] {
             self.view.requests.remove(key);
+            if let Some(slot) = self.view.slot_mut(key) {
+                slot.clear();
+            }
             if let Some(abort) = self.request_aborts.remove(key) {
                 abort.abort();
             }
@@ -1715,68 +1786,38 @@ impl ControllerLoop {
     /// Adopt a `sessionArchive` document unless an equal or newer one is
     /// already held (a reply can land after the change event it caused).
     fn apply_archive(&mut self, data: &Value) {
-        let Ok(document) = crate::features::archive_document(data.clone()) else {
+        let Ok(set) = crate::wire::dto::session_sets::archive_set(data) else {
             return;
         };
-        let version = document["version"].as_i64().unwrap_or(0);
-        if !self.archive_resync
-            && self
-                .view
-                .sessions
-                .archive
-                .as_ref()
-                .is_some_and(|held| held["version"].as_i64().unwrap_or(0) >= version)
-        {
-            return;
+        if self.view.sessions.adopt_archive(set, self.archive_resync) {
+            self.archive_resync = false;
+            self.dirty = true;
         }
-        self.archive_resync = false;
-        self.view.sessions.archive = Some(Arc::new(document));
-        self.dirty = true;
     }
 
     /// Adopt a `sessionSeen` document unless an equal or newer one is held,
     /// like [`Self::apply_archive`].
     fn apply_unseen(&mut self, data: &Value) {
-        let Ok(document) = crate::features::unseen_document(data.clone()) else {
+        let Ok(set) = crate::wire::dto::session_sets::unseen_set(data) else {
             return;
         };
-        let version = document["version"].as_i64().unwrap_or(0);
-        if !self.unseen_resync
-            && self
-                .view
-                .sessions
-                .unseen
-                .as_ref()
-                .is_some_and(|held| held["version"].as_i64().unwrap_or(0) >= version)
-        {
-            return;
+        if self.view.sessions.adopt_unseen(set, self.unseen_resync) {
+            self.unseen_resync = false;
+            self.dirty = true;
         }
-        self.unseen_resync = false;
-        self.view.sessions.unseen = Some(Arc::new(document));
-        self.dirty = true;
     }
 
     /// Adopt a `sessionOpen` document unless an equal or newer one is held,
     /// like [`Self::apply_archive`]. Anything that is not the document shape
     /// (an older hub's error object, say) is ignored.
     fn apply_open(&mut self, data: &Value) {
-        let Ok(document) = crate::features::open_document(data.clone()) else {
+        let Ok(set) = crate::wire::dto::session_sets::open_set(data) else {
             return;
         };
-        let version = document["version"].as_i64().unwrap_or(0);
-        if !self.open_resync
-            && self
-                .view
-                .sessions
-                .open
-                .as_ref()
-                .is_some_and(|held| held["version"].as_i64().unwrap_or(0) >= version)
-        {
-            return;
+        if self.view.sessions.adopt_open(set, self.open_resync) {
+            self.open_resync = false;
+            self.dirty = true;
         }
-        self.open_resync = false;
-        self.view.sessions.open = Some(Arc::new(document));
-        self.dirty = true;
     }
 
     /// Fold one older `sessions.history` page into the `recent` list, if
@@ -1866,10 +1907,16 @@ impl ControllerLoop {
         crate::launch::model_catalog::forget_alias_guesses();
         self.view.shell.connected = false;
         self.view.shell.ui_requests.clear();
+        const LOST: &str = "Connection lost. Check the result before retrying.";
         for state in self.view.requests.values_mut() {
             if state.loading {
                 state.loading = false;
-                state.error = Some("Connection lost. Check the result before retrying.".into());
+                state.error = Some(LOST.into());
+            }
+        }
+        for key in View::slot_keys() {
+            if let Some(slot) = self.view.slot_mut(key) {
+                slot.lose(LOST);
             }
         }
         self.view.launch.catalog.loading = false;
@@ -2000,7 +2047,7 @@ impl ControllerLoop {
                 } else if topic == events::SESSION_ARCHIVE_CHANGED {
                     self.apply_archive(&data);
                 } else if topic == events::PROJECT_GROUPS_CHANGED {
-                    if self.view.requests.contains_key("project-groups") {
+                    if self.view.status("project-groups").is_some() {
                         self.request(crate::features::Request::ProjectGroups);
                     }
                 } else if topic == events::SESSION_OPEN_CHANGED {
@@ -2468,11 +2515,7 @@ impl ControllerLoop {
                 let key = request.key();
                 if epoch != self.epoch
                     || (!matches!(key, "project-touch" | "archive-set")
-                        && self
-                            .view
-                            .requests
-                            .get(key)
-                            .is_none_or(|s| s.number != number))
+                        && self.view.status(key).is_none_or(|s| s.number != number))
                 {
                     return;
                 }
@@ -2481,18 +2524,10 @@ impl ControllerLoop {
                     Err(e) => (Value::Null, Some(e.to_string())),
                 };
                 let value = Arc::new(value);
-                if matches!(key, "projects" | "project-save" | "project-touch")
-                    && error.is_none()
-                    && value["revision"].as_u64().unwrap_or(0)
-                        > self
-                            .view
-                            .workspace
-                            .registry
-                            .as_ref()
-                            .and_then(|v| v["revision"].as_u64())
-                            .unwrap_or(0)
-                {
-                    self.view.workspace.registry = Some(value.clone());
+                if matches!(key, "projects" | "project-save" | "project-touch") && error.is_none() {
+                    self.view
+                        .workspace
+                        .adopt_registry(crate::wire::dto::workspace::registry(&value));
                 }
                 if matches!(key, "archive" | "archive-set") && error.is_none() {
                     self.apply_archive(&value);
@@ -2585,16 +2620,21 @@ impl ControllerLoop {
                         self.view.workspace.touch_receipts.pop_front();
                     }
                 }
-                self.view.requests.insert(
-                    key,
-                    crate::features::RequestState {
-                        number,
-                        request,
-                        loading: false,
-                        value,
-                        error,
-                    },
-                );
+                match self.view.slot_mut(key) {
+                    Some(slot) => slot.finish(number, request, &value, error),
+                    None => {
+                        self.view.requests.insert(
+                            key,
+                            crate::features::RequestState {
+                                number,
+                                request,
+                                loading: false,
+                                value,
+                                error,
+                            },
+                        );
+                    }
+                }
             }
             Completion::Models(epoch, number, result) => {
                 if epoch != self.epoch || number != self.catalog_number {
@@ -2822,20 +2862,16 @@ impl ControllerLoop {
                 // The hub caches its report for a minute, so most polls
                 // repeat the last one; only a change republishes.
                 let (usage, usage_error) = match result {
-                    Ok(report) => (Some(report), None),
+                    Ok(report) => (Some(crate::wire::dto::usage::usage_report(&report)), None),
                     Err(error) => (
-                        self.view.usage.report.as_deref().cloned(),
+                        self.view.usage.report().cloned(),
                         Some(crate::conversation::presentation::head(
                             &error.to_string(),
                             200,
                         )),
                     ),
                 };
-                if usage.as_ref() != self.view.usage.report.as_deref()
-                    || usage_error != self.view.usage.error
-                {
-                    self.view.usage.report = usage.map(Arc::new);
-                    self.view.usage.error = usage_error;
+                if self.view.usage.settle(usage, usage_error) {
                     self.dirty = true;
                 }
             }

@@ -9,17 +9,20 @@ fn fleet(sessions: Vec<Session>, selected: &str) -> View {
     view.shell.connected = true;
     view.sessions.selected = Some(selected.into());
     view.sessions.roster = Arc::new(sessions);
-    view.sessions.open = Some(open_set(&["a"], &[]));
+    view.sessions.set_open(Some(open_set(&["a"], &[])));
     view
 }
 
-fn open_set(open: &[&str], ended: &[&str]) -> Arc<serde_json::Value> {
+fn open_set(open: &[&str], ended: &[&str]) -> wks_native::sessions::sets::OpenSet {
     let ids = |ids: &[&str]| {
         ids.iter()
             .map(|id| (id.to_string(), serde_json::json!(1)))
             .collect::<serde_json::Map<_, _>>()
     };
-    Arc::new(serde_json::json!({"version":1,"open":ids(open),"ended":ids(ended)}))
+    wks_native::wire::dto::session_sets::open_set(
+        &serde_json::json!({"version":1,"open":ids(open),"ended":ids(ended)}),
+    )
+    .unwrap()
 }
 
 fn session(id: &str, state: &str) -> Session {
@@ -54,7 +57,8 @@ fn paused_and_ended_follow_the_hub_open_set(cx: &mut TestAppContext) {
     // `a` stopped while open (the app closed): Paused. `b` is open but the
     // hub saw it end on purpose: Ended, still listed. `c` is not open.
     let mut view = fleet(sessions.clone(), "a");
-    view.sessions.open = Some(open_set(&["a", "b", "d"], &["b"]));
+    view.sessions
+        .set_open(Some(open_set(&["a", "b", "d"], &["b"])));
     show(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| {
         let p = this.palette();
@@ -74,7 +78,7 @@ fn paused_and_ended_follow_the_hub_open_set(cx: &mut TestAppContext) {
     // A hub without the shared open set (or before its first read) pauses
     // nothing; there is no local fallback list.
     let mut view = fleet(sessions, "a");
-    view.sessions.open = None;
+    view.sessions.set_open(None);
     show(&workspace, &mut visual, view);
     workspace.read_with(&visual, |this, _| {
         assert!(this.view.sessions.roster.iter().all(|s| !this.paused(s)));
@@ -173,7 +177,7 @@ fn history_resume_opens_the_transcript_and_the_next_message_resumes(cx: &mut Tes
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     // "b" ended on purpose: not paused, so only History's Resume reopens it.
     let mut view = fleet(vec![session("a", "stopped"), session("b", "stopped")], "a");
-    view.sessions.open = Some(open_set(&["a", "b"], &["b"]));
+    view.sessions.set_open(Some(open_set(&["a", "b"], &["b"])));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(view.clone()), window, cx);

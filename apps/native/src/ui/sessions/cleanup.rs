@@ -38,12 +38,7 @@ impl Workspace {
         if self.demo || !self.view.shell.connected {
             return None;
         }
-        let ended = self
-            .view
-            .sessions
-            .open
-            .as_deref()
-            .and_then(wks_native::features::cleanup_suggested)?;
+        let ended = self.view.sessions.cleanup_suggested()?;
         let busy = ["session-cleanup", "session-snooze"]
             .iter()
             .any(|key| self.view.requests.get(key).is_some_and(|s| s.loading));

@@ -399,7 +399,11 @@ mod tests {
     #[test]
     fn rows_file_under_their_saved_project_including_subfolders() {
         let registry = registry(&[("/work/app", Some("App")), ("/work/app/web", None)]);
-        let known = projects::list(Some(&registry), &[], &[]);
+        let known = projects::list(
+            Some(&crate::wire::dto::workspace::registry(&registry)),
+            &[],
+            &[],
+        );
         let groups = group(
             vec![
                 entry("a", "/work/app", 10),
@@ -423,7 +427,11 @@ mod tests {
     #[test]
     fn hub_worktrees_join_the_project_their_repository_is_named_after() {
         let registry = registry(&[("/home/u/Work/workspacer", None)]);
-        let mut known = projects::list(Some(&registry), &[], &[]);
+        let mut known = projects::list(
+            Some(&crate::wire::dto::workspace::registry(&registry)),
+            &[],
+            &[],
+        );
         let root = "/home/u/.workspacer/worktrees";
         let groups = group(
             vec![
@@ -483,7 +491,11 @@ mod tests {
     #[test]
     fn claude_code_worktrees_and_live_lineage_find_their_repository() {
         let registry = registry(&[("/work/app", Some("App"))]);
-        let known = projects::list(Some(&registry), &[], &[]);
+        let known = projects::list(
+            Some(&crate::wire::dto::workspace::registry(&registry)),
+            &[],
+            &[],
+        );
         let mut managed = entry("child", "/trees/app-x/worker", 9);
         managed.home = Some("/work/app".into());
         let groups = group(
@@ -505,7 +517,11 @@ mod tests {
             "/home/u/.workspacer/worktrees/app/pinned",
             Some("Pinned tree"),
         )]);
-        let known = projects::list(Some(&registry), &[], &[]);
+        let known = projects::list(
+            Some(&crate::wire::dto::workspace::registry(&registry)),
+            &[],
+            &[],
+        );
         let groups = group(
             vec![
                 entry("a", "/tmp/scratch", 3),
@@ -559,7 +575,11 @@ mod tests {
     #[test]
     fn search_matches_title_project_folder_provider_and_model() {
         let registry = registry(&[("/work/app", Some("Storefront"))]);
-        let known = projects::list(Some(&registry), &[], &[]);
+        let known = projects::list(
+            Some(&crate::wire::dto::workspace::registry(&registry)),
+            &[],
+            &[],
+        );
         let mut codex = entry("x", "/work/app/api", 2);
         codex.session.provider = "codex".into();
         codex.session.model = "gpt-5.5-codex".into();

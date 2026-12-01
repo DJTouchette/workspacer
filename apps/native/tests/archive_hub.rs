@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use wks_native::{
     controller::{Command, Controller, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
-    features::{Request, archive_contains},
+    features::Request,
 };
 
 async fn until(controller: &Controller, what: &str, check: impl Fn(&View) -> bool) -> Arc<View> {
@@ -36,7 +36,7 @@ async fn start(root: &std::path::Path) -> (EmbeddedBackend, Controller) {
         .unwrap();
     let controller = host.controller();
     until(&controller, "the shared archive read", |v| {
-        v.shell.connected && v.sessions.archive.is_some()
+        v.shell.connected && v.sessions.archive().is_some()
     })
     .await;
     (host, controller)
@@ -68,10 +68,7 @@ async fn native_archive_is_the_hubs_shared_document_and_survives_restart() {
         "{:?}",
         view.sessions.archive_receipts[0].error
     );
-    assert!(archive_contains(
-        view.sessions.archive.as_ref().unwrap(),
-        "native-archived"
-    ));
+    assert!(view.sessions.is_archived("native-archived"));
     // Persisted where every client of this hub (the web included) reads it.
     let disk = std::fs::read_to_string(root.join("state/hub/session-archive.json")).unwrap();
     assert!(disk.contains("native-archived"), "{disk}");
@@ -81,10 +78,7 @@ async fn native_archive_is_the_hubs_shared_document_and_survives_restart() {
     // A restarted host — a reconnecting client — still hides it.
     let (host, controller) = start(&root).await;
     let view = controller.views.borrow().clone();
-    assert!(archive_contains(
-        view.sessions.archive.as_ref().unwrap(),
-        "native-archived"
-    ));
+    assert!(view.sessions.is_archived("native-archived"));
     controller
         .command(Command::Request(Request::SetArchive {
             session: "native-archived".into(),
@@ -93,9 +87,8 @@ async fn native_archive_is_the_hubs_shared_document_and_survives_restart() {
         .unwrap();
     let view = until(&controller, "the restore", |v| {
         v.sessions
-            .archive
-            .as_ref()
-            .is_some_and(|d| !archive_contains(d, "native-archived"))
+            .archive()
+            .is_some_and(|d| !d.contains("native-archived"))
     })
     .await;
     assert!(

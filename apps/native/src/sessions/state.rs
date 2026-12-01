@@ -6,11 +6,13 @@ use std::{
     sync::Arc,
 };
 
-use serde_json::Value;
-
 use crate::controller::Action;
 use crate::kernel::{AgentId, SessionId};
-use crate::sessions::{session::Session, terminal};
+use crate::sessions::{
+    session::Session,
+    sets::{ArchiveSet, OpenSet, UnseenSet},
+    terminal,
+};
 
 #[derive(Clone, Debug, Default)]
 pub struct SessionsState {
@@ -23,26 +25,110 @@ pub struct SessionsState {
     /// When set, the conversation shows this subagent, not the selected
     /// session; the parent stays `selected`.
     pub child: Option<ChildTarget>,
-    /// The hub's shared archived-session document (newest version seen), or
-    /// `None` while unknown or when this hub predates shared archives.
-    pub archive: Option<Arc<Value>>,
+    /// The hub's shared archive (newest version seen), or `None` while
+    /// unknown or when this hub predates shared archives.
+    archive: Option<Arc<ArchiveSet>>,
     /// Last 128 completed archive/restore requests.
     pub archive_receipts: VecDeque<ArchiveReceipt>,
-    /// The hub's shared open-session document (`sessionOpen.get`, newest
-    /// version seen): `{version, open: {sessionId: sinceMs}}`. A stopped
-    /// session listed here is Paused. `None` until a read succeeds, and for
-    /// hubs that predate the shared open set (then nothing reads as Paused).
-    pub open: Option<Arc<Value>>,
-    /// The hub's shared finished-turn document (`sessionSeen.get`, newest
-    /// version seen): `{version, unseen: {sessionId: finishedAtMs}}`. `None`
-    /// until a read succeeds, and for hubs that predate it (then no session
-    /// reads as finished-unseen).
-    pub unseen: Option<Arc<Value>>,
+    /// The hub's shared open-session set (`sessionOpen.get`, newest version
+    /// seen). `None` until a read succeeds, and for hubs that predate it
+    /// (then nothing reads as Paused).
+    open: Option<Arc<OpenSet>>,
+    /// The hub's shared finished-turn marks (`sessionSeen.get`, newest
+    /// version seen). `None` until a read succeeds, and for hubs that predate
+    /// them (then no session reads as finished-unseen).
+    unseen: Option<Arc<UnseenSet>>,
     /// Each agent's shell, by agent session id. Shell sessions themselves
     /// never appear in `roster`.
     pub terminals: BTreeMap<SessionId, terminal::Terminal>,
     /// Shell output waiting for the window (shared, not snapshotted).
     pub terminal_feed: Arc<terminal::Feed>,
+}
+
+crate::typed_slots!(SessionsState {});
+
+impl SessionsState {
+    /// The hub's shared archive, once read (and when the hub keeps one).
+    pub fn archive(&self) -> Option<&ArchiveSet> {
+        self.archive.as_deref()
+    }
+
+    /// The hub's shared open-session set, once read.
+    pub fn open_set(&self) -> Option<&OpenSet> {
+        self.open.as_deref()
+    }
+
+    /// The hub's finished-turn marks, once read.
+    pub fn unseen_set(&self) -> Option<&UnseenSet> {
+        self.unseen.as_deref()
+    }
+
+    /// Whether the hub's shared archive hides `session` (false while unknown).
+    pub fn is_archived(&self, session: &str) -> bool {
+        self.archive().is_some_and(|set| set.contains(session))
+    }
+
+    /// Whether the hub's open set says `session` stopped while open without
+    /// ending on purpose; see [`OpenSet::paused`]. False while unknown.
+    pub fn is_paused(&self, session: &str) -> bool {
+        self.open_set().is_some_and(|set| set.paused(session))
+    }
+
+    /// When `session` ended a turn no client has opened since.
+    pub fn unseen_since(&self, session: &str) -> Option<i64> {
+        self.unseen_set()?.since(session)
+    }
+
+    /// The hub's cleanup prompt: how many ended sessions sit on the sidebar,
+    /// when it suggests tidying them.
+    pub fn cleanup_suggested(&self) -> Option<u64> {
+        self.open_set()?.cleanup_suggested
+    }
+
+    /// Replace the held archive outright (tests, demo views).
+    pub fn set_archive(&mut self, set: Option<ArchiveSet>) {
+        self.archive = set.map(Arc::new);
+    }
+
+    /// Replace the held open-session set outright (tests, demo views).
+    pub fn set_open(&mut self, set: Option<OpenSet>) {
+        self.open = set.map(Arc::new);
+    }
+
+    /// Replace the held finished-turn marks outright (tests, demo views).
+    pub fn set_unseen(&mut self, set: Option<UnseenSet>) {
+        self.unseen = set.map(Arc::new);
+    }
+
+    /// Adopt `set` unless an equal or newer version is held (a reply can
+    /// land after the change event it caused); `force` adopts it whatever
+    /// its version (after a reconnect, a restarted hub may count from zero).
+    /// Returns whether it was adopted.
+    pub fn adopt_archive(&mut self, set: ArchiveSet, force: bool) -> bool {
+        adopt(&mut self.archive, set, |s| s.version, force)
+    }
+
+    /// [`Self::adopt_archive`] for the open-session set.
+    pub fn adopt_open(&mut self, set: OpenSet, force: bool) -> bool {
+        adopt(&mut self.open, set, |s| s.version, force)
+    }
+
+    /// [`Self::adopt_archive`] for the finished-turn marks.
+    pub fn adopt_unseen(&mut self, set: UnseenSet, force: bool) -> bool {
+        adopt(&mut self.unseen, set, |s| s.version, force)
+    }
+}
+
+fn adopt<T>(held: &mut Option<Arc<T>>, next: T, version: fn(&T) -> i64, force: bool) -> bool {
+    if !force
+        && held
+            .as_deref()
+            .is_some_and(|h| version(h) >= version(&next))
+    {
+        return false;
+    }
+    *held = Some(Arc::new(next));
+    true
 }
 
 /// A provider-native subagent of a session (Claude's Task/Agent children).

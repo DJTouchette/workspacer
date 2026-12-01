@@ -1205,7 +1205,8 @@ impl Request {
                         .await?,
                 )?;
                 ensure!(
-                    archive_contains(&document, session) == *archived,
+                    crate::wire::dto::session_sets::archive_set(&document)?.contains(session)
+                        == *archived,
                     "The hub did not save the archive change; try again"
                 );
                 Ok(document)
@@ -1873,6 +1874,219 @@ pub struct RequestState {
     pub error: Option<String>,
 }
 
+impl RequestState {
+    /// This state without its answer, for code that only needs to know where
+    /// the request stands.
+    pub fn status(&self) -> Status<'_> {
+        Status {
+            number: self.number,
+            request: &self.request,
+            loading: self.loading,
+            error: self.error.as_deref(),
+        }
+    }
+}
+
+/// Where a request slot stands, whatever its answer's type: the latest
+/// request's number (start order) and parameters, whether it is in flight,
+/// and why it failed.
+#[derive(Clone, Copy, Debug)]
+pub struct Status<'a> {
+    pub number: u64,
+    pub request: &'a Request,
+    pub loading: bool,
+    pub error: Option<&'a str>,
+}
+
+/// A request slot whose answer is parsed into `T` where the request
+/// completes (the controller), so views read a domain type rather than the
+/// hub's JSON. It keeps [`RequestState`]'s semantics: `number` orders
+/// requests, `loading` covers the latest one, `error` is why it failed, and
+/// `value` is the latest answer (kept through a reload only where the
+/// controller says so).
+#[derive(Debug)]
+pub struct Slot<T> {
+    pub number: u64,
+    /// The latest request; `None` until one is made.
+    pub request: Option<Request>,
+    pub loading: bool,
+    pub value: Option<Arc<T>>,
+    pub error: Option<String>,
+}
+
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Self {
+            number: 0,
+            request: None,
+            loading: false,
+            value: None,
+            error: None,
+        }
+    }
+}
+
+impl<T> Clone for Slot<T> {
+    fn clone(&self) -> Self {
+        Self {
+            number: self.number,
+            request: self.request.clone(),
+            loading: self.loading,
+            value: self.value.clone(),
+            error: self.error.clone(),
+        }
+    }
+}
+
+impl<T> Slot<T> {
+    /// Where the slot stands; `None` until a request is made.
+    pub fn status(&self) -> Option<Status<'_>> {
+        Some(Status {
+            number: self.number,
+            request: self.request.as_ref()?,
+            loading: self.loading,
+            error: self.error.as_deref(),
+        })
+    }
+
+    /// The answer, once the latest request settled without an error.
+    pub fn ready(&self) -> Option<&T> {
+        self.ready_shared().map(Arc::as_ref)
+    }
+
+    /// [`Self::ready`], shared.
+    pub fn ready_shared(&self) -> Option<&Arc<T>> {
+        if self.loading || self.error.is_some() {
+            return None;
+        }
+        self.value.as_ref()
+    }
+
+    /// The latest request is in flight.
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// Why the latest request failed, once it settled (empty errors skipped).
+    pub fn failure(&self) -> Option<&str> {
+        self.error
+            .as_deref()
+            .filter(|e| !self.loading && !e.is_empty())
+    }
+}
+
+/// A slot answer's parse from the hub's reply. `None` is "no answer", as a
+/// view would read a reply that is not the expected shape.
+pub trait Reply: Sized {
+    fn parse(reply: &Value) -> Option<Self>;
+}
+
+/// A [`RequestState`] read into a typed slot, as the controller would have
+/// filled it (tests and fixtures build states this way).
+impl<T: Reply> From<RequestState> for Slot<T> {
+    fn from(state: RequestState) -> Self {
+        Self {
+            number: state.number,
+            value: state
+                .error
+                .is_none()
+                .then(|| T::parse(&state.value))
+                .flatten()
+                .map(Arc::new),
+            request: Some(state.request),
+            loading: state.loading,
+            error: state.error,
+        }
+    }
+}
+
+/// A typed slot as the controller drives it, whatever its answer type.
+pub trait AnySlot {
+    fn status(&self) -> Option<Status<'_>>;
+    /// A request starts: in flight, no error; the last answer stays only
+    /// when `keep` (a re-read of the same thing).
+    fn begin(&mut self, number: u64, request: Request, keep: bool);
+    /// The request finished: parse its reply, or record why it failed.
+    fn finish(&mut self, number: u64, request: Request, reply: &Value, error: Option<String>);
+    /// Forget the slot (another session was selected).
+    fn clear(&mut self);
+    /// The connection dropped with the request in flight.
+    fn lose(&mut self, error: &str);
+    /// Hold `state` as it stands (tests and fixtures; see [`Slot::from`]).
+    fn put(&mut self, state: RequestState);
+}
+
+impl<T: Reply + std::fmt::Debug> AnySlot for Slot<T> {
+    fn status(&self) -> Option<Status<'_>> {
+        Slot::status(self)
+    }
+
+    fn begin(&mut self, number: u64, request: Request, keep: bool) {
+        self.number = number;
+        self.request = Some(request);
+        self.loading = true;
+        self.error = None;
+        if !keep {
+            self.value = None;
+        }
+    }
+
+    fn finish(&mut self, number: u64, request: Request, reply: &Value, error: Option<String>) {
+        self.number = number;
+        self.request = Some(request);
+        self.loading = false;
+        self.value = error
+            .is_none()
+            .then(|| T::parse(reply))
+            .flatten()
+            .map(Arc::new);
+        self.error = error;
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn put(&mut self, state: RequestState) {
+        *self = state.into();
+    }
+
+    fn lose(&mut self, error: &str) {
+        if self.loading {
+            self.loading = false;
+            self.error = Some(error.to_owned());
+        }
+    }
+}
+
+/// `slot(key)` / `slot_mut(key)` for a slice's typed slots, from one
+/// `"key" => field` list, so the controller can drive them by key.
+#[macro_export]
+macro_rules! typed_slots {
+    ($state:ty { $($key:literal => $field:ident),* $(,)? }) => {
+        impl $state {
+            /// The keys of this slice's typed request slots.
+            pub const SLOT_KEYS: &'static [&'static str] = &[$($key),*];
+
+            /// The typed slot for request `key`, if this slice owns it.
+            pub fn slot(&self, key: &str) -> Option<&dyn $crate::features::AnySlot> {
+                match key {
+                    $($key => Some(&self.$field),)*
+                    _ => None,
+                }
+            }
+
+            /// [`Self::slot`], to drive.
+            pub fn slot_mut(&mut self, key: &str) -> Option<&mut dyn $crate::features::AnySlot> {
+                match key {
+                    $($key => Some(&mut self.$field),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
 /// Rows one `sessions.history` read asks for.
 pub const HISTORY_PAGE: u32 = 200;
 
@@ -1894,65 +2108,25 @@ pub fn history_page(page: Value, query: &str, cursor: Option<&str>) -> Option<Va
     }))
 }
 
-/// A `sessionArchive` document: `{version, archived: {sessionId: archivedAtMs}}`.
-pub fn archive_document(value: Value) -> Result<Value> {
-    ensure!(
-        value["version"].as_i64().is_some() && value["archived"].is_object(),
-        "The hub returned no session archive."
-    );
+/// A `sessionArchive` reply, checked to be the document shape (see
+/// [`crate::wire::dto::session_sets::archive_set`]); the controller parses it on arrival.
+fn archive_document(value: Value) -> Result<Value> {
+    crate::wire::dto::session_sets::archive_set(&value)?;
     Ok(value)
 }
 
-/// A `sessionOpen` document: `{version, open: {sessionId: sinceMs},
-/// ended: {sessionId: endedAtMs}}`; `ended` may be absent (empty). Any other
-/// shape (an older hub's `{ok:false}` answer) is refused, so it never reads as
-/// an empty open set that would un-pause every session.
-pub fn open_document(value: Value) -> Result<Value> {
-    ensure!(
-        value["version"].as_i64().is_some()
-            && value["open"].is_object()
-            && (value["ended"].is_null() || value["ended"].is_object()),
-        "The hub returned no open-session set."
-    );
+/// A `sessionOpen` reply, checked like [`archive_document`]. Any other shape
+/// (an older hub's `{ok:false}` answer) is refused, so it never reads as an
+/// empty open set that would un-pause every session.
+fn open_document(value: Value) -> Result<Value> {
+    crate::wire::dto::session_sets::open_set(&value)?;
     Ok(value)
 }
 
-/// A `sessionSeen` document: `{version, unseen: {sessionId: finishedAtMs}}`.
-pub fn unseen_document(value: Value) -> Result<Value> {
-    ensure!(
-        value["version"].as_i64().is_some() && value["unseen"].is_object(),
-        "The hub returned no finished-turn marks."
-    );
+/// A `sessionSeen` reply, checked like [`archive_document`].
+fn unseen_document(value: Value) -> Result<Value> {
+    crate::wire::dto::session_sets::unseen_set(&value)?;
     Ok(value)
-}
-
-/// When `session` ended a turn nobody has opened since, per a `sessionSeen`
-/// document.
-pub fn unseen_since(document: &Value, session: &str) -> Option<i64> {
-    document["unseen"].get(session)?.as_i64()
-}
-
-/// Whether a `sessionOpen` document says `session` stopped while open without
-/// ending on purpose: it is open and not marked ended. Such a stopped session
-/// is Paused; an open one marked ended still sits on the sidebar as Ended.
-pub fn open_paused(document: &Value, session: &str) -> bool {
-    document["open"].get(session).is_some() && document["ended"].get(session).is_none()
-}
-
-/// The hub's cleanup prompt (`cleanup` in the open document): how many ended
-/// sessions sit on the sidebar, when the hub suggests tidying them. A missing
-/// block or field (an older hub) means no prompt.
-pub fn cleanup_suggested(document: &Value) -> Option<u64> {
-    let cleanup = &document["cleanup"];
-    if cleanup["suggested"] != true {
-        return None;
-    }
-    cleanup["ended"].as_u64().filter(|n| *n > 0)
-}
-
-/// Whether a `sessionArchive` document hides `session`.
-pub fn archive_contains(document: &Value, session: &str) -> bool {
-    document["archived"].get(session).is_some()
 }
 
 /// Notification transitions, never historical state inferred on initial connection.

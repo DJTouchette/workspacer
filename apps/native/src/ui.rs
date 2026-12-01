@@ -1567,13 +1567,7 @@ impl Workspace {
         let Some(id) = self.view.sessions.selected.clone() else {
             return;
         };
-        let Some(at) = self
-            .view
-            .sessions
-            .unseen
-            .as_ref()
-            .and_then(|doc| wks_native::features::unseen_since(doc, id.as_str()))
-        else {
+        let Some(at) = self.view.sessions.unseen_since(id.as_str()) else {
             return;
         };
         if self.seen_sent.as_ref() == Some(&(id.to_string(), at)) {

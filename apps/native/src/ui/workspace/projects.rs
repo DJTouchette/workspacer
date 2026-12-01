@@ -31,7 +31,7 @@ impl PickRow {
 /// Holds what it was built from, so an `Arc` it names cannot be freed and
 /// its address reused by a different list.
 struct KnownKey {
-    registry: Option<Arc<serde_json::Value>>,
+    registry: Option<Arc<projects::Registry>>,
     sessions: Arc<Vec<Session>>,
     bookmarks: Vec<String>,
 }
@@ -55,7 +55,7 @@ pub(in crate::ui) struct ProjectUi {
     pub picker_open: bool,
     pub cursor: usize,
     /// The newest registry the hub returned, from a read or a verified write.
-    pub registry: Option<Arc<serde_json::Value>>,
+    pub registry: Option<Arc<projects::Registry>>,
     /// `known_projects` for the registry, session list and bookmarks it was
     /// built from (by pointer): views ask for it per publish and per row.
     known: std::cell::RefCell<Option<(KnownKey, Arc<Vec<KnownProject>>)>>,
@@ -236,12 +236,7 @@ impl Workspace {
         if self.demo || !self.view.shell.connected {
             return;
         }
-        if self
-            .view
-            .requests
-            .get("projects")
-            .is_some_and(|state| state.loading)
-        {
+        if self.view.loading("projects") {
             return;
         }
         self.request(Request::Projects, cx);
@@ -427,12 +422,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self
-            .view
-            .requests
-            .get("project-save")
-            .is_some_and(|s| s.loading)
-        {
+        if self.view.loading("project-save") {
             return;
         }
         self.projects.notice.clear();
@@ -455,12 +445,7 @@ impl Workspace {
                 self.save_settings(cx);
             }
             Source::Hub if project.removable() => {
-                if self
-                    .view
-                    .requests
-                    .get("project-save")
-                    .is_some_and(|s| s.loading)
-                {
+                if self.view.loading("project-save") {
                     return;
                 }
                 self.projects.notice.clear();
@@ -536,30 +521,22 @@ impl Workspace {
     /// Fold registry reads and verified writes into the newest registry, and
     /// surface the outcome of the user's own saves.
     pub(in crate::ui) fn sync_projects(&mut self, next: &View) {
-        if let Some(state) = next.requests.get("projects")
+        if let Some(state) = next.status("projects")
             && !state.loading
             && state.number > self.projects.read_receipt
         {
             self.projects.read_receipt = state.number;
-            self.projects.registry_error = state.error.clone();
+            self.projects.registry_error = state.error.map(str::to_owned);
         }
         // Request numbers describe start order, not snapshot freshness. Reads
-        // and writes carry revisions assigned inside the same per-hub barrier.
-        // The controller's retained snapshot also survives queued touch slots.
-        let snapshots = next.workspace.registry.iter().chain(
-            ["projects", "project-save", "project-touch"]
-                .into_iter()
-                .filter_map(|key| next.requests.get(key))
-                .filter(|s| !s.loading && s.error.is_none())
-                .map(|s| &s.value),
-        );
-        for value in snapshots {
-            let revision = value["revision"].as_u64().unwrap_or(0);
-            if revision > self.projects.registry_revision {
-                self.projects.registry = Some(value.clone());
-                self.projects.registry_revision = revision;
-                self.projects.registry_error = None;
-            }
+        // and writes carry revisions assigned inside the same per-hub barrier;
+        // the controller holds the newest snapshot any of them returned.
+        if let Some(registry) = next.workspace.registry()
+            && registry.revision > self.projects.registry_revision
+        {
+            self.projects.registry = Some(registry.clone());
+            self.projects.registry_revision = registry.revision;
+            self.projects.registry_error = None;
         }
         if let Some(state) = next.requests.get("project-icons")
             && !state.loading
@@ -581,13 +558,13 @@ impl Workspace {
                 }
             }
         }
-        if let Some(state) = next.requests.get("project-save")
+        if let Some(state) = next.status("project-save")
             && !state.loading
             && state.number > self.projects.save_receipt
         {
             self.projects.save_receipt = state.number;
-            if let Request::SaveProject { path, change } = &state.request {
-                match (&state.error, change) {
+            if let Request::SaveProject { path, change } = state.request {
+                match (state.error, change) {
                     (Some(error), Patch::Pin(true)) => {
                         self.projects.notice = format!("Couldn't pin on the hub: {error}");
                         self.projects.fallback = Some(path.clone());
@@ -725,7 +702,7 @@ impl Workspace {
         self.projects
             .registry
             .as_deref()
-            .and_then(|registry| projects::registry_label(registry, cwd))
+            .and_then(|registry| registry.label(cwd))
             .unwrap_or_else(|| chrome::project_label(cwd).to_owned())
     }
 
@@ -795,12 +772,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self
-            .view
-            .requests
-            .get("project-save")
-            .is_some_and(|s| s.loading)
-        {
+        if self.view.loading("project-save") {
             return;
         }
         let identity = if reset {
@@ -869,11 +841,7 @@ impl Workspace {
     pub(in crate::ui) fn render_identity_editor(&self, cx: &mut Context<Self>) -> Option<Div> {
         let editor = self.projects.editor.as_ref()?;
         let p = self.palette();
-        let saving = self
-            .view
-            .requests
-            .get("project-save")
-            .is_some_and(|s| s.loading);
+        let saving = self.view.loading("project-save");
         let can_write = self.view.shell.connected && !self.demo && !saving;
         // The preview follows the form as typed.
         let mut preview = self.known_project(&editor.path).unwrap_or(KnownProject {
@@ -1139,11 +1107,7 @@ impl Workspace {
             return None;
         }
         let pinned = self.known_project(&cwd).is_some_and(|p| p.favourite);
-        let saving = self
-            .view
-            .requests
-            .get("project-save")
-            .is_some_and(|s| s.loading);
+        let saving = self.view.loading("project-save");
         let can_pin = !busy && !saving && self.view.shell.connected && !self.demo;
         Some(
             self.icon_button(
@@ -1219,12 +1183,7 @@ impl Workspace {
         let rows = self.pick_rows(cx);
         let has_rows = !rows.is_empty();
         let query = self.project_query.read(cx).value().trim().to_owned();
-        let registry_loading = self
-            .view
-            .requests
-            .get("projects")
-            .is_some_and(|s| s.loading)
-            && self.projects.registry.is_none();
+        let registry_loading = self.view.loading("projects") && self.projects.registry.is_none();
         let cursor = self.projects.cursor.min(rows.len().saturating_sub(1));
         let can_cancel = !self.projects.cwd.is_empty();
         let browse_label = if self.extras.local_paths {
@@ -1416,11 +1375,7 @@ impl Workspace {
         let p = self.palette();
         let path = row.path().to_owned();
         let choose = path.clone();
-        let saving = self
-            .view
-            .requests
-            .get("project-save")
-            .is_some_and(|s| s.loading);
+        let saving = self.view.loading("project-save");
         let enabled = !busy;
         let base =
             chrome::interactive_control(div().id(("launch-project-row", ix)), p, enabled)

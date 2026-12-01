@@ -116,7 +116,7 @@ impl Workspace {
         if self.archived(id) {
             return true;
         }
-        if self.view.sessions.archive.is_some() {
+        if self.view.sessions.archive().is_some() {
             return false;
         }
         let row = row.or_else(|| {
@@ -288,8 +288,7 @@ impl Workspace {
         self.projects
             .registry
             .as_deref()
-            .and_then(|r| r["worktreeRoot"].as_str())
-            .unwrap_or("")
+            .map_or("", |r| r.worktree_root.as_str())
     }
 
     pub(in crate::ui) fn recent_page(&self, cx: &App) -> RecentPage {

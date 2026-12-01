@@ -19,6 +19,8 @@ pub struct LaunchState {
     pub handoff_receipt: Option<handoff::HandoffReceipt>,
 }
 
+crate::typed_slots!(LaunchState {});
+
 #[derive(Clone, Debug)]
 pub struct SpawnReceipt {
     pub number: u64,

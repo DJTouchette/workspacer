@@ -124,7 +124,7 @@ impl GitSettings {
         ("azure-devops", "Azure DevOps"),
     ];
 
-    fn parse(value: &Value) -> Self {
+    pub(crate) fn parse(value: &Value) -> Self {
         let text = |key: &str| value[key].as_str().map(str::trim).unwrap_or("").to_owned();
         Self {
             provider: Some(text("provider"))
@@ -236,20 +236,53 @@ impl KnownProject {
     }
 }
 
-/// The registry's display name for a directory (first non-empty `label`
-/// among its aliases, as [`list`] reads it), without building the whole list.
-pub fn registry_label(registry: &Value, dir: &str) -> Option<String> {
-    registry["projects"]
-        .as_object()?
-        .iter()
-        .filter(|(key, _)| same_dir(key, dir))
-        .find_map(|(_, entry)| {
-            entry["label"]
-                .as_str()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_owned)
-        })
+/// A registry snapshot as the client keeps it (see [`registry`] for the
+/// wire shape and [`crate::wire::dto::workspace::registry`] for the parse):
+/// the hub's `projects` map, its legacy pin/recent arrays, which directories
+/// have scripts or widgets configured, and the worktree root.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Registry {
+    /// Assigned inside the per-hub write barrier; a higher one is newer.
+    pub revision: u64,
+    /// `projects`, by key, in the registry's order.
+    pub projects: Vec<(String, RegistryEntry)>,
+    /// Legacy `directories.favourites` (non-empty entries).
+    pub favourites: Vec<String>,
+    /// Legacy `directories.recent`, most recent first (non-empty entries).
+    pub recent: Vec<String>,
+    /// Directories with scripts or widgets configured.
+    pub configured: Vec<String>,
+    /// `agents.worktreeRoot`, trimmed; empty for the default.
+    pub worktree_root: String,
+}
+
+/// One `projects` entry of a [`Registry`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RegistryEntry {
+    /// Trimmed, non-empty.
+    pub label: Option<String>,
+    pub color: Option<u32>,
+    pub icon: Option<String>,
+    pub favicon: Option<String>,
+    pub icon_file: Option<String>,
+    /// `None` when the entry does not say (the legacy pins decide).
+    pub favourite: Option<bool>,
+    /// Epoch ms.
+    pub last_opened: Option<i64>,
+    pub git: GitSettings,
+    /// Carries fields beyond pin/recency (or is not an object at all).
+    pub configured: bool,
+}
+
+impl Registry {
+    /// The display name for a directory (first non-empty `label` among its
+    /// aliases, as [`list`] reads it), without building the whole list.
+    pub fn label(&self, dir: &str) -> Option<String> {
+        self.projects
+            .iter()
+            .filter(|(key, _)| same_dir(key, dir))
+            .find_map(|(_, entry)| entry.label.clone())
+    }
 }
 
 pub fn basename(path: &str) -> &str {
@@ -282,7 +315,7 @@ pub fn hue(path: &str) -> f32 {
     (hash % 360) as f32
 }
 
-fn parse_color(value: &Value) -> Option<u32> {
+pub(crate) fn parse_color(value: &Value) -> Option<u32> {
     let hex = value.as_str()?.trim().strip_prefix('#')?;
     match hex.len() {
         6 => u32::from_str_radix(hex, 16).ok(),
@@ -296,7 +329,7 @@ fn parse_color(value: &Value) -> Option<u32> {
 }
 
 /// Fields whose presence means the entry is only a pin/recency record.
-const IDENTITY_ONLY: [&str; 2] = ["favourite", "lastOpened"];
+pub(crate) const IDENTITY_ONLY: [&str; 2] = ["favourite", "lastOpened"];
 
 /// The slice of `config.get` the client keeps: the registry, its legacy
 /// arrays, and which directories have scripts/widgets configured. Plugin
@@ -411,67 +444,42 @@ fn strings(value: &Value) -> impl Iterator<Item = &str> {
 /// worktree counts toward the project its nearest non-worktree ancestor runs
 /// in, so workers do not each become a project of their own.
 pub fn list(
-    registry: Option<&Value>,
+    registry: Option<&Registry>,
     sessions: &[Session],
     device: &[String],
 ) -> Vec<KnownProject> {
     let mut rows: Vec<KnownProject> = Vec::new();
     if let Some(registry) = registry {
-        let projects = registry["projects"]
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
         let legacy_favourites: Vec<String> =
-            strings(&registry["favourites"]).map(project_key).collect();
-        let configured: Vec<String> = strings(&registry["configured"]).map(project_key).collect();
-        for (key, entry) in &projects {
+            registry.favourites.iter().map(|f| project_key(f)).collect();
+        let configured: Vec<String> = registry.configured.iter().map(|c| project_key(c)).collect();
+        for (key, entry) in &registry.projects {
             if project_key(key).is_empty() {
                 continue;
             }
             let ix = upsert(&mut rows, key, Source::Hub);
             let row = &mut rows[ix];
-            row.label = row.label.clone().or_else(|| {
-                entry["label"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(Into::into)
-            });
-            row.color = row.color.or_else(|| parse_color(&entry["color"]));
-            row.icon = row
-                .icon
-                .clone()
-                .or_else(|| entry["icon"].as_str().map(Into::into));
-            let text = |field: &str| {
-                entry[field]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_owned)
-            };
-            row.favicon = row.favicon.clone().or_else(|| text("favicon"));
-            row.icon_file = row.icon_file.clone().or_else(|| text("iconFile"));
-            row.favourite |= entry["favourite"]
-                .as_bool()
+            row.label = row.label.clone().or_else(|| entry.label.clone());
+            row.color = row.color.or(entry.color);
+            row.icon = row.icon.clone().or_else(|| entry.icon.clone());
+            row.favicon = row.favicon.clone().or_else(|| entry.favicon.clone());
+            row.icon_file = row.icon_file.clone().or_else(|| entry.icon_file.clone());
+            row.favourite |= entry
+                .favourite
                 .unwrap_or_else(|| legacy_favourites.iter().any(|f| same_dir(f, key)));
-            row.last_opened = row
-                .last_opened
-                .max(entry["lastOpened"].as_f64().map(|ms| ms as i64));
+            row.last_opened = row.last_opened.max(entry.last_opened);
             if row.git == GitSettings::default() {
-                row.git = GitSettings::parse(&entry["git"]);
+                row.git = entry.git.clone();
             }
-            row.configured |= entry
-                .as_object()
-                .is_none_or(|m| m.keys().any(|k| !IDENTITY_ONLY.contains(&k.as_str())))
-                || configured.iter().any(|c| same_dir(c, key));
+            row.configured |= entry.configured || configured.iter().any(|c| same_dir(c, key));
         }
         for path in &legacy_favourites {
             let ix = upsert(&mut rows, path, Source::Hub);
-            if !projects.keys().any(|k| same_dir(k, path)) {
+            if !registry.projects.iter().any(|(k, _)| same_dir(k, path)) {
                 rows[ix].favourite = true;
             }
         }
-        for (rank, path) in strings(&registry["recent"]).enumerate() {
+        for (rank, path) in registry.recent.iter().enumerate() {
             let ix = upsert(&mut rows, path, Source::Hub);
             if rows[ix].last_opened.is_none() {
                 rows[ix].last_opened = Some(-(rank as i64) - 1);
@@ -485,9 +493,7 @@ pub fn list(
     for path in device.iter().filter(|p| !p.trim().is_empty()) {
         upsert(&mut rows, path, Source::Device);
     }
-    let worktree_root = registry
-        .and_then(|r| r["worktreeRoot"].as_str())
-        .unwrap_or("");
+    let worktree_root = registry.map_or("", |r| r.worktree_root.as_str());
     let in_worktree = |cwd: &str| in_worktree_root(cwd, worktree_root);
     for (at, session) in sessions.iter().enumerate() {
         if session.cwd.is_empty() {
@@ -902,7 +908,7 @@ mod tests {
         let registry = registry(&config);
         assert!(registry.get("plugins").is_none());
         let rows = list(
-            Some(&registry),
+            Some(&crate::wire::dto::workspace::registry(&registry)),
             &[
                 session("a", "/work/web", false),
                 session("b", "/fleet/only", false),
@@ -976,9 +982,9 @@ mod tests {
         };
         let trees = "/home/u/.workspacer/worktrees/app";
         let rows = list(
-            Some(&registry(
+            Some(&crate::wire::dto::workspace::registry(&registry(
                 &json!({"projects": {"/work/app": {"lastOpened": 1}}}),
-            )),
+            ))),
             &[
                 session("lead", "/work/app", false),
                 child("w1", &format!("{trees}/feat-a"), "lead"),
@@ -1002,7 +1008,11 @@ mod tests {
 
         // A configured root is recognised as well as the default one.
         let custom = registry(&json!({"agents": {"worktreeRoot": "/trees/"}}));
-        let rows = list(Some(&custom), &[session("t", "/trees/app/x", false)], &[]);
+        let rows = list(
+            Some(&crate::wire::dto::workspace::registry(&custom)),
+            &[session("t", "/trees/app/x", false)],
+            &[],
+        );
         assert!(rows[0].worktree);
         assert!(!in_worktree_root("/trees", "/trees"));
         assert!(!in_worktree_root("/treesx/a", "/trees"));
@@ -1083,9 +1093,13 @@ mod tests {
             "plugins": {"x": 1}
         });
         let listed = |c: &Value| {
-            list(Some(&registry(c)), &[], &[])
-                .iter()
-                .any(|p| p.path == "/legacy")
+            list(
+                Some(&crate::wire::dto::workspace::registry(&registry(c))),
+                &[],
+                &[],
+            )
+            .iter()
+            .any(|p| p.path == "/legacy")
         };
         assert!(listed(&config));
         let partial = patch(&config, "/legacy", &Patch::Remove).unwrap();
@@ -1182,7 +1196,11 @@ mod tests {
         assert_eq!(saved["projects"]["/a/"]["workflowId"], "wf");
         assert_eq!(saved["projects"]["/b"], json!({"label":"Other"}));
         assert!(verify(&saved, "/a", &change).is_ok());
-        let rows = list(Some(&registry(&saved)), &[], &[]);
+        let rows = list(
+            Some(&crate::wire::dto::workspace::registry(&registry(&saved))),
+            &[],
+            &[],
+        );
         let app = rows.iter().find(|r| r.path == "/a").unwrap();
         assert_eq!((app.title(), app.mark().as_str()), ("App", "🦀"));
         assert_eq!(app.identity(), identity);
@@ -1203,7 +1221,11 @@ mod tests {
         assert_eq!(cleared["projects"]["/a/"], json!({"workflowId":"wf"}));
         assert!(verify(&cleared, "/a", &reset).is_ok());
         assert!(verify(&saved, "/a", &reset).is_err());
-        let rows = list(Some(&registry(&cleared)), &[], &[]);
+        let rows = list(
+            Some(&crate::wire::dto::workspace::registry(&registry(&cleared))),
+            &[],
+            &[],
+        );
         let app = rows.iter().find(|r| r.path == "/a").unwrap();
         assert_eq!((app.title(), app.mark().as_str()), ("a", "A"));
         // A skipped save (the hub answered with the old config) is an error.
@@ -1236,7 +1258,11 @@ mod tests {
             "/a":{"label":"App","git":{"provider":"github","futureField":1}},
             "/a/":{"workflowId":"wf"},
         }});
-        let rows = list(Some(&registry(&config)), &[], &[]);
+        let rows = list(
+            Some(&crate::wire::dto::workspace::registry(&registry(&config))),
+            &[],
+            &[],
+        );
         assert_eq!(rows[0].git.provider, "github");
         let git = GitSettings {
             provider: "azure-devops".into(),
@@ -1292,7 +1318,11 @@ mod tests {
             "/a/":{"label":"Imported","workflowId":"wf","lastOpened":200},
             "/a//":{"favourite":true}
         }});
-        let rows = list(Some(&registry(&config)), &[], &[]);
+        let rows = list(
+            Some(&crate::wire::dto::workspace::registry(&registry(&config))),
+            &[],
+            &[],
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title(), "Canonical");
         assert!(rows[0].configured && !rows[0].removable());
@@ -1300,7 +1330,14 @@ mod tests {
         assert!(patch(&config, "/a", &Patch::Remove).is_err());
         let unpin = patch(&config, "/a", &Patch::Pin(false)).unwrap();
         assert!(verify(&unpin, "/a", &Patch::Pin(false)).is_ok());
-        assert!(!list(Some(&registry(&unpin)), &[], &[])[0].favourite);
+        assert!(
+            !list(
+                Some(&crate::wire::dto::workspace::registry(&registry(&unpin))),
+                &[],
+                &[]
+            )[0]
+            .favourite
+        );
         let touch = patch(&unpin, "/a", &Patch::Touch(50)).unwrap();
         assert!(verify(&touch, "/a", &Patch::Touch(50)).is_ok());
         for alias in ["/a", "/a/", "/a//"] {

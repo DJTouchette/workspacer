@@ -286,12 +286,15 @@ fn sidebar_shows_measured_usage_windows_per_account(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.usage.report = Some(Arc::new(
-                serde_json::json!({"providers":[{"provider":"claude","accounts":[
-                    {"label":"default","is_default":true,"windows":{"five_hour":{
-                        "used_percent":{"state":"ok","value":42.0},"resets_at":now + 3600}}}
-                ]}]}),
-            ));
+            next.usage.settle(
+                Some(wks_native::wire::dto::usage::usage_report(
+                    &serde_json::json!({"providers":[{"provider":"claude","accounts":[
+                        {"label":"default","is_default":true,"windows":{"five_hour":{
+                            "used_percent":{"state":"ok","value":42.0},"resets_at":now + 3600}}}
+                    ]}]}),
+                )),
+                None,
+            );
             this.update_view(Arc::new(next), window, cx)
         })
     });
@@ -491,13 +494,13 @@ fn sidebar_usage_leaves_unmeasured_logins_to_the_modal(cx: &mut TestAppContext) 
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.usage.report = Some(Arc::new(serde_json::json!({"providers":[
+            next.usage.settle(Some(wks_native::wire::dto::usage::usage_report(&serde_json::json!({"providers":[
                 {"provider":"claude","accounts":[{"label":"default","is_default":true,"source":"oauth_poll",
                     "failure":{"kind":"needs_reauth","detail":"oauth token expired"},
                     "windows":{"five_hour":{"used_percent":{"state":"unknown","reason":"NeedsReauth"}}}}]},
                 {"provider":"codex","accounts":[{"label":"pro","is_default":true,"windows":{
                     "seven_day":{"used_percent":{"state":"ok","value":9.0},"resets_at":now + 86_400,"is_current":true}}}]}
-            ]})));
+            ]}))), None);
             this.update_view(Arc::new(next), window, cx)
         })
     });

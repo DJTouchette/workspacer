@@ -2781,8 +2781,9 @@ async fn registry_refresh_waits_for_pin_unpin_and_remove_transactions() {
         assert!(revision < write_revision && write_revision < read_revision);
         revision = read_revision;
         assert_eq!(
-            done.workspace.registry.as_ref().unwrap()["projects"],
-            state["projects"]
+            done.workspace.registry().unwrap().projects,
+            wks_native::wire::dto::workspace::registry(&json!({"projects": state["projects"]}))
+                .projects
         );
         assert_eq!(state["projects"]["/keep"]["workflowId"], "wf");
         wks_native::workspace::projects::verify(&state, "/web", &change).unwrap();
@@ -2886,8 +2887,9 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
     assert_eq!(state["projects"]["/b"]["lastOpened"], 400);
     assert_eq!(state["projects"]["/b"]["favourite"], true);
     assert_eq!(
-        done.workspace.registry.as_ref().unwrap()["projects"],
-        state["projects"]
+        done.workspace.registry().unwrap().projects,
+        wks_native::wire::dto::workspace::registry(&json!({"projects": state["projects"]}))
+            .projects
     );
     // Removal queued after a touch must remove its alias, without resurrecting
     // it from an older read. Neither operation starts or retries an agent.
@@ -2933,8 +2935,9 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
     assert!(done.requests["project-save"].error.is_none());
     assert!(state["projects"].get("/gone/").is_none());
     assert_eq!(
-        done.workspace.registry.as_ref().unwrap()["projects"],
-        state["projects"]
+        done.workspace.registry().unwrap().projects,
+        wks_native::wire::dto::workspace::registry(&json!({"projects": state["projects"]}))
+            .projects
     );
 }
 
@@ -3060,8 +3063,8 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
         },
     )
     .await;
-    let read = view(&controller, |v| v.sessions.archive.is_some()).await;
-    assert_eq!(read.sessions.archive.as_ref().unwrap()["version"], 3);
+    let read = view(&controller, |v| v.sessions.archive().is_some()).await;
+    assert_eq!(read.sessions.archive().unwrap().version, 3);
 
     // Another client (the web) archives b: the change arrives as an event.
     sender
@@ -3072,10 +3075,7 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
         .await
         .unwrap();
     view(&controller, |v| {
-        v.sessions
-            .archive
-            .as_ref()
-            .is_some_and(|d| d["version"] == 4)
+        v.sessions.archive().is_some_and(|d| d.version == 4)
     })
     .await;
     // A late, older document never undoes a newer one.
@@ -3094,7 +3094,7 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
         v.sessions.roster.iter().any(|s| s.id == "c")
     })
     .await;
-    assert_eq!(after.sessions.archive.as_ref().unwrap()["version"], 4);
+    assert_eq!(after.sessions.archive().unwrap().version, 4);
 
     // Restoring b is exactly one sessionArchive.set — and nothing else.
     controller
@@ -3119,10 +3119,7 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
     .await;
     seen.extend(more);
     let restored = view(&controller, |v| {
-        v.sessions
-            .archive
-            .as_ref()
-            .is_some_and(|d| d["version"] == 5)
+        v.sessions.archive().is_some_and(|d| d.version == 5)
             && !v.sessions.archive_receipts.is_empty()
     })
     .await;
@@ -3182,10 +3179,7 @@ async fn archive_reconnect_accepts_a_reset_version_without_replaying_old_visibil
     )
     .await;
     view(&controller, |v| {
-        v.sessions
-            .archive
-            .as_ref()
-            .is_some_and(|d| d["version"] == 90)
+        v.sessions.archive().is_some_and(|d| d.version == 90)
     })
     .await;
     sender.send(Message::Close(None)).await.unwrap();
@@ -3201,16 +3195,12 @@ async fn archive_reconnect_accepts_a_reset_version_without_replaying_old_visibil
     )
     .await;
     let next = view(&controller, |v| {
-        v.shell.connected
-            && v.sessions
-                .archive
-                .as_ref()
-                .is_some_and(|d| d["version"] == 0)
+        v.shell.connected && v.sessions.archive().is_some_and(|d| d.version == 0)
     })
     .await;
     assert_eq!(
-        next.sessions.archive.as_ref().unwrap()["archived"],
-        json!({})
+        next.sessions.archive().unwrap().archived,
+        Default::default()
     );
 }
 
@@ -3840,14 +3830,10 @@ async fn shared_open_set_is_read_on_connect_followed_live_and_resynced() {
         },
     )
     .await;
-    let open = |v: &View| v.sessions.open.as_ref().map(|d| d["version"].clone());
+    let open = |v: &View| v.sessions.open_set().map(|d| json!(d.version));
     let v = view(&controller, |v| open(v) == Some(json!(4))).await;
-    let doc = v.sessions.open.clone().unwrap();
-    assert!(wks_native::features::open_paused(&doc, "a"));
-    assert!(
-        !wks_native::features::open_paused(&doc, "b"),
-        "ended on purpose"
-    );
+    assert!(v.sessions.is_paused("a"));
+    assert!(!v.sessions.is_paused("b"), "ended on purpose");
 
     // An older document is ignored; a newer one (no `ended` map) replaces it.
     sender
@@ -3865,10 +3851,7 @@ async fn shared_open_set_is_read_on_connect_followed_live_and_resynced() {
         .await
         .unwrap();
     let v = view(&controller, |v| open(v) == Some(json!(5))).await;
-    assert!(wks_native::features::open_paused(
-        v.sessions.open.as_ref().unwrap(),
-        "a"
-    ));
+    assert!(v.sessions.is_paused("a"));
 
     // After a reconnect, an error-shaped reply is not an empty open set, and
     // the next real document is adopted even though its version restarted.
@@ -3900,10 +3883,7 @@ async fn shared_open_set_is_read_on_connect_followed_live_and_resynced() {
         .await
         .unwrap();
     let v = view(&controller, |v| open(v) == Some(json!(1))).await;
-    assert!(wks_native::features::open_paused(
-        v.sessions.open.as_ref().unwrap(),
-        "b"
-    ));
+    assert!(v.sessions.is_paused("b"));
 }
 
 /// The cleanup prompt's three hub calls carry the documented parameters; a
@@ -3926,7 +3906,7 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
     )
     .await;
     view(&controller, |v| {
-        v.sessions.open.is_some() && v.sessions.archive.is_some()
+        v.sessions.open_set().is_some() && v.sessions.archive().is_some()
     })
     .await;
 
@@ -3971,10 +3951,7 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
     );
     call.result(json!({"version":7,"archived":{}})).await;
     view(&controller, |v| {
-        v.sessions
-            .archive
-            .as_ref()
-            .is_some_and(|d| d["version"] == 7)
+        v.sessions.archive().is_some_and(|d| d.version == 7)
     })
     .await;
 
@@ -3985,13 +3962,11 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
         "cleanup":{"ended":30,"threshold":20,"suggested":false,"snoozedAt":30}}))
         .await;
     let v = view(&controller, |v| {
-        v.sessions.open.as_ref().is_some_and(|d| d["version"] == 9)
+        v.sessions.open_set().is_some_and(|d| d.version == 9)
     })
     .await;
-    assert_eq!(
-        wks_native::features::cleanup_suggested(v.sessions.open.as_ref().unwrap()),
-        None
-    );
+    assert!(v.sessions.open_set().is_some());
+    assert_eq!(v.sessions.cleanup_suggested(), None);
 }
 
 /// History (docs/session-roster.md §5): the first page prefers

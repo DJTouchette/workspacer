@@ -21,6 +21,8 @@ pub struct ShellState {
     pub methods: Option<Arc<Vec<String>>>,
 }
 
+crate::typed_slots!(ShellState {});
+
 impl ShellState {
     /// Whether this connection's access tier includes `method`: controls it
     /// cannot use are hidden rather than refused after a click.

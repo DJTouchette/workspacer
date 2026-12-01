@@ -273,16 +273,13 @@ fn request_state(
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                request.key(),
-                wks_native::features::RequestState {
-                    request,
-                    number,
-                    loading: false,
-                    error: None,
-                    value: Arc::new(value),
-                },
-            );
+            view.put_request(wks_native::features::RequestState {
+                request,
+                number,
+                loading: false,
+                error: None,
+                value: Arc::new(value),
+            });
             this.update_view(Arc::new(view), window, cx);
         })
     });

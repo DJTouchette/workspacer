@@ -104,7 +104,12 @@ fn hidden_sessions_stay_in_history_with_a_badge_and_their_own_filter(cx: &mut Te
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.sessions.archive = Some(Arc::new(json!({"version":2,"archived":{"h1":5}})));
+            view.sessions.set_archive(Some(
+                wks_native::wire::dto::session_sets::archive_set(
+                    &json!({"version":2,"archived":{"h1":5}}),
+                )
+                .unwrap(),
+            ));
             this.update_view(Arc::new(view), window, cx);
         })
     });

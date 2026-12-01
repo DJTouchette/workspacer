@@ -120,7 +120,11 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     )
     .await;
     assert!(saved.error.is_none(), "{:?}", saved.error);
-    let rows = projects::list(Some(&saved.value), &[], &[]);
+    let rows = projects::list(
+        Some(&wks_native::wire::dto::workspace::registry(&saved.value)),
+        &[],
+        &[],
+    );
     assert_eq!(rows[0].path, projects::project_key(&repo_path));
     assert!(rows[0].favourite);
 
@@ -181,9 +185,13 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     .await;
     assert!(removed.error.is_none(), "{:?}", removed.error);
     assert!(
-        projects::list(Some(&removed.value), &[], &[])
-            .iter()
-            .all(|p| !projects::same_dir(&p.path, &plain_path))
+        projects::list(
+            Some(&wks_native::wire::dto::workspace::registry(&removed.value)),
+            &[],
+            &[]
+        )
+        .iter()
+        .all(|p| !projects::same_dir(&p.path, &plain_path))
     );
 
     // An older desktop's legacy-only pin/recent, then a pin and a launch
@@ -252,9 +260,15 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
         serde_json::json!(["/elsewhere/old"])
     );
     assert!(
-        projects::list(Some(&forgotten.value), &[], &[])
-            .iter()
-            .all(|p| p.path != legacy)
+        projects::list(
+            Some(&wks_native::wire::dto::workspace::registry(
+                &forgotten.value
+            )),
+            &[],
+            &[]
+        )
+        .iter()
+        .all(|p| p.path != legacy)
     );
     let text = std::fs::read_to_string(&config_file).unwrap();
     assert!(!text.contains("legacy-only") && text.contains("desktop-project"));
@@ -478,10 +492,14 @@ async fn project_identity_and_icon_round_trip_through_the_hub() {
     assert_eq!(map["/work/app"]["color"], "#336699");
     assert_eq!(map["/work/app"]["favourite"], true);
     assert_eq!(map["/work/app/"]["workflowId"], "wf");
-    let row = projects::list(Some(&saved.value), &[], &[])
-        .into_iter()
-        .find(|p| p.path == "/work/app")
-        .unwrap();
+    let row = projects::list(
+        Some(&wks_native::wire::dto::workspace::registry(&saved.value)),
+        &[],
+        &[],
+    )
+    .into_iter()
+    .find(|p| p.path == "/work/app")
+    .unwrap();
     assert_eq!(row.title(), "My App");
     assert_eq!(row.icon_file.as_deref(), Some(file.as_str()));
 

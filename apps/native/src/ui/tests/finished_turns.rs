@@ -4,14 +4,17 @@
 use super::*;
 use wks_native::{features::Request, shell::navigation::SessionSection};
 
-fn unseen(version: i64, ids: &[&str]) -> Option<Arc<serde_json::Value>> {
+fn unseen(version: i64, ids: &[&str]) -> Option<wks_native::sessions::sets::UnseenSet> {
     let unseen: serde_json::Map<_, _> = ids
         .iter()
         .map(|id| (id.to_string(), serde_json::json!(1000)))
         .collect();
-    Some(Arc::new(
-        serde_json::json!({"version":version,"unseen":unseen}),
-    ))
+    Some(
+        wks_native::wire::dto::session_sets::unseen_set(
+            &serde_json::json!({"version":version,"unseen":unseen}),
+        )
+        .unwrap(),
+    )
 }
 
 fn marks(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<String> {
@@ -34,7 +37,7 @@ fn a_finished_turn_needs_you_until_it_is_looked_at_on_a_focused_window(cx: &mut 
         visual.run_until_parked();
     };
     let mut view = state("a");
-    view.sessions.unseen = unseen(1, &["a", "b"]);
+    view.sessions.set_unseen(unseen(1, &["a", "b"]));
     show(view.clone(), &mut visual);
     workspace.read_with(&visual, |this, cx| {
         let sections = this.session_sections(cx);
@@ -58,7 +61,7 @@ fn a_finished_turn_needs_you_until_it_is_looked_at_on_a_focused_window(cx: &mut 
     );
 
     // The hub clears it: a, seen, is Idle and Inactive; b still needs you.
-    view.sessions.unseen = unseen(2, &["b"]);
+    view.sessions.set_unseen(unseen(2, &["b"]));
     show(view.clone(), &mut visual);
     workspace.read_with(&visual, |this, cx| {
         let p = this.palette();
@@ -84,7 +87,7 @@ fn a_finished_turn_needs_you_until_it_is_looked_at_on_a_focused_window(cx: &mut 
 fn a_session_waiting_on_delegated_work_says_so(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut view = state("a");
-    view.sessions.unseen = unseen(1, &["a", "b"]);
+    view.sessions.set_unseen(unseen(1, &["a", "b"]));
     {
         let sessions = Arc::make_mut(&mut view.sessions.roster);
         // b spawned a Workspacer session that is mid-turn.
@@ -117,7 +120,7 @@ fn a_session_waiting_on_delegated_work_says_so(cx: &mut TestAppContext) {
         assert!(!this.shows_working(&s[0]));
     });
     // Seen, the shell's session names its task; the worker done, b is Finished.
-    view.sessions.unseen = unseen(2, &["b"]);
+    view.sessions.set_unseen(unseen(2, &["b"]));
     Arc::make_mut(&mut view.sessions.roster)[2].mode = Some("input".into());
     show(view.clone(), &mut visual);
     workspace.read_with(&visual, |this, cx| {

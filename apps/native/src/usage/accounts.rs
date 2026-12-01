@@ -5,8 +5,6 @@
 //! (expired sign-in, failed poll, not polled yet) stays listed with that state
 //! instead of silently vanishing; only providers that publish no windows at
 //! all (and the hub's "unattributed" transcript bucket) are left out.
-use serde_json::Value;
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     /// "5h", "Week" or "Month"; a per-model weekly window carries the
@@ -50,11 +48,81 @@ impl Account {
     }
 }
 
-/// When the hub evaluated the report (epoch seconds).
-pub fn evaluated_at(report: &Value) -> Option<i64> {
-    report["evaluated_at"]
-        .as_i64()
-        .or_else(|| report["generated_at"].as_i64())
+/// A `usage.report` as read (see [`crate::wire::dto::usage`]): every
+/// provider's accounts and their windows, before the clock decides which
+/// windows are current. [`UsageReport::accounts`] makes the readings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsageReport {
+    /// When the hub evaluated the report (epoch seconds).
+    pub evaluated_at: Option<i64>,
+    pub accounts: Vec<ReportedAccount>,
+}
+
+/// One account of one provider, as the report lists it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReportedAccount {
+    /// "claude", "codex", …
+    pub provider: String,
+    pub label: String,
+    pub is_default: bool,
+    /// The hub marked the reading not fresh.
+    pub stale: bool,
+    /// The hub's transcript bucket (sessions whose login is not known): not
+    /// an account, and never listed.
+    pub transcript_bucket: bool,
+    /// The last refresh failure's kind (`needs_reauth`, …), or empty.
+    pub failure_kind: String,
+    /// Its detail, shortened, when there is one.
+    pub failure_detail: Option<String>,
+    /// The account's own windows that the report carries, in [`WINDOWS`]
+    /// order (5h, weekly, monthly).
+    pub windows: Vec<ReportedWindow>,
+    /// Weekly windows the plan meters per model.
+    pub model_windows: Vec<ReportedWindow>,
+}
+
+/// One window of a [`ReportedAccount`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReportedWindow {
+    /// "5h", "Week" or "Month"; the model's name for a per-model window.
+    pub label: String,
+    /// `used_percent`, when the window carries one.
+    pub used: Option<UsedPercent>,
+    pub resets_at: Option<i64>,
+    /// False when the hub says the window is not the one open now.
+    pub current: bool,
+    /// Hub pacing verdict when known: "on_track", "ahead" or "overspending".
+    pub pace: Option<String>,
+    pub expected_pct: Option<f64>,
+}
+
+/// A window's `used_percent`: `ok` with a value, `unknown` with a reason,
+/// or `unavailable`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsedPercent {
+    pub state: String,
+    pub value: Option<f64>,
+    pub reason: Option<String>,
+}
+
+impl ReportedWindow {
+    /// The measured percentage, if this window is open at `now` and has one.
+    /// A percentage without a reset cannot be placed in the current window,
+    /// so it is history, not a reading.
+    fn reading(&self, now: i64) -> Option<f64> {
+        if !self.current || self.resets_at.is_some_and(|r| r <= now) {
+            return None;
+        }
+        let used = self.used.as_ref()?;
+        self.resets_at
+            .and(used.value)
+            .filter(|_| used.state == "ok")
+            .filter(|p| p.is_finite() && (0. ..=100.).contains(p))
+    }
+
+    fn unavailable(&self) -> bool {
+        self.used.as_ref().is_some_and(|u| u.state == "unavailable")
+    }
 }
 
 /// "just now", "45s ago", "3m ago".
@@ -67,7 +135,8 @@ pub fn ago(at: i64, now: i64) -> String {
     }
 }
 
-const WINDOWS: [(&str, &str); 3] = [
+/// The account-wide windows a report carries: wire key and label.
+pub const WINDOWS: [(&str, &str); 3] = [
     ("five_hour", "5h"),
     ("seven_day", "Week"),
     ("monthly", "Month"),
@@ -87,142 +156,115 @@ fn provider_name(provider: &str) -> String {
     }
 }
 
-pub fn accounts(report: &Value, now: i64) -> Vec<Account> {
-    let mut out = Vec::new();
-    for provider in report["providers"].as_array().into_iter().flatten() {
-        let id = provider["provider"].as_str().unwrap_or_default();
-        for account in provider["accounts"].as_array().into_iter().flatten() {
-            let mut windows = Vec::new();
-            for (key, label) in WINDOWS {
-                let w = &account["windows"][key];
-                if w.is_null() || w["used_percent"]["state"] == "unavailable" {
-                    continue;
-                }
-                let resets_at = w["resets_at"].as_i64().filter(|r| *r > 0);
-                if w["is_current"] == false || resets_at.is_some_and(|r| r <= now) {
-                    continue;
-                }
-                // A percentage without a reset cannot be placed in the
-                // current window, so it is history, not a reading.
-                let Some(pct) = resets_at
-                    .and(w["used_percent"]["value"].as_f64())
-                    .filter(|_| w["used_percent"]["state"] == "ok")
-                    .filter(|p| p.is_finite() && (0. ..=100.).contains(p))
-                else {
-                    continue;
-                };
-                let pace = &w["pace"];
-                let known = pace["known"] == true
-                    && matches!(
-                        pace["state"].as_str(),
-                        Some("on_track" | "ahead" | "overspending")
-                    );
-                windows.push(Window {
-                    label: label.into(),
-                    pct,
-                    resets_at,
-                    pace: known.then(|| pace["state"].as_str().unwrap_or_default().to_owned()),
-                    expected_pct: known.then(|| pace["expectedPct"].as_f64()).flatten(),
-                });
-            }
-            // Weekly windows the plan meters per model, after the account's own.
-            for w in account["model_windows"].as_array().into_iter().flatten() {
-                let name = w["name"].as_str().map(str::trim).unwrap_or_default();
-                let resets_at = w["resets_at"].as_i64().filter(|r| *r > 0);
-                if name.is_empty()
-                    || w["is_current"] == false
-                    || resets_at.is_some_and(|r| r <= now)
-                {
-                    continue;
-                }
-                let Some(pct) = resets_at
-                    .and(w["used_percent"]["value"].as_f64())
-                    .filter(|_| w["used_percent"]["state"] == "ok")
-                    .filter(|p| p.is_finite() && (0. ..=100.).contains(p))
-                else {
-                    continue;
-                };
-                windows.push(Window {
-                    label: crate::conversation::presentation::head(name, 24),
-                    pct,
-                    resets_at,
-                    pace: None,
-                    expected_pct: None,
-                });
-            }
-            // The transcript bucket aggregates sessions whose login is not
-            // known; it is not an account and has no windows of its own.
-            if account["source"] == "transcript" || account["label"] == "unattributed" {
+impl UsageReport {
+    /// Each listed account's readings at `now` (epoch seconds).
+    pub fn accounts(&self, now: i64) -> Vec<Account> {
+        self.accounts
+            .iter()
+            .filter_map(|account| account.reading(now))
+            .collect()
+    }
+}
+
+impl ReportedAccount {
+    fn reading(&self, now: i64) -> Option<Account> {
+        let mut windows = Vec::new();
+        for w in &self.windows {
+            if w.unavailable() {
                 continue;
             }
-            let failure_kind = account["failure"]["kind"].as_str().unwrap_or_default();
-            let failure_detail = account["failure"]["detail"]
-                .as_str()
-                .filter(|d| !d.is_empty())
-                .map(|d| crate::conversation::presentation::head(d, 200));
-            let unmeasured = if windows.is_empty() {
-                let states = WINDOWS
-                    .iter()
-                    .map(|(key, _)| &account["windows"][key]["used_percent"])
-                    .filter(|w| !w.is_null())
-                    .collect::<Vec<_>>();
-                // Every window structurally unavailable (a plan with no
-                // limits, a provider that publishes none) and nothing failed:
-                // there is no usage to show, so the account is left out.
-                if failure_detail.is_none() && states.iter().all(|w| w["state"] == "unavailable") {
-                    continue;
-                }
-                let reason = failure_detail.clone().unwrap_or_else(|| {
-                    states
-                        .iter()
-                        .find(|w| w["state"] != "unavailable")
-                        .and_then(|w| w["reason"].as_str())
-                        .map(|r| crate::conversation::presentation::head(r, 200))
-                        .unwrap_or_else(|| {
-                            "The hub has no current reading for this account.".into()
-                        })
-                });
-                let reauth = failure_kind == "needs_reauth"
-                    || reason.to_lowercase().starts_with("needsreauth");
-                Some(if reauth {
-                    Unmeasured {
-                        state: "Sign in again",
-                        reason,
-                        error: true,
-                    }
-                } else if failure_detail.is_some() {
-                    Unmeasured {
-                        state: "Refresh failed",
-                        reason,
-                        error: true,
-                    }
-                } else {
-                    Unmeasured {
-                        state: "No reading yet",
-                        reason,
-                        error: false,
-                    }
-                })
-            } else {
-                None
+            let Some(pct) = w.reading(now) else {
+                continue;
             };
-            let label = account["label"].as_str().unwrap_or_default();
-            let title = if account["is_default"] == true || label.is_empty() || label == "default" {
-                provider_name(id)
-            } else {
-                format!("{} · {label}", provider_name(id))
-            };
-            out.push(Account {
-                provider: id.to_owned(),
-                title,
-                stale: account["fresh"] == false,
-                failure: failure_detail,
-                windows,
-                unmeasured,
+            windows.push(Window {
+                label: w.label.clone(),
+                pct,
+                resets_at: w.resets_at,
+                pace: w.pace.clone(),
+                expected_pct: w.expected_pct,
             });
         }
+        // Weekly windows the plan meters per model, after the account's own.
+        for w in &self.model_windows {
+            if w.label.is_empty() {
+                continue;
+            }
+            let Some(pct) = w.reading(now) else {
+                continue;
+            };
+            windows.push(Window {
+                label: crate::conversation::presentation::head(&w.label, 24),
+                pct,
+                resets_at: w.resets_at,
+                pace: None,
+                expected_pct: None,
+            });
+        }
+        // The transcript bucket aggregates sessions whose login is not
+        // known; it is not an account and has no windows of its own.
+        if self.transcript_bucket {
+            return None;
+        }
+        let failure_detail = self.failure_detail.clone();
+        let unmeasured = if windows.is_empty() {
+            let states = self
+                .windows
+                .iter()
+                .filter_map(|w| w.used.as_ref())
+                .collect::<Vec<_>>();
+            // Every window structurally unavailable (a plan with no
+            // limits, a provider that publishes none) and nothing failed:
+            // there is no usage to show, so the account is left out.
+            if failure_detail.is_none() && states.iter().all(|w| w.state == "unavailable") {
+                return None;
+            }
+            let reason = failure_detail.clone().unwrap_or_else(|| {
+                states
+                    .iter()
+                    .find(|w| w.state != "unavailable")
+                    .and_then(|w| w.reason.as_deref())
+                    .map(|r| crate::conversation::presentation::head(r, 200))
+                    .unwrap_or_else(|| "The hub has no current reading for this account.".into())
+            });
+            let reauth = self.failure_kind == "needs_reauth"
+                || reason.to_lowercase().starts_with("needsreauth");
+            Some(if reauth {
+                Unmeasured {
+                    state: "Sign in again",
+                    reason,
+                    error: true,
+                }
+            } else if failure_detail.is_some() {
+                Unmeasured {
+                    state: "Refresh failed",
+                    reason,
+                    error: true,
+                }
+            } else {
+                Unmeasured {
+                    state: "No reading yet",
+                    reason,
+                    error: false,
+                }
+            })
+        } else {
+            None
+        };
+        let label = self.label.as_str();
+        let title = if self.is_default || label.is_empty() || label == "default" {
+            provider_name(&self.provider)
+        } else {
+            format!("{} · {label}", provider_name(&self.provider))
+        };
+        Some(Account {
+            provider: self.provider.clone(),
+            title,
+            stale: self.stale,
+            failure: failure_detail,
+            windows,
+            unmeasured,
+        })
     }
-    out
 }
 
 /// "2h 14m", "3d 4h", "12m" until `resets_at`.
@@ -239,6 +281,7 @@ pub fn resets_in(resets_at: i64, now: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::dto::usage::usage_report;
     use serde_json::json;
 
     /// Per-model weekly windows follow the account's own, named by model; one
@@ -261,7 +304,7 @@ mod tests {
                 {"name":"Sonnet","used_percent":{"state":"unknown","reason":"x"},"resets_at":now + 60}
              ]}
         ]}]});
-        let accounts = accounts(&report, now);
+        let accounts = usage_report(&report).accounts(now);
         let labels: Vec<_> = accounts[0]
             .windows
             .iter()
@@ -293,7 +336,7 @@ mod tests {
             ]},
             {"provider":"codex","accounts":[{"label":"","windows":{"five_hour": ok(7.0, now + 60)}}]}
         ]});
-        let accounts = accounts(&report, now);
+        let accounts = usage_report(&report).accounts(now);
         assert_eq!(accounts.len(), 4);
         assert_eq!(accounts[0].title, "Claude");
         assert_eq!(accounts[0].windows.len(), 2);
@@ -347,7 +390,7 @@ mod tests {
             {"provider":"copilot","accounts":[{"label":"copilot","is_default":true,"source":"disk","failure":null,"windows":{
                 "five_hour":none("no quota record"),"seven_day":none("no quota record"),"monthly":none("no quota record")}}]}
         ]});
-        let accounts = accounts(&report, now);
+        let accounts = usage_report(&report).accounts(now);
         let titles: Vec<_> = accounts.iter().map(|a| a.title.as_str()).collect();
         assert_eq!(titles, ["Claude", "Claude · work", "Codex"]);
         let claude = accounts[0].unmeasured.as_ref().unwrap();
@@ -366,10 +409,13 @@ mod tests {
         assert_eq!(ago(100, 145), "45s ago");
         assert_eq!(ago(100, 100 + 180), "3m ago");
         assert_eq!(
-            evaluated_at(&json!({"evaluated_at":7,"generated_at":3})),
+            usage_report(&json!({"evaluated_at":7,"generated_at":3})).evaluated_at,
             Some(7)
         );
-        assert_eq!(evaluated_at(&json!({"generated_at":3})), Some(3));
+        assert_eq!(
+            usage_report(&json!({"generated_at":3})).evaluated_at,
+            Some(3)
+        );
     }
 
     #[test]

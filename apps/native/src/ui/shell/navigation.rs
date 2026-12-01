@@ -687,13 +687,7 @@ impl Workspace {
         } else {
             24.
         };
-        let empty = if self
-            .view
-            .requests
-            .get("projects")
-            .is_some_and(|s| s.loading)
-            && self.projects.registry.is_none()
-        {
+        let empty = if self.view.loading("projects") && self.projects.registry.is_none() {
             "Loading folders…"
         } else if self.search.read(cx).value().trim().is_empty() {
             "No folders yet. Add one, or start a session in a folder and it shows here."
@@ -801,11 +795,7 @@ impl Workspace {
     /// The hub registry takes writes now: connected, not a demo, and no save
     /// already in flight.
     fn can_write_projects(&self) -> bool {
-        let saving = self
-            .view
-            .requests
-            .get("project-save")
-            .is_some_and(|s| s.loading);
+        let saving = self.view.loading("project-save");
         self.view.shell.connected && !self.demo && !saving
     }
 

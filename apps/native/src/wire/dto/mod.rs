@@ -3,5 +3,8 @@
 //! exposes plain entry points (`session_id`, `merge_session_row`, ...) so the
 //! read models never have to know a field alias.
 pub mod session;
+pub mod session_sets;
+pub mod usage;
+pub mod workspace;
 
 pub use session::{merge_session_row, session_id};

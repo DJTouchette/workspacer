@@ -1454,16 +1454,13 @@ fn effort_follows_what_the_composers_model_accepts(cx: &mut TestAppContext) {
 /// A hub registry reply, as the controller would publish it.
 fn with_registry(view: &mut View, number: u64, mut registry: serde_json::Value) {
     registry["revision"] = serde_json::json!(number);
-    view.requests.insert(
-        "projects",
-        wks_native::features::RequestState {
-            number,
-            request: wks_native::features::Request::Projects,
-            loading: false,
-            value: Arc::new(registry),
-            error: None,
-        },
-    );
+    view.put_request(wks_native::features::RequestState {
+        number,
+        request: wks_native::features::Request::Projects,
+        loading: false,
+        value: Arc::new(registry),
+        error: None,
+    });
 }
 
 #[gpui::test]

@@ -2,3 +2,5 @@
 
 #[derive(Clone, Debug, Default)]
 pub struct FleetState {}
+
+crate::typed_slots!(FleetState {});

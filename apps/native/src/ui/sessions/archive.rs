@@ -11,13 +11,7 @@ impl Workspace {
         if let Some(&pending) = self.extras.archive_pending.get(id) {
             return pending;
         }
-        self.locally_archived(id)
-            || self
-                .view
-                .sessions
-                .archive
-                .as_ref()
-                .is_some_and(|doc| wks_native::features::archive_contains(doc, id))
+        self.locally_archived(id) || self.view.sessions.is_archived(id)
     }
 
     fn locally_archived(&self, id: &str) -> bool {
@@ -29,13 +23,13 @@ impl Workspace {
 
     /// The connected hub keeps a shared archive (older hubs do not).
     fn hub_archive(&self) -> bool {
-        self.view.shell.connected && !self.demo && self.view.sessions.archive.is_some()
+        self.view.shell.connected && !self.demo && self.view.sessions.archive().is_some()
     }
 
     pub(in crate::ui) fn archive_loading(&self) -> bool {
         !self.demo
             && self.view.shell.connected
-            && self.view.sessions.archive.is_none()
+            && self.view.sessions.archive().is_none()
             && self
                 .view
                 .requests
@@ -108,7 +102,7 @@ impl Workspace {
         if let Some(last) = next.sessions.archive_receipts.back() {
             self.extras.archive_receipt = self.extras.archive_receipt.max(last.number);
         }
-        let Some(doc) = next.sessions.archive.clone() else {
+        let Some(doc) = next.sessions.archive().cloned() else {
             return;
         };
         if !next.shell.connected || self.demo {
@@ -122,7 +116,7 @@ impl Workspace {
             .unwrap_or_default();
         let mut moved = false;
         for id in local {
-            if wks_native::features::archive_contains(&doc, &id) {
+            if doc.contains(&id) {
                 if let Some(ids) = self.settings.archived.get_mut(&self.project_scope) {
                     ids.retain(|s| s != &id);
                 }
@@ -146,7 +140,7 @@ impl Workspace {
     /// Shared through the hub when it supports it; otherwise kept on this
     /// device for this connection, as before.
     pub(in crate::ui) fn toggle_archive(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.view.shell.connected && self.view.sessions.archive.is_some() {
+        if !self.view.shell.connected && self.view.sessions.archive().is_some() {
             self.extras.notice = "Reconnect to archive or restore this session.".into();
             cx.notify();
             return;
@@ -162,13 +156,7 @@ impl Workspace {
             self.settings.archived.retain(|_, ids| !ids.is_empty());
             self.save_settings(cx);
         }
-        let shared = !archive
-            && self
-                .view
-                .sessions
-                .archive
-                .as_ref()
-                .is_some_and(|doc| wks_native::features::archive_contains(doc, id));
+        let shared = !archive && self.view.sessions.is_archived(id);
         if self.hub_archive() && (archive || shared || self.extras.archive_pending.contains_key(id))
         {
             self.extras.notice.clear();

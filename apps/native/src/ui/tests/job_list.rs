@@ -154,16 +154,13 @@ fn runs_tab_lists_every_jobs_runs_and_opens_one_to_its_output(cx: &mut TestAppCo
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                Request::JobRuns.key(),
-                wks_native::features::RequestState {
-                    request: Request::JobRuns,
-                    number: 3,
-                    loading: false,
-                    error: Some("jobs.history requires {id}".into()),
-                    value: Arc::new(serde_json::Value::Null),
-                },
-            );
+            view.put_request(wks_native::features::RequestState {
+                request: Request::JobRuns,
+                number: 3,
+                loading: false,
+                error: Some("jobs.history requires {id}".into()),
+                value: Arc::new(serde_json::Value::Null),
+            });
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -234,16 +231,13 @@ fn jobs_that_cannot_load_explain_and_retry(cx: &mut TestAppContext) {
             this.update_view(Arc::new(state("a")), window, cx);
             this.open_feature(Screen::Jobs, window, cx);
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                Request::Jobs.key(),
-                wks_native::features::RequestState {
-                    request: Request::Jobs,
-                    number: 1,
-                    loading: false,
-                    error: Some("Unknown method: jobs.list".into()),
-                    value: Arc::new(serde_json::Value::Null),
-                },
-            );
+            view.put_request(wks_native::features::RequestState {
+                request: Request::Jobs,
+                number: 1,
+                loading: false,
+                error: Some("Unknown method: jobs.list".into()),
+                value: Arc::new(serde_json::Value::Null),
+            });
             this.update_view(Arc::new(view), window, cx);
         })
     });

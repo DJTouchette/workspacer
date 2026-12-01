@@ -211,7 +211,8 @@ impl Render for UsageHover {
 impl Workspace {
     pub(super) fn usage_accounts(&self) -> Option<(Vec<Account>, i64)> {
         let now = timing::now_ms() / 1000;
-        let accounts = usage::accounts(self.view.usage.report.as_deref()?, now);
+        self.view.usage.report()?;
+        let accounts = self.view.usage.accounts(now);
         (!accounts.is_empty()).then_some((accounts, now))
     }
 
@@ -418,9 +419,7 @@ impl Workspace {
         let updated = self
             .view
             .usage
-            .report
-            .as_deref()
-            .and_then(usage::evaluated_at)
+            .evaluated_at()
             .map(|at| format!("Updated {}", usage::ago(at, now)));
         let card = div()
             .id("usage-modal")
