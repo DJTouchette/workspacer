@@ -21,9 +21,6 @@ pub use runtime::{Caller, Connection, Handle, Hub, Options, Registrar, Status};
 
 pub mod provider_relay;
 
-#[cfg(feature = "test-support")]
-pub mod test_support;
-
 pub(crate) mod state_loss;
 
 /// Build-level cutover milestone; live readiness is reported separately.
