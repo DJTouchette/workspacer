@@ -147,6 +147,10 @@ fn syntax(appearance: Appearance) -> &'static Syntax {
     }
 }
 
+/// gpui-component's `ThemeStyle` keeps its fields private: its serde schema
+/// is the only way to build one, so this static palette goes through
+/// `serde_json` (the one `ui/` use `tests/ui_boundary.rs` allows; no hub
+/// data is read here).
 fn colors(s: &Syntax) -> SyntaxColors {
     let c = |color: &str| serde_json::json!({ "color": color });
     serde_json::from_value(serde_json::json!({
@@ -200,7 +204,9 @@ pub(in crate::ui) fn highlight_theme(appearance: Appearance) -> Arc<HighlightThe
     let mut theme = (*base).clone();
     theme.name = format!("Workspacer {}", appearance.label());
     theme.style.syntax = colors(s);
-    theme.style.editor_foreground = serde_json::from_value(serde_json::json!(s.foreground)).ok();
+    theme.style.editor_foreground = gpui::Rgba::try_from(s.foreground)
+        .ok()
+        .map(gpui::Hsla::from);
     Arc::new(theme)
 }
 

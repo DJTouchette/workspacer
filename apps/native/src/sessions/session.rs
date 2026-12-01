@@ -44,7 +44,9 @@ pub struct Session {
     /// Shared, not copied: the session list is rebuilt whenever any session
     /// changes, and these inventories are a session's largest fields.
     pub skills: Arc<Value>,
-    pub subagents: Arc<Value>,
+    /// Provider-native subagents, unfinished ones first (at most
+    /// [`crate::sessions::child_agents::MAX_PROVIDER_CHILDREN`]).
+    pub subagents: Arc<Vec<crate::sessions::child_agents::Subagent>>,
     pub workflows: Arc<Value>,
     pub model: String,
     /// Resolved model the runtime reports (`claude-opus-5-5`); never cleared
@@ -61,7 +63,7 @@ pub struct Session {
     pub context: ContextUsage,
     pub telemetry: crate::sessions::child_agents::Telemetry,
     pub approval: Option<Value>,
-    pub questions: Option<Value>,
+    pub questions: Option<crate::sessions::question_card::QuestionSet>,
     /// The hub marks a Fleet Manager with `isWakeTarget`. Its role (journal,
     /// tasks, workers) moves only through manager replacement, never through
     /// an ordinary handoff.

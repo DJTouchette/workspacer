@@ -170,42 +170,26 @@ impl Workspace {
                     .text_color(rgb(p.muted))
                     .child("Worker-reported · checks and outcomes have no host verification"),
             );
-        match serde_json::from_str::<serde_json::Value>(raw) {
-            Ok(serde_json::Value::Object(fields)) => {
+        match wks_native::conversation::structured_result::StructuredResult::parse(raw) {
+            Some(result) => {
                 let mut summary = div().flex().flex_wrap().gap_2();
-                for (name, value) in &fields {
-                    if value.is_boolean() || value.is_number() {
-                        summary = summary.child(
-                            div()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(p.selected))
-                                .text_size(px(scale::META))
-                                .child(format!(
-                                    "{}: {}",
-                                    result_label(name),
-                                    if let Some(yes) = value.as_bool() {
-                                        if yes { "Yes".into() } else { "No".into() }
-                                    } else {
-                                        value.to_string()
-                                    }
-                                )),
-                        );
-                    }
+                for (name, value) in &result.chips {
+                    summary = summary.child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(p.selected))
+                            .text_size(px(scale::META))
+                            .child(format!("{}: {}", result_label(name), value)),
+                    );
                 }
                 card = card.child(summary);
-                // Caveats are always visible; arbitrary schema fields remain readable.
-                for (name, value) in fields
-                    .iter()
-                    .filter(|(k, _)| matches!(k.as_str(), "caveat" | "caveats"))
-                    .chain(fields.iter().filter(|(k, v)| {
-                        !matches!(k.as_str(), "caveat" | "caveats")
-                            && !v.is_boolean()
-                            && !v.is_number()
-                    }))
-                {
-                    let text = result_value(value);
+                for (name, text) in &result.sections {
+                    let caveat =
+                        wks_native::conversation::structured_result::StructuredResult::is_caveat(
+                            name,
+                        );
                     card = card.child(
                         div()
                             .min_w_0()
@@ -216,23 +200,17 @@ impl Workspace {
                                 div()
                                     .text_size(px(scale::META))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(
-                                        if matches!(name.as_str(), "caveat" | "caveats") {
-                                            p.warning
-                                        } else {
-                                            p.muted
-                                        },
-                                    ))
+                                    .text_color(rgb(if caveat { p.warning } else { p.muted }))
                                     .child(result_label(name)),
                             )
-                            .child(result_literal(&format!("{key}-{name}"), &text, window, cx)),
+                            .child(result_literal(&format!("{key}-{name}"), text, window, cx)),
                     );
                 }
-                if fields.is_empty() {
+                if result.empty {
                     card = card.child("No fields reported");
                 }
             }
-            _ => {
+            None => {
                 card = card
                     .child(
                         div()
@@ -273,23 +251,6 @@ fn result_label(key: &str) -> String {
         }
     }
     label
-}
-
-fn result_value(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Null => "None reported".into(),
-        serde_json::Value::String(text) if text.is_empty() => "None reported".into(),
-        serde_json::Value::String(text) => text.clone(),
-        serde_json::Value::Array(items) if items.is_empty() => "None reported".into(),
-        serde_json::Value::Array(items) => items
-            .iter()
-            .map(|v| format!("• {}", result_value(v)))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        serde_json::Value::Object(fields) if fields.is_empty() => "None reported".into(),
-        serde_json::Value::Object(_) => serde_json::to_string_pretty(value).unwrap_or_default(),
-        _ => value.to_string(),
-    }
 }
 
 /// File path, commit and reference detection for chat and tool output.

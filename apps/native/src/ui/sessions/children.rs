@@ -200,8 +200,7 @@ impl Workspace {
                 })
                 .unwrap_or_else(|| {
                     self.selected_session()
-                        .and_then(|s| s.subagents.as_array())
-                        .is_some_and(|items| items.iter().any(|s| s["id"] == child.id))
+                        .is_some_and(|s| s.subagents.iter().any(|s| s.is(&child.id)))
                 });
             let enabled = self.view.shell.connected && known;
             let color = if !self.view.shell.connected

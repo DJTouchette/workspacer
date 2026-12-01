@@ -13,6 +13,8 @@ use serde_json::Value;
 use super::decode::{lenient, non_empty, present};
 use crate::kernel::{JobId, PendingRequestId, Provider, SessionId, SessionMode, Transport};
 use crate::launch::model_catalog::learn_alias_version;
+use crate::sessions::child_agents::Subagent;
+use crate::sessions::question_card::{Question, QuestionOption, QuestionSet};
 use crate::sessions::session::Session;
 use crate::sessions::slash_commands::SlashCommand;
 use crate::usage::prompt_cache::PromptCache;
@@ -64,6 +66,90 @@ pub fn named_session(value: &Value) -> Option<SessionId> {
         session_id: Option<SessionId>,
     }
     non_empty(super::decode::object::<Named>(value).session_id)
+}
+
+/// A pending question card as the row holds it: a bare array of
+/// questions, or `{questions: [...]}`; anything else is a card with no
+/// questions it can show.
+pub fn question_set(card: &Value) -> QuestionSet {
+    #[derive(Default, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct WireQuestion {
+        #[serde(default, deserialize_with = "lenient")]
+        header: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        question: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        options: Option<Vec<Value>>,
+        #[serde(default, deserialize_with = "super::decode::exactly_true")]
+        multi_select: bool,
+        #[serde(
+            rename = "multi_select",
+            default,
+            deserialize_with = "super::decode::exactly_true"
+        )]
+        multi_select_alias: bool,
+        #[serde(default, deserialize_with = "super::decode::exactly_true")]
+        secret: bool,
+    }
+    #[derive(Default, Deserialize)]
+    struct WireOption {
+        #[serde(default, deserialize_with = "lenient")]
+        label: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        description: Option<String>,
+    }
+    #[derive(Default, Deserialize)]
+    struct Wrapped {
+        #[serde(default, deserialize_with = "lenient")]
+        questions: Option<Vec<Value>>,
+    }
+    let wrapped;
+    let rows = match card {
+        Value::Array(rows) => rows.as_slice(),
+        _ => {
+            wrapped = super::decode::object::<Wrapped>(card).questions;
+            wrapped.as_deref().unwrap_or_default()
+        }
+    };
+    let questions = rows
+        .iter()
+        .map(|row| {
+            let wire: WireQuestion = super::decode::object(row);
+            Question {
+                header: wire.header,
+                question: wire.question,
+                options: wire
+                    .options
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|option| match option {
+                        Value::String(label) => QuestionOption {
+                            label: Some(label),
+                            description: None,
+                        },
+                        option => {
+                            let WireOption { label, description } = super::decode::object(&option);
+                            QuestionOption { label, description }
+                        }
+                    })
+                    .collect(),
+                multi_select: wire.multi_select,
+                multi_select_alias: wire.multi_select_alias,
+                secret: wire.secret,
+            }
+        })
+        .collect();
+    let revision = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        card.to_string().hash(&mut hasher);
+        hasher.finish()
+    };
+    QuestionSet {
+        questions,
+        revision,
+    }
 }
 
 /// What the hub answered a live control (`sessions.send`, `.stop`, a
@@ -468,39 +554,17 @@ impl Session {
             );
         }
         if let Some(items) = value.get("subagents") {
+            let previous = inventory_row(&self.subagents);
             // Keep unfinished children before filling remaining slots with
             // recent finishes. Appending a completed sibling must never evict
             // an older child that is still running or waiting for approval.
-            let selected = prioritized_children(items, &self.subagents);
-            let mut projected = bounded_inventory(
-                &selected,
-                &[
-                    "id",
-                    "toolUseId",
-                    "description",
-                    "type",
-                    "status",
-                    "model",
-                    "lastToolName",
-                    "lastToolSummary",
-                    "tokens",
-                    "costUSD",
-                    "toolCalls",
-                    "startedAt",
-                    "completedAt",
-                    "sessionId",
-                    "lastActivity",
-                    "tokenCount",
-                    "totalCostUsd",
-                    "durationMs",
-                ],
-            );
+            let selected = prioritized_children(items, &previous);
+            let mut projected = bounded_inventory(&selected, SUBAGENT_FIELDS);
             // A supplied array owns membership; sparse entries preserve their
             // previously reported measurements without keeping removed agents.
             if let Some(rows) = projected.as_array_mut() {
                 for row in rows {
-                    if let Some(previous) = self
-                        .subagents
+                    if let Some(previous) = previous
                         .as_array()
                         .into_iter()
                         .flatten()
@@ -536,7 +600,10 @@ impl Session {
                     }
                 }
             }
-            replace_shared(&mut self.subagents, projected);
+            let subagents = typed_subagents(projected);
+            if *self.subagents != subagents {
+                self.subagents = Arc::new(subagents);
+            }
         }
         if let Some(count) = ["background_tasks", "backgroundTasks"]
             .iter()
@@ -594,13 +661,11 @@ impl Session {
         {
             self.permission_mode = crate::conversation::presentation::head(mode, 32);
         }
-        for (target, name) in [
-            (&mut self.approval, "pendingApproval"),
-            (&mut self.questions, "pendingQuestions"),
-        ] {
-            if let Some(v) = value.get(name) {
-                *target = (!v.is_null()).then(|| v.clone());
-            }
+        if let Some(v) = value.get("pendingApproval") {
+            self.approval = (!v.is_null()).then(|| v.clone());
+        }
+        if let Some(v) = value.get("pendingQuestions") {
+            self.questions = (!v.is_null()).then(|| question_set(v));
         }
         if let Some(pending) = value.get("pending") {
             if value.get("pendingApproval").is_none() {
@@ -608,7 +673,7 @@ impl Session {
             }
             if value.get("pendingQuestions").is_none() {
                 self.questions =
-                    (pending["kind"] == "question").then(|| pending["questions"].clone());
+                    (pending["kind"] == "question").then(|| question_set(&pending["questions"]));
             }
         }
         // The card id moves with the card: any row that says what is pending
@@ -708,6 +773,88 @@ impl Session {
             None => {}
         }
     }
+}
+
+/// The fields a subagent inventory row keeps.
+const SUBAGENT_FIELDS: &[&str] = &[
+    "id",
+    "toolUseId",
+    "description",
+    "type",
+    "status",
+    "model",
+    "lastToolName",
+    "lastToolSummary",
+    "tokens",
+    "costUSD",
+    "toolCalls",
+    "startedAt",
+    "completedAt",
+    "sessionId",
+    "lastActivity",
+    "tokenCount",
+    "totalCostUsd",
+    "durationMs",
+];
+
+/// A subagent inventory as the rows it was read from (bounded), for folding
+/// the next report over it or carrying it in a [`SessionPatch`].
+pub fn inventory_row(subagents: &[Subagent]) -> Value {
+    Value::Array(
+        subagents
+            .iter()
+            .map(|sub| Value::Object(sub.row.clone()))
+            .collect(),
+    )
+}
+
+/// A raw `subagents` array read as the session holds it (bounded, without
+/// a previous inventory to fold over): fixtures and tests.
+pub fn subagent_inventory(items: &Value) -> Arc<Vec<Subagent>> {
+    Arc::new(typed_subagents(bounded_inventory(items, SUBAGENT_FIELDS)))
+}
+
+/// Bounded inventory rows read into [`Subagent`]s.
+fn typed_subagents(projected: Value) -> Vec<Subagent> {
+    #[derive(Default, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Fields {
+        #[serde(default, deserialize_with = "lenient")]
+        id: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        tool_use_id: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        description: Option<String>,
+        #[serde(rename = "type", default, deserialize_with = "lenient")]
+        agent_type: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        status: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        model: Option<String>,
+    }
+    let Value::Array(rows) = projected else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .map(|row| {
+            let fields: Fields = super::decode::object(&row);
+            let mut telemetry = crate::sessions::child_agents::Telemetry::default();
+            telemetry.merge(&row);
+            Subagent {
+                id: fields.id,
+                tool_use_id: fields.tool_use_id,
+                description: fields.description,
+                agent_type: fields.agent_type,
+                status: fields.status,
+                model: fields.model,
+                telemetry,
+                row: match row {
+                    Value::Object(row) => row,
+                    _ => serde_json::Map::new(),
+                },
+            }
+        })
+        .collect()
 }
 
 fn prioritized_children(value: &Value, previous: &Value) -> Value {

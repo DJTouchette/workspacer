@@ -155,6 +155,37 @@ impl Telemetry {
     }
 }
 
+/// One provider-native subagent as the session row reports it (the
+/// session's `subagents` inventory), parsed in `wire::dto::session`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Subagent {
+    /// The provider's agent id, when it sent one as text.
+    pub id: Option<String>,
+    /// The spawning tool call (`toolUseId`).
+    pub tool_use_id: Option<String>,
+    pub description: Option<String>,
+    /// The agent type (`type`).
+    pub agent_type: Option<String>,
+    pub status: Option<String>,
+    pub model: Option<String>,
+    pub telemetry: Telemetry,
+    /// The bounded row the hub reported (truncated text, numbers and
+    /// nulls), which the next sparse report is folded over.
+    pub(crate) row: serde_json::Map<String, Value>,
+}
+
+impl Subagent {
+    /// The status as text (`""` when unreported).
+    pub fn status(&self) -> &str {
+        self.status.as_deref().unwrap_or("")
+    }
+
+    /// Whether this is `agent` (by its text id).
+    pub fn is(&self, agent: &str) -> bool {
+        self.id.as_deref() == Some(agent)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChildAgent {
     pub id: String,
@@ -240,24 +271,28 @@ pub fn project<'a>(
     let mut sessions = BTreeSet::new();
     let mut native = Vec::new();
     let mut native_ids = BTreeSet::new();
-    for sub in parent.subagents.as_array().into_iter().flatten().take(32) {
-        let id = text(sub, &["id"]);
+    let field = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(|s| crate::conversation::presentation::head(s, 512))
+            .unwrap_or_default()
+    };
+    for sub in parent.subagents.iter().take(32) {
+        let id = field(&sub.id);
         if id.is_empty() || !native_ids.insert(id.clone()) {
             continue;
         }
-        let mut telemetry = Telemetry::default();
-        telemetry.merge(sub);
         let child = ChildAgent {
             id,
-            label: text(sub, &["type", "description"]),
-            description: text(sub, &["description"]),
-            agent_type: text(sub, &["type"]),
-            status: text(sub, &["status"]),
-            model: text(sub, &["model"]),
-            telemetry,
+            label: field(&sub.agent_type.clone().or_else(|| sub.description.clone())),
+            description: field(&sub.description),
+            agent_type: field(&sub.agent_type),
+            status: field(&sub.status),
+            model: field(&sub.model),
+            telemetry: sub.telemetry.clone(),
             ..Default::default()
         };
-        native.push((text(sub, &["toolUseId"]), child));
+        native.push((field(&sub.tool_use_id), child));
     }
     let mut claimed_native = BTreeSet::new();
     // Successful Workspacer receipts are authoritative session-ID joins.
@@ -479,10 +514,8 @@ pub fn session_finished(session: &Session) -> bool {
         && session.questions.is_none()
         && !session
             .subagents
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|child| !provider_terminal(child["status"].as_str().unwrap_or("")))
+            .iter()
+            .any(|child| !provider_terminal(child.status()))
 }
 /// Work still running on a session's behalf after its own turn ended. The
 /// daemon keeps such a session's mode at `input` (a mode held busy by a
@@ -528,9 +561,9 @@ fn delegated_within(session: &Session, fleet: &[Session], depth: usize) -> Optio
                 Kind::Agent | Kind::Teammate | Kind::Remote | Kind::Workflow
             )
     };
-    let subagent = session.subagents.as_array().into_iter().flatten().any(|c| {
+    let subagent = session.subagents.iter().any(|c| {
         matches!(
-            c["status"].as_str().unwrap_or(""),
+            c.status(),
             "running" | "responding" | "streaming" | "working" | "thinking" | "background"
         )
     });
@@ -605,9 +638,13 @@ mod tests {
         assert_eq!(delegated(&cycle[0], &cycle), None);
         // Provider subagents and agent tasks; shells are only tasks.
         let mut sub = idle.clone();
-        sub.subagents = std::sync::Arc::new(serde_json::json!([{"id":"x","status":"running"}]));
+        sub.subagents = crate::wire::dto::session::subagent_inventory(
+            &serde_json::json!([{"id":"x","status":"running"}]),
+        );
         assert_eq!(delegated(&sub, &[]), Some(Delegated::Agents));
-        sub.subagents = std::sync::Arc::new(serde_json::json!([{"id":"x","status":"completed"}]));
+        sub.subagents = crate::wire::dto::session::subagent_inventory(
+            &serde_json::json!([{"id":"x","status":"completed"}]),
+        );
         assert_eq!(delegated(&sub, &[]), None);
         let mut tasks = idle.clone();
         tasks.background_tasks = 1;
@@ -749,7 +786,7 @@ mod tests {
         let result = project(&parent, &[], std::iter::empty());
         assert_eq!(result.unanchored[0].telemetry.tokens, Some(23));
         assert_eq!(result.unanchored[0].duration_ms(4000), Some(2000));
-        assert!(parent.subagents[0].get("conversation").is_none());
+        assert!(parent.subagents[0].row.get("conversation").is_none());
         parent.merge(&json!({"subagents":[]}));
         assert!(
             project(&parent, &[], std::iter::empty())
@@ -956,13 +993,13 @@ mod tests {
         let mut parent = Session::default();
         parent.merge(&json!({"sessionId":"p","subagents":[{"id":"a","status":"complete","startedAt":3000,"completedAt":6000}]}));
         parent.merge(&json!({"subagents":[{"id":"a","status":"running","startedAt":1000}]}));
-        assert_eq!(parent.subagents[0]["status"], "complete");
+        assert_eq!(parent.subagents[0].status(), "complete");
         parent.merge(&json!({"subagents":[{"id":"a","status":"complete","startedAt":3000,"completedAt":4000}]}));
-        assert_eq!(parent.subagents[0]["completedAt"], 6000);
+        assert_eq!(parent.subagents[0].telemetry.completed_at_ms, Some(6000));
         // A fresh explicit run is not held terminal by the previous one.
         parent.merge(&json!({"subagents":[{"id":"a","status":"running","startedAt":7000}]}));
-        assert_eq!(parent.subagents[0]["status"], "running");
-        assert!(parent.subagents[0]["completedAt"].is_null());
+        assert_eq!(parent.subagents[0].status(), "running");
+        assert!(parent.subagents[0].row["completedAt"].is_null());
         assert_ne!(
             clear_key_provider("a/b", "c"),
             clear_key_provider("a", "b/c")

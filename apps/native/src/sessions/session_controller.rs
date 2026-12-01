@@ -115,7 +115,8 @@ impl ControllerLoop {
                 newer.tool_calls = Some(session.telemetry.tool_calls);
             }
             if SessionPatch::carries(data, "subagents") {
-                newer.subagents = Some(Value::clone(&session.subagents));
+                newer.subagents =
+                    Some(crate::wire::dto::session::inventory_row(&session.subagents));
             }
             if SessionPatch::carries(data, "workflows") {
                 newer.workflows = Some(Value::clone(&session.workflows));

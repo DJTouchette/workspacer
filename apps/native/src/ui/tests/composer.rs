@@ -1443,9 +1443,11 @@ fn slash_menu_beside_a_tall_question_card_keeps_the_title_reserve(cx: &mut TestA
     let options: Vec<_> = (0..6)
         .map(|ix| serde_json::json!({"label": format!("Option {ix}"), "description": "A choice that needs a line of its own to explain itself"}))
         .collect();
-    Arc::make_mut(&mut view.sessions.roster)[0].questions = Some(serde_json::json!([
-        {"question": "Which way should the migration go?", "options": options}
-    ]));
+    Arc::make_mut(&mut view.sessions.roster)[0].questions = Some(
+        wks_native::wire::dto::session::question_set(&serde_json::json!([
+            {"question": "Which way should the migration go?", "options": options}
+        ])),
+    );
     let view = Arc::new(view);
     let mut tight = 0;
     for zoom_steps in [0, 2] {

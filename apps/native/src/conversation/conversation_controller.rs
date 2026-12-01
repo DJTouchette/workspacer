@@ -33,13 +33,10 @@ impl ControllerLoop {
         };
         self.sessions
             .get(&target.parent)
-            .and_then(|s| s.subagents.as_array())
-            .into_iter()
-            .flatten()
-            .find(|c| c["id"].as_str() == Some(target.agent.as_str()))
+            .and_then(|s| s.subagents.iter().find(|c| c.is(target.agent.as_str())))
             .is_some_and(|c| {
                 matches!(
-                    c["status"].as_str(),
+                    c.status.as_deref(),
                     Some(
                         "running"
                             | "responding"

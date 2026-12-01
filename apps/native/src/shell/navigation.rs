@@ -769,7 +769,9 @@ mod sidebar_tests {
     #[test]
     fn sections_put_needs_you_first_and_inactive_last() {
         let mut asking = timed("asking", "", "input", 10, 10);
-        asking.questions = Some(serde_json::json!([{"question": "Which?"}]));
+        asking.questions = Some(crate::wire::dto::session::question_set(
+            &serde_json::json!([{"question": "Which?"}]),
+        ));
         let mut approving = timed("approving", "", "working", 30, 30);
         approving.approval = Some(serde_json::json!({"toolName": "Bash"}));
         let sessions = vec![

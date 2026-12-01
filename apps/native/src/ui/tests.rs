@@ -244,15 +244,17 @@ fn question_state() -> View {
     let mut next = state("a");
     let session = &mut Arc::make_mut(&mut next.sessions.roster)[0];
     session.mode = Some("question".into());
-    session.questions = Some(serde_json::json!([
-        {"header":"Approach","question":"Which migration strategy?","multiSelect":false,"options":[
-            {"label":"Online backfill","description":"Copy rows in batches while the hub keeps serving."},
-            {"label":"Stop-the-world","description":"Pause writers and migrate in one transaction."},
-            {"label":"Skip for now"}]},
-        {"header":"Checks","question":"Which checks should run?","multiSelect":true,"options":[
-            {"label":"cargo test"},{"label":"Clippy, strict"},{"label":"rustfmt --check"}]},
-        {"header":"Reviewer","question":"Anything the reviewer should know?","options":[]}
-    ]));
+    session.questions = Some(wks_native::wire::dto::session::question_set(
+        &serde_json::json!([
+            {"header":"Approach","question":"Which migration strategy?","multiSelect":false,"options":[
+                {"label":"Online backfill","description":"Copy rows in batches while the hub keeps serving."},
+                {"label":"Stop-the-world","description":"Pause writers and migrate in one transaction."},
+                {"label":"Skip for now"}]},
+            {"header":"Checks","question":"Which checks should run?","multiSelect":true,"options":[
+                {"label":"cargo test"},{"label":"Clippy, strict"},{"label":"rustfmt --check"}]},
+            {"header":"Reviewer","question":"Anything the reviewer should know?","options":[]}
+        ]),
+    ));
     next
 }
 

@@ -15,9 +15,7 @@ const CLEAR_SUBAGENT: &str = "Clear · hide this finished subagent here on this 
 const CLEAR_FINISHED: &str = "Clear finished children · hide them here on this device · running children stay · nothing is archived or stopped";
 
 fn child_limit_note(session: &Session) -> &'static str {
-    if session.subagents.as_array().is_some_and(|children| {
-        children.len() == wks_native::sessions::child_agents::MAX_PROVIDER_CHILDREN
-    }) {
+    if session.subagents.len() == wks_native::sessions::child_agents::MAX_PROVIDER_CHILDREN {
         "\nChild list capped at 32. Open the parent conversation for full child activity."
     } else {
         ""
@@ -659,10 +657,8 @@ impl Workspace {
         for s in self.view.sessions.roster.iter() {
             let key = clear_key_session(s.id.as_str());
             if s.working()
-                || s.subagents.as_array().into_iter().flatten().any(|child| {
-                    wks_native::sessions::child_agents::provider_active(
-                        child["status"].as_str().unwrap_or(""),
-                    )
+                || s.subagents.iter().any(|child| {
+                    wks_native::sessions::child_agents::provider_active(child.status())
                 })
                 || s.approval.is_some()
                 || s.questions.is_some()

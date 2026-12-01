@@ -737,11 +737,11 @@ async fn fleet_reads_keep_child_status_from_events_seen_while_pending() {
         "new work evidence must not roll back"
     );
     assert_eq!(parent.workflows[0]["status"], "completed");
-    let children = parent.subagents.as_array().unwrap();
+    let children = &parent.subagents;
     assert_eq!(children.len(), 2, "{children:?}");
-    assert_eq!(children[0]["status"], "complete");
-    assert_eq!(children[0]["completedAt"], 2000);
-    assert_eq!(children[1]["id"], "t2");
+    assert_eq!(children[0].status(), "complete");
+    assert_eq!(children[0].telemetry.completed_at_ms, Some(2000));
+    assert_eq!(children[1].id.as_deref(), Some("t2"));
 }
 
 #[tokio::test]

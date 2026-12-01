@@ -9,6 +9,7 @@ pub mod elicitation;
 pub mod history;
 pub mod message_queue;
 pub mod provider_status;
+pub mod question_card;
 pub mod questions;
 pub mod requests;
 pub mod session;

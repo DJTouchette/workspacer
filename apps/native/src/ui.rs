@@ -259,7 +259,7 @@ type DurationLabelsKey = (RowsSignature, Option<(usize, Option<i64>)>);
 
 /// A session's sidebar children and the subagents inventory they came from.
 type SidebarChildren = (
-    Arc<serde_json::Value>,
+    Arc<Vec<wks_native::sessions::child_agents::Subagent>>,
     std::rc::Rc<Vec<wks_native::sessions::child_agents::ChildAgent>>,
 );
 

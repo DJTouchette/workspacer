@@ -547,11 +547,10 @@ impl ControllerLoop {
             &request
             && (self.view.sessions.selected.as_ref() != Some(session)
                 || !self.sessions.get(session).is_some_and(|parent| {
-                    parent.subagents.as_array().is_some_and(|children| {
-                        children
-                            .iter()
-                            .any(|child| child["id"].as_str() == Some(agent.as_str()))
-                    })
+                    parent
+                        .subagents
+                        .iter()
+                        .any(|child| child.is(agent.as_str()))
                 }))
         {
             return;

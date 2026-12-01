@@ -7,31 +7,15 @@
 //! `#[cfg(test)]` / `#[cfg(all(test, …))]` modules build fixtures from JSON.
 use std::path::{Path, PathBuf};
 
-/// Files that still name `serde_json` outside tests, each with the reason it
-/// cannot reasonably move. Keep this list short; shrink it, never grow it
-/// without a reason a reviewer accepts.
-const ALLOWED: &[(&str, &str)] = &[
-    (
-        "src/ui.rs",
-        "caches each session's subagent inventory (`Session::subagents`), which the \
-         Session read model still holds as raw JSON until it is typed (§6)",
-    ),
-    (
-        "src/ui/sessions/questions.rs",
-        "renders `Session::questions` (AskUserQuestion forms), which the Session read \
-         model still holds as raw JSON until it is typed (§6)",
-    ),
-    (
-        "src/ui/kit/syntax.rs",
-        "builds gpui-component's highlight theme through that crate's own serde schema; \
-         no hub data is read",
-    ),
-    (
-        "src/ui/kit/markdown.rs",
-        "renders an arbitrary JSON object an agent wrote into a fenced block as a \
-         field list (a JSON viewer for message text), not a hub reply",
-    ),
-];
+/// Files that still name `serde_json` outside tests, how many lines may name
+/// it, and the reason it cannot reasonably move. Keep this list short;
+/// shrink it, never grow it without a reason a reviewer accepts.
+const ALLOWED: &[(&str, usize, &str)] = &[(
+    "src/ui/kit/syntax.rs",
+    2,
+    "`colors` builds gpui-component's highlight theme, whose `ThemeStyle` has private \
+     fields that only that crate's serde schema can set; a static palette, no hub data",
+)];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -110,10 +94,9 @@ fn views_do_not_name_serde_json_outside_tests() {
         if hits.is_empty() {
             continue;
         }
-        if ALLOWED.iter().any(|(path, _)| *path == relative) {
-            allowed_seen.push(relative);
-        } else {
-            offenders.extend(hits);
+        match ALLOWED.iter().find(|(path, _, _)| *path == relative) {
+            Some((_, lines, _)) if hits.len() <= *lines => allowed_seen.push(relative),
+            _ => offenders.extend(hits),
         }
     }
     assert!(
@@ -122,7 +105,7 @@ fn views_do_not_name_serde_json_outside_tests() {
         offenders.join("\n")
     );
     // An allowance that is no longer needed is removed, not kept "just in case".
-    for (path, _) in ALLOWED {
+    for (path, _, _) in ALLOWED {
         assert!(
             allowed_seen.iter().any(|seen| seen == path),
             "{path} no longer names serde_json; drop it from ALLOWED"
