@@ -119,6 +119,12 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
         });
     }
     models::install(registrar, services, config.clone());
+    if let (Some(_), Some(utilities)) = (
+        services.host.home_dir.as_ref(),
+        services.provider_utilities.clone(),
+    ) {
+        crate::services::shell::provider_utilities::install_readiness(registrar, utilities);
+    }
     if let Some(engine) = &services.host.engine {
         harness_binaries::share_with_engine(engine, config);
     }

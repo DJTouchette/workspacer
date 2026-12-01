@@ -1,5 +1,5 @@
 //! "Diagnose": what an error on screen is sent to the hub as
-//! (`desktop.diagnose`), what comes back, and the GitHub issue the user can
+//! (`app.diagnose`), what comes back, and the GitHub issue the user can
 //! file when the hub's model judges the fault to be Workspacer's own.
 //!
 //! The hub owns the instructions, the harness and model (`agents.diagnose`),
@@ -32,7 +32,7 @@ pub struct Subject {
 }
 
 impl Subject {
-    /// The `desktop.diagnose` parameters.
+    /// The `app.diagnose` parameters.
     pub fn params(&self) -> Value {
         json!({
             "subject": clip(self.title.trim(), SUBJECT_CHARS),
@@ -155,7 +155,7 @@ pub struct Diagnosis {
     pub by: String,
 }
 
-/// A `desktop.diagnose` reply as the panel shows it: the diagnosis, or the
+/// A `app.diagnose` reply as the panel shows it: the diagnosis, or the
 /// plain reason there is none.
 pub fn read_reply(value: &Value) -> Result<Diagnosis, String> {
     let by = match (value["provider"].as_str(), value["model"].as_str()) {

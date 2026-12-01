@@ -1964,8 +1964,9 @@ impl Core {
                     .as_ref()
                     .is_some_and(|lease| lease.allows_plugin(bare)))
         {
-            let error = if frame.method.starts_with("desktop.") {
-                "desktop services require the authenticated server owner's connection".into()
+            let error = if frame.method.starts_with("desktop.") || crate::auth::owner_service(bare)
+            {
+                "owner-only methods require the authenticated server owner's connection".into()
             } else {
                 format!(
                     "not authorized: method {:?} is outside this token's {:?} scope (mint a broader token with `workspacer token create`)",

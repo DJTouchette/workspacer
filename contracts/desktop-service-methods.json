@@ -1,10 +1,9 @@
 {
   "ownerMethods": [
-    "desktop.htmlCardReadDiff",
-    "desktop.saveConfig",
-    "desktop.diagnose",
-    "desktop.providerReadiness",
-    "desktop.downloadProjectIcon"
+    "ui.htmlCardDiff",
+    "app.diagnose",
+    "launch.providerReadiness",
+    "ui.downloadProjectIcon"
   ],
   "assetMethods": [
     "ui.asset"

@@ -6,8 +6,8 @@
 //! (titles, prompt helpers) and the installed-capability inventory.
 //!
 //! Bus namespaces: `config.*`, `layout.*`, `layoutPresets.*`, `ui.*`,
-//! `app.*`, `notifications.*`. Today five `desktop.*` methods are also
-//! registered here (see `services::namespaces`).
+//! `app.*`, `notifications.*`. `app.diagnose`, `ui.htmlCardDiff` and
+//! `ui.downloadProjectIcon` are owner-only (`auth::owner_service`).
 pub mod capability_inventory;
 pub mod config;
 pub mod html_card;
@@ -82,7 +82,7 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     registrar.leave();
 }
 
-/// `config.*` and the owner-only `desktop.saveConfig` over the shared file.
+/// `config.*` over the shared file.
 fn install_config(registrar: &mut Registrar, config: Arc<config::Config>) {
     blocking(
         registrar,
@@ -103,8 +103,11 @@ fn install_config(registrar: &mut Registrar, config: Arc<config::Config>) {
         |c, _, _: NoParams| Ok(serde_json::json!(c.path())),
     );
     // The patch is the whole parameter object; `null` saves nothing new.
+    // Host-trusted keys (`config::drop_host_trusted`: Provider CLI paths,
+    // terminal shells, queue limits, ...) are kept only from the server
+    // owner's own connection; every other caller's save drops them.
     let service = config.clone();
-    registrar.handler(methods::CONFIG_SAVE, move |_, params| {
+    registrar.handler(methods::CONFIG_SAVE, move |caller, params| {
         let service = service.clone();
         async move {
             tokio::task::spawn_blocking(move || {
@@ -114,40 +117,17 @@ fn install_config(registrar: &mut Registrar, config: Arc<config::Config>) {
                     } else {
                         params
                     },
-                    false,
+                    caller.authenticated_host,
                 )
             })
             .await?
         }
     });
-    blocking(
-        registrar,
-        methods::DESKTOP_SAVE_CONFIG,
-        &config,
-        |c, caller, params: SaveConfig| {
-            if !caller.authenticated_host {
-                anyhow::bail!(
-                    "desktop services require the authenticated server owner's connection"
-                );
-            }
-            let partial = Some(params.partial)
-                .filter(serde_json::Value::is_object)
-                .ok_or_else(|| anyhow::anyhow!("Configuration patch must be an object"))?;
-            c.save(partial, true)
-        },
-    );
 }
 
 /// No parameters (anything sent is ignored).
 #[derive(serde::Deserialize)]
 struct NoParams {}
-
-/// `desktop.saveConfig { partial }`: the owner's patch.
-#[derive(serde::Deserialize, Default)]
-#[serde(default)]
-struct SaveConfig {
-    partial: serde_json::Value,
-}
 
 /// Register one `config.*` method as a typed handler. File locking and
 /// fsync run off the executor; these operations are bounded and do not

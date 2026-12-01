@@ -27,11 +27,10 @@ pub const ALL_METHODS: &[&str] = &[
     methods::CONFIG_GET_PATH,
     methods::CONFIG_RELOAD,
     methods::CONFIG_SAVE,
-    methods::DESKTOP_DIAGNOSE,
-    methods::DESKTOP_DOWNLOAD_PROJECT_ICON,
-    methods::DESKTOP_HTML_CARD_READ_DIFF,
-    methods::DESKTOP_PROVIDER_READINESS,
-    methods::DESKTOP_SAVE_CONFIG,
+    methods::APP_DIAGNOSE,
+    methods::UI_DOWNLOAD_PROJECT_ICON,
+    methods::UI_HTML_CARD_DIFF,
+    methods::LAUNCH_PROVIDER_READINESS,
     methods::FEDERATION_PEERS,
     methods::FILES_RECEIVE_UPLOAD,
     methods::FILES_UPLOAD,
@@ -284,16 +283,14 @@ pub mod methods {
     pub const CONFIG_RELOAD: &str = "config.reload";
     /// `config.save`
     pub const CONFIG_SAVE: &str = "config.save";
-    /// `desktop.diagnose`
-    pub const DESKTOP_DIAGNOSE: &str = "desktop.diagnose";
-    /// `desktop.downloadProjectIcon`
-    pub const DESKTOP_DOWNLOAD_PROJECT_ICON: &str = "desktop.downloadProjectIcon";
-    /// `desktop.htmlCardReadDiff`
-    pub const DESKTOP_HTML_CARD_READ_DIFF: &str = "desktop.htmlCardReadDiff";
-    /// `desktop.providerReadiness`
-    pub const DESKTOP_PROVIDER_READINESS: &str = "desktop.providerReadiness";
-    /// `desktop.saveConfig`
-    pub const DESKTOP_SAVE_CONFIG: &str = "desktop.saveConfig";
+    /// `app.diagnose`
+    pub const APP_DIAGNOSE: &str = "app.diagnose";
+    /// `ui.downloadProjectIcon`
+    pub const UI_DOWNLOAD_PROJECT_ICON: &str = "ui.downloadProjectIcon";
+    /// `ui.htmlCardDiff`
+    pub const UI_HTML_CARD_DIFF: &str = "ui.htmlCardDiff";
+    /// `launch.providerReadiness`
+    pub const LAUNCH_PROVIDER_READINESS: &str = "launch.providerReadiness";
     /// `federation.peers`
     pub const FEDERATION_PEERS: &str = "federation.peers";
     /// `files.receiveUpload`

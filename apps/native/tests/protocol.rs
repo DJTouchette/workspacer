@@ -2178,7 +2178,7 @@ async fn native_card_diffs_use_the_owner_validated_desktop_service() {
             },
         )))
         .unwrap();
-    let request = hub.frame("call", Some("desktop.htmlCardReadDiff")).await;
+    let request = hub.frame("call", Some("ui.htmlCardDiff")).await;
     assert_eq!(
         request.value["params"],
         json!({"ownerId":"a","target":"src/lib.rs"})

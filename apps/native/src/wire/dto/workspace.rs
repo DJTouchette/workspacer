@@ -178,7 +178,7 @@ impl Reply for TurnChanges {
     }
 }
 
-/// `desktop.htmlCardReadDiff`: `{before, after}`.
+/// `ui.htmlCardDiff`: `{before, after}`.
 impl Reply for CardDiff {
     fn parse(reply: &Value) -> Option<Self> {
         Some(CardDiff {

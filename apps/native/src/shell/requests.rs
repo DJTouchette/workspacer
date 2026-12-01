@@ -28,7 +28,7 @@ pub enum Request {
         set: Option<crate::shell::hub_settings::HubChange>,
     },
     /// Ask the hub's diagnose harness to explain an error on screen
-    /// (`desktop.diagnose`, see `crate::shell::diagnose`).
+    /// (`app.diagnose`, see `crate::shell::diagnose`).
     Diagnose(crate::shell::diagnose::Subject),
     /// Whether a newer release is out (`crate::shell::updates::check`).
     Updates,
@@ -51,7 +51,7 @@ impl Policy for Request {
 
     fn method(&self) -> Option<&'static str> {
         match self {
-            Self::Diagnose(_) => Some(methods::DESKTOP_DIAGNOSE),
+            Self::Diagnose(_) => Some(methods::APP_DIAGNOSE),
             _ => None,
         }
     }

@@ -170,7 +170,7 @@ pub fn provider_timeout(method: &str, base: std::time::Duration) -> std::time::D
         "launch.spawn" => 360,
         "launch.handoffAgentBrief" => 180,
         "launch.handoffSummaryBrief" => 150,
-        "desktop.diagnose" => 120,
+        "app.diagnose" => 120,
         _ => 0,
     };
     base.max(Duration::from_secs(seconds))

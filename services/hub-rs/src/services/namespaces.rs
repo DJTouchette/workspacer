@@ -129,12 +129,6 @@ pub const EXCEPTIONS: &[(&str, Context)] = &[
     ("fleet.dispatchCapabilities", Topology),
     ("fleet.dispatchTargets", Topology),
     ("fleet.quiescence", Topology),
-    // `desktop.*` (no owner; section 8: no `desktop.*` namespace).
-    ("desktop.diagnose", Shell),
-    ("desktop.downloadProjectIcon", Shell),
-    ("desktop.htmlCardReadDiff", Shell),
-    ("desktop.providerReadiness", Shell),
-    ("desktop.saveConfig", Shell),
 ];
 
 /// The namespace of `method`: the text before its first `.`.

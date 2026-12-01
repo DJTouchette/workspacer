@@ -312,26 +312,26 @@ fn missing_provider_diagnostics_are_once_per_outage_and_never_log_parameters() {
 async fn passive_request_shapes_preserve_foreground_activity() {
     use crate::services::topology::quiescence::passive_request;
     let cases = [
-        ("desktop.providerReadiness", None, false),
-        ("desktop.providerReadiness", Some(Value::Null), true),
-        ("desktop.providerReadiness", Some(json!({})), true),
+        ("launch.providerReadiness", None, false),
+        ("launch.providerReadiness", Some(Value::Null), true),
+        ("launch.providerReadiness", Some(json!({})), true),
         (
-            "desktop.providerReadiness",
+            "launch.providerReadiness",
             Some(json!({"CHECK": true})),
             false,
         ),
         (
-            "desktop.providerReadiness",
+            "launch.providerReadiness",
             Some(json!({"CHECK": false})),
             true,
         ),
         (
-            "desktop.providerReadiness",
+            "launch.providerReadiness",
             Some(json!({"check": "false"})),
             false,
         ),
         (
-            "desktop.providerReadiness",
+            "launch.providerReadiness",
             Some(json!({"check": false, "CHECK": true})),
             false,
         ),
@@ -348,7 +348,7 @@ async fn passive_request_shapes_preserve_foreground_activity() {
         ("sessions.snapshots", None, true),
     ];
     assert!(!passive_request(
-        "desktop.providerReadiness",
+        "launch.providerReadiness",
         Some(&json!({"checK":true}))
     ));
     let mut core = core();
@@ -532,7 +532,7 @@ async fn registered_private_desktop_names_remain_unreachable_even_to_owner() {
         .send(Frame {
             methods: vec![
                 "desktop.internal.acceptSpawn".into(),
-                "desktop.providerReadiness".into(),
+                "launch.providerReadiness".into(),
                 "plugins.fixtureExtension".into(),
             ],
             ..Frame::op("register")
@@ -550,8 +550,8 @@ async fn registered_private_desktop_names_remain_unreachable_even_to_owner() {
     let refusal = receive(&mut owner).await;
     assert_eq!(refusal.op, "error");
     assert_eq!(refusal.id, "private");
-    assert!(refusal.error.contains("desktop services"));
-    for method in ["desktop.providerReadiness", "plugins.fixtureExtension"] {
+    assert!(refusal.error.contains("owner-only methods"));
+    for method in ["launch.providerReadiness", "plugins.fixtureExtension"] {
         owner
             .send(Frame {
                 id: method.into(),

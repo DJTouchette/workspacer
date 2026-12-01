@@ -124,13 +124,13 @@ pub(crate) fn install(registrar: &mut Registrar, services: &crate::services::Ser
         services.host.home_dir.clone(),
     ) {
         let lookup = services.local_lookup();
-        registrar.handler(methods::DESKTOP_HTML_CARD_READ_DIFF, move |caller, params| {
+        registrar.handler(methods::UI_HTML_CARD_DIFF, move |caller, params| {
             let config = config.clone();
             let home = home.clone();
             let lookup = lookup.clone();
             async move {
                 if !caller.authenticated_host {
-                    bail!("desktop services require authenticated owner authority");
+                    bail!("owner-only methods require the authenticated server owner's connection");
                 }
                 let id = text(&params, "ownerId");
                 let owner = lookup(id)

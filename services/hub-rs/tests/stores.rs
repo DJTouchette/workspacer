@@ -259,10 +259,30 @@ fn saved_state_crud_counts_sorting_and_unidentified_files_match_legacy() {
     assert_eq!(std::fs::read_to_string(unknown).unwrap(), "{{{ not yaml");
     let config = dir.path().join("config.yaml");
     std::fs::write(&config, "retained").unwrap();
-    // `id` is the MCP delete_layout tool's spelling of the file name.
+    // `id` (the MCP delete_layout tool's spelling) is a preset name, slugged
+    // like a saved one's, so it cannot reach outside the folder either.
     stores
-        .call("layoutPresets.delete", json!({"id":"../config.yaml"}))
+        .call("layoutPresets.delete", json!({"id":"../config"}))
         .unwrap();
+    stores
+        .call("layoutPresets.delete", json!({"filename":"../config.yaml"}))
+        .unwrap();
+    let named = stores
+        .call(
+            "layoutPresets.save",
+            json!({"name":"My Layout","agents":[]}),
+        )
+        .unwrap();
+    assert_eq!(named, "my-layout.yaml");
+    stores
+        .call("layoutPresets.delete", json!({"id":"My Layout"}))
+        .unwrap();
+    assert!(
+        stores
+            .call("layoutPresets.load", json!({"filename":named}))
+            .unwrap()
+            .is_null()
+    );
     assert_eq!(std::fs::read_to_string(config).unwrap(), "retained");
 }
 

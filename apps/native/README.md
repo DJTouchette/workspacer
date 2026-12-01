@@ -788,7 +788,7 @@ filesystem. Sessions belong to a project by their working directory.
 **Edit name and icon** (the palette button on a project row) sets the
 project's identity in that same shared registry, in the desktop's own fields:
 `label` (display name), `icon` (an emoji or one or two letters) and an icon URL
-(`favicon`). The hub downloads the URL once (`desktop.downloadProjectIcon`:
+(`favicon`). The hub downloads the URL once (`ui.downloadProjectIcon`:
 http(s) image types up to 2 MiB) and records its content-addressed copy as
 `iconFile`; native reads that copy through `ui.asset` and draws it, scaled to a
 small PNG, in place of the emoji/initials. SVG icons keep the emoji/initials
@@ -978,9 +978,9 @@ be expanded, and attachment controls share the composer action row.
   PowerShell 7, Command Prompt, WSL and Git Bash on Windows; bash, zsh and fish
   elsewhere. It is the hub's shared `terminal.shell`, the same setting desktop
   Settings → Terminal edits, so it follows the hub (a remote hub lists its own
-  shells), is saved through the owner-only `desktop.saveConfig` (it is argv[0]
-  of a host process, so `config.save` drops it and non-owner clients see a
-  refusal) and is checked on readback. The controller reads it fresh before
+  shells), is saved through `config.save` on the owner's own connection (it
+  is argv[0] of a host process, so anyone else's save drops it and the
+  readback check reports it) and is checked on readback. The controller reads it fresh before
   every `terminals.create` and sends it as `shell`; the hub still refuses
   anything that is not one of the host's login shells. Shells already running
   keep theirs; Restart starts the new one.

@@ -62,7 +62,7 @@ impl LaunchState {
 pub struct Setup {
     /// `launch.providers`: (provider, found).
     pub installed: Vec<(String, bool)>,
-    /// `desktop.providerReadiness`'s state (`responding`, `unauthenticated`,
+    /// `launch.providerReadiness`'s state (`responding`, `unauthenticated`,
     /// ...); `None` when it was not answered.
     pub readiness: Option<String>,
     /// Why the readiness check failed.

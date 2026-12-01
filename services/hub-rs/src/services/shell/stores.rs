@@ -67,11 +67,19 @@ fn now_iso() -> String {
         now.millisecond()
     )
 }
-/// `layoutPresets.load` / `layoutPresets.delete { filename }`. The MCP
-/// `delete_layout` tool names the same file `id`; `filename` wins.
+/// `layoutPresets.load { filename }`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct PresetFile {
+    #[serde(deserialize_with = "lenient")]
+    pub filename: Option<String>,
+}
+/// `layoutPresets.delete { filename }`, or `{ id }` as the MCP
+/// `delete_layout` tool sends it: a preset name, slugged the way
+/// `layoutPresets.save` names its file. `filename` wins.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DeletePreset {
     #[serde(deserialize_with = "lenient")]
     pub filename: Option<String>,
     #[serde(deserialize_with = "lenient")]
@@ -132,7 +140,6 @@ impl Stores {
             .filename
             .as_deref()
             .filter(|s| !s.is_empty())
-            .or(params.id.as_deref().filter(|s| !s.is_empty()))
             .ok_or_else(|| anyhow::anyhow!("{method} requires {{ filename }}"))?;
         Ok(paths::selected_path(&self.folder(), name))
     }
@@ -145,10 +152,17 @@ impl Stores {
             .and_then(|p| Self::read(&p))
             .unwrap_or(Value::Null))
     }
-    /// `layoutPresets.delete { filename }`.
-    pub fn delete(&self, params: PresetFile) -> Result<Value> {
+    /// `layoutPresets.delete { filename }` (or `{ id }`, see [`DeletePreset`]).
+    pub fn delete(&self, params: DeletePreset) -> Result<Value> {
         let _lock = self.lock.lock().unwrap();
-        if let Ok(path) = self.preset_file(methods::LAYOUT_PRESETS_DELETE, &params)? {
+        let filename = params.filename.filter(|s| !s.is_empty()).or_else(|| {
+            params
+                .id
+                .filter(|s| !s.is_empty())
+                .map(|id| format!("{}.yaml", slug(&id, "session")))
+        });
+        let file = PresetFile { filename };
+        if let Ok(path) = self.preset_file(methods::LAYOUT_PRESETS_DELETE, &file)? {
             let _ = std::fs::remove_file(path);
         }
         Ok(json!({"ok":true}))

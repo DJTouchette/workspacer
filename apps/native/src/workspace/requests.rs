@@ -455,7 +455,10 @@ impl Request {
                 }
                 None => {
                     backend
-                        .call(methods::SESSIONS_UNLINK_PULL_REQUEST, json!({"sessionId":session}))
+                        .call(
+                            methods::SESSIONS_UNLINK_PULL_REQUEST,
+                            json!({"sessionId":session}),
+                        )
                         .await
                 }
             },
@@ -552,7 +555,7 @@ impl Request {
             Self::CardDiff { session, path } => {
                 backend
                     .call(
-                        methods::DESKTOP_HTML_CARD_READ_DIFF,
+                        methods::UI_HTML_CARD_DIFF,
                         json!({"ownerId":session,"target":path}),
                     )
                     .await
@@ -685,7 +688,7 @@ async fn save_project(
     path: &str,
     change: &crate::workspace::projects::Patch,
 ) -> Result<Value> {
-    // A new icon URL is fetched by the hub (desktop.downloadProjectIcon:
+    // A new icon URL is fetched by the hub (ui.downloadProjectIcon:
     // http(s) only, image types only, 2 MiB, content-addressed) BEFORE the
     // registry transaction, so a slow host never holds the write lock and a
     // failed download saves nothing rather than a half-applied identity.
@@ -696,7 +699,7 @@ async fn save_project(
             if !identity.favicon.is_empty() && identity.icon_file.is_empty() {
                 let stored = backend
                     .call(
-                        methods::DESKTOP_DOWNLOAD_PROJECT_ICON,
+                        methods::UI_DOWNLOAD_PROJECT_ICON,
                         json!({"url":identity.favicon}),
                     )
                     .await

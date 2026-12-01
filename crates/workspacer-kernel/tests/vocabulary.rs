@@ -224,6 +224,40 @@ fn compiled_consts_match_the_json() {
     );
 }
 
+/// The Electron app's `desktop.*` namespace is gone (domain model, sections
+/// 5 and 8): every method it named was renamed into its owner's namespace,
+/// merged or dropped. No method, topic or scope may bring it back.
+#[test]
+fn no_desktop_namespace_remains() {
+    let doc = vocabulary_json();
+    let mut names = strings(&doc, "methods");
+    names.extend(strings(&doc, "topics"));
+    for scope in doc["scopes"].as_object().expect("scopes") {
+        names.extend(
+            scope
+                .1
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+    }
+    for topic in doc["topics"].as_array().expect("topics") {
+        for key in ["Method", "Publisher"] {
+            if let Some(name) = topic[key].as_str() {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    let desktop: Vec<_> = names.iter().filter(|n| n.starts_with("desktop.")).collect();
+    assert!(desktop.is_empty(), "desktop.* names remain: {desktop:?}");
+    assert!(workspacer_kernel::vocabulary::ALL_METHODS
+        .iter()
+        .chain(workspacer_kernel::vocabulary::ALL_TOPICS)
+        .all(|name| !name.starts_with("desktop.")));
+}
+
 #[test]
 fn naming() {
     assert_eq!(screaming_snake("sessions.snapshots"), "SESSIONS_SNAPSHOTS");

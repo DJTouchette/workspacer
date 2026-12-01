@@ -517,7 +517,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
     let parameter_read = || -> Result<bool, ()> {
         let params = params.ok_or(())?;
         match method {
-            "desktop.providerReadiness" => match activity_field(params, "check")? {
+            "launch.providerReadiness" => match activity_field(params, "check")? {
                 None | Some(Value::Null) => Ok(true),
                 Some(Value::Bool(check)) => Ok(!check),
                 _ => Err(()),
@@ -540,13 +540,13 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             }
         }
     };
-    if matches!(method, "desktop.providerReadiness" | "workflows.request") {
+    if matches!(method, "launch.providerReadiness" | "workflows.request") {
         return parameter_read().unwrap_or(false);
     }
     matches!(
         method,
         "ui.asset"
-            | "desktop.htmlCardReadDiff"
+            | "ui.htmlCardDiff"
             | "remote.tailscaleInfo"
             | "remote.pairingInfo"
             | "remote.tokensList"

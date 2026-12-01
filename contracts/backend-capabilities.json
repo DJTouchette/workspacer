@@ -111,12 +111,11 @@
     "config.getPath",
     "config.reload",
     "config.save",
-    "desktop.diagnose",
-    "desktop.downloadProjectIcon",
+    "app.diagnose",
+    "ui.downloadProjectIcon",
     "workflows.request",
-    "desktop.htmlCardReadDiff",
-    "desktop.providerReadiness",
-    "desktop.saveConfig",
+    "ui.htmlCardDiff",
+    "launch.providerReadiness",
     "files.receiveUpload",
     "fleet.dispatchCapabilities",
     "fs.compareWrite",
@@ -297,6 +296,10 @@
     },
     "desktop.readFileBytes": {
       "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.saveConfig": {
+      "reason": "Merged into config.save: the owner's connection now saves host-trusted keys through config.save itself (any other caller's save still drops them), so the owner-only duplicate is gone (domain model, section 5a: one name per method).",
+      "mergedInto": "config.save"
     },
     "desktop.sessionGrantReconcile": {
       "reason": "Electron-only host status panels, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
@@ -479,6 +482,10 @@
     "claude.setModel": "sessions.setModel",
     "claude.setPermissionMode": "sessions.setPermissionMode",
     "claude.signal": "sessions.signal",
+    "desktop.diagnose": "app.diagnose",
+    "desktop.downloadProjectIcon": "ui.downloadProjectIcon",
+    "desktop.htmlCardReadDiff": "ui.htmlCardDiff",
+    "desktop.providerReadiness": "launch.providerReadiness",
     "fleetWorkflows.request": "workflows.request",
     "host.resources": "hosts.resources",
     "pr.link": "sessions.linkPullRequest",

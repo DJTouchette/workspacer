@@ -321,7 +321,7 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
         _ => None,
     });
     assert_eq!(set.as_deref(), Some(r"C:\Program Files\Git\bin\bash.exe"));
-    // A refused save (not the hub's owner) keeps the confirmed choice and
+    // A save the hub dropped (not the hub's owner) keeps the confirmed choice and
     // says why.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -332,7 +332,7 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
                         set: Some(r"C:\Program Files\Git\bin\bash.exe".into()),
                     }),
                     serde_json::Value::Null,
-                    Some("desktop services require the authenticated server owner's connection"),
+                    Some("The hub did not save the setting (its config may be busy); try again"),
                 ),
                 window,
                 cx,
@@ -1457,7 +1457,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
                         set: Some(("claude".into(), "/opt/claude".into())),
                     }),
                     serde_json::Value::Null,
-                    Some("desktop services require the authenticated server owner's connection"),
+                    Some("The hub did not save the setting (its config may be busy); try again"),
                 ),
                 window,
                 cx,
