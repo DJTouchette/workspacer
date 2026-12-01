@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::kernel::methods;
 use crate::requests::Policy;
 use crate::wire::backend::Backend;
+use crate::wire::dto::conversation::PageHeader;
 
 #[derive(Clone, Debug)]
 pub enum Request {
@@ -43,8 +44,7 @@ impl Request {
                     .await?;
                 ensure!(!value.is_null(), "Child transcript is not available yet");
                 ensure!(
-                    value["session_id"].as_str().is_none_or(|id| id == session)
-                        && value["agent_id"].as_str().is_none_or(|id| id == agent),
+                    PageHeader::parse(&value).belongs_to(session.as_str(), agent.as_str()),
                     "Child transcript belongs to another session"
                 );
                 let snapshot: crate::conversation::transcript::ConversationSnapshot =

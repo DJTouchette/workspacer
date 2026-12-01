@@ -259,7 +259,7 @@ type DurationLabelsKey = (RowsSignature, Option<(usize, Option<i64>)>);
 
 /// A session's sidebar children and the subagents inventory they came from.
 type SidebarChildren = (
-    Arc<serde_json::Value>,
+    Arc<Vec<wks_native::sessions::child_agents::Subagent>>,
     std::rc::Rc<Vec<wks_native::sessions::child_agents::ChildAgent>>,
 );
 
@@ -1829,7 +1829,7 @@ impl Workspace {
                     .roster
                     .iter()
                     .find(|s| Some(&s.id) == self.view.sessions.selected.as_ref())
-                    .map(|s| s.cwd.clone())
+                    .map(|s| s.cwd.to_string())
                     .filter(|cwd| !cwd.is_empty())
             });
             let path = here.unwrap_or_else(|| self.projects.cwd.clone());

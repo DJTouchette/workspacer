@@ -62,6 +62,19 @@ pub struct WorkspaceState {
     pub file_save: Slot<SaveOutcome, WorkspaceRequest>,
     /// A previewed document's pictures.
     pub document_images: Slot<Pictures, WorkspaceRequest>,
+    /// A read of the shared project registry (`config.get`), as the
+    /// snapshot it answered; [`Self::registry`] keeps the newest of all.
+    pub projects: Slot<Registry, WorkspaceRequest>,
+    /// A pin, rename, removal or identity change; its request names it.
+    pub project_save: Slot<Registry, WorkspaceRequest>,
+    /// A launch's recency touch (each one also leaves a
+    /// [`ProjectTouchReceipt`]).
+    pub project_touch: Slot<Registry, WorkspaceRequest>,
+    /// A project link saved or removed, answered with the hub's links.
+    pub link_action: Slot<project_links::SavedLinks, WorkspaceRequest>,
+    /// Status only: a pull request (un)link lands on the session row's
+    /// `pullRequest` through the next snapshot.
+    pub pr_link: Slot<Done, WorkspaceRequest>,
     /// Last 128 completed touches; pending touches are never evicted or coalesced.
     pub touch_receipts: VecDeque<ProjectTouchReceipt>,
 }
@@ -89,6 +102,11 @@ crate::typed_slots!(WorkspaceState {
     "file-preview" => file_preview,
     "file-save" => file_save,
     "document-images" => document_images,
+    "projects" => projects,
+    "project-save" => project_save,
+    "project-touch" => project_touch,
+    "link-action" => link_action,
+    "pr-link" => pr_link,
 });
 
 impl WorkspaceState {

@@ -8,7 +8,7 @@ fn sidebar_nests_sessions_and_opens_native_child_from_another_parent(cx: &mut Te
     visual.update(|window, cx| workspace.update(cx, |this, cx| {
         let mut next = state("b");
         let sessions = Arc::make_mut(&mut next.sessions.roster);
-        sessions[0].subagents = Arc::new(serde_json::json!([{
+        sessions[0].subagents = wks_native::wire::dto::session::subagent_inventory(&serde_json::json!([{
             "id": "codex-child", "description": "Native research", "status": "running", "model": "gpt-5"
         }]));
         sessions.insert(0, Session { id: "grandchild".into(), parent_session_id: "child".into(), ..Default::default() });
@@ -64,7 +64,7 @@ fn viewed_subagent_reads_as_its_own_chat_without_a_composer(cx: &mut TestAppCont
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            Arc::make_mut(&mut next.sessions.roster)[0].subagents = Arc::new(serde_json::json!([{
+            Arc::make_mut(&mut next.sessions.roster)[0].subagents = wks_native::wire::dto::session::subagent_inventory(&serde_json::json!([{
                 "id": "task-1", "description": "Audit the parser", "status": "running", "model": "claude-sonnet-4-6"
             }]));
             next.sessions.child = Some(wks_native::controller::ChildTarget {
@@ -118,7 +118,7 @@ fn subagent_overview_holds_its_place_and_collapses_when_all_finish(cx: &mut Test
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut next = state("a");
-                Arc::make_mut(&mut next.sessions.roster)[0].subagents = Arc::new(serde_json::json!([
+                Arc::make_mut(&mut next.sessions.roster)[0].subagents = wks_native::wire::dto::session::subagent_inventory(&serde_json::json!([
                     {"id":"t1","description":"Audit the parser","status":status,"startedAt":"2026-10-02T10:00:15Z"},
                     {"id":"t2","description":"Check the tests","status":status,"startedAt":"2026-10-02T10:00:16Z"}
                 ]));
@@ -785,7 +785,6 @@ fn inline_children_update_and_open_parent_scoped_transcripts_without_losing_draf
             let mut other = state("b");
             Arc::make_mut(&mut other.sessions.roster)[1]
                 .merge(&serde_json::json!({"subagents":[{"id":"native-one","status":"running"}]}));
-            other.requests = this.view.requests.clone();
             other.conversation.subagent_history = this.view.conversation.subagent_history.clone();
             this.update_view(Arc::new(other), window, cx);
         })

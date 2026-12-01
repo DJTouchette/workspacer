@@ -593,7 +593,7 @@ impl Workspace {
         self.terminal.open = true;
         self.terminal.agent = Some(session.id.clone());
         self.screen = Screen::Conversation;
-        self.start_terminal(session.id.as_str(), &session.cwd, cx);
+        self.start_terminal(session.id.as_str(), session.cwd.as_str(), cx);
         if let Some(view) = self.terminal.views.get(session.id.as_str()) {
             view.read(cx).focus(window);
         }
@@ -658,7 +658,7 @@ impl Workspace {
             .roster
             .iter()
             .find(|s| s.id == agent)
-            .map(|s| s.cwd.clone())
+            .map(|s| s.cwd.to_string())
             .or_else(|| {
                 self.view
                     .sessions
@@ -785,7 +785,7 @@ impl Workspace {
                     .get(&session.id)
                     .is_some_and(term::Terminal::running)
             {
-                self.start_terminal(session.id.as_str(), &session.cwd, cx);
+                self.start_terminal(session.id.as_str(), session.cwd.as_str(), cx);
                 if focused && let Some(view) = self.terminal.views.get(session.id.as_str()) {
                     view.read(cx).focus(window);
                 }
@@ -900,9 +900,9 @@ impl Workspace {
             };
         let cwd = state
             .as_ref()
-            .map(|t| t.cwd.clone())
+            .map(|t| t.cwd.to_string())
             .filter(|c| !c.is_empty())
-            .or_else(|| session.as_ref().map(|s| s.cwd.clone()))
+            .or_else(|| session.as_ref().map(|s| s.cwd.to_string()))
             .unwrap_or_default();
         let (label, tone) = match state.as_ref().map(|t| t.status) {
             None => ("No terminal yet", p.muted),
@@ -1084,7 +1084,7 @@ impl Workspace {
                         .when(can_start, |d| {
                             d.on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(session) = this.selected_session().cloned() {
-                                    this.start_terminal(session.id.as_str(), &session.cwd, cx);
+                                    this.start_terminal(session.id.as_str(), session.cwd.as_str(), cx);
                                     if let Some(view) = this.terminal.views.get(session.id.as_str()) {
                                         view.read(cx).focus(window);
                                     }

@@ -6,7 +6,7 @@ fn question_choices_preserve_punctuation_and_custom_answers(cx: &mut TestAppCont
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     visual.update(|window, cx| workspace.update(cx, |this, cx| {
         let mut next = state("a");
-        Arc::make_mut(&mut next.sessions.roster)[0].questions = Some(serde_json::json!([{"question":"Which?", "options":[{"label":"Yes, please"},{"label":"No"}],"multiSelect":true}]));
+        Arc::make_mut(&mut next.sessions.roster)[0].questions = Some(wks_native::wire::dto::session::question_set(&serde_json::json!([{"question":"Which?", "options":[{"label":"Yes, please"},{"label":"No"}],"multiSelect":true}])));
         this.update_view(Arc::new(next), window, cx);
         this.extras.selected_options[0].insert(0);
         assert_eq!(this.question_answers(cx), vec!["Yes, please"]);
@@ -233,10 +233,13 @@ fn old_answer_receipt_does_not_lock_a_new_question_set(cx: &mut TestAppContext) 
     let sent = sent_actions(&mut commands);
     assert_eq!(sent.len(), 1, "an in-flight answer is submitted once");
     let mut next = question_state();
-    Arc::make_mut(&mut next.sessions.roster)[0]
-        .questions
-        .as_mut()
-        .unwrap()[0]["question"] = serde_json::json!("A different request");
+    Arc::make_mut(&mut next.sessions.roster)[0].questions = Some(
+        wks_native::wire::dto::session::question_set(&serde_json::json!([{
+            "question": "A different request",
+            "options": [{"label": "Yes, please"}, {"label": "No"}],
+            "multiSelect": true
+        }])),
+    );
     next.sessions.receipt = Some(wks_native::controller::ActionReceipt {
         number: 1,
         session: "a".into(),
@@ -267,9 +270,11 @@ fn old_answer_receipt_does_not_lock_a_new_question_set(cx: &mut TestAppContext) 
 fn single_question_needs_an_explicit_send_and_keeps_typed_numbers_literal(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut next = state("a");
-    Arc::make_mut(&mut next.sessions.roster)[0].questions = Some(serde_json::json!([
-        {"question":"Ship now?","options":[{"label":"Yes, please"},{"label":"No"}]}
-    ]));
+    Arc::make_mut(&mut next.sessions.roster)[0].questions = Some(
+        wks_native::wire::dto::session::question_set(&serde_json::json!([
+            {"question":"Ship now?","options":[{"label":"Yes, please"},{"label":"No"}]}
+        ])),
+    );
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(next), window, cx))
     });
@@ -385,10 +390,12 @@ fn question_picker_keeps_send_reachable_in_every_theme_and_window(cx: &mut TestA
 fn secret_answers_are_sent_then_never_kept(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut next = state("a");
-    Arc::make_mut(&mut next.sessions.roster)[0].questions = Some(serde_json::json!([
-        {"question":"API token?","options":[],"secret":true},
-        {"question":"Which region?","options":[]}
-    ]));
+    Arc::make_mut(&mut next.sessions.roster)[0].questions = Some(
+        wks_native::wire::dto::session::question_set(&serde_json::json!([
+            {"question":"API token?","options":[],"secret":true},
+            {"question":"Which region?","options":[]}
+        ])),
+    );
     let pending = next.clone();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

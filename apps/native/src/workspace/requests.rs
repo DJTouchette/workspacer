@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use crate::kernel::methods;
 use crate::requests::{FollowUp, Policy, Settled};
 use crate::wire::backend::Backend;
+use crate::wire::dto::decode::Ack;
+use crate::wire::dto::workspace::{FileWrite, StoredIcon, lists, saved_group_id, status_summary};
 use crate::wire::images::{document_picture, full_image, project_icon};
 use crate::workspace::state::{ProjectTouchReceipt, WorkspaceState};
 
@@ -392,7 +394,7 @@ impl Request {
                 let mut list = backend
                     .call(methods::PROJECT_GROUPS_LIST, json!({}))
                     .await?;
-                list["saved"] = saved["id"].clone();
+                list["saved"] = saved_group_id(&saved);
                 Ok(list)
             }
             Self::RemoveProjectGroup { id, revision } => {
@@ -444,13 +446,7 @@ impl Request {
                             json!({"sessionId":session,"url":url.trim()}),
                         )
                         .await?;
-                    ensure!(
-                        value["ok"] != false,
-                        "{}",
-                        value["error"]
-                            .as_str()
-                            .unwrap_or("The hub did not link the pull request")
-                    );
+                    Ack::parse(&value).check("The hub did not link the pull request")?;
                     Ok(value)
                 }
                 None => {
@@ -505,7 +501,7 @@ impl Request {
                 let value = backend
                     .call(methods::GIT_LOG, json!({"cwd":cwd,"limit":50}))
                     .await?;
-                ensure!(value["commits"].is_array(), "The hub returned no commits.");
+                ensure!(lists(&value, "commits"), "The hub returned no commits.");
                 Ok(value)
             }
             Self::CommitDiff { cwd, hash } => {
@@ -535,13 +531,7 @@ impl Request {
                     }
                 };
                 let value = backend.call(method, params).await?;
-                ensure!(
-                    value["ok"] != false,
-                    "{}",
-                    value["error"]
-                        .as_str()
-                        .unwrap_or("The hub did not apply the git change.")
-                );
+                Ack::parse(&value).check("The hub did not apply the git change.")?;
                 Ok(value)
             }
             Self::TurnChanges { cwd, .. } => {
@@ -573,10 +563,10 @@ impl Request {
                             .call(methods::FS_READ, json!({"path":target.path}))
                             .await
                             .map_err(fail)?;
-                        let contents = value["contents"]
-                            .as_str()
+                        let contents = FileWrite::parse(&value)
+                            .contents
                             .ok_or_else(|| anyhow::anyhow!("The hub returned no file contents."))?;
-                        crate::conversation::links::check_text(contents)?;
+                        crate::conversation::links::check_text(&contents)?;
                         Ok(value)
                     }
                     crate::conversation::links::FileKind::Image => {
@@ -608,7 +598,7 @@ impl Request {
                     )
                     .await?;
                 ensure!(
-                    value["entries"].is_array(),
+                    lists(&value, "entries"),
                     "The hub returned no directory entries."
                 );
                 Ok(value)
@@ -704,15 +694,15 @@ async fn save_project(
                     )
                     .await
                     .map_err(|e| anyhow::anyhow!("Couldn't download the icon: {e}"))?;
+                let ack = Ack::parse(&stored);
                 ensure!(
-                    stored["ok"] != false,
+                    !ack.refused(),
                     "Couldn't download the icon: {}",
-                    stored["error"].as_str().unwrap_or("refused")
+                    ack.error().unwrap_or("refused")
                 );
-                identity.icon_file = stored["file"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("The hub stored no icon file"))?
-                    .to_owned();
+                identity.icon_file = StoredIcon::parse(&stored)
+                    .file
+                    .ok_or_else(|| anyhow::anyhow!("The hub stored no icon file"))?;
                 identity = identity.normalized()?;
             }
             resolved = crate::workspace::projects::Patch::Identity(identity);
@@ -751,19 +741,20 @@ async fn save_file(
             }),
         )
         .await?;
-    if saved["saved"] == true {
+    let write = FileWrite::parse(&saved);
+    if write.saved == Some(true) {
         ensure!(
-            saved["contents"].as_str() == Some(contents),
+            write.contents.as_deref() == Some(contents),
             "The hub returned an invalid save acknowledgement."
         );
         let readback = backend.call(methods::FS_READ, json!({"path":path})).await?;
         ensure!(
-            readback["contents"].as_str() == Some(contents),
+            FileWrite::parse(&readback).contents.as_deref() == Some(contents),
             "The file changed again after saving. Reload to see the current contents."
         );
     } else {
         ensure!(
-            saved["saved"] == false && saved["conflict"].is_string(),
+            write.saved == Some(false) && write.conflict.is_some(),
             "The hub does not support guarded editor saves. Update the hub and try again."
         );
     }
@@ -781,10 +772,10 @@ async fn inspect_project(backend: &Backend, path: &str) -> Result<Value> {
     }
     Ok(
         match backend.call(methods::GIT_STATUS, json!({"cwd":path})).await {
-            Ok(status) => json!({"path":path,"exists":true,"git":{
-                "branch":status["branch"],
-                "changes":status["files"].as_array().map_or(0, Vec::len)
-            }}),
+            Ok(status) => {
+                let (branch, changes) = status_summary(&status);
+                json!({"path":path,"exists":true,"git":{"branch":branch,"changes":changes}})
+            }
             Err(error) => json!({"path":path,"exists":true,"gitError":error.to_string()}),
         },
     )

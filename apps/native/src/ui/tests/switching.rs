@@ -20,10 +20,11 @@ fn replies(texts: &[String]) -> Transcript {
 
 fn family() -> View {
     let mut view = state("a");
-    Arc::make_mut(&mut view.sessions.roster)[0].subagents = Arc::new(serde_json::json!([
-        {"id": "t1", "description": "Long audit", "status": "complete", "completedAt": 2000},
-        {"id": "t2", "description": "Short check", "status": "complete", "completedAt": 2000}
-    ]));
+    Arc::make_mut(&mut view.sessions.roster)[0].subagents =
+        wks_native::wire::dto::session::subagent_inventory(&serde_json::json!([
+            {"id": "t1", "description": "Long audit", "status": "complete", "completedAt": 2000},
+            {"id": "t2", "description": "Short check", "status": "complete", "completedAt": 2000}
+        ]));
     view
 }
 

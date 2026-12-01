@@ -154,12 +154,12 @@ impl Workspace {
                 Effect::Changes(cwd) => {
                     let cwd = if cwd.is_empty() {
                         self.selected_session()
-                            .map(|s| s.cwd.clone())
+                            .map(|s| s.cwd.to_string())
                             .unwrap_or_default()
                     } else {
                         cwd
                     };
-                    if !wks_native::launch::absolute_directory(&cwd) {
+                    if !wks_native::launch::absolute_directory(cwd.as_str()) {
                         self.ui_bus.notice =
                             "Changes requires an absolute project directory on the connected hub."
                                 .into();
@@ -296,7 +296,7 @@ impl Workspace {
             .unwrap_or_default();
         self.show_screen(Screen::Conversation, window, cx);
         self.show_terminal(window, cx);
-        let input = request.input(&cwd);
+        let input = request.input(cwd.as_str());
         if let Some(held) = input.held {
             self.ui_bus.notice = format!("The command was typed, not run. {held}");
         }

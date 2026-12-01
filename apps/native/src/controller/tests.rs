@@ -1,5 +1,6 @@
 //! Controller loop tests: republishing and the hello access list.
 use super::*;
+use serde_json::json;
 
 mod republish_tests {
     use super::*;

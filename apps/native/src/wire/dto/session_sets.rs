@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::kernel::SessionId;
@@ -72,6 +73,18 @@ pub fn unseen_set(value: &Value) -> Result<UnseenSet> {
             .filter_map(|(id, at)| Some((SessionId::from(id.as_str()), at.as_i64()?)))
             .collect(),
     })
+}
+
+/// `sessionOpen.cleanup`'s `hidden`, only when it is a list of ids (the
+/// receipt an undo restores from); anything else is no answer.
+pub fn cleanup_hidden(reply: &Value) -> Option<Vec<SessionId>> {
+    #[derive(serde::Deserialize)]
+    struct Cleaned {
+        hidden: Vec<SessionId>,
+    }
+    Cleaned::deserialize(reply)
+        .ok()
+        .map(|cleaned| cleaned.hidden)
 }
 
 /// `sessionOpen.cleanup`: the ids it hid.

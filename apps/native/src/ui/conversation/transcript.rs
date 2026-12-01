@@ -216,7 +216,7 @@ impl Workspace {
                             WorkspaceRequest::TurnChanges {
                                 session: id.to_string(),
                                 turn,
-                                cwd: new.unwrap().cwd.clone(),
+                                cwd: new.unwrap().cwd.to_string(),
                             },
                             cx,
                         );
@@ -1003,9 +1003,9 @@ impl Workspace {
         }
         let cwd = self
             .selected_session()
-            .map(|s| s.cwd.clone())
+            .map(|s| s.cwd.to_string())
             .unwrap_or_default();
-        let paths = content::image_paths(&row.text, row.role == "You", &cwd);
+        let paths = content::image_paths(&row.text, row.role == "You", cwd.as_str());
         let mut text = row.text.clone();
         for (marker, path) in paths {
             if self
@@ -1021,7 +1021,8 @@ impl Workspace {
                     if !marker.is_empty() {
                         text = text.replace(&marker, "");
                     }
-                    let link = wks_native::conversation::links::tool_file(&cwd, &path, None);
+                    let link =
+                        wks_native::conversation::links::tool_file(cwd.as_str(), &path, None);
                     let owner = session.clone();
                     body = body.child(
                         div()

@@ -9,6 +9,7 @@ use crate::controller::*;
 use crate::conversation::transcript::{ConversationSnapshot, Delta, Fold, Transcript};
 use crate::kernel::methods;
 use crate::sessions::state::ChildTarget;
+use crate::wire::dto::conversation::PageHeader;
 
 /// A transcript left by a parent/child switch in this connection epoch. Going
 /// back shows it at once while the usual fenced read reconciles it in place.
@@ -32,13 +33,10 @@ impl ControllerLoop {
         };
         self.sessions
             .get(&target.parent)
-            .and_then(|s| s.subagents.as_array())
-            .into_iter()
-            .flatten()
-            .find(|c| c["id"].as_str() == Some(target.agent.as_str()))
+            .and_then(|s| s.subagents.iter().find(|c| c.is(target.agent.as_str())))
             .is_some_and(|c| {
                 matches!(
-                    c["status"].as_str(),
+                    c.status.as_deref(),
                     Some(
                         "running"
                             | "responding"
@@ -322,12 +320,7 @@ impl ControllerLoop {
         let snapshot = result.and_then(|value| {
             anyhow::ensure!(!value.is_null(), "Subagent transcript is not available yet");
             anyhow::ensure!(
-                value["session_id"]
-                    .as_str()
-                    .is_none_or(|id| id == target.parent)
-                    && value["agent_id"]
-                        .as_str()
-                        .is_none_or(|id| id == target.agent),
+                PageHeader::parse(&value).belongs_to(target.parent.as_str(), target.agent.as_str()),
                 "Subagent transcript belongs to another session"
             );
             Ok(serde_json::from_value::<ConversationSnapshot>(value)?)
@@ -379,7 +372,8 @@ impl ControllerLoop {
         let Ok(value) = result else {
             return false;
         };
-        if value["before"].as_u64() != Some(before) {
+        let header = PageHeader::parse(&value);
+        if header.before != Some(before) {
             // No echo: this hub ignored the cursor and sent its
             // newest page. Page the old way from here on.
             self.cursor_paging = false;
@@ -388,7 +382,7 @@ impl ControllerLoop {
             self.fetch_conversation();
             return false;
         }
-        let window_first_seq = value["window_first_seq"].as_u64();
+        let window_first_seq = header.window_first_seq;
         if let Ok(page) = serde_json::from_value::<ConversationSnapshot>(value) {
             let streaming = self.streaming();
             if self.view.conversation.transcript.prepend_page(
@@ -412,7 +406,7 @@ impl ControllerLoop {
         let window_first_seq = result
             .as_ref()
             .ok()
-            .and_then(|v| v["window_first_seq"].as_u64());
+            .and_then(|v| PageHeader::parse(v).window_first_seq);
         match result
             .and_then(|v| serde_json::from_value::<ConversationSnapshot>(v).map_err(Into::into))
         {

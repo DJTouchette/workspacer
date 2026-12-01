@@ -11,7 +11,6 @@ use wks_native::{
     requests::WorkspaceRequest,
     topology::hosts::{self, Snapshot, Support},
     topology::requests::HostAction,
-    workspace::project_links,
     workspace::requests::LinkAction,
 };
 
@@ -144,9 +143,9 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
             }),
         )
         .await;
-        let set = &set.requests["link-action"];
-        assert_eq!(set.error, None, "{}", set.value);
-        let saved = project_links::parse_links(&set.value).unwrap();
+        let set = &set.workspace.link_action;
+        assert_eq!(set.error, None);
+        let saved = &set.ready().unwrap().0;
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].peer_path, "/Users/dev/app");
         let reread = run(&controller, WorkspaceRequest::ProjectLinks).await;
@@ -160,13 +159,9 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
             }),
         )
         .await;
-        let removed = &removed.requests["link-action"];
+        let removed = &removed.workspace.link_action;
         assert_eq!(removed.error, None);
-        assert!(
-            project_links::parse_links(&removed.value)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(removed.ready().unwrap().0.is_empty());
     }
 
     // The owner (this embedded connection) changes a limit; the answer is

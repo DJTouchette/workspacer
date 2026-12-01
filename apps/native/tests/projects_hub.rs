@@ -8,24 +8,74 @@ use wks_native::requests::{ContextRequest, Policy};
 use wks_native::{
     controller::{Command, Controller, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
-    requests::RequestState,
     requests::SessionsRequest,
     requests::ShellRequest,
     requests::WorkspaceRequest,
     shell::hub_settings::HubChange,
-    workspace::projects::{self, Inspection, Patch},
+    workspace::projects::{self, Inspection, Patch, Registry, RegistryEntry},
 };
 
-async fn settle(controller: &Controller, key: &'static str, after: u64) -> RequestState {
+/// A registry request as it settled: why it failed, and the snapshot it
+/// answered (empty when it failed).
+struct Settled {
+    error: Option<String>,
+    registry: Arc<Registry>,
+}
+
+/// The registry slot request `key` settles in.
+fn registry_slot<'a>(
+    view: &'a View,
+    key: &str,
+) -> &'a wks_native::requests::Slot<Registry, WorkspaceRequest> {
+    match key {
+        "projects" => &view.workspace.projects,
+        "project-save" => &view.workspace.project_save,
+        "project-touch" => &view.workspace.project_touch,
+        other => panic!("{other} is not a registry request"),
+    }
+}
+
+/// `key`'s entry in the snapshot.
+fn entry<'a>(registry: &'a Registry, key: &str) -> &'a RegistryEntry {
+    registry
+        .projects
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, entry)| entry)
+        .unwrap_or_else(|| panic!("{key} is not in {registry:?}"))
+}
+
+/// The registry's `projects` as a config file would hold them (the fields
+/// the client reads; a test re-adds anything else it wrote itself).
+fn disk_projects(registry: &Registry) -> Value {
+    let mut projects = serde_json::Map::new();
+    for (key, entry) in &registry.projects {
+        let mut fields = serde_json::Map::new();
+        if let Some(label) = &entry.label {
+            fields.insert("label".into(), label.clone().into());
+        }
+        if let Some(favourite) = entry.favourite {
+            fields.insert("favourite".into(), favourite.into());
+        }
+        if let Some(at) = entry.last_opened {
+            fields.insert("lastOpened".into(), at.into());
+        }
+        projects.insert(key.clone(), Value::Object(fields));
+    }
+    Value::Object(projects)
+}
+
+async fn settle(controller: &Controller, key: &'static str, after: u64) -> Settled {
     let mut views = controller.views.clone();
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let view: Arc<View> = views.borrow_and_update().clone();
-            if let Some(state) = view.requests.get(key)
-                && !state.loading
-                && state.number > after
-            {
-                return state.clone();
+            let slot = registry_slot(&view, key);
+            if !slot.loading && slot.number > after {
+                return Settled {
+                    error: slot.error.clone(),
+                    registry: slot.value.clone().unwrap_or_default(),
+                };
             }
             views.changed().await.unwrap();
         }
@@ -34,15 +84,10 @@ async fn settle(controller: &Controller, key: &'static str, after: u64) -> Reque
     .unwrap_or_else(|_| panic!("{key} never completed"))
 }
 
-async fn run(controller: &Controller, request: impl Into<ContextRequest>) -> RequestState {
+async fn run(controller: &Controller, request: impl Into<ContextRequest>) -> Settled {
     let request = request.into();
     let key = request.key();
-    let before = controller
-        .views
-        .borrow()
-        .requests
-        .get(key)
-        .map_or(0, |s| s.number);
+    let before = registry_slot(&controller.views.borrow(), key).number;
     controller.command(Command::Request(request)).unwrap();
     settle(controller, key, before).await
 }
@@ -150,17 +195,13 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     )
     .await;
     assert!(saved.error.is_none(), "{:?}", saved.error);
-    let rows = projects::list(
-        Some(&wks_native::wire::dto::workspace::registry(&saved.value)),
-        &[],
-        &[],
-    );
+    let rows = projects::list(Some(&*saved.registry), &[], &[]);
     assert_eq!(rows[0].path, projects::project_key(&repo_path));
     assert!(rows[0].favourite);
 
     // Another writer (the desktop) adds a configured project between our
     // writes. JSON is YAML, so the hub reads it like its own file.
-    let mut disk = saved.value["projects"].clone();
+    let mut disk = disk_projects(&saved.registry);
     disk["/elsewhere/desktop-project"] =
         serde_json::json!({"label": "Desktop", "worktreeSetup": ["make"]});
     std::thread::sleep(Duration::from_millis(20));
@@ -179,15 +220,16 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     )
     .await;
     assert!(touched.error.is_none(), "{:?}", touched.error);
-    let hub: &Value = &touched.value;
+    let hub = &touched.registry;
     let key = projects::project_key(&repo_path);
-    assert_eq!(hub["projects"][key.as_str()]["favourite"], true);
+    assert_eq!(entry(hub, &key).favourite, Some(true));
     assert_eq!(
-        hub["projects"][projects::project_key(&plain_path).as_str()]["lastOpened"].as_f64(),
-        Some(1_700_000_000_000.)
+        entry(hub, &projects::project_key(&plain_path)).last_opened,
+        Some(1_700_000_000_000)
     );
     assert_eq!(
-        hub["projects"]["/elsewhere/desktop-project"]["label"], "Desktop",
+        entry(hub, "/elsewhere/desktop-project").label.as_deref(),
+        Some("Desktop"),
         "a fresh read precedes every wholesale write"
     );
     let text = std::fs::read_to_string(&config_file).unwrap();
@@ -215,22 +257,18 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     .await;
     assert!(removed.error.is_none(), "{:?}", removed.error);
     assert!(
-        projects::list(
-            Some(&wks_native::wire::dto::workspace::registry(&removed.value)),
-            &[],
-            &[]
-        )
-        .iter()
-        .all(|p| !projects::same_dir(&p.path, &plain_path))
+        projects::list(Some(&*removed.registry), &[], &[])
+            .iter()
+            .all(|p| !projects::same_dir(p.path.as_str(), &plain_path))
     );
 
     // An older desktop's legacy-only pin/recent, then a pin and a launch
     // touch accepted together: one serialized round each, so neither
     // wholesale save erases the other.
     let legacy = "/elsewhere/legacy-only";
-    let mut disk: Value =
-        serde_json::from_str(&serde_json::to_string(&removed.value["projects"]).unwrap()).unwrap();
+    let mut disk = disk_projects(&removed.registry);
     disk["/elsewhere/desktop-project"]["label"] = "Desktop".into();
+    disk["/elsewhere/desktop-project"]["worktreeSetup"] = serde_json::json!(["make"]);
     std::thread::sleep(Duration::from_millis(20));
     std::fs::write(
         &config_file,
@@ -243,8 +281,8 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     .unwrap();
     let view = controller.views.borrow().clone();
     let (save_before, touch_before) = (
-        view.requests["project-save"].number,
-        view.requests["project-touch"].number,
+        view.workspace.project_save.number,
+        view.workspace.project_touch.number,
     );
     controller
         .command(Command::Request(
@@ -267,17 +305,17 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     assert!(pinned.error.is_none(), "{:?}", pinned.error);
     assert!(touched.error.is_none(), "{:?}", touched.error);
     let reread = run(&controller, WorkspaceRequest::Projects).await;
-    let map = &reread.value["projects"];
+    let map = &reread.registry;
     assert_eq!(
-        map[projects::project_key(&plain_path).as_str()]["favourite"],
-        true
+        entry(map, &projects::project_key(&plain_path)).favourite,
+        Some(true)
     );
+    assert_eq!(entry(map, &key).last_opened, Some(1_800_000_000_000));
+    assert_eq!(entry(map, &key).favourite, Some(true));
     assert_eq!(
-        map[key.as_str()]["lastOpened"].as_f64(),
-        Some(1_800_000_000_000.)
+        entry(map, "/elsewhere/desktop-project").label.as_deref(),
+        Some("Desktop")
     );
-    assert_eq!(map[key.as_str()]["favourite"], true);
-    assert_eq!(map["/elsewhere/desktop-project"]["label"], "Desktop");
 
     let forgotten = run(
         &controller,
@@ -288,28 +326,20 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     )
     .await;
     assert!(forgotten.error.is_none(), "{:?}", forgotten.error);
-    assert_eq!(forgotten.value["favourites"], serde_json::json!([]));
-    assert_eq!(
-        forgotten.value["recent"],
-        serde_json::json!(["/elsewhere/old"])
-    );
+    assert!(forgotten.registry.favourites.is_empty());
+    assert_eq!(forgotten.registry.recent, ["/elsewhere/old"]);
     assert!(
-        projects::list(
-            Some(&wks_native::wire::dto::workspace::registry(
-                &forgotten.value
-            )),
-            &[],
-            &[]
-        )
-        .iter()
-        .all(|p| p.path != legacy)
+        projects::list(Some(&*forgotten.registry), &[], &[])
+            .iter()
+            .all(|p| p.path != legacy)
     );
     let text = std::fs::read_to_string(&config_file).unwrap();
     assert!(!text.contains("legacy-only") && text.contains("desktop-project"));
 
     // Imported aliases survive config loading, but all must be removed and
     // metadata on other aliases must survive queued recency writes on disk.
-    let mut imported = forgotten.value["projects"].clone();
+    let mut imported = disk_projects(&forgotten.registry);
+    imported["/elsewhere/desktop-project"]["worktreeSetup"] = serde_json::json!(["make"]);
     imported["/imported/"] = serde_json::json!({"lastOpened":1});
     imported["/imported//"] = serde_json::json!({"favourite":true});
     imported["/protected/"] = serde_json::json!({"label":"Keep alias","workflowId":"wf"});
@@ -366,18 +396,22 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     .await;
     assert!(removed.error.is_none(), "{:?}", removed.error);
     assert_eq!(
-        removed.value["projects"]["/protected/"]["label"],
-        "Keep alias"
+        entry(&removed.registry, "/protected/").label.as_deref(),
+        Some("Keep alias")
     );
-    assert_eq!(removed.value["projects"]["/protected/"]["workflowId"], "wf");
-    assert_eq!(removed.value["projects"]["/protected/"]["lastOpened"], 900);
     assert_eq!(
-        removed.value["projects"]["/queued-other"]["lastOpened"],
-        800
+        entry(&removed.registry, "/protected/").last_opened,
+        Some(900)
+    );
+    assert_eq!(
+        entry(&removed.registry, "/queued-other").last_opened,
+        Some(800)
     );
     let text = std::fs::read_to_string(&config_file).unwrap();
     assert!(!text.contains("/imported"));
     assert!(text.contains("Keep alias") && text.contains("900"));
+    // Fields the client does not read survive its wholesale writes.
+    assert!(text.contains("workflowId: wf"), "{text}");
 
     // What the hub reports about folders before a launch.
     let inspect = |path: String| {
@@ -516,27 +550,28 @@ async fn project_identity_and_icon_round_trip_through_the_hub() {
     )
     .await;
     assert!(saved.error.is_none(), "{:?}", saved.error);
-    let map = &saved.value["projects"];
-    let file = map["/work/app"]["iconFile"].as_str().unwrap().to_owned();
+    let map = &saved.registry;
+    let file = entry(map, "/work/app").icon_file.clone().unwrap();
     assert!(file.ends_with(".png") && file.len() == 36, "{file}");
     assert_eq!(std::fs::read(icons_dir.join(&file)).unwrap(), png);
     for alias in ["/work/app", "/work/app/"] {
-        assert_eq!(map[alias]["label"], "My App");
-        assert_eq!(map[alias]["icon"], "🦀");
-        assert_eq!(map[alias]["favicon"], url.as_str());
-        assert_eq!(map[alias]["iconFile"], file.as_str());
+        let identity = entry(map, alias);
+        assert_eq!(identity.label.as_deref(), Some("My App"));
+        assert_eq!(identity.icon.as_deref(), Some("🦀"));
+        assert_eq!(identity.favicon.as_deref(), Some(url.as_str()));
+        assert_eq!(identity.icon_file.as_deref(), Some(file.as_str()));
     }
-    assert_eq!(map["/work/app"]["color"], "#336699");
-    assert_eq!(map["/work/app"]["favourite"], true);
-    assert_eq!(map["/work/app/"]["workflowId"], "wf");
-    let row = projects::list(
-        Some(&wks_native::wire::dto::workspace::registry(&saved.value)),
-        &[],
-        &[],
-    )
-    .into_iter()
-    .find(|p| p.path == "/work/app")
-    .unwrap();
+    assert_eq!(entry(map, "/work/app").color, Some(0x336699));
+    assert_eq!(entry(map, "/work/app").favourite, Some(true));
+    assert!(
+        std::fs::read_to_string(&config_file)
+            .unwrap()
+            .contains("workflowId: wf")
+    );
+    let row = projects::list(Some(&*saved.registry), &[], &[])
+        .into_iter()
+        .find(|p| p.path == "/work/app")
+        .unwrap();
     assert_eq!(row.title(), "My App");
     assert_eq!(row.icon_file.as_deref(), Some(file.as_str()));
 
@@ -582,14 +617,20 @@ async fn project_identity_and_icon_round_trip_through_the_hub() {
     )
     .await;
     assert!(reset.error.is_none(), "{:?}", reset.error);
+    let app = entry(&reset.registry, "/work/app");
     assert_eq!(
-        reset.value["projects"]["/work/app"],
-        serde_json::json!({"favourite": true, "color": "#336699"})
+        (&app.label, &app.icon, &app.favicon, &app.icon_file),
+        (&None, &None, &None, &None),
+        "the identity is reset"
     );
+    assert_eq!((app.favourite, app.color), (Some(true), Some(0x336699)));
+    let alias = entry(&reset.registry, "/work/app/");
     assert_eq!(
-        reset.value["projects"]["/work/app/"],
-        serde_json::json!({"workflowId": "wf"})
+        (&alias.label, &alias.icon, alias.favourite, alias.color),
+        (&None, &None, None, None)
     );
+    let text = std::fs::read_to_string(&config_file).unwrap();
+    assert!(text.contains("workflowId: wf"), "{text}");
 
     drop(views);
     drop(controller);

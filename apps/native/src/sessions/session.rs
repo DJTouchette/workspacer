@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::kernel::{JobId, PendingRequestId, Provider, SessionId, SessionMode, Transport};
+use crate::kernel::{
+    JobId, PendingRequestId, ProjectPath, Provider, SessionId, SessionMode, SessionStatus,
+    Transport,
+};
 use crate::launch::model_catalog::{
     context_window_label, model_display_name, model_family, model_is_pinned,
 };
@@ -20,13 +23,18 @@ use crate::usage::{
 pub struct Session {
     pub id: SessionId,
     pub label: String,
-    pub cwd: String,
+    /// The project path the session runs in (`cwd`).
+    pub cwd: ProjectPath,
     /// What the session is doing (`mode`, or the hub's `ambientState`
     /// overlay); `None` until a row reports it. Hub overlay values the
     /// engine's [`SessionMode`] does not name (`idle`, `working`,
     /// `background`, `starting`, `ended`...) arrive as
     /// [`SessionMode::Other`]; [`Session::mode_str`] reads either as text.
     pub mode: Option<SessionMode>,
+    /// The hub's lifecycle stamp (`status`) from the latest row that carried
+    /// one; `None` from an engine row (claudemon never sends it). An `ended`
+    /// one also holds [`Self::mode`] at `stopped` (see [`Self::stopped`]).
+    pub session_status: Option<SessionStatus>,
     /// The hub lists this row as launching or resuming (`starting: true`):
     /// no runtime event yet. See [`Session::starting`].
     pub starting_flag: bool,
@@ -44,7 +52,9 @@ pub struct Session {
     /// Shared, not copied: the session list is rebuilt whenever any session
     /// changes, and these inventories are a session's largest fields.
     pub skills: Arc<Value>,
-    pub subagents: Arc<Value>,
+    /// Provider-native subagents, unfinished ones first (at most
+    /// [`crate::sessions::child_agents::MAX_PROVIDER_CHILDREN`]).
+    pub subagents: Arc<Vec<crate::sessions::child_agents::Subagent>>,
     pub workflows: Arc<Value>,
     pub model: String,
     /// Resolved model the runtime reports (`claude-opus-5-5`); never cleared
@@ -61,7 +71,7 @@ pub struct Session {
     pub context: ContextUsage,
     pub telemetry: crate::sessions::child_agents::Telemetry,
     pub approval: Option<Value>,
-    pub questions: Option<Value>,
+    pub questions: Option<crate::sessions::question_card::QuestionSet>,
     /// The hub marks a Fleet Manager with `isWakeTarget`. Its role (journal,
     /// tasks, workers) moves only through manager replacement, never through
     /// an ordinary handoff.
@@ -225,9 +235,10 @@ impl Session {
             &self.label
         } else if !self.cwd.is_empty() {
             self.cwd
+                .as_str()
                 .rsplit(['/', '\\'])
                 .find(|s| !s.is_empty())
-                .unwrap_or(&self.cwd)
+                .unwrap_or(self.cwd.as_str())
         } else {
             self.id.as_str()
         }
@@ -244,7 +255,8 @@ impl Session {
     }
 
     pub fn stopped(&self) -> bool {
-        // `ended` is the hub's overlay for a finished row.
+        // `ended` is the hub's `ambientState` overlay for a finished row, a
+        // mode spelling; an `ended` status has already set the mode.
         self.mode
             .as_ref()
             .is_some_and(|mode| mode.is_stopped() || *mode == "ended")

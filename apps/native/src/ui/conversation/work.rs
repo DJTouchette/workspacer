@@ -100,7 +100,7 @@ impl Workspace {
         });
         let cwd = self
             .selected_session()
-            .map(|s| s.cwd.trim_end_matches('/').to_owned())
+            .map(|s| s.cwd.as_str().trim_end_matches('/').to_owned())
             .unwrap_or_default();
         let target = if preview.target == preview.title {
             String::new()

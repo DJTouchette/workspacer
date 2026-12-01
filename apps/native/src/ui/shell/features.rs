@@ -627,7 +627,12 @@ impl Workspace {
             Screen::Hosts => self.open_hosts(cx),
             Screen::Changes => {
                 if let Some(s) = self.selected_session() {
-                    self.request(WorkspaceRequest::Changes { cwd: s.cwd.clone() }, cx);
+                    self.request(
+                        WorkspaceRequest::Changes {
+                            cwd: s.cwd.to_string(),
+                        },
+                        cx,
+                    );
                 }
             }
             Screen::History => {
@@ -667,7 +672,7 @@ impl Workspace {
                 if let Some(s) = self.selected_session().cloned() {
                     self.choose_provider(wks_native::launch::handoff::same(&s), window, cx);
                     // The catalog is scoped to the session's own folder.
-                    self.projects.cwd = s.cwd.clone();
+                    self.projects.cwd = s.cwd.to_string();
                     self.model_choice = "__custom".into();
                     self.model_picker.update(cx, |picker, cx| {
                         picker.set_selected_value(&String::from("__custom"), window, cx)
@@ -1067,7 +1072,7 @@ impl Workspace {
         self.show_new_session(window, cx);
         self.extras.resume = Some(session.id.to_string());
         self.choose_provider(wks_native::launch::handoff::same(session), window, cx);
-        self.seed_project(&session.cwd, cx);
+        self.seed_project(session.cwd.as_str(), cx);
         self.label.update(cx, |input, cx| {
             input.set_value(session.title().to_owned(), window, cx)
         });
@@ -1177,7 +1182,7 @@ impl Workspace {
                     .child(
                         div()
                             .truncate()
-                            .child(chrome::project_label(&s.cwd).to_owned()),
+                            .child(chrome::project_label(s.cwd.as_str()).to_owned()),
                     ),
             )
     }
@@ -1328,7 +1333,7 @@ impl Workspace {
                     .truncate()
                     .font_family(mono_font())
                     .text_size(px(chrome::scale::META))
-                    .child(s.cwd.clone())
+                    .child(s.cwd.to_string())
                     .into_any_element(),
                 None,
             ))

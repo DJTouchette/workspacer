@@ -96,7 +96,9 @@ impl Workspace {
                     .of_session(sessions, ix, self.worktree_root())
                     .is_some_and(|g| g.id == id)
             }
-            Some(path) => wks_native::workspace::projects::same_dir(&sessions[ix].cwd, path),
+            Some(path) => {
+                wks_native::workspace::projects::same_dir(sessions[ix].cwd.as_str(), path)
+            }
         }
     }
 
@@ -442,7 +444,11 @@ impl Workspace {
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open_group(&open, window, cx)),
                     )
-                    .child(self.project_mark(Some(&group.as_known()), &group.as_known().path, 32.))
+                    .child(self.project_mark(
+                        Some(&group.as_known()),
+                        group.as_known().path.as_str(),
+                        32.,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -606,15 +612,15 @@ impl Workspace {
         let suggestions: Vec<String> = self
             .known_projects()
             .into_iter()
-            .filter(|k| k.listed("") && !k.path.starts_with("group:"))
+            .filter(|k| k.listed("") && !k.path.as_str().starts_with("group:"))
             .filter(|k| {
                 !draft
                     .folders
                     .iter()
-                    .any(|f| wks_native::workspace::projects::same_dir(f, &k.path))
+                    .any(|f| wks_native::workspace::projects::same_dir(f, k.path.as_str()))
             })
-            .filter(|k| other_group(&k.path).is_none())
-            .map(|k| k.path)
+            .filter(|k| other_group(k.path.as_str()).is_none())
+            .map(|k| k.path.into_string())
             .take(SUGGESTED_FOLDERS)
             .collect();
         let field = |label: &'static str, input: &Entity<InputState>| {
@@ -739,7 +745,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(self.project_mark(Some(&preview), &preview.path, 32.))
+                    .child(self.project_mark(Some(&preview), preview.path.as_str(), 32.))
                     .child(
                         div()
                             .flex_1()

@@ -11,7 +11,7 @@
 //! This module only recognises those shapes so the card can make the
 //! consent explicit; answers still go back as option labels through
 //! `sessions.answer`.
-use serde_json::Value;
+use crate::sessions::question_card::Question;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -32,12 +32,11 @@ pub const SUBMIT: &str = "Submit";
 pub const DECLINE: &str = "Decline";
 pub const OPEN: &str = "Open";
 
-fn labels(question: &Value) -> Vec<&str> {
-    question["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|o| o["label"].as_str().or(o.as_str()))
+fn labels(question: &Question) -> Vec<&str> {
+    question
+        .options
+        .iter()
+        .filter_map(|o| o.label.as_deref())
         .collect()
 }
 
@@ -68,13 +67,11 @@ pub const MAX_URL: usize = 4_096;
 /// The shape alone never makes an elicitation: an agent's own question can
 /// copy any header and options, so an unmarked card is an ordinary question
 /// and a marked one that does not have the daemon's shape is too.
-pub fn detect(questions: &[Value], marked: Option<&str>) -> Option<Elicitation> {
+pub fn detect(questions: &[Question], marked: Option<&str>) -> Option<Elicitation> {
     let server = marked.map(str::trim).filter(|s| !s.is_empty())?;
     let last = questions.last()?;
     let options = labels(last);
-    let multiple = ["multiSelect", "multi_select"]
-        .iter()
-        .any(|k| last[*k].as_bool() == Some(true));
+    let multiple = last.multi_select || last.multi_select_alias;
     if options == [SUBMIT, DECLINE] && !multiple {
         return Some(Elicitation {
             server: crate::conversation::presentation::head(server, 128),
@@ -82,8 +79,10 @@ pub fn detect(questions: &[Value], marked: Option<&str>) -> Option<Elicitation> 
         });
     }
     if questions.len() == 1 && options == [OPEN, DECLINE] {
-        let url = last["options"][0]["description"]
-            .as_str()
+        let url = last
+            .options
+            .first()
+            .and_then(|o| o.description.as_deref())
             .unwrap_or("")
             .trim();
         if web_url(url) {
@@ -98,14 +97,14 @@ pub fn detect(questions: &[Value], marked: Option<&str>) -> Option<Elicitation> 
 
 impl Elicitation {
     /// The index of the consent question (always the last).
-    pub fn consent_index(&self, questions: &[Value]) -> usize {
+    pub fn consent_index(&self, questions: &[Question]) -> usize {
         questions.len().saturating_sub(1)
     }
 
     /// The question's text without the url line the daemon appended (the
     /// card shows the URL on its own).
-    pub fn message(&self, question: &Value) -> String {
-        let text = question["question"].as_str().unwrap_or("").trim();
+    pub fn message(&self, question: &Question) -> String {
+        let text = question.text();
         match &self.kind {
             Kind::Url(url) => text
                 .lines()
@@ -122,18 +121,19 @@ impl Elicitation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
-    fn form() -> Vec<Value> {
-        json!([
+    fn parse(card: Value) -> Vec<Question> {
+        crate::wire::dto::session::question_set(&card).questions
+    }
+
+    fn form() -> Vec<Question> {
+        parse(json!([
             {"header":"Repository","question":"Which repo? (required)","options":[]},
             {"header":"github asks","question":"Pick a repo\n\nSend these answers to the MCP server `github`?",
              "options":[{"label":"Submit","description":"Send the answers to `github`"},
                         {"label":"Decline","description":"Send nothing; the server is told you declined"}]}
-        ])
-        .as_array()
-        .unwrap()
-        .clone()
+        ]))
     }
 
     #[test]
@@ -147,19 +147,23 @@ mod tests {
         assert_eq!(found.kind, Kind::Form);
         assert_eq!(found.consent_index(&questions), 1);
         // An agent's own question with similar words is not an elicitation.
-        let plain = json!([{"header":"Deploy","question":"Go?","options":[{"label":"Submit"},{"label":"Cancel"}]}]);
-        assert!(detect(plain.as_array().unwrap(), Some("github")).is_none());
+        let plain = parse(
+            json!([{"header":"Deploy","question":"Go?","options":[{"label":"Submit"},{"label":"Cancel"}]}]),
+        );
+        assert!(detect(&plain, Some("github")).is_none());
     }
 
     #[test]
     fn a_url_card_offers_only_web_links() {
         let card = |url: &str| {
-            json!([{"header":"auth link","question":format!("Sign in\n\nThe MCP server `auth` asks you to open:\n{url}"),
-                "options":[{"label":"Open","description":url},{"label":"Decline"}]}])
+            parse(
+                json!([{"header":"auth link","question":format!("Sign in\n\nThe MCP server `auth` asks you to open:\n{url}"),
+                "options":[{"label":"Open","description":url},{"label":"Decline"}]}]),
+            )
         };
         let ok = card("https://example.com/login?x=1");
-        assert!(detect(ok.as_array().unwrap(), None).is_none());
-        let found = detect(ok.as_array().unwrap(), Some("auth")).unwrap();
+        assert!(detect(&ok, None).is_none());
+        let found = detect(&ok, Some("auth")).unwrap();
         assert_eq!(
             found.kind,
             Kind::Url("https://example.com/login?x=1".into())
@@ -171,16 +175,13 @@ mod tests {
             "https://",
             "/tmp/x",
         ] {
-            assert!(
-                detect(card(bad).as_array().unwrap(), Some("auth")).is_none(),
-                "{bad}"
-            );
+            assert!(detect(&card(bad), Some("auth")).is_none(), "{bad}");
         }
         assert!(web_url("http://localhost:3000/cb"));
         assert!(!web_url("https://a b"));
         // An over-long link is refused whole, never cut to fit.
         let long = format!("https://example.com/{}", "a".repeat(MAX_URL));
         assert!(!web_url(&long));
-        assert!(detect(card(&long).as_array().unwrap(), Some("auth")).is_none());
+        assert!(detect(&card(&long), Some("auth")).is_none());
     }
 }

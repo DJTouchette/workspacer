@@ -15,9 +15,7 @@ const CLEAR_SUBAGENT: &str = "Clear · hide this finished subagent here on this 
 const CLEAR_FINISHED: &str = "Clear finished children · hide them here on this device · running children stay · nothing is archived or stopped";
 
 fn child_limit_note(session: &Session) -> &'static str {
-    if session.subagents.as_array().is_some_and(|children| {
-        children.len() == wks_native::sessions::child_agents::MAX_PROVIDER_CHILDREN
-    }) {
+    if session.subagents.len() == wks_native::sessions::child_agents::MAX_PROVIDER_CHILDREN {
         "\nChild list capped at 32. Open the parent conversation for full child activity."
     } else {
         ""
@@ -659,10 +657,8 @@ impl Workspace {
         for s in self.view.sessions.roster.iter() {
             let key = clear_key_session(s.id.as_str());
             if s.working()
-                || s.subagents.as_array().into_iter().flatten().any(|child| {
-                    wks_native::sessions::child_agents::provider_active(
-                        child["status"].as_str().unwrap_or(""),
-                    )
+                || s.subagents.iter().any(|child| {
+                    wks_native::sessions::child_agents::provider_active(child.status())
                 })
                 || s.approval.is_some()
                 || s.questions.is_some()
@@ -1178,11 +1174,11 @@ impl Workspace {
                     None => (
                         self.known_projects()
                             .into_iter()
-                            .find(|k| wks_native::workspace::projects::same_dir(&k.path, &filter)),
+                            .find(|k| wks_native::workspace::projects::same_dir(k.path.as_str(), &filter)),
                         self.project_name(&filter),
                     ),
                 };
-                let mark_path = known.as_ref().map_or(filter.clone(), |k| k.path.clone());
+                let mark_path = known.as_ref().map_or(filter.clone(), |k| k.path.to_string());
                 let spawn_in = folders.first().cloned();
                 let can_spawn = self.view.shell.connected && !self.demo && spawn_in.is_some();
                 d.child(
@@ -1516,7 +1512,7 @@ impl Workspace {
                                                         .flex_shrink_0(),
                                                 )
                                                 .child(div().flex_1().min_w_0().truncate().child(
-                                                    this.project_name(&session.cwd),
+                                                    this.project_name(session.cwd.as_str()),
                                                 ))
                                                 .when(cold.is_some(), |d| {
                                                     d.child(
@@ -1936,11 +1932,11 @@ impl Workspace {
             None => (
                 self.known_projects()
                     .into_iter()
-                    .find(|k| wks_native::workspace::projects::same_dir(&k.path, &filter)),
+                    .find(|k| wks_native::workspace::projects::same_dir(k.path.as_str(), &filter)),
                 self.project_name(&filter),
             ),
         };
-        let path = known.as_ref().map_or(filter, |k| k.path.clone());
+        let path = known.as_ref().map_or(filter, |k| k.path.to_string());
         let tip: SharedString =
             format!("Showing {title} only · click to show every session").into();
         Some(

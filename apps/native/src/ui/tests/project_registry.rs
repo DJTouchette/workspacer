@@ -467,7 +467,7 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
         "the selected summary offers Unpin after the acknowledged pin"
     );
     // A late old read cannot replace that acknowledged pin either.
-    next.requests.remove("project-save");
+    next.workspace.project_save = Default::default();
     next.put_request(RequestState {
         number: 12,
         ..read(snapshot(1, false))

@@ -1,9 +1,7 @@
 //! The published view: one slice per bounded context, each owned by its
-//! context module (`docs/architecture/domain-model.md` §6), plus the request
-//! slots still keyed by name. The controller loop owns the one mutable copy
+//! context module (`docs/architecture/domain-model.md` §6), each holding
+//! its requests' typed slots. The controller loop owns the one mutable copy
 //! and publishes immutable clones to the window.
-use std::collections::BTreeMap;
-
 use crate::kernel::SessionId;
 use crate::requests::{AnySlot, Policy, RequestState, Status};
 
@@ -19,7 +17,6 @@ pub struct View {
     pub workspace: crate::workspace::state::WorkspaceState,
     pub topology: crate::topology::state::TopologyState,
     pub shell: crate::shell::state::ShellState,
-    pub requests: BTreeMap<&'static str, RequestState>,
 }
 
 impl View {
@@ -39,13 +36,9 @@ impl View {
         self.shell.may_call(method)
     }
 
-    /// Where request `key` stands, whether its slot is typed (on a context's
-    /// slice) or still keyed in [`Self::requests`].
+    /// Where request `key` stands, on whichever slice owns its slot.
     pub fn status(&self, key: &str) -> Option<Status<'_>> {
-        match self.slot(key) {
-            Some(slot) => slot.status(),
-            None => self.requests.get(key).map(|state| state.status().erased()),
-        }
+        self.slot(key)?.status()
     }
 
     /// Request `key` is in flight.
@@ -53,19 +46,16 @@ impl View {
         self.status(key).is_some_and(|s| s.loading)
     }
 
-    /// Hold `state` in its request's slot, typed or keyed, as the controller
-    /// does when a request finishes (tests and fixtures build views this way).
+    /// Hold `state` in its request's slot, as the controller does when a
+    /// request finishes (tests and fixtures build views this way).
     pub fn put_request(&mut self, state: RequestState) {
         let key = state.request.key();
         if matches!(key, "projects" | "project-save" | "project-touch") && state.error.is_none() {
             self.workspace
                 .adopt_registry(crate::wire::dto::workspace::registry(&state.value));
         }
-        match self.slot_mut(key) {
-            Some(slot) => slot.put(state),
-            None => {
-                self.requests.insert(key, state);
-            }
+        if let Some(slot) = self.slot_mut(key) {
+            slot.put(state);
         }
     }
 

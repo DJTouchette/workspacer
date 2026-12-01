@@ -130,7 +130,7 @@ impl Workspace {
         };
         let request = NewSession {
             provider,
-            cwd: session.cwd.clone(),
+            cwd: session.cwd.to_string(),
             label: session.label.clone(),
             model: session.model.clone(),
             message: text,

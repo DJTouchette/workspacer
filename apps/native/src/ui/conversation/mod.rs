@@ -1193,7 +1193,7 @@ impl Workspace {
                         .debug_selector(|| "composer-attachments-scroll".into())
                         .max_h((viewport * attachments_share).min(px(80.)))
                         .overflow_y_scroll()
-                        .child(self.render_draft_attachments(draft_files, &draft_cwd, cx)),
+                        .child(self.render_draft_attachments(draft_files, draft_cwd.as_str(), cx)),
                 )
             })
             .children(slash_menu)

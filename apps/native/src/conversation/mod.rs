@@ -11,6 +11,7 @@ pub mod quotes;
 pub mod reading;
 pub mod requests;
 pub mod state;
+pub mod structured_result;
 pub mod timing;
 pub mod tool_preview;
 pub mod transcript;

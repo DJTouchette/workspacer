@@ -182,6 +182,10 @@ pub struct Link {
     pub created_at: Option<i64>,
 }
 
+/// The links a `projectLinks.set` / `projectLinks.remove` answered with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SavedLinks(pub Vec<Link>);
+
 /// `projectLinks.list`, `projectLinks.set`, `projectLinks.remove` replies and
 /// the `projectLinks.changed` event: `{links: [...]}`. `None` when there
 /// is no `links` array.
@@ -227,7 +231,8 @@ pub struct PeerCell {
 /// One local project's row of `projectLinks.matrix`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Project {
-    pub path: String,
+    /// This hub's project path.
+    pub path: crate::kernel::ProjectPath,
     pub name: String,
     pub remote: Option<String>,
     pub peers: Vec<PeerCell>,
@@ -270,7 +275,7 @@ impl Matrix {
                                 })
                             })
                             .collect(),
-                        path: dir.path,
+                        path: dir.path.into(),
                         name: dir.name,
                         remote: dir.remote,
                     })

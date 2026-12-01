@@ -115,7 +115,7 @@ impl Workspace {
         };
         self.choose_provider(target.clone(), window, cx);
         // Codex lists models for the folder the successor will run in.
-        self.projects.cwd = source.cwd.clone();
+        self.projects.cwd = source.cwd.to_string();
         self.model_choice.clear();
         self.context_window = None;
         self.effort.clear();
@@ -190,7 +190,7 @@ impl Workspace {
             brief: self.extras.handoff_brief,
             successor: wks_native::controller::NewSession {
                 provider: target,
-                cwd: source.cwd.clone(),
+                cwd: source.cwd.to_string(),
                 model,
                 context_window: self.context_window,
                 permission: self.permission,
@@ -319,7 +319,7 @@ impl Workspace {
                     .truncate()
                     .font_family(mono_font())
                     .text_size(px(chrome::scale::META))
-                    .child(source.cwd.clone())
+                    .child(source.cwd.to_string())
                     .into_any_element(),
             ))
             .child(

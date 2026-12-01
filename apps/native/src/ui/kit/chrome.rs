@@ -1020,7 +1020,7 @@ impl Workspace {
                             .truncate()
                             .text_size(px(scale::META))
                             .text_color(rgb(p.muted))
-                            .child(self.project_name(&session.cwd)),
+                            .child(self.project_name(session.cwd.as_str())),
                     )
                     .child(
                         div()

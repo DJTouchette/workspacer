@@ -3,21 +3,17 @@
 use super::*;
 use gpui::AnyElement;
 use gpui_component::scroll::ScrollableElement;
-use serde_json::Value;
 use wks_native::sessions::elicitation::{Elicitation, Kind};
+use wks_native::sessions::question_card::{Question, QuestionOption, QuestionSet};
 
-/// The questions in a pending set, whether sent bare or under `questions`.
-pub(in crate::ui) fn question_list(value: &Value) -> Vec<Value> {
-    value
-        .as_array()
-        .or_else(|| value.get("questions").and_then(Value::as_array))
-        .cloned()
-        .unwrap_or_default()
+/// The questions in a pending set.
+pub(in crate::ui) fn question_list(set: &QuestionSet) -> Vec<Question> {
+    set.questions.clone()
 }
 
 /// A question whose answer must stay hidden (Codex's `isSecret`).
-pub(in crate::ui) fn secret(question: &Value) -> bool {
-    question["secret"].as_bool() == Some(true)
+pub(in crate::ui) fn secret(question: &Question) -> bool {
+    question.secret
 }
 
 impl Workspace {
@@ -64,7 +60,9 @@ impl Workspace {
             next.sessions.selected,
             card,
             session.and_then(|s| s.elicitation_server.as_deref()),
-            pending.map(Value::to_string).unwrap_or_default()
+            pending
+                .map(|set| set.revision.to_string())
+                .unwrap_or_default()
         );
         if signature != self.extras.question_signature {
             let questions = pending.map(question_list).unwrap_or_default();
@@ -82,7 +80,7 @@ impl Workspace {
             self.extras.option_focus = questions
                 .iter()
                 .map(|q| {
-                    let count = q["options"].as_array().map_or(0, Vec::len);
+                    let count = q.options.len();
                     (0..count)
                         .map(|_| cx.focus_handle().tab_stop(true))
                         .collect()
@@ -91,7 +89,7 @@ impl Workspace {
             self.extras.answers = questions
                 .iter()
                 .map(|q| {
-                    let has_options = q["options"].as_array().is_some_and(|o| !o.is_empty());
+                    let has_options = !q.options.is_empty();
                     // A secret (a token, a password) is typed masked and never
                     // shown back.
                     let secret = secret(q);
@@ -135,13 +133,7 @@ impl Workspace {
                     .get(ix)
                     .into_iter()
                     .flatten()
-                    .filter_map(|option_ix| {
-                        let option = qs.get(ix)?.get("options")?.get(*option_ix)?;
-                        option["label"]
-                            .as_str()
-                            .or(option.as_str())
-                            .map(str::to_owned)
-                    })
+                    .filter_map(|option_ix| qs.get(ix)?.options.get(*option_ix)?.label.clone())
                     .collect::<Vec<_>>()
                     .join(", ")
             })
@@ -157,15 +149,11 @@ impl Workspace {
 
     /// A question that may be left blank: an MCP form's optional field (the
     /// daemon marks required ones "(required)"). Consent never is.
-    pub(in crate::ui) fn optional_question(&self, ix: usize, question: &Value) -> bool {
+    pub(in crate::ui) fn optional_question(&self, ix: usize, question: &Question) -> bool {
         self.pending_elicitation().is_some_and(|e| {
             e.kind == Kind::Form
                 && ix + 1 < self.extras.answers.len()
-                && !question["question"]
-                    .as_str()
-                    .unwrap_or("")
-                    .trim_end()
-                    .ends_with("(required)")
+                && !question.text().ends_with("(required)")
         })
     }
 
@@ -246,7 +234,7 @@ impl Workspace {
         &self,
         server: &str,
         url: &str,
-        question: &Value,
+        question: &Question,
         interactive: bool,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -622,9 +610,7 @@ impl Workspace {
                     // Only what still blocks sending: an MCP form's optional
                     // fields may stay blank, so they are not counted.
                     .child(match unanswered_required {
-                        _ if total == 1
-                            && list[0]["options"].as_array().is_none_or(Vec::is_empty) =>
-                        {
+                        _ if total == 1 && list[0].options.is_empty() => {
                             "Type an answer to send".to_owned()
                         }
                         _ if total == 1 => "Choose an option or type an answer".to_owned(),
@@ -748,7 +734,7 @@ impl Workspace {
     fn push_question(
         &self,
         ix: usize,
-        q: &Value,
+        q: &Question,
         total: usize,
         interactive: bool,
         compact: bool,
@@ -759,14 +745,12 @@ impl Workspace {
         focused: &mut Option<usize>,
     ) {
         let p = self.palette();
-        let multiple = q["multiSelect"].as_bool().unwrap_or(false);
-        let options = q["options"].as_array().cloned().unwrap_or_default();
-        let header = q["header"]
-            .as_str()
-            .map(str::trim)
-            .filter(|h| !h.is_empty());
-        let text = q["question"]
-            .as_str()
+        let multiple = q.multi_select;
+        let options = q.options.clone();
+        let header = q.header.as_deref().map(str::trim).filter(|h| !h.is_empty());
+        let text = q
+            .question
+            .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .or(header)
@@ -911,7 +895,7 @@ impl Workspace {
         &self,
         ix: usize,
         option_ix: usize,
-        option: &Value,
+        option: &QuestionOption,
         count: usize,
         multiple: bool,
         chosen: bool,
@@ -921,13 +905,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette();
-        let label = option["label"]
-            .as_str()
-            .or(option.as_str())
-            .unwrap_or("")
-            .to_owned();
-        let description = option["description"]
-            .as_str()
+        let label = option.label.clone().unwrap_or_default();
+        let description = option
+            .description
+            .as_deref()
             .unwrap_or("")
             .trim()
             .to_owned();

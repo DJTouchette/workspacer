@@ -115,10 +115,10 @@ impl Workspace {
     fn review_paths(&self) -> Option<(String, String)> {
         let state = &self.view.workspace.changes;
         let cwd = match &state.request {
-            Some(WorkspaceRequest::Changes { cwd }) => Some(cwd.clone()),
+            Some(WorkspaceRequest::Changes { cwd }) => Some(cwd.to_string()),
             _ => None,
         }
-        .or_else(|| self.selected_session().map(|s| s.cwd.clone()))?;
+        .or_else(|| self.selected_session().map(|s| s.cwd.to_string()))?;
         // Older hubs do not report the work-tree root; the cwd then is it.
         let root = state
             .value

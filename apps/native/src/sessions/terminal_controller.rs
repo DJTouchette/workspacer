@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::controller::*;
-use crate::kernel::methods;
+use crate::kernel::{SessionId, methods};
 
 pub(crate) enum ShellStep {
     Created(Result<Value>),
@@ -468,10 +468,8 @@ impl ControllerLoop {
         match step {
             ShellStep::Created(result) => {
                 let id = result.and_then(|v| {
-                    v["sessionId"]
-                        .as_str()
-                        .filter(|id| !id.is_empty())
-                        .map(str::to_owned)
+                    crate::wire::dto::session::named_session(&v)
+                        .map(SessionId::into_string)
                         .ok_or_else(|| anyhow!("The hub started no shell (no session id)."))
                 });
                 match id {
@@ -547,7 +545,9 @@ impl ControllerLoop {
                 self.shells.get_mut(&agent).unwrap().resize_busy = false;
                 self.flush_resize(&agent);
             }
-            ShellStep::Keepalive(Ok(value)) if value["ok"] == false => {
+            ShellStep::Keepalive(Ok(value))
+                if crate::wire::dto::decode::Ack::parse(&value).refused() =>
+            {
                 // The lease lapsed: re-prime the stream with a replay.
                 if self.shells[&agent].attached {
                     self.attach_shell(&agent).await;

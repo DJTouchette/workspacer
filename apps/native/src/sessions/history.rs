@@ -204,7 +204,7 @@ pub fn group(entries: Vec<Entry>, projects: &[KnownProject], worktree_root: &str
     // that is not a saved project.
     let mut folders: Vec<String> = Vec::new();
     for entry in &entries {
-        let dir = entry.home.as_deref().unwrap_or(&entry.session.cwd);
+        let dir = entry.home.as_deref().unwrap_or(entry.session.cwd.as_str());
         if !dir.trim().is_empty()
             && projects::worktree_repo(dir, worktree_root).is_none()
             && !folders.iter().any(|f| projects::same_dir(f, dir))
@@ -214,7 +214,7 @@ pub fn group(entries: Vec<Entry>, projects: &[KnownProject], worktree_root: &str
     }
     let mut groups: Vec<Group> = Vec::new();
     for entry in entries {
-        let dir = entry.home.as_deref().unwrap_or(&entry.session.cwd);
+        let dir = entry.home.as_deref().unwrap_or(entry.session.cwd.as_str());
         let (path, name, kind) = place(dir, &saved, &folders, worktree_root);
         let key = format!("{kind:?}:{path}");
         let ix = match groups.iter().position(|g| g.key == key) {
@@ -261,9 +261,12 @@ fn place(
     if dir.trim().is_empty() {
         return (String::new(), "No folder".into(), GroupKind::NoFolder);
     }
-    let project = |p: &KnownProject| (p.path.clone(), p.title().to_owned(), GroupKind::Project);
+    let project = |p: &KnownProject| (p.path.to_string(), p.title().to_owned(), GroupKind::Project);
     // A worktree the user saved as a project is that project.
-    if let Some(p) = saved.iter().find(|p| projects::same_dir(&p.path, dir)) {
+    if let Some(p) = saved
+        .iter()
+        .find(|p| projects::same_dir(p.path.as_str(), dir))
+    {
         return project(p);
     }
     let dir = match projects::worktree_repo(dir, worktree_root) {
@@ -272,7 +275,10 @@ fn place(
         Some(WorktreeRepo::Named { name, dir }) => {
             // Saved projects are listed pinned, then most recently opened
             // first: the likeliest of several same-named checkouts wins.
-            if let Some(p) = saved.iter().find(|p| projects::basename(&p.path) == name) {
+            if let Some(p) = saved
+                .iter()
+                .find(|p| projects::basename(p.path.as_str()) == name)
+            {
                 return project(p);
             }
             if let Some(folder) = folders.iter().find(|f| projects::basename(f) == name) {
@@ -286,10 +292,10 @@ fn place(
     let holder = saved
         .iter()
         .filter(|p| {
-            projects::same_dir(&p.path, &dir)
-                || (p.source != Source::Sessions && contains(&p.path, &dir))
+            projects::same_dir(p.path.as_str(), &dir)
+                || (p.source != Source::Sessions && contains(p.path.as_str(), &dir))
         })
-        .max_by_key(|p| projects::project_key(&p.path).len());
+        .max_by_key(|p| projects::project_key(p.path.as_str()).len());
     if let Some(p) = holder {
         return project(p);
     }

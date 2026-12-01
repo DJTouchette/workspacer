@@ -1,6 +1,9 @@
 //! Workspace payloads: the project registry snapshot, parsed into
 //! [`crate::workspace::projects::Registry`].
+use serde::Deserialize;
 use serde_json::Value;
+
+use super::decode::{lenient, object};
 
 use crate::requests::Reply;
 use crate::workspace::files::{FilePreview, Picture, Pictures, SaveOutcome};
@@ -74,6 +77,21 @@ pub fn registry(snapshot: &Value) -> Registry {
 
 /// `projectGroups.list` (or a save/remove's refreshed list); no answer
 /// without a `groups` array.
+/// A registry read or write: the snapshot it answered.
+impl Reply for Registry {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(registry(reply))
+    }
+}
+
+/// A link change: the hub's links after it; no answer without a `links`
+/// array.
+impl Reply for project_links::SavedLinks {
+    fn parse(reply: &Value) -> Option<Self> {
+        project_links::parse_links(reply).map(Self)
+    }
+}
+
 impl Reply for Groups {
     fn parse(reply: &Value) -> Option<Self> {
         project_groups::parse(reply)
@@ -336,4 +354,65 @@ impl Reply for Pictures {
                 .collect(),
         ))
     }
+}
+
+/// A file read or write that answers its `contents` (`fs.read`,
+/// `fs.compareWrite`), and a guarded write's outcome: `saved` (only an
+/// exact boolean counts) and the `conflict` it reports instead.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct FileWrite {
+    #[serde(default, deserialize_with = "lenient")]
+    pub contents: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub saved: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub conflict: Option<String>,
+}
+
+impl FileWrite {
+    pub fn parse(reply: &Value) -> Self {
+        object(reply)
+    }
+}
+
+/// `ui.downloadProjectIcon`: the stored icon `file`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct StoredIcon {
+    #[serde(default, deserialize_with = "lenient")]
+    pub file: Option<String>,
+}
+
+impl StoredIcon {
+    pub fn parse(reply: &Value) -> Self {
+        object(reply)
+    }
+}
+
+/// Whether a reply carries the list a view needs (`commits`, `entries`).
+pub fn lists(reply: &Value, field: &str) -> bool {
+    reply.get(field).is_some_and(Value::is_array)
+}
+
+/// `git.status` as a project inspection summarises it: the branch as sent
+/// and how many files changed.
+pub fn status_summary(status: &Value) -> (Value, usize) {
+    #[derive(Default, Deserialize)]
+    struct Status {
+        #[serde(default)]
+        branch: Value,
+        #[serde(default, deserialize_with = "lenient")]
+        files: Option<Vec<Value>>,
+    }
+    let status: Status = object(status);
+    (status.branch, status.files.map_or(0, |files| files.len()))
+}
+
+/// `projectGroups.save`: the saved group's `id`, as sent.
+pub fn saved_group_id(reply: &Value) -> Value {
+    #[derive(Default, Deserialize)]
+    struct Saved {
+        #[serde(default)]
+        id: Value,
+    }
+    object::<Saved>(reply).id
 }

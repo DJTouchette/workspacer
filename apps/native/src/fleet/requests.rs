@@ -62,8 +62,9 @@ impl Request {
                     }
                     JobAction::Run(id) => {
                         let started = backend.call(methods::JOBS_RUN, json!({"id":id})).await?;
-                        if started["started"] != true {
-                            let reason = started["reason"].as_str().unwrap_or("it did not start");
+                        let started = crate::wire::dto::fleet::JobStarted::parse(&started);
+                        if !started.started {
+                            let reason = started.reason.as_deref().unwrap_or("it did not start");
                             bail!("The job did not run: {reason}");
                         }
                     }

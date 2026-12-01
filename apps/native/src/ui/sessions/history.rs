@@ -197,7 +197,7 @@ impl Workspace {
                         projects::in_worktree_root(cwd, root)
                             || projects::worktree_repo(cwd, root).is_some()
                     };
-                    if tree(&session.cwd) {
+                    if tree(session.cwd.as_str()) {
                         home = wks_native::shell::navigation::ancestors(live, ix)
                             .into_iter()
                             .map(|a| live[a].cwd.as_str())
@@ -492,7 +492,7 @@ impl Workspace {
                 .then(|| {
                     known
                         .iter()
-                        .find(|k| projects::same_dir(&k.path, &group.path))
+                        .find(|k| projects::same_dir(k.path.as_str(), group.path.as_str()))
                 })
                 .flatten();
             items.push(
@@ -884,7 +884,7 @@ impl Workspace {
         let connected = self.view.shell.connected;
         // Inside its group the header names the folder; a row says only
         // where it differs: a subfolder, or which worktree.
-        let place = recent_place(&s.cwd, group, self.worktree_root());
+        let place = recent_place(s.cwd.as_str(), group, self.worktree_root());
         let age = history::age(entry.updated_at, now);
         let dot = || div().flex_shrink_0().text_color(rgb(p.disabled)).child("·");
         let hidden = self.history_hidden(s.id.as_str(), None);
