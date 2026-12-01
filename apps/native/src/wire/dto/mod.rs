@@ -2,6 +2,7 @@
 //! read into the contexts' typed read models. One file per context; each
 //! exposes plain entry points (`session_id`, `merge_session_row`, ...) so the
 //! read models never have to know a field alias.
+pub mod fleet;
 pub mod session;
 pub mod session_sets;
 pub mod usage;
