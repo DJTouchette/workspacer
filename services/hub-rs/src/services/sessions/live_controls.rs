@@ -349,11 +349,11 @@ impl Controls {
             let owned = id.to_owned();
             tokio::task::spawn_blocking(move || open.forget_history(&owned)).await??;
         }
-        return Ok(json!({
+        Ok(json!({
             "ok": true,
             "sessionId": id,
             "transcriptCopyRemoved": receipt["transcript_copy_removed"] == true,
-        }));
+        }))
     }
     /// What a live switch acts from: the session's launch generation and
     /// the confirmation stamp of its current row. The id must be one safe
@@ -1212,12 +1212,15 @@ mod tests {
                 .await?
                 .error_for_status()?;
         }
+        // Wait for the projection of the LAST hook: SessionStart alone already
+        // reads idle, and the Stop refresh landing after the lineage below is
+        // written would replace the row and drop it.
         tokio::time::timeout(Duration::from_secs(3), async {
             while rows
                 .read()
                 .unwrap()
                 .get("manual")
-                .is_none_or(|r| r["ambientState"] != "idle")
+                .is_none_or(|r| r["ambientState"] != "idle" || r["last_event"] != "Stop")
             {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }

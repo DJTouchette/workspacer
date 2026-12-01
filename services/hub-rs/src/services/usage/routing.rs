@@ -84,13 +84,12 @@ fn validate_matrix_shape(matrix: &Value) -> Result<()> {
             if !row.is_object() {
                 bail!("routing assignment must be mapping");
             }
-            if let Some(alternatives) = row.get("alternatives") {
-                if !alternatives
+            if let Some(alternatives) = row.get("alternatives")
+                && !alternatives
                     .as_array()
                     .is_some_and(|a| a.iter().all(Value::is_object))
-                {
-                    bail!("routing alternatives must be assignment array");
-                }
+            {
+                bail!("routing alternatives must be assignment array");
             }
         }
     }
@@ -210,11 +209,12 @@ fn ceiling<'a>(matrix: &'a Value, cwd: &str) -> Option<(&'a str, &'a Value)> {
             if key == "default" {
                 continue;
             }
-            if let Some(root) = canonical(key) {
-                if path_within(&cwd, &root) && root.as_os_str().len() > longest {
-                    longest = root.as_os_str().len();
-                    best = Some((key.as_str(), value));
-                }
+            if let Some(root) = canonical(key)
+                && path_within(&cwd, &root)
+                && root.as_os_str().len() > longest
+            {
+                longest = root.as_os_str().len();
+                best = Some((key.as_str(), value));
             }
         }
     }
@@ -312,13 +312,13 @@ fn requested_model(params: &Value) -> Result<String> {
 /// Called after profile/config defaults resolve, and before any provider launches.
 /// Only changed field names are returned; caller-authored receipts are never consulted.
 pub fn sanitize(matrix: &Value, params: &mut Value) -> Result<Vec<String>> {
-    if !word(&params["resumeSessionId"]).is_empty() {
-        if let Some(cap) = freshness(matrix, params) {
-            bail!(
-                "resume refused for session {}: routing.yaml capability {cap} requires fresh context; omit resumeSessionId",
-                word(&params["resumeSessionId"])
-            );
-        }
+    if !word(&params["resumeSessionId"]).is_empty()
+        && let Some(cap) = freshness(matrix, params)
+    {
+        bail!(
+            "resume refused for session {}: routing.yaml capability {cap} requires fresh context; omit resumeSessionId",
+            word(&params["resumeSessionId"])
+        );
     }
     let requested_model = requested_model(params)?;
     let Some((key, c)) = ceiling(matrix, word(&params["cwd"])) else {
@@ -407,15 +407,13 @@ fn mode(matrix: &Value, cap: &Value, demand: Option<f64>) -> (&'static str, bool
                 if let (Some(t), Some(r)) = (
                     b["resetsInSeconds"].as_f64(),
                     b["remainingPercent"].as_f64(),
-                ) {
-                    if t > 0.
-                        && t < th["time_to_reset_minutes"].as_f64().unwrap_or(0.) * 60.
-                        && r >= th["min_remaining_pct"].as_f64().unwrap_or(100.)
-                        && demand
-                            <= r * th["max_forecast_pct_of_remaining"].as_f64().unwrap_or(0.) / 100.
-                    {
-                        return ("spend_down", false);
-                    }
+                ) && t > 0.
+                    && t < th["time_to_reset_minutes"].as_f64().unwrap_or(0.) * 60.
+                    && r >= th["min_remaining_pct"].as_f64().unwrap_or(100.)
+                    && demand
+                        <= r * th["max_forecast_pct_of_remaining"].as_f64().unwrap_or(0.) / 100.
+                {
+                    return ("spend_down", false);
                 }
             }
         }
@@ -553,20 +551,19 @@ pub fn select(matrix: &Value, params: &Value, report: &Value, now: i64) -> Resul
     let mut cap = base.to_string();
     let shift = word(&matrix["mode_shifts"][mode][role]);
     let mut shift_capacity = None;
-    if !shift.is_empty() {
-        if let Ok(candidate) = assignment(matrix, profile, shift, &pin) {
-            let landing =
-                limits::capacity(matrix, report, word(&candidate["provider"]), account, now);
-            let (landing_mode, _) = self::mode(matrix, &landing, demand);
-            if word(&candidate["provider"]) == mode_provider
-                || usable(matrix, &candidate, &landing, landing_mode)
-            {
-                cap = shift.into();
-                row = candidate;
-                reasons.push(format!("{mode} shifts {role} from {base} to {cap}"));
-            }
-            shift_capacity = Some(landing);
+    if !shift.is_empty()
+        && let Ok(candidate) = assignment(matrix, profile, shift, &pin)
+    {
+        let landing = limits::capacity(matrix, report, word(&candidate["provider"]), account, now);
+        let (landing_mode, _) = self::mode(matrix, &landing, demand);
+        if word(&candidate["provider"]) == mode_provider
+            || usable(matrix, &candidate, &landing, landing_mode)
+        {
+            cap = shift.into();
+            row = candidate;
+            reasons.push(format!("{mode} shifts {role} from {base} to {cap}"));
         }
+        shift_capacity = Some(landing);
     }
     let mut ceiling_out = None;
     if let Some((key, limit)) = ceiling(matrix, word(&params["cwd"])) {
@@ -689,12 +686,11 @@ impl RoutingService {
             Err(error) => {
                 // A broken managed overlay cannot erase valid host-owned ceilings.
                 let mut base = defaults();
-                if let Ok(bytes) = std::fs::read(directory.join("routing.yaml")) {
-                    if let Ok(patch) = serde_yaml::from_slice::<Value>(&bytes) {
-                        if patch.is_object() {
-                            merge(&mut base, &patch);
-                        }
-                    }
+                if let Ok(bytes) = std::fs::read(directory.join("routing.yaml"))
+                    && let Ok(patch) = serde_yaml::from_slice::<Value>(&bytes)
+                    && patch.is_object()
+                {
+                    merge(&mut base, &patch);
                 }
                 if validate_matrix_shape(&base).is_err() {
                     base = defaults();

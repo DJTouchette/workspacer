@@ -208,21 +208,21 @@ impl Service {
             let mut timer = tokio::time::interval(Duration::from_millis(2500));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                tokio::select! {_=stop.changed()=>break,_=timer.tick()=>{let scanner=service.clone();let changes=match tokio::task::spawn_blocking(move||scanner.scan()).await{Ok(changes)=>changes,Err(error)=>{eprintln!("workflow artifact scan failed: {error}");continue;}};if *stop.borrow(){break;}let sink=service.sink.lock().unwrap().clone();if let Some(sink)=sink{for (id,identity,update,events) in changes{if *stop.borrow(){break;}if let Err(error)=sink(id,identity,update,events).await{eprintln!("workflow artifact publication failed: {error}");}}}}}
+                tokio::select! {_=stop.changed()=>break,_=timer.tick()=>{let scanner=service.clone();let changes=match tokio::task::spawn_blocking(move||scanner.scan()).await{Ok(changes)=>changes,Err(error)=>{eprintln!("workflow artifact scan failed: {error}");continue;}};if *stop.borrow(){break;}let sink=service.sink.lock().unwrap().clone();if let Some(sink)=sink{for (id,identity,update,events) in changes{if *stop.borrow(){break;}
+                if let Err(error)=sink(id,identity,update,events).await{eprintln!("workflow artifact publication failed: {error}");}}}}}
             }
         }));
     }
     pub async fn close(&self) {
         self.stop.send_replace(true);
         let task = self.task.lock().unwrap().take();
-        if let Some(mut task) = task {
-            if tokio::time::timeout(Duration::from_secs(2), &mut task)
+        if let Some(mut task) = task
+            && tokio::time::timeout(Duration::from_secs(2), &mut task)
                 .await
                 .is_err()
-            {
-                task.abort();
-                let _ = task.await;
-            }
+        {
+            task.abort();
+            let _ = task.await;
         }
     }
 }

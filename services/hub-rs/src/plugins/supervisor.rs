@@ -286,23 +286,23 @@ impl Supervisor {
                                 }
                                 match child.exited() {
                                     Ok(false) => {
-                                        if let Some(url) = &spec.health_url {
-                                            if Instant::now() >= next_health {
-                                                let healthy = factory.healthy(url);
-                                                if healthy != was_healthy {
-                                                    emit(
-                                                        if healthy {
-                                                            State::Healthy
-                                                        } else {
-                                                            State::Unhealthy
-                                                        },
-                                                        child.pid(),
-                                                        String::new(),
-                                                    );
-                                                }
-                                                was_healthy = healthy;
-                                                next_health = Instant::now() + timing.health_period;
+                                        if let Some(url) = &spec.health_url
+                                            && Instant::now() >= next_health
+                                        {
+                                            let healthy = factory.healthy(url);
+                                            if healthy != was_healthy {
+                                                emit(
+                                                    if healthy {
+                                                        State::Healthy
+                                                    } else {
+                                                        State::Unhealthy
+                                                    },
+                                                    child.pid(),
+                                                    String::new(),
+                                                );
                                             }
+                                            was_healthy = healthy;
+                                            next_health = Instant::now() + timing.health_period;
                                         }
                                     }
                                     Ok(true) => {

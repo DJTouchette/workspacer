@@ -312,10 +312,10 @@ fn random_token() -> String {
 }
 fn token(dir: &Path) -> Result<String> {
     let path = dir.join(".bus-token");
-    if let Ok(s) = std::fs::read_to_string(&path) {
-        if !s.trim().is_empty() {
-            return Ok(s.trim().into());
-        }
+    if let Ok(s) = std::fs::read_to_string(&path)
+        && !s.trim().is_empty()
+    {
+        return Ok(s.trim().into());
     }
     let token = random_token();
     use std::io::Write;

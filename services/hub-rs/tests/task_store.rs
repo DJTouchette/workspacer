@@ -414,11 +414,15 @@ fn unchanged_observation_poll_does_not_advance_cas_revision_or_write_disk() {
         .unwrap()
         .unwrap();
     let snapshot = json!({"sessionId":"worker","status":"active","ambientState":"idle","statusLine":{"totalInputTokens":0,"costUSD":0}});
-    store.observe_batch(&[snapshot.clone()]).unwrap();
+    store
+        .observe_batch(std::slice::from_ref(&snapshot))
+        .unwrap();
     let id = receipt["taskId"].as_str().unwrap();
     let first = store.task(id).unwrap().unwrap();
     let raw = std::fs::read(&path).unwrap();
-    store.observe_batch(&[snapshot.clone()]).unwrap();
+    store
+        .observe_batch(std::slice::from_ref(&snapshot))
+        .unwrap();
     assert_eq!(
         revision(&store.task(id).unwrap().unwrap()),
         revision(&first)

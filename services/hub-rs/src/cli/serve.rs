@@ -94,22 +94,21 @@ fn push_directory(selected: &Path, explicit: Option<&Path>) -> PathBuf {
     if let Some(explicit) = explicit {
         return explicit.to_path_buf();
     }
-    if let Ok(standard) = super::identity::config_directory() {
-        if let Some(historical) =
+    if let Ok(standard) = super::identity::config_directory()
+        && let Some(historical) =
             crate::services::platform::state_paths::historical_directory(selected, &standard)
-        {
-            return historical;
-        }
+    {
+        return historical;
     }
     selected.to_path_buf()
 }
 fn discover_examples() -> Option<PathBuf> {
-    if let Ok(executable) = std::env::current_exe().and_then(|path| path.canonicalize()) {
-        if let Some(parent) = executable.parent() {
-            let path = parent.join("examples");
-            if path.is_dir() {
-                return Some(path);
-            }
+    if let Ok(executable) = std::env::current_exe().and_then(|path| path.canonicalize())
+        && let Some(parent) = executable.parent()
+    {
+        let path = parent.join("examples");
+        if path.is_dir() {
+            return Some(path);
         }
     }
     let path = PathBuf::from("/usr/local/share/workspacer/examples");
@@ -383,17 +382,16 @@ pub(super) async fn run(
         options.nodes_file = Some(PathBuf::new());
         options.peers_file = None;
     }
-    if let Some(directory) = &options.plugins_dir {
-        if let Err(error) = std::fs::create_dir_all(directory) {
-            writeln!(
-                err,
-                "cannot create plugins directory {}: {error}; continuing without plugins",
-                directory.display()
-            )?;
-            options.plugins_dir = None;
-        }
+    if let Some(directory) = &options.plugins_dir
+        && let Err(error) = std::fs::create_dir_all(directory)
+    {
+        writeln!(
+            err,
+            "cannot create plugins directory {}: {error}; continuing without plugins",
+            directory.display()
+        )?;
+        options.plugins_dir = None;
     }
-    let plugin_root = options.plugins_dir.clone();
     if dev.is_some() {
         options.plugin_examples_dir = None;
     }
@@ -491,7 +489,6 @@ pub(super) async fn run(
                 &source,
                 build,
                 poll,
-                plugin_root.as_ref().unwrap(),
                 &format!("http://{local_address}"),
                 &token,
                 err,
@@ -559,14 +556,12 @@ async fn wait_mcp(address: SocketAddr, expected_hub: &str) -> Result<()> {
         .build()?;
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            if let Ok(response) = client.get(format!("http://{address}/health")).send().await {
-                if response.status() == reqwest::StatusCode::OK {
-                    if let Ok(value) = response.json::<serde_json::Value>().await {
-                        if super::presentation::mcp_ready(&value, listen, expected_hub) {
-                            return;
-                        }
-                    }
-                }
+            if let Ok(response) = client.get(format!("http://{address}/health")).send().await
+                && response.status() == reqwest::StatusCode::OK
+                && let Ok(value) = response.json::<serde_json::Value>().await
+                && super::presentation::mcp_ready(&value, listen, expected_hub)
+            {
+                return;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -579,7 +574,6 @@ async fn watch_plugin(
     source: &Path,
     build: bool,
     poll: Duration,
-    _root: &Path,
     base: &str,
     token: &str,
     err: &mut dyn Write,
@@ -606,19 +600,18 @@ async fn watch_plugin(
             None
         }
     });
-    if let Some(client) = &bus.0 {
-        if let Err(error) = client
+    if let Some(client) = &bus.0
+        && let Err(error) = client
             .topics(
                 ["plugin.*".to_owned(), "sidecar.*".to_owned()]
                     .into_iter()
                     .collect(),
             )
             .await
-        {
-            problem = Some(format!("{error:#}"));
-            client.close();
-            bus.0 = None;
-        }
+    {
+        problem = Some(format!("{error:#}"));
+        client.close();
+        bus.0 = None;
     }
     if let Some(problem) = problem {
         super::dev_watch::stream_unavailable(err, &problem)?;
@@ -645,7 +638,7 @@ async fn watch_plugin(
             },
             _=interval.tick()=>{
                 if !changes.observe(super::dev_watch::stamp(source)?){continue}
-                if build {if let Err(error)=build_dev(source,runtime.clone()).await{writeln!(err,"plugin build failed; keeping current sidecar: {error:#}")?;continue}}
+                if build&& let Err(error)=build_dev(source,runtime.clone()).await{writeln!(err,"plugin build failed; keeping current sidecar: {error:#}")?;continue}
                 if let Err(error)=reload(base,token,source).await{writeln!(err,"plugin reload failed: {error:#}")?;}else{writeln!(err,"reloaded {}",source.display())?;}
                 changes.reset(super::dev_watch::stamp(source)?);
             }

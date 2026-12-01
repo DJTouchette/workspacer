@@ -190,13 +190,12 @@ fn summary(name: &str, input: &Value) -> String {
     clip(string.split('\n').next().unwrap_or(""), 60, "")
 }
 fn apply(entry: &Value, stats: &mut Value, key: &mut Option<Value>, pricing: &Pricing) {
-    if stats["startedAt"].as_i64().unwrap_or(0) == 0 {
-        if let Some(ts) = entry["timestamp"]
+    if stats["startedAt"].as_i64().unwrap_or(0) == 0
+        && let Some(ts) = entry["timestamp"]
             .as_str()
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        {
-            stats["startedAt"] = ts.timestamp_millis().into();
-        }
+    {
+        stats["startedAt"] = ts.timestamp_millis().into();
     }
     let Some(msg) = entry.get("message").filter(|v| !v.is_null()) else {
         return;
@@ -267,8 +266,7 @@ fn ordered_tool_summary(raw: &str, entry: &Value) -> Option<String> {
     let last = entry["message"]["content"]
         .as_array()?
         .iter()
-        .filter(|b| b["type"] == "tool_use")
-        .last()?;
+        .rfind(|b| b["type"] == "tool_use")?;
     if matches!(
         text(last, "name"),
         "Read"
@@ -288,8 +286,7 @@ fn ordered_tool_summary(raw: &str, entry: &Value) -> Option<String> {
     let last = ordered["message"]["content"]
         .as_sequence()?
         .iter()
-        .filter(|b| b["type"].as_str() == Some("tool_use"))
-        .last()?;
+        .rfind(|b| b["type"].as_str() == Some("tool_use"))?;
     let input = last["input"].as_mapping()?;
     let mut values: Vec<_> = input
         .iter()
@@ -432,12 +429,12 @@ impl Run {
         for name in names(root, &root.join("workflows/scripts")) {
             if let Some(base) = name.strip_suffix(&format!("-{id}.js")) {
                 info["name"] = base.into();
-                if let Some(raw) = bytes(root, &root.join("workflows/scripts").join(&name)) {
-                    if let Some(meta) = script_meta(&String::from_utf8_lossy(&raw)) {
-                        copy(&meta, &mut info, &["description", "phases"]);
-                        if !text(&meta, "name").is_empty() {
-                            info["name"] = meta["name"].clone();
-                        }
+                if let Some(raw) = bytes(root, &root.join("workflows/scripts").join(&name))
+                    && let Some(meta) = script_meta(&String::from_utf8_lossy(&raw))
+                {
+                    copy(&meta, &mut info, &["description", "phases"]);
+                    if !text(&meta, "name").is_empty() {
+                        info["name"] = meta["name"].clone();
                     }
                 }
                 break;
@@ -559,18 +556,17 @@ impl Run {
             if let Some(id) = name
                 .strip_prefix("agent-")
                 .and_then(|s| s.strip_suffix(".meta.json"))
+                && !self.agents.contains_key(id)
             {
-                if !self.agents.contains_key(id) {
-                    self.order.push(id.into());
-                    self.agents.insert(
-                        id.into(),
-                        Agent {
-                            info: json!({"id":id,"status":"queued","tokens":0,"toolCalls":0}),
-                            ..Default::default()
-                        },
-                    );
-                    dirty = true;
-                }
+                self.order.push(id.into());
+                self.agents.insert(
+                    id.into(),
+                    Agent {
+                        info: json!({"id":id,"status":"queued","tokens":0,"toolCalls":0}),
+                        ..Default::default()
+                    },
+                );
+                dirty = true;
             }
         }
         for (id, agent) in &mut self.agents {
@@ -675,24 +671,23 @@ impl Watch {
             if let Some(id) = name
                 .strip_prefix("agent-")
                 .and_then(|s| s.strip_suffix(".meta.json"))
+                && !self.plain.contains_key(id)
             {
-                if !self.plain.contains_key(id) {
-                    let meta = object(&self.root, &plain.join(&name)).unwrap_or(json!({}));
-                    let mut info = json!({"tokens":0,"toolCalls":0});
-                    for key in ["agentType", "description", "toolUseId"] {
-                        if meta[key].is_string() {
-                            info[key] = meta[key].clone();
-                        }
+                let meta = object(&self.root, &plain.join(&name)).unwrap_or(json!({}));
+                let mut info = json!({"tokens":0,"toolCalls":0});
+                for key in ["agentType", "description", "toolUseId"] {
+                    if meta[key].is_string() {
+                        info[key] = meta[key].clone();
                     }
-                    self.plain.insert(
-                        id.into(),
-                        Agent {
-                            info,
-                            ..Default::default()
-                        },
-                    );
-                    dirty = true;
                 }
+                self.plain.insert(
+                    id.into(),
+                    Agent {
+                        info,
+                        ..Default::default()
+                    },
+                );
+                dirty = true;
             }
         }
         for (id, agent) in &mut self.plain {

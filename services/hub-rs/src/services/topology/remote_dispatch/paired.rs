@@ -401,38 +401,37 @@ impl Paired {
             .origin
             .forward_booked(&caller, &self.target.peer.name, wire, Some(source.clone()))
             .await;
-        if let Ok(receipt) = &result {
-            if let Some(record) = self
+        if let Ok(receipt) = &result
+            && let Some(record) = self
                 .origin
                 .records()
                 .iter()
                 .find(|record| record.dispatch_id == receipt["remoteDispatchId"])
-            {
-                let snapshot = self
-                    .routes
-                    .forward(
-                        &self.target.peer.name,
-                        methods::SESSIONS_SNAPSHOT,
-                        json!({"sessionId":record.session_id}),
-                    )
-                    .await
-                    .unwrap_or(json!({"status":workspacer_kernel::SessionStatus::Starting}));
-                let _ = project_snapshot(
-                    record,
-                    &snapshot,
-                    &self.proxies,
-                    Some(&self.workflow),
-                    &self.hub,
+        {
+            let snapshot = self
+                .routes
+                .forward(
+                    &self.target.peer.name,
+                    methods::SESSIONS_SNAPSHOT,
+                    json!({"sessionId":record.session_id}),
                 )
-                .await;
-            }
+                .await
+                .unwrap_or(json!({"status":workspacer_kernel::SessionStatus::Starting}));
+            let _ = project_snapshot(
+                record,
+                &snapshot,
+                &self.proxies,
+                Some(&self.workflow),
+                &self.hub,
+            )
+            .await;
         }
-        if !source.booked.load(Ordering::Acquire) {
-            if let Some(admission) = &source.admission {
-                self.workflow
-                    .tasks
-                    .release_workflow_dispatch(&admission.task_id, &admission.token)?;
-            }
+        if !source.booked.load(Ordering::Acquire)
+            && let Some(admission) = &source.admission
+        {
+            self.workflow
+                .tasks
+                .release_workflow_dispatch(&admission.task_id, &admission.token)?;
         }
         result
     }
@@ -556,15 +555,15 @@ pub(crate) fn result_entry(
                 entry["escalationError"] = error.into();
             }
         }
-        if entry.get("escalation").is_none() {
-            if let Some(schema) = &record.result_schema {
-                let result = crate::services::fleet::worker_results::read_result(&reply, schema);
-                if let Some(value) = result.json {
-                    entry["result"] = value.into();
-                }
-                if let Some(error) = result.error {
-                    entry["resultError"] = error.into();
-                }
+        if entry.get("escalation").is_none()
+            && let Some(schema) = &record.result_schema
+        {
+            let result = crate::services::fleet::worker_results::read_result(&reply, schema);
+            if let Some(value) = result.json {
+                entry["result"] = value.into();
+            }
+            if let Some(error) = result.error {
+                entry["resultError"] = error.into();
             }
         }
         let (contract, outcome) = if let Some(escalation) = entry["escalation"].as_str() {

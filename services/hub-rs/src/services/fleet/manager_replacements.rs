@@ -361,10 +361,10 @@ impl ReplacementState {
                 }
             }
             for key in ["cwd", "provider", "transport"] {
-                if snapshot.get(key).is_none_or(Value::is_null) {
-                    if let Some(value) = metadata.get(key) {
-                        snapshot[key] = value.clone();
-                    }
+                if snapshot.get(key).is_none_or(Value::is_null)
+                    && let Some(value) = metadata.get(key)
+                {
+                    snapshot[key] = value.clone();
                 }
             }
         }

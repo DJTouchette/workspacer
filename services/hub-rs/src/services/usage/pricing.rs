@@ -35,11 +35,12 @@ impl Pricing {
             }
             if let Some(overrides) = overrides.as_object() {
                 for (prefix, r) in overrides {
-                    if model.starts_with(prefix) && longest.is_none_or(|n| prefix.len() >= n) {
-                        if let (Some(i), Some(o)) = (r["input"].as_f64(), r["output"].as_f64()) {
-                            rates = (i, o, r["cached_input"].as_f64());
-                            longest = Some(prefix.len());
-                        }
+                    if model.starts_with(prefix)
+                        && longest.is_none_or(|n| prefix.len() >= n)
+                        && let (Some(i), Some(o)) = (r["input"].as_f64(), r["output"].as_f64())
+                    {
+                        rates = (i, o, r["cached_input"].as_f64());
+                        longest = Some(prefix.len());
                     }
                 }
             }

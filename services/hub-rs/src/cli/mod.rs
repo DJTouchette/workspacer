@@ -295,12 +295,11 @@ impl CommandLine {
         if let Some(token) = self.token.as_ref().filter(|s| !s.is_empty()) {
             return Ok(token.clone());
         }
-        if self.token.is_none() {
-            if let Ok(token) = std::env::var("HUB_TOKEN") {
-                if !token.is_empty() {
-                    return Ok(token);
-                }
-            }
+        if self.token.is_none()
+            && let Ok(token) = std::env::var("HUB_TOKEN")
+            && !token.is_empty()
+        {
+            return Ok(token);
         }
         match std::fs::read_to_string(self.directory()?.join("remote-token")) {
             Ok(token) => Ok(token.trim().into()),

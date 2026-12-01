@@ -69,10 +69,10 @@ fn check(policy: &Value, tiers: &BTreeMap<String, BTreeSet<String>>) -> Vec<Stri
         }
         let accepted = words(&pair["acceptedIn"]);
         let closed = pair["closedProof"].as_str();
-        if let Some(proof) = closed {
-            if closed_pair(proof) != Some((a, b)) || !accepted.is_empty() {
-                errors.push(format!("invalid pair-bound closure {a} + {b}"));
-            }
+        if let Some(proof) = closed
+            && (closed_pair(proof) != Some((a, b)) || !accepted.is_empty())
+        {
+            errors.push(format!("invalid pair-bound closure {a} + {b}"));
         }
         for (tier, held) in tiers {
             let both = held.contains(a) && held.contains(b);

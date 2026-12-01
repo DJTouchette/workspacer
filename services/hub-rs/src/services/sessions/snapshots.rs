@@ -257,12 +257,12 @@ pub fn compat(mut snapshot: Value) -> Value {
 /// Optional TUI cwd display names never replace a recorded/present label and
 /// never label another hub's row using this host's local configuration.
 pub fn with_cwd_name(mut row: Value, names: &Value) -> Value {
-    if row.get("label").is_none() && !SessionRow::new(&row).is_remote() {
-        if let Some(cwd) = SessionRow::new(&row).cwd().filter(|cwd| !cwd.is_empty()) {
-            if let Some(name) = names[cwd].as_str().filter(|name| !name.is_empty()) {
-                row["label"] = json!(name);
-            }
-        }
+    if row.get("label").is_none()
+        && !SessionRow::new(&row).is_remote()
+        && let Some(cwd) = SessionRow::new(&row).cwd().filter(|cwd| !cwd.is_empty())
+        && let Some(name) = names[cwd].as_str().filter(|name| !name.is_empty())
+    {
+        row["label"] = json!(name);
     }
     row
 }

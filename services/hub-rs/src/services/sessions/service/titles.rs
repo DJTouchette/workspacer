@@ -171,10 +171,10 @@ impl Sessions {
                 {
                     let _mutation = self.mutations.lock().await;
                     let row = self.rows.read().unwrap().get(id).cloned();
-                    if let Some(row) = row {
-                        if let Err(error) = self.publish(row).await {
-                            eprintln!("title: snapshot publish failed for {id}: {error}");
-                        }
+                    if let Some(row) = row
+                        && let Err(error) = self.publish(row).await
+                    {
+                        eprintln!("title: snapshot publish failed for {id}: {error}");
                     }
                 }
                 // A Codex thread with no name of its own takes the title too.

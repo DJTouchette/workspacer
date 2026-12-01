@@ -46,6 +46,8 @@ fn archiving_the_open_session_opens_the_next_then_the_new_agent_screen(cx: &mut 
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
+            // A real workspace: the demo never offers the New Agent screen.
+            this.demo = false;
             this.settings_path = None;
             this.update_view(Arc::new(state("b")), window, cx);
         });

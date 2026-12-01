@@ -144,10 +144,9 @@ impl Worktrees {
         if let Some(requested) = params["rootOverride"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
+            && paths::canonicalize(Path::new(requested))? != root
         {
-            if paths::canonicalize(Path::new(requested))? != root {
-                bail!("Worktree destination must match the server configuration");
-            }
+            bail!("Worktree destination must match the server configuration");
         }
         let inspected = info(&cwd).await;
         let Some(project) = inspected["root"].as_str() else {
@@ -413,8 +412,8 @@ pub async fn run_setup(
             };
             process
                 .current_dir(worktree)
-                .env("SOURCE", &source)
-                .env("WORKTREE", &worktree_env);
+                .env("SOURCE", source)
+                .env("WORKTREE", worktree_env);
             match capture(&mut process, timeout).await {
                 Ok(out) if out.ok => None,
                 Ok(out) => Some(if out.stderr.trim().is_empty() {

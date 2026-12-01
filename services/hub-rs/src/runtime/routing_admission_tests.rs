@@ -14,10 +14,12 @@ async fn external_spawn_audits_allow_clamp_and_refusal_once_without_logging_payl
     let routing = Arc::new(
         crate::services::usage::routing::RoutingService::open(directory.path().into()).unwrap(),
     );
-    let mut options = Options::default();
-    options.control_plane_only = true;
-    options.routing = Some(routing);
-    options.scoped_tokens = Some(tokens);
+    let options = Options {
+        control_plane_only: true,
+        routing: Some(routing),
+        scoped_tokens: Some(tokens),
+        ..Options::default()
+    };
     let hub = Hub::start(options).unwrap();
     hub.ready().await.unwrap();
     let mut provider = hub.handle().connect().await.unwrap();
@@ -87,9 +89,11 @@ async fn freshness_has_positive_floors_for_new_sessions_ordinary_resumes_and_abs
         std::fs::write(directory.path().join("routing.yaml"),"roles:\n  reviewer: deep_reviewer\nceilings:\n  default: {max_capability: frontier_plus}\n").unwrap();
         let tokens = directory.path().join("tokens.json");
         let operator = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "fixture").unwrap();
-        let mut options = Options::default();
-        options.control_plane_only = true;
-        options.scoped_tokens = Some(tokens);
+        let mut options = Options {
+            control_plane_only: true,
+            scoped_tokens: Some(tokens),
+            ..Options::default()
+        };
         if policy {
             options.routing = Some(Arc::new(
                 crate::services::usage::routing::RoutingService::open(directory.path().into())

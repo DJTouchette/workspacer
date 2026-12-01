@@ -96,7 +96,8 @@ pub fn check(content: &str, rows: &[Value], path: &str) -> Value {
 }
 fn note(entries: usize, findings: &[Value]) -> String {
     let stale = findings.iter().filter(|f| f["reason"] == "stale").count();
-    let note = if findings.is_empty() {
+
+    if findings.is_empty() {
         format!(
             "Every ## Now entry ({}) either names a session this host still knows about or is not a dispatch line. Nothing to prune.",
             entries
@@ -112,8 +113,7 @@ fn note(entries: usize, findings: &[Value]) -> String {
                 String::new()
             }
         )
-    };
-    note
+    }
 }
 pub fn without_liveness(mut report: Value, why: &str) -> Value {
     let findings = report["findings"]
@@ -227,17 +227,17 @@ pub fn compose(line: &str, session_id: &Value, result: &Value, today: &str) -> R
             "followUps",
         ];
         for key in ordered {
-            if let Some(v) = map.get(key) {
-                if let Some(f) = fact(key, v) {
-                    facts.push(f);
-                }
+            if let Some(v) = map.get(key)
+                && let Some(f) = fact(key, v)
+            {
+                facts.push(f);
             }
         }
         for (key, value) in map {
-            if !ordered.contains(&key.as_str()) {
-                if let Some(f) = fact(key, value) {
-                    facts.push(f);
-                }
+            if !ordered.contains(&key.as_str())
+                && let Some(f) = fact(key, value)
+            {
+                facts.push(f);
             }
         }
     } else if !result.is_null() {

@@ -313,12 +313,15 @@ async fn message(State(registry): State<Registry>, request: Request) -> Response
         let result =
             rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(error)]);
         let response = ServerJsonRpcMessage::response(result.into(), id);
-        return match outgoing.upgrade().map(|sender| sender.try_send(response)) {
-            Some(Ok(())) => StatusCode::ACCEPTED.into_response(),
-            Some(Err(mpsc::error::TrySendError::Full(_))) => {
+        let Some(sender) = outgoing.upgrade() else {
+            return StatusCode::GONE.into_response();
+        };
+        return match sender.try_send(response) {
+            Ok(()) => StatusCode::ACCEPTED.into_response(),
+            Err(mpsc::error::TrySendError::Full(_)) => {
                 StatusCode::TOO_MANY_REQUESTS.into_response()
             }
-            _ => StatusCode::GONE.into_response(),
+            Err(mpsc::error::TrySendError::Closed(_)) => StatusCode::GONE.into_response(),
         };
     }
     let mut message: ClientJsonRpcMessage = match serde_json::from_slice(&bytes) {

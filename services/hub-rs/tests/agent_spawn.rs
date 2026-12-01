@@ -208,25 +208,26 @@ async fn actual_worktree_template_and_workflow_are_bound_before_engine_admission
     assert_eq!(receipt["messageQueued"], true);
     assert_eq!(receipt["worktree"]["allocated"], true);
     assert!(receipt["dispatchId"].is_string());
-    let plans = fixture.fake.plans.lock().unwrap();
-    assert_eq!(plans.len(), 1);
-    let plan = &plans[0];
-    let cwd = plan.request["cwd"].as_str().unwrap();
-    assert_ne!(cwd, fixture.project);
-    assert!(receipt["renderedMessage"].as_str().unwrap().contains(cwd));
-    assert!(
-        plan.request["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("wks-result")
-    );
-    assert!(
-        plan.request["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("wks-escalation")
-    );
-    drop(plans);
+    {
+        let plans = fixture.fake.plans.lock().unwrap();
+        assert_eq!(plans.len(), 1);
+        let plan = &plans[0];
+        let cwd = plan.request["cwd"].as_str().unwrap();
+        assert_ne!(cwd, fixture.project);
+        assert!(receipt["renderedMessage"].as_str().unwrap().contains(cwd));
+        assert!(
+            plan.request["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("wks-result")
+        );
+        assert!(
+            plan.request["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("wks-escalation")
+        );
+    }
     let task = fixture
         .workflow
         .tasks
@@ -424,8 +425,8 @@ async fn shutdown_interrupts_worktree_setup_and_releases_unexecuted_workflow_cla
     };
     let marker = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if let Ok(entries) = std::fs::read_dir(fixture.dir.path().join("trees/project")) {
-                if let Some(path) = entries
+            if let Ok(entries) = std::fs::read_dir(fixture.dir.path().join("trees/project"))
+                && let Some(path) = entries
                     .filter_map(std::result::Result::ok)
                     .map(|e| e.path().join("started"))
                     .find(|p| {
@@ -433,9 +434,8 @@ async fn shutdown_interrupts_worktree_setup_and_releases_unexecuted_workflow_cla
                             .ok()
                             .is_some_and(|v| v.trim().parse::<u32>().is_ok())
                     })
-                {
-                    break path;
-                }
+            {
+                break path;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }

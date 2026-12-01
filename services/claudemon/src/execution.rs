@@ -189,17 +189,8 @@ impl ExecutionEngineV1 for ClaudemonEngine {
                 .or_else(|| std::env::var("PATH").ok())
                 .unwrap_or_default();
             std::env::split_paths(&search).any(|dir| {
-                if executable(&dir.join(bin)) {
-                    return true;
-                }
-                #[cfg(windows)]
-                {
-                    return executable(&dir.join(format!("{bin}.exe")));
-                }
-                #[cfg(not(windows))]
-                {
-                    false
-                }
+                executable(&dir.join(bin))
+                    || (cfg!(windows) && executable(&dir.join(format!("{bin}.exe"))))
             })
         };
         if !found {

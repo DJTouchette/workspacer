@@ -100,6 +100,9 @@ fn schedule(
 ) {
     schedule_for(state, kind, parent, id, generation, now, delay, false);
 }
+// The wake group key (kind, parent, remote) plus the member and its timing;
+// `schedule` is the local-parent shorthand.
+#[allow(clippy::too_many_arguments)]
 fn schedule_for(
     state: &mut State,
     kind: &str,
@@ -212,10 +215,10 @@ impl Wakes {
                         .as_ref()
                         .map(|state| state.wake_target(text(&manager, "sessionId")))
                         .unwrap_or_else(|| Ok(text(&manager, "sessionId").into()));
-                    if let Ok(target) = target {
-                        if self.available(&target) {
-                            targets.insert((target, false));
-                        }
+                    if let Ok(target) = target
+                        && self.available(&target)
+                    {
+                        targets.insert((target, false));
                     }
                 }
             }
@@ -588,19 +591,20 @@ impl Wakes {
                         && self
                             .target(text(&row, "parentSessionId"), id)
                             .is_ok_and(|parent| parent == action.parent);
-                    if !valid && idle(&row) {
-                        if let Ok(parent) = self.target(text(&row, "parentSessionId"), id) {
-                            schedule_for(
-                                &mut self.state.lock().unwrap(),
-                                kind,
-                                &parent,
-                                id,
-                                0,
-                                chrono::Utc::now().timestamp_millis(),
-                                1500,
-                                action.remote,
-                            );
-                        }
+                    if !valid
+                        && idle(&row)
+                        && let Ok(parent) = self.target(text(&row, "parentSessionId"), id)
+                    {
+                        schedule_for(
+                            &mut self.state.lock().unwrap(),
+                            kind,
+                            &parent,
+                            id,
+                            0,
+                            chrono::Utc::now().timestamp_millis(),
+                            1500,
+                            action.remote,
+                        );
                     }
                     valid
                 })
@@ -636,47 +640,48 @@ impl Wakes {
                 continue;
             }
             let mut entries: Vec<_> = items.iter().map(|(entry, _, _)| entry.clone()).collect();
-            if !ordinary && kind != "blocked" {
-                if let Some(history) = self.history.clone() {
-                    // Read after validation commits; use current durable ownership,
-                    // not a task pin cached when the worker was dispatched.
-                    let tasks = tokio::task::spawn_blocking(move || history.list()).await??;
-                    // The disk read yields. A resume, reparent or manager role
-                    // change must not deliver the old task instructions.
-                    if !self.available(&action.parent)
-                        || (self.lookup)(&action.parent)
-                            .is_none_or(|row| !SessionRow::new(&row).is_wake_target())
-                        || entries.iter().any(|entry| {
-                            let id = text(entry, "sessionId");
-                            (self.lookup)(id).is_none_or(|row| {
-                                !idle(&row)
-                                    || row["lastActivity"] != entry["_wakeActivity"]
-                                    || !self
-                                        .target(text(&row, "parentSessionId"), id)
-                                        .is_ok_and(|parent| parent == action.parent)
-                            })
+            if !ordinary
+                && kind != "blocked"
+                && let Some(history) = self.history.clone()
+            {
+                // Read after validation commits; use current durable ownership,
+                // not a task pin cached when the worker was dispatched.
+                let tasks = tokio::task::spawn_blocking(move || history.list()).await??;
+                // The disk read yields. A resume, reparent or manager role
+                // change must not deliver the old task instructions.
+                if !self.available(&action.parent)
+                    || (self.lookup)(&action.parent)
+                        .is_none_or(|row| !SessionRow::new(&row).is_wake_target())
+                    || entries.iter().any(|entry| {
+                        let id = text(entry, "sessionId");
+                        (self.lookup)(id).is_none_or(|row| {
+                            !idle(&row)
+                                || row["lastActivity"] != entry["_wakeActivity"]
+                                || !self
+                                    .target(text(&row, "parentSessionId"), id)
+                                    .is_ok_and(|parent| parent == action.parent)
                         })
-                    {
-                        continue;
-                    }
-                    for entry in &mut entries {
-                        let session = text(entry, "sessionId");
-                        let instructions: Vec<_> = tasks
-                            .iter()
-                            .filter(|task| {
-                                task["ownerSessionId"] == action.parent
-                                    && task["workflow"].is_object()
-                                    && task["workflow"]["steps"].as_array().is_some_and(|steps| {
-                                        steps.iter().any(|step| step["sessionId"] == session)
-                                    })
-                            })
-                            .map(|task| {
-                                crate::services::fleet::workflow_runtime::instructions(task, &tasks)
-                            })
-                            .collect();
-                        if !instructions.is_empty() {
-                            entry["workflowInstructions"] = instructions.join("\n\n").into();
-                        }
+                    })
+                {
+                    continue;
+                }
+                for entry in &mut entries {
+                    let session = text(entry, "sessionId");
+                    let instructions: Vec<_> = tasks
+                        .iter()
+                        .filter(|task| {
+                            task["ownerSessionId"] == action.parent
+                                && task["workflow"].is_object()
+                                && task["workflow"]["steps"].as_array().is_some_and(|steps| {
+                                    steps.iter().any(|step| step["sessionId"] == session)
+                                })
+                        })
+                        .map(|task| {
+                            crate::services::fleet::workflow_runtime::instructions(task, &tasks)
+                        })
+                        .collect();
+                    if !instructions.is_empty() {
+                        entry["workflowInstructions"] = instructions.join("\n\n").into();
                     }
                 }
             }
@@ -930,12 +935,14 @@ pub(crate) fn open(
 mod remote_tests {
     use super::*;
     use crate::services::topology::remote_dispatch::{Kind, return_channel::TestReturns};
-    fn fixture() -> (
+    /// The service, its return channel, the session rows it reads, and the sends.
+    type Fixture = (
         Arc<Wakes>,
         Arc<TestReturns>,
         Arc<Mutex<BTreeMap<String, Value>>>,
         Arc<Mutex<Vec<String>>>,
-    ) {
+    );
+    fn fixture() -> Fixture {
         let rows = Arc::new(Mutex::new(BTreeMap::from([
             (
                 "worker".into(),
@@ -1019,11 +1026,12 @@ mod remote_tests {
         service.observe(&after, 1000);
         service.tick(2500).await.unwrap();
         assert!(sent.lock().unwrap().is_empty());
-        let entries = returns.entries.lock().unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].0, Kind::WorkerFinished);
-        assert_eq!(entries[0].1["lastReply"], "done");
-        drop(entries);
+        {
+            let entries = returns.entries.lock().unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].0, Kind::WorkerFinished);
+            assert_eq!(entries[0].1["lastReply"], "done");
+        }
         service.backstop(200_000);
         service.tick(200_000).await.unwrap();
         assert_eq!(returns.entries.lock().unwrap().len(), 1);

@@ -14,12 +14,7 @@ use claudemon::daemon::{
     embedded::{Command as EngineCommand, EmbeddedClient},
 };
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 pub type Spawn =
     Arc<dyn Fn(Caller, RemoteAdmission, Value) -> Operation<'static, Value> + Send + Sync>;
 pub struct Native {
@@ -186,10 +181,9 @@ fn directory_choices(config: &Value, sessions: &Value) -> Result<Vec<Directory>>
     for row in rows {
         if crate::services::sessions::snapshots::live(row)
             && row.get("hub").is_none_or(Value::is_null)
+            && let Some(cwd) = row["cwd"].as_str()
         {
-            if let Some(cwd) = row["cwd"].as_str() {
-                insert(cwd, "active");
-            }
+            insert(cwd, "active");
         }
     }
     Ok(directories
@@ -276,7 +270,7 @@ impl Execution for Native {
             if self.canonical_directory(repo).await? != repo
                 || paths::canonicalize(Path::new(
                     &git_text(repo, &["rev-parse", "--show-toplevel"]).await?,
-                ))? != PathBuf::from(repo)
+                ))? != *repo
             {
                 bail!("remote worktree allocation requires the selected repository root")
             }
@@ -320,7 +314,7 @@ impl Execution for Native {
                 let path = session["cwd"]
                     .as_str()
                     .ok_or_else(|| anyhow!("live session lacks cwd; cleanup refused"))?;
-                if paths::canonicalize(Path::new(path))? == PathBuf::from(cwd) {
+                if paths::canonicalize(Path::new(path))? == *cwd {
                     bail!("dispatch worktree still in use")
                 }
             }

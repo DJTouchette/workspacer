@@ -123,6 +123,13 @@ pub fn update_records<T>(
     }
     Ok(result)
 }
+/// How long a writer queues behind the others before it reports the store
+/// as locked. Every holder does a durable replace (write, fsync, rename),
+/// which costs up to a few hundred milliseconds on Windows, and a burst of
+/// launches each mints its own credential: two seconds let the last of a
+/// dozen queued writers fail on a healthy machine. A wedged writer is still
+/// reported, and a dead one releases the lock with its process.
+const STORE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 // Keep a stable lock-file inode: unlinking it after unlock would let a waiter
 // hold the old inode while a newcomer acquires a different, unprotected file.
 pub(crate) struct StoreLock {
@@ -142,7 +149,7 @@ impl StoreLock {
             options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
         let file = options.open(&lock)?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + STORE_LOCK_WAIT;
         loop {
             match fs2::FileExt::try_lock_exclusive(&file) {
                 Ok(()) => return Ok(Self { _file: file }),

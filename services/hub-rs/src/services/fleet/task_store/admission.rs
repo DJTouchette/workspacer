@@ -186,31 +186,29 @@ impl TaskStore {
             }
             let dispatch=uuid::Uuid::new_v4().to_string();let mut attempt=json!({"dispatchId":dispatch,"sessionId":session,"kind":if source.is_some(){"retry"}else{"fresh"},"acceptedAt":at,"observedAt":at,"executionCwd":input["executionCwd"],"lifecycle":"starting","stale":false,"live":true,"resultContract":"absent","metrics":{}});
             for key in ["workflowStepId","afterDispatchId","executionTarget","executionHost","requestedProvider","provider","requestedModel","role","worktree"]{if let Some(v)=input.get(key){attempt[key]=v.clone();}}
-            if STAGES.contains(&text(&input["stage"])){attempt["stage"]=input["stage"].clone();}else if let Some((_,source))=&source{if let Some(stage)=source.get("stage"){attempt["stage"]=stage.clone();}}
+            if STAGES.contains(&text(&input["stage"])){attempt["stage"]=input["stage"].clone();}else if let Some((_,source))=&source&& let Some(stage)=source.get("stage"){attempt["stage"]=stage.clone();}
             if let Some((_,source))=&source{attempt["retryOfDispatchId"]=source["dispatchId"].clone();attempt["afterDispatchId"]=source["dispatchId"].clone();}
             if attempt.get("executionTarget").is_none() && attempt["worktree"]["allocated"]==true && attempt["worktree"]["fallback"]!=true {
                 let requested=Path::new(text(&attempt["executionCwd"]));
-                if let Ok(canonical)=crate::services::platform::paths::canonicalize(requested) {
-                    if canonical==requested {if let Ok((dev,ino))=super::directory::identity(&canonical){attempt["worktree"]["directoryIdentity"]=json!({"dev":dev,"ino":ino});}}
-                }
+                if let Ok(canonical)=crate::services::platform::paths::canonicalize(requested)
+                    && canonical==requested&& let Ok((dev,ino))=super::directory::identity(&canonical){attempt["worktree"]["directoryIdentity"]=json!({"dev":dev,"ino":ino});}
             }
             let task=state.task_mut(&id)?;task["attempts"].as_array_mut().unwrap().push(attempt);
             if let Some(step)=task.get_mut("workflow").and_then(|v|v.get_mut("steps")).and_then(Value::as_array_mut).into_iter().flatten().find(|s|s["id"]==input["workflowStepId"]){step["state"]="dispatched".into();step["sessionId"]=session.into();step["dispatchId"]=dispatch.clone().into();remove(step,"reason");}
             Ok(Some(json!({"taskId":id,"dispatchId":dispatch,"_observedAt":at})))
         })?;
         let mut accepted = accepted;
-        if let Some(receipt) = accepted.as_mut() {
-            if let Some(at) = receipt
+        if let Some(receipt) = accepted.as_mut()
+            && let Some(at) = receipt
                 .get("_observedAt")
                 .and_then(Value::as_str)
                 .map(str::to_string)
-            {
-                self.fresh
-                    .lock()
-                    .unwrap()
-                    .insert(text(&input["sessionId"]).into(), at);
-                remove(receipt, "_observedAt");
-            }
+        {
+            self.fresh
+                .lock()
+                .unwrap()
+                .insert(text(&input["sessionId"]).into(), at);
+            remove(receipt, "_observedAt");
         }
         Ok(accepted)
     }
@@ -251,10 +249,11 @@ impl TaskStore {
                     if let Ok(start)=chrono::DateTime::parse_from_rfc3339(text(&a["acceptedAt"])){a["metrics"]["wallMs"]=(chrono::Utc::now().signed_duration_since(start).num_milliseconds().max(0)).into();}
                     let sl=&s["statusLine"];let usage=&s["usage"];
                     for key in ["totalInputTokens","totalOutputTokens","costUSD"]{let input=sl.get(key).filter(|v|!v.is_null()).or_else(||usage.get(key).filter(|v|v.as_f64().is_some_and(|n|n>0.)));if let Some(v)=input.filter(|v|v.as_f64().is_some_and(|n|n>=0.&&n.is_finite())){a["metrics"][match key{"totalInputTokens"=>"inputTokens","totalOutputTokens"=>"outputTokens",_=>key}]=v.clone();}}
-                    if let Some(cache)=usage.get("cache"){a["metrics"]["cache"]=cache.clone();}if sl["cachedInputTokens"].as_f64().is_some_and(|n|n>=0.){a["metrics"]["cachedInputTokens"]=sl["cachedInputTokens"].clone();}
+                    if let Some(cache)=usage.get("cache"){a["metrics"]["cache"]=cache.clone();}
+                    if sl["cachedInputTokens"].as_f64().is_some_and(|n|n>=0.){a["metrics"]["cachedInputTokens"]=sl["cachedInputTokens"].clone();}
                     let model=sl.get("modelDisplay").filter(|v|!text(v).is_empty()).or_else(||usage.get("model")).filter(|v|!text(v).is_empty());if let Some(model)=model{a["reportedModel"]=model.clone();}
                     if sl["contextHealth"].is_object(){a["metrics"]["context"]=json!({"used":sl["contextHealth"]["usedTokens"],"limit":sl["contextHealth"]["windowTokens"],"observedAt":sl["contextHealth"]["observedAt"]});}
-                    else if let(Some(pct),Some(window))=(sl["contextUsedPct"].as_f64(),sl["contextWindowSize"].as_f64()){if pct>=0.&&window>=0.&&sl["receivedAt"].is_string(){a["metrics"]["context"]=json!({"used":(pct.min(100.)*window/100.).round(),"limit":window,"observedAt":sl["receivedAt"]});}}
+                    else if let(Some(pct),Some(window))=(sl["contextUsedPct"].as_f64(),sl["contextWindowSize"].as_f64())&& pct>=0.&&window>=0.&&sl["receivedAt"].is_string(){a["metrics"]["context"]=json!({"used":(pct.min(100.)*window/100.).round(),"limit":window,"observedAt":sl["receivedAt"]});}
                     let absent=a["resultContract"]=="absent";
                     if absent{for step in task.get_mut("workflow").and_then(|v|v.get_mut("steps")).and_then(Value::as_array_mut).into_iter().flatten().filter(|s|s["sessionId"]==id&&s["state"]!="waived"){
                         step["state"]=match lifecycle{"needs-decision"=>"blocked","ended"=>"failed",_=>"dispatched"}.into();if lifecycle=="needs-decision"{step["reason"]="Worker needs a decision".into();}else if lifecycle=="ended"{step["reason"]="Worker ended without validated result".into();}else{remove(step,"reason");}

@@ -194,7 +194,13 @@ fn persistent_headless_analytics_retains_deduplicated_model_splits_and_filters()
     let db = Analytics::open(path.clone(), pricing.clone()).unwrap();
     let now = 1_790_553_600_000;
     let first = db
-        .observe_and_read("analytics.summary", &json!({}), &rows, &[root.clone()], now)
+        .observe_and_read(
+            "analytics.summary",
+            &json!({}),
+            &rows,
+            std::slice::from_ref(&root),
+            now,
+        )
         .unwrap();
     assert_eq!(first["totals"]["sessions"], 3);
     assert_eq!(first["totals"]["unrecordedSessions"], 1);
@@ -429,7 +435,13 @@ fn recomputation_replaces_old_model_slices_and_sidechains_do_not_replace_main_mo
         json!({"session_id":"session","provider":"claude","mode":"stopped","transcript_path":main}),
     ];
     let recent = service
-        .observe_and_read("analytics.recent", &json!({}), &rows, &[root.clone()], 1000)
+        .observe_and_read(
+            "analytics.recent",
+            &json!({}),
+            &rows,
+            std::slice::from_ref(&root),
+            1000,
+        )
         .unwrap();
     assert_eq!(recent[0]["model"], "claude-sonnet");
     assert_eq!(recent[0]["peakContext"], 100);
@@ -476,7 +488,7 @@ fn background_passes_skip_unchanged_rows_and_refold_growing_transcripts_at_most_
             "analytics.recent",
             &json!({}),
             &rows,
-            &[root.clone()],
+            std::slice::from_ref(&root),
             1_000,
         )
         .unwrap();
@@ -488,7 +500,7 @@ fn background_passes_skip_unchanged_rows_and_refold_growing_transcripts_at_most_
             "analytics.recent",
             &json!({}),
             &rows,
-            &[root.clone()],
+            std::slice::from_ref(&root),
             11_000,
         )
         .unwrap();
@@ -501,7 +513,7 @@ fn background_passes_skip_unchanged_rows_and_refold_growing_transcripts_at_most_
             "analytics.recent",
             &json!({}),
             &rows,
-            &[root.clone()],
+            std::slice::from_ref(&root),
             12_000,
         )
         .unwrap();

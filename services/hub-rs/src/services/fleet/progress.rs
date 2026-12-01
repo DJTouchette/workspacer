@@ -168,10 +168,10 @@ impl Progress {
             return Ok(json!({"queuedTo":"dispatching-hub","route":"remote-dispatch"}));
         }
         let message = message(&me, &note, params["needsDecision"] == true);
-        if let Some(state) = &self.replacements {
-            if state.hold_message(&parent, &message, &[])? {
-                return Ok(json!({"deliveredTo":parent}));
-            }
+        if let Some(state) = &self.replacements
+            && state.hold_message(&parent, &message, &[])?
+        {
+            return Ok(json!({"deliveredTo":parent}));
         }
         let _admission = self
             .replacements

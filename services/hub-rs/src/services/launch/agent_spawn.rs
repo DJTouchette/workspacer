@@ -593,10 +593,10 @@ impl SpawnCoordinator {
                 }
             }
             for key in ["role", "capability", "decisionId"] {
-                if params.get(key).is_none_or(Value::is_null) {
-                    if let Some(value) = previous.metadata["routing"].get(key) {
-                        params[key] = value.clone();
-                    }
+                if params.get(key).is_none_or(Value::is_null)
+                    && let Some(value) = previous.metadata["routing"].get(key)
+                {
+                    params[key] = value.clone();
                 }
             }
             resume_selection(&mut params, &previous.metadata);
@@ -681,13 +681,12 @@ impl SpawnCoordinator {
                     .unwrap_or(&project)
                     .to_owned()
             });
-        if let Some(remote) = &remote {
-            if project != remote.cwd()
+        if let Some(remote) = &remote
+            && (project != remote.cwd()
                 || paths::canonicalize(std::path::Path::new(remote.repo_cwd()))?.to_string_lossy()
-                    != remote.repo_cwd()
-            {
-                bail!("leased remote directory changed before launch");
-            }
+                    != remote.repo_cwd())
+        {
+            bail!("leased remote directory changed before launch");
         }
         let config = self.config.get();
         let operation = uuid::Uuid::new_v4().to_string();
@@ -710,10 +709,10 @@ impl SpawnCoordinator {
             &mut routing_audit,
             fork.is_some(),
         )?;
-        if let Some(remote) = &remote {
-            if preliminary.provider != remote.provider() {
-                bail!("routing cannot replace the leased remote provider");
-            }
+        if let Some(remote) = &remote
+            && preliminary.provider != remote.provider()
+        {
+            bail!("routing cannot replace the leased remote provider");
         }
         let integrations = self.launch_integrations.lock().unwrap().clone();
         let _integration_lease = if !integration.is_empty() {
@@ -758,10 +757,10 @@ impl SpawnCoordinator {
                 bail!("only dispatch templates render into a spawn");
             }
             dispatch_templates::render(text(item, "body"), &params["templateParams"], "", "")?;
-            if !params.as_object().unwrap().contains_key("resultSchema") {
-                if let Some(schema) = item.get("resultSchema") {
-                    params["resultSchema"] = schema.clone();
-                }
+            if !params.as_object().unwrap().contains_key("resultSchema")
+                && let Some(schema) = item.get("resultSchema")
+            {
+                params["resultSchema"] = schema.clone();
             }
             template = Some(item.clone());
         } else if params["templateParams"]
@@ -771,7 +770,7 @@ impl SpawnCoordinator {
             bail!("templateParams was passed without a template to fill");
         }
         let result=async {
-            if let Some(template)=&template{if admission.is_some()&&!template["resultSchema"].is_null(){params["resultSchema"]=template["resultSchema"].clone();}}
+            if let Some(template)=&template&& admission.is_some()&&!template["resultSchema"].is_null(){params["resultSchema"]=template["resultSchema"].clone();}
             if let Some(schema)=params.get("resultSchema").filter(|v|!v.is_null()){super::result_contracts::check_schema(schema).map_err(|error|anyhow!(error))?;}
             let mut reservation:Option<Reservation>=None;let mut worktree=None;let mut execution=project.clone();
             if params["worktree"]==true{
@@ -808,9 +807,9 @@ impl SpawnCoordinator {
             }
             if let Some(previous)=&previous {
                 for key in ["taskId","dispatchId","workflowStepId","afterDispatchId","stage"] {
-                    if plan.metadata.get(key).is_none() {if let Some(value)=previous.metadata.get(key){plan.metadata[key]=value.clone();}}
+                    if plan.metadata.get(key).is_none()&& let Some(value)=previous.metadata.get(key){plan.metadata[key]=value.clone();}
                 }
-                if plan.metadata["settings"].get("model").is_none() {if let Some(model)=previous.metadata["settings"].get("model"){plan.metadata["settings"]["model"]=model.clone();}}
+                if plan.metadata["settings"].get("model").is_none()&& let Some(model)=previous.metadata["settings"].get("model"){plan.metadata["settings"]["model"]=model.clone();}
                 // A session is named once: a resume keeps the recorded title (or
                 // its still-pending original request), never re-titles from the
                 // resume message.
@@ -835,16 +834,15 @@ impl SpawnCoordinator {
             }
             let receipt=if let Some(reservation)=reservation{self.lifecycle.launch_reserved(plan.clone(),reservation).await}else{self.lifecycle.launch(plan.clone()).await};
             let mut receipt=receipt?;
-            if params["manager"]==true {
-                if let Some(state)=&replacements {
+            if params["manager"]==true
+                && let Some(state)=&replacements {
                     let mut options=json!({"manager":true,"toolScope":"operator","provider":plan.provider,"transport":plan.metadata["transport"],"cwd":execution,"permissionMode":plan.metadata["settings"]["permissionMode"],"skipPermissions":plan.full_access});
                     for key in ["label","parentSessionId","profileId","mcpItemIds","launchIntegrationId","contextWindow"] {if let Some(value)=params.get(key){options[key]=value.clone();}}
                     for (target,source) in [("model","model_identity"),("contextWindow","context_window"),("effort","effort")] {if let Some(value)=plan.request.get(source){options[target]=value.clone();}}
-                    if options.get("model").is_none(){if let Some(value)=plan.request.get("model"){options["model"]=value.clone();}}
+                    if options.get("model").is_none()&& let Some(value)=plan.request.get("model"){options["model"]=value.clone();}
                     let launch=json!({"configuration":self.launch_configuration(&options)?,"options":options,"grants":format!("{:x}",Sha256::digest(b"{\"scope\":\"operator\",\"role\":\"manager\"}"))});
                     if let Err(error)=state.remember_launch(&id,launch){receipt["historyError"]=json!(error.to_string());}
                 }
-            }
             if let Some(worktree)=worktree{receipt["worktree"]=worktree;}
             if template.is_some(){let message=text(&params,"message");let (echo,truncated)=truncate(message,16_000);receipt["renderedMessage"]=json!(echo);if truncated{receipt["renderedMessageTruncated"]=json!(true);}}
             if params["trackTask"]==false{receipt["taskTracking"]=json!(false);}
@@ -873,37 +871,36 @@ impl SpawnCoordinator {
                     }
                 }
             }
-            if let Some(admission)=&admission{if let Err(error)=self.workflow.release_workflow_dispatch(&admission.task_id,&admission.token){receipt["workflowAdmissionPending"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}}
-            if receipt["workflowAdmissionPending"]!=true && receipt["dispatchMetadataUnavailable"]!=true {
-                if let Err(error)=self.lifecycle.finish_dispatch(&id,&operation).await {receipt["dispatchMetadataUnavailable"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}
-            }
+            if let Some(admission)=&admission&& let Err(error)=self.workflow.release_workflow_dispatch(&admission.task_id,&admission.token){receipt["workflowAdmissionPending"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}
+            if receipt["workflowAdmissionPending"]!=true && receipt["dispatchMetadataUnavailable"]!=true
+                && let Err(error)=self.lifecycle.finish_dispatch(&id,&operation).await {receipt["dispatchMetadataUnavailable"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}
             Ok(receipt)
         }.await;
-        if result.is_err() {
-            if let Some(admission) = &admission {
-                let attempted = self
-                    .lifecycle
-                    .record(&id)
-                    .is_some_and(|r| r.engine_attempted && !r.definitive_rejection);
-                if !attempted {
-                    if let Some(state) = &replacements {
-                        let _ = state.forget_unclaimed_metadata(&id);
-                    }
-                    if let Err(error) = self
-                        .workflow
-                        .release_workflow_dispatch(&admission.task_id, &admission.token)
-                    {
-                        return Err(anyhow!(
-                            "{}; admission cleanup failed: {error}",
-                            result.unwrap_err()
-                        ));
-                    }
-                } else {
+        if result.is_err()
+            && let Some(admission) = &admission
+        {
+            let attempted = self
+                .lifecycle
+                .record(&id)
+                .is_some_and(|r| r.engine_attempted && !r.definitive_rejection);
+            if !attempted {
+                if let Some(state) = &replacements {
+                    let _ = state.forget_unclaimed_metadata(&id);
+                }
+                if let Err(error) = self
+                    .workflow
+                    .release_workflow_dispatch(&admission.task_id, &admission.token)
+                {
                     return Err(anyhow!(
-                        "{}; launch admission may have executed for session {id}; reservation retained, do not retry blindly",
+                        "{}; admission cleanup failed: {error}",
                         result.unwrap_err()
                     ));
                 }
+            } else {
+                return Err(anyhow!(
+                    "{}; launch admission may have executed for session {id}; reservation retained, do not retry blindly",
+                    result.unwrap_err()
+                ));
             }
         }
         result
@@ -925,16 +922,16 @@ fn effective(params: &Value, plan: &Plan, project: &str) -> Value {
             output.as_object_mut().unwrap().remove(target);
         }
     }
-    if plan.endpoint == "/sessions/spawn" {
-        if let Some(argv) = plan.request["argv"].as_array() {
-            for (index, arg) in argv.iter().enumerate() {
-                if arg == "--effort" {
-                    if let Some(value) = argv.get(index + 1).filter(|v| v.is_string()) {
-                        output["effort"] = value.clone();
-                    }
-                } else if let Some(value) = arg.as_str().and_then(|s| s.strip_prefix("--effort=")) {
-                    output["effort"] = json!(value);
+    if plan.endpoint == "/sessions/spawn"
+        && let Some(argv) = plan.request["argv"].as_array()
+    {
+        for (index, arg) in argv.iter().enumerate() {
+            if arg == "--effort" {
+                if let Some(value) = argv.get(index + 1).filter(|v| v.is_string()) {
+                    output["effort"] = value.clone();
                 }
+            } else if let Some(value) = arg.as_str().and_then(|s| s.strip_prefix("--effort=")) {
+                output["effort"] = json!(value);
             }
         }
     }

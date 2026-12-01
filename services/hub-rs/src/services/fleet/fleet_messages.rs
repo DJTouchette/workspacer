@@ -89,10 +89,11 @@ pub fn build(kind: &str, entries: &[Value], ordinary_parent: bool) -> Result<Str
     let mut header = assets["headers"][kind]
         .as_str()
         .ok_or_else(|| anyhow!("unknown fleet message kind"))?;
-    if !entries.is_empty() && entries.iter().all(|row| !text(row, "failed").is_empty()) {
-        if let Some(alternate) = assets["alternateHeaders"][kind].as_str() {
-            header = alternate;
-        }
+    if !entries.is_empty()
+        && entries.iter().all(|row| !text(row, "failed").is_empty())
+        && let Some(alternate) = assets["alternateHeaders"][kind].as_str()
+    {
+        header = alternate;
     }
     let tail = if ordinary_parent {
         assets["ordinaryTails"][kind].as_str()

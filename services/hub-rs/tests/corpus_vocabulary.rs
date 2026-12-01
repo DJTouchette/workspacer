@@ -143,10 +143,10 @@ fn validate(doc: &Value) -> Vec<String> {
         let mut nested_used: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         let mut names = BTreeSet::new();
         for row in rows {
-            if let Some(n) = row["name"].as_str().filter(|n| !n.is_empty()) {
-                if !names.insert(n) {
-                    add("unique-case-names", format!("{name}: {n}"));
-                }
+            if let Some(n) = row["name"].as_str().filter(|n| !n.is_empty())
+                && !names.insert(n)
+            {
+                add("unique-case-names", format!("{name}: {n}"));
             } // [unique-case-names]
             for key in &required {
                 if row.get(*key).is_none() {
@@ -270,7 +270,8 @@ fn every_corpus_block_is_declared_and_closed() {
 fn vocabulary_mutation_battery() {
     let base = fixtures().remove("path-containment-cases.json").unwrap();
     assert!(validate(&base).is_empty());
-    let cases: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+    type Mutation = Box<dyn Fn(&mut Value)>;
+    let cases: Vec<(&str, Mutation)> = vec![
         (
             "verdict-reason-required",
             Box::new(|d| {
