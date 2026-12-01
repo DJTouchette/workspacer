@@ -1,7 +1,6 @@
 #![cfg(feature = "rust-hub")]
 use serde_json::json;
 use std::time::Duration;
-use wks_native::workspace::files::SaveOutcome;
 use wks_native::{wire::backend::Backend, wire::bus::Event};
 
 #[tokio::test]
@@ -195,6 +194,7 @@ async fn embedded_power_pause_keeps_owner_alive_without_reconnecting() {
 #[tokio::test]
 async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     use std::sync::Arc;
+    use wks_native::workspace::files::SaveOutcome;
     use wks_native::{
         controller::{Command, View},
         embedded::{EmbeddedBackend, Mode, RustOptions},

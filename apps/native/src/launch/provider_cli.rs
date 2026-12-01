@@ -1174,7 +1174,9 @@ mod tests {
         script(second.path(), "codex.cmd", "");
         script(second.path(), "claude.exe", "");
         let search = std::env::join_paths([Path::new(""), first.path(), second.path()]).unwrap();
-        let override_path = script(second.path(), "custom-cli", "");
+        // A program on this OS: Windows only runs a saved override with a
+        // program extension, and Settings refuses anything else.
+        let override_path = program(second.path(), "custom-cli");
         for provider in PROVIDERS {
             assert_eq!(binary_name(provider), harness_bin::binary_name(provider));
             assert_eq!(env_var(provider), harness_bin::env_var(provider));
@@ -1275,7 +1277,11 @@ mod tests {
         assert_eq!(
             codex.argv,
             Some(vec![
-                format!("{nvm}/{}", if cfg!(windows) { "npm.cmd" } else { "npm" }),
+                // The npm beside it, joined the way this OS joins paths.
+                Path::new(nvm)
+                    .join(if cfg!(windows) { "npm.cmd" } else { "npm" })
+                    .to_string_lossy()
+                    .into_owned(),
                 "install".into(),
                 "-g".into(),
                 "@openai/codex@latest".into()
