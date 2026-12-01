@@ -275,12 +275,12 @@ impl Services {
                     worktrees.clone(),
                     routing.clone(),
                 );
-                coordinator.set_replacements(
+                coordinator.set_replacements(Arc::new(fleet::hooks::SpawnLineage(
                     lineage
                         .as_ref()
                         .map(|lineage| lineage.state.clone())
                         .expect("replacement state opens with the config directory"),
-                );
+                )));
                 if let Some(preparation) = launch_preparation.clone() {
                     coordinator.set_launch_integrations(handle.clone(), preparation);
                 }

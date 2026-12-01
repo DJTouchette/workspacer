@@ -97,6 +97,7 @@ struct Fixture {
     dir: tempfile::TempDir,
     project: String,
     coordinator: Arc<SpawnCoordinator>,
+    workflow: Arc<WorkflowRuntime>,
     fake: Arc<Fake>,
     owner: Arc<RwLock<Value>>,
     parents: Arc<RwLock<std::collections::BTreeMap<String, Value>>>,
@@ -170,7 +171,7 @@ impl Fixture {
             dir.path().join("home"),
             cfg.clone(),
             lifecycle,
-            workflow,
+            workflow.clone(),
             trees,
             routing,
         );
@@ -178,6 +179,7 @@ impl Fixture {
             project: project.to_string_lossy().into_owned(),
             dir,
             coordinator,
+            workflow,
             fake,
             owner,
             parents,
@@ -185,7 +187,7 @@ impl Fixture {
         }
     }
     fn workflow_params(&self) -> Value {
-        let started = self.coordinator.workflow.request(
+        let started = self.workflow.request(
             &json!({"op":"start","cwd":self.project,"title":"Implement fixture"}),
             "manager",
         );
@@ -226,7 +228,6 @@ async fn actual_worktree_template_and_workflow_are_bound_before_engine_admission
     );
     drop(plans);
     let task = fixture
-        .coordinator
         .workflow
         .tasks
         .task(params["taskId"].as_str().unwrap())
@@ -261,7 +262,6 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
     let id = params["taskId"].as_str().unwrap().to_owned();
     assert!(
         fixture
-            .coordinator
             .workflow
             .tasks
             .task(&id)
@@ -272,13 +272,7 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
     );
     fixture.fake.fail_prepare.store(false, Ordering::SeqCst);
     fixture.fake.fail_spawn.store(true, Ordering::SeqCst);
-    let task = fixture
-        .coordinator
-        .workflow
-        .tasks
-        .task(&id)
-        .unwrap()
-        .unwrap();
+    let task = fixture.workflow.tasks.task(&id).unwrap().unwrap();
     let mut retry = params;
     retry["expectedTaskRevision"] = task["revision"].clone();
     assert!(
@@ -292,7 +286,6 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
     );
     assert!(
         fixture
-            .coordinator
             .workflow
             .tasks
             .task(&id)
@@ -317,7 +310,6 @@ async fn committed_engine_acceptance_remains_a_receipt_when_tracking_becomes_una
     assert_eq!(receipt["dispatchHistoryUnavailable"], true);
     assert!(
         fixture
-            .coordinator
             .workflow
             .tasks
             .task(params["taskId"].as_str().unwrap())
@@ -372,7 +364,6 @@ async fn acknowledged_tracking_can_recover_without_launching_another_process() {
     fixture.coordinator.recover_tracking().await.unwrap();
     assert_eq!(fixture.fake.plans.lock().unwrap().len(), 1);
     let task = fixture
-        .coordinator
         .workflow
         .tasks
         .task(params["taskId"].as_str().unwrap())
@@ -461,7 +452,6 @@ async fn shutdown_interrupts_worktree_setup_and_releases_unexecuted_workflow_cla
     assert!(fixture.fake.plans.lock().unwrap().is_empty());
     assert!(
         fixture
-            .coordinator
             .workflow
             .tasks
             .task(&id)
@@ -505,7 +495,6 @@ async fn explicit_daemon_rejection_releases_claim_without_claiming_unknown_execu
     assert!(!error.contains("do not retry blindly"));
     assert!(
         fixture
-            .coordinator
             .workflow
             .tasks
             .task(params["taskId"].as_str().unwrap())
@@ -640,15 +629,7 @@ async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_auth
             .unwrap()
             .contains("wks-escalation")
     );
-    assert!(
-        fixture
-            .coordinator
-            .workflow
-            .tasks
-            .list()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(fixture.workflow.tasks.list().unwrap().is_empty());
     assert_eq!(plan.request["cwd"], fixture.project);
     assert!(receiver.spawn(caller, params).await.is_err());
     assert_eq!(fixture.fake.plans.lock().unwrap().len(), 1);
@@ -823,13 +804,7 @@ async fn symlink_project_workflow_spawns_with_canonical_or_legacy_manager_and_ta
             fixture.project = alias_text.clone();
             let mut params = fixture.workflow_params();
             let id = params["taskId"].as_str().unwrap().to_owned();
-            let created = fixture
-                .coordinator
-                .workflow
-                .tasks
-                .task(&id)
-                .unwrap()
-                .unwrap();
+            let created = fixture.workflow.tasks.task(&id).unwrap().unwrap();
             assert_eq!(
                 created["projectCwd"], canonical,
                 "new ingress stores the selected canonical project"
@@ -838,7 +813,6 @@ async fn symlink_project_workflow_spawns_with_canonical_or_legacy_manager_and_ta
                 // Old Go/headless workflow ingress stored an absolute alias
                 // verbatim before spawnCore resolved the actual directory.
                 fixture
-                    .coordinator
                     .workflow
                     .tasks
                     .transaction(|history| {
@@ -848,16 +822,10 @@ async fn symlink_project_workflow_spawns_with_canonical_or_legacy_manager_and_ta
                     .unwrap();
                 params["expectedTaskRevision"] =
                     json!(workspacer_hub::services::fleet::task_store::revision(
-                        &fixture
-                            .coordinator
-                            .workflow
-                            .tasks
-                            .task(&id)
-                            .unwrap()
-                            .unwrap()
+                        &fixture.workflow.tasks.task(&id).unwrap().unwrap()
                     ));
             }
-            let denied = fixture.coordinator.workflow.request(
+            let denied = fixture.workflow.request(
                 &json!({"op":"next","taskId":id,"cwd":alias_text}),
                 "other-manager",
             );
@@ -951,13 +919,7 @@ async fn forged_task_owner_is_rejected_before_any_engine_or_worktree_admission()
     );
     params["dispatchOwnerSessionId"] = json!("forged");
     let task_id = params["taskId"].as_str().unwrap();
-    let before = fixture
-        .coordinator
-        .workflow
-        .tasks
-        .task(task_id)
-        .unwrap()
-        .unwrap();
+    let before = fixture.workflow.tasks.task(task_id).unwrap().unwrap();
     assert!(
         fixture
             .coordinator
@@ -969,13 +931,7 @@ async fn forged_task_owner_is_rejected_before_any_engine_or_worktree_admission()
     assert!(fixture.fake.messages.lock().unwrap().is_empty());
     assert!(fixture.coordinator.lifecycle.records().is_empty());
     assert_eq!(
-        fixture
-            .coordinator
-            .workflow
-            .tasks
-            .task(task_id)
-            .unwrap()
-            .unwrap(),
+        fixture.workflow.tasks.task(task_id).unwrap().unwrap(),
         before
     );
     assert!(!fixture.dir.path().join("trees").exists());
