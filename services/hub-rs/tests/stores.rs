@@ -633,3 +633,93 @@ fn quarantine_copy_keeps_original_bytes_private_without_changing_the_source() {
         0o644
     );
 }
+
+#[test]
+fn saved_layout_templates_become_presets_once_without_overwriting_any() {
+    let root = tempfile::tempdir().unwrap();
+    let layouts = root.path().join("layouts");
+    std::fs::create_dir_all(&layouts).unwrap();
+    std::fs::write(
+        layouts.join("review.yaml"),
+        "id: review\nname: Review\ncreatedAt: '2026-01-02T03:04:05.000Z'\nagents:\n- id: a\n  tabs:\n  - panes:\n    - {}\n    - {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        layouts.join("wide.yaml"),
+        "id: wide\nname: Wide\ncreatedAt: '2026-01-01T00:00:00.000Z'\nagents: []\n",
+    )
+    .unwrap();
+    std::fs::write(layouts.join("broken.yaml"), "- not\n- a template\n").unwrap();
+    let stores = Stores::new(root.path().into());
+    // A preset already holds the name and the file "Review" would take.
+    let existing = stores
+        .call(
+            "layoutPresets.save",
+            json!({"name":"Review","agents":[{"id":"mine","tabs":[]}]}),
+        )
+        .unwrap();
+    assert_eq!(existing, "review.yaml");
+
+    let mut written = stores.migrate_layout_templates();
+    written.sort();
+    assert_eq!(written, ["review-layout.yaml", "wide.yaml"]);
+    let mine = stores
+        .call("layoutPresets.load", json!({"filename":"review.yaml"}))
+        .unwrap();
+    assert_eq!(
+        mine["agents"][0]["id"], "mine",
+        "the existing preset is kept"
+    );
+    let review = stores
+        .call(
+            "layoutPresets.load",
+            json!({"filename":"review-layout.yaml"}),
+        )
+        .unwrap();
+    assert_eq!(review["name"], "Review (layout)");
+    assert_eq!(review["timestamp"], "2026-01-02T03:04:05.000Z");
+    assert_eq!(review["agents"][0]["id"], "a");
+    assert_eq!(review["migratedFrom"], "layouts/review.yaml");
+    let list = stores.call("layoutPresets.list", json!({})).unwrap();
+    let names: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names.len(), 3, "{list}");
+    assert!(names.contains(&"Wide".to_owned()));
+    let migrated_row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["filename"] == "review-layout.yaml")
+        .unwrap();
+    assert_eq!(migrated_row["paneCount"], 2);
+
+    // Originals move aside; an unreadable one stays for a person to look at.
+    assert!(layouts.join("migrated/review.yaml").is_file());
+    assert!(layouts.join("migrated/wide.yaml").is_file());
+    assert!(!layouts.join("review.yaml").exists());
+    assert!(layouts.join("broken.yaml").is_file());
+
+    // Idempotent: a second start writes nothing, and a template whose move
+    // was interrupted is recognised by its marker instead of copied again.
+    assert!(stores.migrate_layout_templates().is_empty());
+    std::fs::copy(
+        layouts.join("migrated/wide.yaml"),
+        layouts.join("wide.yaml"),
+    )
+    .unwrap();
+    assert!(stores.migrate_layout_templates().is_empty());
+    assert!(!layouts.join("wide.yaml").exists());
+    assert_eq!(
+        stores
+            .call("layoutPresets.list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
