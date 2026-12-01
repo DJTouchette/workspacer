@@ -5,31 +5,28 @@
       "THE BLOCK REGISTRY. Every array-of-objects block in this file must be declared",
       "here and everything here must be a block — closure in both directions.",
       "Held by cmd/brain/corpusvocab_test.go and",
-      "apps/desktop/src/main/services/contractsVocabulary.test.ts."
+      "services/hub-rs/tests/corpus_vocabulary.rs."
     ],
     "blocks": {
       "windows": {
         "why": "The table itself, IN ORDER: first match wins, so the specific rows come before the families they overlap. `kind` is 'contains', 'prefix', or 'suffix' and it is normative -- model-window markers are suffix syntax only, while the o3/o4 rows are prefix rows precisely so an `o3` buried inside an unrelated id does not match.",
         "required": ["match", "kind", "window", "note"],
         "loaders": [
-          "services/claudemon/src/session/windows.rs::model-context-windows.json",
-          "apps/desktop/src/main/shared/modelContextWindowsContract.test.ts::windows"
+          "services/claudemon/src/session/windows.rs::model-context-windows.json"
         ]
       },
       "lookupCases": {
         "why": "Model id -> window, through the table above. `expected: null` is a first-class answer and several cases rely on it: an unknown model must resolve to UNKNOWN, which every client already renders by hiding the meter, rather than to the 200000 that made a new model read as a familiar one.",
         "required": ["model", "expected", "note"],
         "loaders": [
-          "services/claudemon/src/session/windows.rs::lookup_cases",
-          "apps/desktop/src/main/shared/modelContextWindowsContract.test.ts::lookupCases"
+          "services/claudemon/src/session/windows.rs::lookup_cases"
         ]
       },
       "markerCases": {
         "why": "The narrower question `requestedWindowFor` answers: did the model string the session was ASKED for name a 1M window? Claude Code strips `[1m]` from the id it writes into the transcript, so the spawn request is the only carrier of that choice until the provider reports a window of its own. `expected: null` here means 'says nothing', NOT '200k' -- an unmarked alias pinning a number is how a wrong window gets asserted from token zero.",
         "required": ["requested", "expected", "note"],
         "loaders": [
-          "services/claudemon/src/session/windows.rs::marker_cases",
-          "apps/desktop/src/main/shared/modelContextWindowsContract.test.ts::markerCases"
+          "services/claudemon/src/session/windows.rs::marker_cases"
         ]
       },
       "selectionCases": {
@@ -44,8 +41,7 @@
           "note"
         ],
         "loaders": [
-          "services/claudemon/src/session/windows.rs::selection_cases",
-          "apps/desktop/src/main/shared/modelContextWindowsContract.test.ts::selectionCases"
+          "services/claudemon/src/session/windows.rs::selection_cases"
         ]
       },
       "claudeArgvCases": {
@@ -59,8 +55,7 @@
           "note"
         ],
         "loaders": [
-          "services/claudemon/src/session/windows.rs::claude_argv_cases",
-          "apps/desktop/src/main/shared/modelContextWindowsContract.test.ts::claudeArgvCases"
+          "services/claudemon/src/session/windows.rs::claude_argv_cases"
         ]
       },
       "inputCases": {
@@ -78,8 +73,7 @@
           "note"
         ],
         "loaders": [
-          "services/claudemon/src/session/windows.rs::input_cases",
-          "apps/desktop/src/main/lib/spawnModel.test.ts::inputCases"
+          "services/claudemon/src/session/windows.rs::input_cases"
         ]
       },
       "resolutionCases": {
@@ -95,15 +89,13 @@
           "note"
         ],
         "loaders": [
-          "services/claudemon/src/session/windows.rs::resolution_cases",
-          "apps/desktop/src/main/shared/modelContextWindowsContract.test.ts::resolutionCases"
+          "services/claudemon/src/session/windows.rs::resolution_cases"
         ]
       },
       "providerContextDefaults": {
         "why": "Provider-level requests are separate from the model lookup table. A fresh Codex session asks its CLI for this window even when no model was selected; a resume with no persisted request deliberately remains provider-default for compatibility with sessions created before this control existed.",
         "required": ["provider", "freshContextWindow", "note"],
         "loaders": [
-          "apps/desktop/src/main/shared/modelContextWindowsContract.test.ts::providerContextDefaults",
           "services/claudemon/src/session/windows.rs::provider_context_defaults"
         ]
       },
@@ -119,7 +111,6 @@
           "note"
         ],
         "loaders": [
-          "apps/desktop/src/main/shared/managerSelection.test.ts::managerPreferenceCases",
           "services/hub-rs/tests/config.rs::shared_model_selection_and_manager_contracts"
         ]
       }

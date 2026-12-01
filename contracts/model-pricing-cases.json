@@ -8,7 +8,7 @@
       "one cannot quietly stop being validated.",
       "",
       "Held by cmd/brain/corpusvocab_test.go and",
-      "apps/desktop/src/main/services/contractsVocabulary.test.ts. Before those, this",
+      "services/hub-rs/tests/corpus_vocabulary.rs. Before those, this",
       "kind of validation existed for exactly ONE block of ONE fixture."
     ],
     "blocks": {
@@ -22,8 +22,7 @@
         ],
         "loaders": [
           "services/claudemon/src/session/pricing.rs::model-pricing-cases.json",
-          "services/hub-rs/tests/analytics.rs::pricing_roundtrip_and_shared_cost_contract",
-          "apps/desktop/src/main/services/modelPricingContract.test.ts::model pricing contract (shared with Rust pricing.rs)"
+          "services/hub-rs/tests/analytics.rs::pricing_roundtrip_and_shared_cost_contract"
         ]
       },
       "cacheMultiplierCases": {
@@ -44,8 +43,7 @@
         ],
         "loaders": [
           "services/claudemon/src/session/usage.rs::model-pricing-cases.json",
-          "services/hub-rs/tests/analytics.rs::pricing_roundtrip_and_shared_cost_contract",
-          "apps/desktop/src/main/services/modelPricingContract.test.ts::cacheMultiplierCases"
+          "services/hub-rs/tests/analytics.rs::pricing_roundtrip_and_shared_cost_contract"
         ]
       }
     }

@@ -51,7 +51,7 @@
     "_comment": [
       "THE BLOCK REGISTRY. Every array-of-objects block in this file must be declared",
       "here and everything here must be a block. Held by cmd/brain/corpusvocab_test.go",
-      "and apps/desktop/src/main/services/contractsVocabulary.test.ts."
+      "and services/hub-rs/tests/corpus_vocabulary.rs."
     ],
     "blocks": {
       "entries": {
@@ -63,8 +63,7 @@
           "why"
         ],
         "loaders": [
-          "services/hub-rs/tests/briefs.rs::shared_document_archive_and_check_contract",
-          "apps/desktop/src/main/services/briefBoardContract.test.ts::brief document model — cross-language contract"
+          "services/hub-rs/tests/briefs.rs::shared_document_archive_and_check_contract"
         ]
       },
       "archive": {
@@ -83,8 +82,7 @@
           "archive"
         ],
         "loaders": [
-          "services/hub-rs/tests/briefs.rs::shared_document_archive_and_check_contract",
-          "apps/desktop/src/main/services/briefBoardContract.test.ts::brief archive — cross-language contract"
+          "services/hub-rs/tests/briefs.rs::shared_document_archive_and_check_contract"
         ]
       },
       "check": {
@@ -97,8 +95,7 @@
           "why"
         ],
         "loaders": [
-          "services/hub-rs/tests/briefs.rs::shared_document_archive_and_check_contract",
-          "apps/desktop/src/main/services/briefBoardContract.test.ts::brief check — cross-language contract"
+          "services/hub-rs/tests/briefs.rs::shared_document_archive_and_check_contract"
         ]
       }
     }

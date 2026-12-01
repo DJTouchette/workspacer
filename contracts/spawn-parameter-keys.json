@@ -76,8 +76,7 @@
           "why"
         ],
         "loaders": [
-          "services/hub-rs/tests/spawn_key_boundary.rs::fn every_recognized_spawn_root_requires_its_canonical_spelling_on_the_real_bus(",
-          "apps/desktop/src/main/services/spawnKeyDrift.test.ts::canonical spawn spelling closes over actual provider fields"
+          "services/hub-rs/tests/spawn_key_boundary.rs::fn every_recognized_spawn_root_requires_its_canonical_spelling_on_the_real_bus("
         ]
       }
     }

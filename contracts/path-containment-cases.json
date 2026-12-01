@@ -68,7 +68,7 @@
         "that file. Naming them is what makes deleting one red.",
         "",
         "Read by cmd/brain/corpusvocab_test.go and by",
-        "apps/desktop/src/main/services/contractsVocabulary.test.ts, which hold every",
+        "services/hub-rs/tests/corpus_vocabulary.rs, which hold every",
         "fixture in contracts/ to its own declaration; the loader existence half is",
         "cmd/brain/contracts_test.go."
       ],
@@ -115,8 +115,7 @@
           ]
         },
         "loaders": [
-          "services/hub-rs/tests/files.rs::shared_active_path_contract",
-          "apps/desktop/src/main/lib/pathConfinement.test.ts::active path contract"
+          "services/hub-rs/tests/files.rs::shared_active_path_contract"
         ]
       },
       "sessionFilenames.cases": {
@@ -161,8 +160,7 @@
           ]
         },
         "loaders": [
-          "services/hub-rs/tests/stores.rs::selected_session_filename_shared_contract",
-          "apps/desktop/src/main/services/sessionService.test.ts::session filenames — cross-language contract"
+          "services/hub-rs/tests/stores.rs::selected_session_filename_shared_contract"
         ]
       },
       "libraryItemDirs.cases": {
@@ -219,7 +217,6 @@
           "why"
         ],
         "loaders": [
-          "apps/desktop/src/main/services/claudeSessionList.test.ts::claudeProjectDirName — contracts/path-containment-cases.json projectDirNames",
           "services/hub-rs/src/services/sessions/discovery.rs::project_dir_names_match_reference_corpus"
         ]
       },
@@ -234,7 +231,6 @@
           "services/hub/cmd/brain/spawncwd_test.go::TestSpawnCwdNormalizationContractCases("
         ],
         "loaders": [
-          "apps/desktop/src/main/lib/spawnCwd.test.ts::spawn cwd normalization — cross-language contract",
           "apps/tui/src/profiles.rs::fn spawn_cwds_contract_cases(",
           "services/hub-rs/tests/spawn_cwd.rs::fn terminal_cwd_executes_the_entire_raw_normalization_contract("
         ]

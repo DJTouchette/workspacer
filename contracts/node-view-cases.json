@@ -30,7 +30,7 @@
       "THE BLOCK REGISTRY. Every array-of-objects block in this file must be",
       "declared here and everything here must be a block — closure in both",
       "directions. Held by cmd/brain/corpusvocab_test.go and",
-      "apps/desktop/src/main/services/contractsVocabulary.test.ts."
+      "services/hub-rs/tests/corpus_vocabulary.rs."
     ],
     "blocks": {
       "states": {
@@ -42,7 +42,6 @@
           "why"
         ],
         "loaders": [
-          "apps/desktop/src/renderer/tests/remoteNodes.test.ts::the state vocabulary (contracts/node-view-cases.json)",
           "apps/tui/src/nodes.rs::node_view_contract_states"
         ]
       },
@@ -61,7 +60,6 @@
           "recordAbsent"
         ],
         "loaders": [
-          "apps/desktop/src/renderer/tests/remoteNodes.test.ts::lastExit verdicts (contracts/node-view-cases.json)",
           "apps/tui/src/nodes.rs::node_view_contract_last_exit"
         ]
       },
@@ -80,7 +78,6 @@
           "why"
         ],
         "loaders": [
-          "apps/desktop/src/renderer/tests/remoteNodes.test.ts::presentation (contracts/node-view-cases.json)",
           "apps/tui/src/nodes.rs::node_view_contract_presentation"
         ]
       }

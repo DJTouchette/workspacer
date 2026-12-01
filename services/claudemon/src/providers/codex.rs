@@ -84,10 +84,9 @@ mod contract_tests {
             fixture["vocabulary"]["blocks"]["cumulativeCodex"]["loaders"],
             json!([
                 "services/claudemon/src/providers/codex.rs::cumulativeCodex",
-                "apps/desktop/src/main/services/thresholdWatch.test.ts::cumulativeCodex",
                 "services/hub-rs/src/services/fleet/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"
             ]),
-            "every active Rust/TypeScript cumulativeCodex consumer must stay declared"
+            "every active cumulativeCodex consumer must stay declared"
         );
         let cases = fixture["cumulativeCodex"]
             .as_array()

@@ -725,45 +725,6 @@
     },
     {
       "server": "hub",
-      "pattern": "/app",
-      "file": "services/hub-rs/src/server/web.rs",
-      "verbs": {
-        "GET": "app_redirect"
-      },
-      "proofs": {
-        "GET": "app-redirect"
-      },
-      "disposition": "public-by-decision",
-      "reason": "This route redirects to the separately guarded app entry; it returns only a location and never reads app files, credentials, settings or other host-owned payloads."
-    },
-    {
-      "server": "hub",
-      "pattern": "/app/",
-      "file": "services/hub-rs/src/server/web.rs",
-      "verbs": {
-        "GET": "app_index"
-      },
-      "proofs": {
-        "GET": "app-entry-tier"
-      },
-      "disposition": "tiered-payload",
-      "reason": "the full React renderer. The ENTRY DOCUMENT requires the token; the hashed asset bundle is served unauthenticated and long-cached. The split is inside one handler because http.FileServer serves a tree, and the renderer's data all arrives over /bus, which is where the boundary is"
-    },
-    {
-      "server": "hub",
-      "pattern": "/app/*path",
-      "file": "services/hub-rs/src/server/web.rs",
-      "verbs": {
-        "GET": "app_path"
-      },
-      "proofs": {
-        "GET": "app-entry-tier"
-      },
-      "disposition": "tiered-payload",
-      "reason": "the full React renderer. The ENTRY DOCUMENT requires the token; the hashed asset bundle is served unauthenticated and long-cached. The split is inside one handler because http.FileServer serves a tree, and the renderer's data all arrives over /bus, which is where the boundary is"
-    },
-    {
-      "server": "hub",
       "pattern": "/apple-touch-icon.png",
       "file": "services/hub-rs/src/server/web.rs",
       "verbs": {
@@ -1302,7 +1263,7 @@
           "operations"
         ],
         "loaders": [
-          "apps/desktop/src/main/services/httpRouteRegistry.test.ts::http_registry_matches_actual_bindings",
+          "services/hub-rs/tests/corpus_ownership.rs::fn verify_architectural_registry(",
           "services/hub-rs/tests/http.rs::actual_proxy_authorities_preserve_explicit_ports_and_host_pin_every_hub_route"
         ]
       }
@@ -1311,9 +1272,9 @@
   "ownership": {
     "kind": "architectural-source-registry",
     "sourceLanguage": "rust",
-    "guardLanguage": "typescript",
-    "guard": "apps/desktop/src/main/services/httpRouteRegistry.test.ts::http_registry_matches_actual_bindings",
-    "runner": "npm --prefix apps/desktop run test:main -- src/main/services/httpRouteRegistry.test.ts",
+    "guardLanguage": "rust",
+    "guard": "services/hub-rs/tests/corpus_ownership.rs::fn verify_architectural_registry(",
+    "runner": "cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test corpus_ownership",
     "sourceRoots": [
       "services/hub-rs/src",
       "services/claudemon/src/daemon"
@@ -1326,14 +1287,6 @@
       "services/hub-rs/src/plugins/http.rs",
       "services/hub-rs/src/server.rs",
       "services/hub-rs/src/server/web.rs"
-    ],
-    "requiredChecks": [
-      "http_registry_matches_actual_bindings",
-      "discovers new route-bearing production modules instead of trusting the router list",
-      "holds credential primitives to operator versus actual host authority",
-      "rejects mutations of routes, classifiers, guards, operation closure and live confinement layers",
-      "keeps the served fixture and all four caller ownership guards linked",
-      "source parser ignores comments and quoted decoys but retains post-test production"
     ]
   }
 }

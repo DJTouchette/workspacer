@@ -43,7 +43,7 @@
       "one cannot quietly stop being validated.",
       "",
       "Held by cmd/brain/corpusvocab_test.go and",
-      "apps/desktop/src/main/services/contractsVocabulary.test.ts. Before those, this",
+      "services/hub-rs/tests/corpus_vocabulary.rs. Before those, this",
       "kind of validation existed for exactly ONE block of ONE fixture."
     ],
     "blocks": {
@@ -55,8 +55,7 @@
           "expected"
         ],
         "loaders": [
-          "services/hub-rs/tests/config.rs::shared_deep_merge_and_host_trusted_contracts",
-          "apps/desktop/src/main/lib/hostTrustedConfig.test.ts::dropHostTrusted — cross-language contract"
+          "services/hub-rs/tests/config.rs::shared_deep_merge_and_host_trusted_contracts"
         ]
       }
     }

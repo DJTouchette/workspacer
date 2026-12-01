@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "vocabulary": {"blocks": {
-    "validationCases": {"why":"Worker result contracts intentionally ignore unsupported schema keywords.","required":["name","schema","value","errors"],"loaders":["apps/desktop/src/main/shared/structuredResult.test.ts::portableWorkerResultContracts","services/hub-rs/tests/worker_results.rs::shared_worker_result_contracts"]},
-    "resultCases": {"why":"Fence precedence and reporting failures remain visible beside prose.","required":["name","schema","message"],"optional":["value","errorContains"],"loaders":["apps/desktop/src/main/shared/structuredResult.test.ts::portableWorkerResultContracts","services/hub-rs/tests/worker_results.rs::shared_worker_result_contracts"]},
-    "escalationCases": {"why":"A terminal escalation is a distinct, strictly validated alternative to completion.","required":["name","message"],"optional":["value","errorContains","absent"],"loaders":["apps/desktop/src/main/shared/structuredResult.test.ts::portableWorkerResultContracts","services/hub-rs/tests/worker_results.rs::shared_worker_result_contracts"]}
+    "validationCases": {"why":"Worker result contracts intentionally ignore unsupported schema keywords.","required":["name","schema","value","errors"],"loaders":["services/hub-rs/tests/worker_results.rs::shared_worker_result_contracts"]},
+    "resultCases": {"why":"Fence precedence and reporting failures remain visible beside prose.","required":["name","schema","message"],"optional":["value","errorContains"],"loaders":["services/hub-rs/tests/worker_results.rs::shared_worker_result_contracts"]},
+    "escalationCases": {"why":"A terminal escalation is a distinct, strictly validated alternative to completion.","required":["name","message"],"optional":["value","errorContains","absent"],"loaders":["services/hub-rs/tests/worker_results.rs::shared_worker_result_contracts"]}
   }},
   "validationCases": [
     {"name":"valid object","schema":{"type":"object","required":["commit"],"properties":{"commit":{"type":"string"}}},"value":{"commit":"abc"},"errors":[]},
