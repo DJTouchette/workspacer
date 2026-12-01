@@ -43,7 +43,7 @@ pub(super) fn status_confirms_selection(
 /// Evidence-backed policies for adapters whose managed telemetry accumulator
 /// retains a displayable numerator/context-window pair across a live model switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PostSwitchContextConfirmation {
+pub enum PostSwitchContextConfirmation {
     /// Codex marks a new `last` + runtime context-window update explicitly; that fresh
     /// pair is successor evidence even when provider truth differs from the
     /// requested/catalog context window.

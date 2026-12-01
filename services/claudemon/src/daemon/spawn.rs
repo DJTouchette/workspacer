@@ -1144,16 +1144,6 @@ pub(crate) fn start_native_managed(
                     },
                 );
             }
-            "opencode" => crate::providers::opencode::spawn_session(
-                store.clone(),
-                conv.clone(),
-                session_id.clone(),
-                payload.cwd.clone(),
-                payload.model.clone(),
-                bin,
-                payload.yolo,
-                facade,
-            ),
             "codex" => {
                 // Resume: rejoin the prior life's app-server thread (persisted in
                 // the codex-threads sidecar) and pre-seed the conversation from its
@@ -1274,17 +1264,18 @@ pub(crate) fn start_native_managed(
                     },
                 );
             }
-            "pi" => crate::providers::pi::spawn_session(
-                store.clone(),
-                conv.clone(),
-                session_id.clone(),
-                payload.cwd.clone(),
-                payload.model.clone(),
-                bin,
-                payload.yolo,
-                facade,
-            ),
-            _ => unreachable!(),
+            _ => crate::providers::adapter::managed_adapter(&payload.provider)
+                .expect("handle_managed admits only providers with a managed adapter")
+                .spawn(crate::providers::adapter::ManagedLaunch {
+                    store,
+                    conv,
+                    session_id: &session_id,
+                    payload: &payload,
+                    bin,
+                    fork: fork.as_ref(),
+                    facade,
+                    generation: codex_generation,
+                }),
         }
         first_message_queued
     };
@@ -1388,11 +1379,15 @@ async fn provider_models(
     let bin = resolve_provider_bin_with(&provider, host);
     let cwd = q.cwd.unwrap_or_else(|| ".".to_string());
     let result = match provider.as_str() {
-        "opencode" => crate::providers::opencode::list_models(&bin, &cwd).await,
         "codex" => crate::providers::codex::list_models(&bin, &cwd).await,
         "copilot" => crate::providers::copilot::list_models(&bin, &cwd).await,
         "antigravity" => crate::providers::antigravity::list_models(&bin, &cwd).await,
-        _ => crate::providers::pi::list_models(&bin, &cwd).await,
+        _ => {
+            crate::providers::adapter::managed_adapter(&Provider::from(provider.as_str()))
+                .expect("validated above")
+                .list_models(&bin, &cwd)
+                .await
+        }
     };
     match result {
         Ok(models) => Json(json!({ "models": models })).into_response(),

@@ -57,6 +57,7 @@ use channels::{ManagedChannels, ManagedInput};
 pub use lifecycle::{IdleShutdownSource, STATUS_PUBLISH_DEBOUNCE};
 use messages::PendingMessage;
 pub use messages::{Delivery, MessageOutcome, MessageSender};
+pub use pending::PostSwitchContextConfirmation;
 use pending::{
     reconcile_context_health, reconcile_model_telemetry, MODEL_CONFIRMATION_MAX_SUPPRESSIONS,
 };

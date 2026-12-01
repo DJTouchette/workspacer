@@ -1,0 +1,274 @@
+//! The provider port (`docs/architecture/domain-model.md` §6 Engine).
+//!
+//! Every place the engine used to branch on a provider *name* to decide what a
+//! session can do, or how to launch it, asks the session's [`ProviderAdapter`]
+//! instead. One implementation per driver lives next to that driver:
+//!
+//! | adapter | module | provider / transport |
+//! |---|---|---|
+//! | `ClaudePtyAdapter` | [`super::claude_pty`] | Claude over its own TUI (hooks + PTY) |
+//! | `ClaudeStreamAdapter` | [`super::claude_stream`] | Claude over headless stream-json |
+//! | `CodexAdapter` | [`super::codex`] | Codex app-server (hybrid TUI or headless) |
+//! | `CopilotAdapter` | [`super::copilot`] | Copilot, one `copilot -p` per turn |
+//! | `AntigravityAdapter` | [`super::antigravity`] | Antigravity |
+//! | `OpenCodeAdapter` | [`super::opencode`] | OpenCode `serve` + SSE |
+//! | `PiAdapter` | [`super::pi`] | Pi |
+//!
+//! plus [`UnknownAdapter`] for a provider id this build does not know (a row
+//! from a newer engine): every capability off.
+//!
+//! **Why `&'static dyn ProviderAdapter` and not an enum.** The adapters are
+//! stateless (per-session state stays in the store and the drivers), so a
+//! static per provider costs nothing. A trait keeps each provider's answers in
+//! that provider's module, where the driver they describe lives; an enum with
+//! one `match` per method would rebuild, in one file, exactly the per-provider
+//! string matching this port replaces. Adding a provider is one `impl` plus
+//! one arm in [`adapter_for`] / [`managed_adapter`], and the compiler names
+//! every required method.
+//!
+//! Lookup is by [`Provider`] *and* [`Transport`], because Claude has two
+//! drivers with different capabilities. The other providers ignore transport
+//! (Codex picks its transport per spawn but is one driver either way).
+//!
+//! Methods route to the existing free functions (the drivers, model catalogs,
+//! rollout and transcript readers); this is a seam, not a rewrite.
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+use axum::http::StatusCode;
+
+use super::{Facade, ModelInfo};
+use crate::daemon::spawn::{ForkPlan, SpawnManagedPayload};
+use crate::session::conversation::ConversationItem;
+use crate::session::images::ImageUse;
+use crate::session::state::{Provider, SessionState, Transport};
+use crate::session::store::PostSwitchContextConfirmation;
+use crate::session::{ConversationStore, SessionStore};
+
+/// A boxed, `Send` future: the trait is object-safe, so its async methods
+/// return one of these.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Why a fork request was refused: the HTTP status and the reason.
+pub type ForkRefusal = (StatusCode, String);
+
+/// Everything a managed spawn hands its driver. Built once by
+/// `daemon::spawn::start_native_managed` after the row is registered.
+pub struct ManagedLaunch<'a> {
+    pub store: &'a SessionStore,
+    pub conv: &'a ConversationStore,
+    pub session_id: &'a str,
+    pub payload: &'a SpawnManagedPayload,
+    /// The resolved launcher.
+    pub bin: String,
+    /// The fork being started, when the payload asked for one.
+    pub fork: Option<&'a ForkPlan>,
+    pub facade: Facade,
+    /// The row generation claimed with the spawn; `Some` exactly for an
+    /// adapter whose [`ProviderAdapter::claims_generation_at_spawn`] is true.
+    pub generation: Option<u64>,
+}
+
+/// A provider-owned child agent's conversation, as the subagent route
+/// returns it. `first_seq` is absent for providers whose replay has no window
+/// (Codex rollouts), and the reply then omits it.
+pub struct SubagentReplay {
+    pub seq: usize,
+    pub first_seq: Option<usize>,
+    pub items: Vec<ConversationItem>,
+}
+
+/// One provider driver's answers to the engine. Defaults are the
+/// conservative "not supported" answer, so an adapter states only what its
+/// driver really does.
+pub trait ProviderAdapter: Send + Sync {
+    /// The provider this adapter drives.
+    fn provider(&self) -> Provider;
+
+    // ---- launch -------------------------------------------------------
+
+    /// Start the managed driver for a registered row. Only reached through
+    /// [`managed_adapter`], which never returns an adapter without one.
+    fn spawn(&self, launch: ManagedLaunch<'_>);
+
+    /// Provider defaults applied to a managed spawn request before its model
+    /// selection is normalized and persisted.
+    fn prepare_spawn(&self, _payload: &mut SpawnManagedPayload) {}
+
+    /// Row publication and driver ownership are one transaction (the spawn
+    /// runs inside `SessionStore::claim_generation_with`).
+    fn claims_generation_at_spawn(&self) -> bool {
+        false
+    }
+
+    /// The launch honours the spawn request's `env`, so the executable
+    /// preflight searches that env's `PATH` before the daemon's own.
+    fn honours_spawn_env(&self) -> bool {
+        false
+    }
+
+    /// The session bills a Claude account (a per-config-root login), so the
+    /// spawn records its config root.
+    fn bills_claude_account(&self) -> bool {
+        false
+    }
+
+    /// `GET /providers/:provider/models` is served for this provider.
+    fn lists_models(&self) -> bool {
+        false
+    }
+
+    /// The models the provider's own CLI offers. Only called when
+    /// [`Self::lists_models`] is true.
+    fn list_models<'a>(
+        &self,
+        _bin: &'a str,
+        _cwd: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<ModelInfo>>> {
+        let provider = self.provider();
+        Box::pin(async move { anyhow::bail!("{provider} has no model catalog") })
+    }
+
+    /// Resolve a fork of `payload.resume` (the source session): where the
+    /// provider cuts its history and what the new session shows. `None` when
+    /// the provider cannot fork.
+    fn fork_plan<'a>(
+        &self,
+        _store: &'a SessionStore,
+        _conv: &'a ConversationStore,
+        _payload: &'a SpawnManagedPayload,
+        _source: &'a str,
+        _before: Option<&'a str>,
+    ) -> Option<BoxFuture<'a, Result<ForkPlan, ForkRefusal>>> {
+        None
+    }
+
+    // ---- live controls ------------------------------------------------
+
+    /// An interrupt answers with the CLI's receipt naming our queued and
+    /// cancelled messages (Claude stream's control protocol).
+    fn interrupt_receipts(&self) -> bool {
+        false
+    }
+
+    /// The driver stamps a sent message's uuid on its frame, so a receipt can
+    /// name it.
+    fn stamps_message_uuids(&self) -> bool {
+        false
+    }
+
+    /// The model switch falls back to typing `/model <id>` into the session's
+    /// own TUI (Claude PTY's compatibility path).
+    fn pty_model_command(&self) -> bool {
+        false
+    }
+
+    /// How a message's images reach this provider.
+    fn image_use(&self) -> ImageUse {
+        ImageUse::Markers
+    }
+
+    /// After a live model switch, what evidence confirms the successor's
+    /// context-window pair. `None`: no cached-pair ingress was demonstrated,
+    /// so no display fence.
+    fn post_switch_context_confirmation(&self) -> Option<PostSwitchContextConfirmation> {
+        None
+    }
+
+    /// Idle shutdown may stop this session's provider process when it sits
+    /// at its prompt with nothing outstanding (its next message resumes it).
+    fn stops_when_idle(&self) -> bool {
+        false
+    }
+
+    // ---- conversation -------------------------------------------------
+
+    /// The session writes a Claude `~/.claude/projects` JSONL transcript
+    /// (`/transcript`, and a stopped session's replay, read it).
+    fn writes_claude_transcript(&self) -> bool {
+        false
+    }
+
+    /// The provider's own transcript file for this session, confined to where
+    /// the provider writes. `None` for providers without one.
+    fn source_transcript<'a>(&self, _state: &'a SessionState) -> BoxFuture<'a, Option<PathBuf>> {
+        Box::pin(async { None })
+    }
+
+    /// Replay a transcript found by [`Self::source_transcript`] (or its
+    /// history copy) into conversation items. Empty when there is none.
+    fn replay_transcript<'a>(&self, _path: &'a Path) -> BoxFuture<'a, Vec<ConversationItem>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    /// The conversation of a child agent the parent's snapshot exposes.
+    /// `None` when the provider has no subagent conversations.
+    fn subagent_conversation<'a>(
+        &self,
+        _state: &'a SessionState,
+        _agent_id: &'a str,
+    ) -> Option<BoxFuture<'a, Result<SubagentReplay, String>>> {
+        None
+    }
+}
+
+/// A provider id this build does not know: every capability off.
+pub struct UnknownAdapter;
+
+impl ProviderAdapter for UnknownAdapter {
+    fn provider(&self) -> Provider {
+        Provider::Unknown(String::new())
+    }
+
+    fn spawn(&self, _launch: ManagedLaunch<'_>) {
+        unreachable!("managed_adapter never returns the unknown-provider adapter")
+    }
+}
+
+static UNKNOWN: UnknownAdapter = UnknownAdapter;
+
+/// The adapter driving a session of `provider` over `transport`.
+///
+/// Claude over anything but the stream transport is the PTY driver (the
+/// engine only ever stamps `Pty` or `Stream`).
+pub fn adapter_for(provider: &Provider, _transport: &Transport) -> &'static dyn ProviderAdapter {
+    managed_adapter(provider).unwrap_or(&UNKNOWN)
+}
+
+/// The adapter driving `state`.
+pub fn session_adapter(state: &SessionState) -> &'static dyn ProviderAdapter {
+    adapter_for(&state.provider, &state.transport)
+}
+
+/// The adapter that launches a managed (`/sessions/spawn-managed`) session
+/// of `provider`; `None` for a provider with no managed driver. A managed
+/// Claude spawn always runs the stream transport (the PTY path launches
+/// through `/sessions/spawn`).
+pub fn managed_adapter(provider: &Provider) -> Option<&'static dyn ProviderAdapter> {
+    Some(match provider {
+        Provider::OpenCode => &super::opencode::ADAPTER,
+        Provider::Pi => &super::pi::ADAPTER,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_matches_provider() {
+        for provider in [Provider::Pi, Provider::OpenCode] {
+            let adapter = managed_adapter(&provider).expect("ported");
+            assert_eq!(adapter.provider(), provider);
+            assert!(adapter.lists_models());
+            assert!(!adapter.honours_spawn_env() && !adapter.stops_when_idle());
+            assert_eq!(adapter.image_use(), ImageUse::Markers);
+        }
+        assert!(managed_adapter(&Provider::from("gemini")).is_none());
+        let unknown = adapter_for(&Provider::from("gemini"), &Transport::Stream);
+        assert!(!unknown.lists_models() && !unknown.stops_when_idle());
+    }
+}
