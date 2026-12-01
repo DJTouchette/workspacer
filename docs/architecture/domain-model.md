@@ -385,6 +385,20 @@ small PRs that keep tests green.
   becomes typed `Slot<T>` fields on the owning slice: `Slot<Vec<jobs::Job>>`,
   `Slot<hosts::Snapshot>` and so on. A slot holds the parsed domain type,
   not `Value`.
+
+  *Status:* `View` is split into `sessions::state::SessionsState`,
+  `conversation::state::ConversationState`, `launch::state::LaunchState`,
+  `fleet::state::FleetState`, `usage::state::UsageState`,
+  `workspace::state::WorkspaceState`, `topology::state::TopologyState` and
+  `shell::state::ShellState`. The shared session sets, the usage report and
+  the project registry are parsed in `wire::dto` on arrival and read
+  through typed queries. `features::Slot<T>` slots (listed per slice with
+  `typed_slots!`, parsed by a `wire::dto` `Reply` impl) cover jobs, runs,
+  hosts, queue targets and submits, remote access, project groups, project
+  links, pull request threads, the access settings, cleanup and uploads.
+  The rest are still keyed in `View::requests`; views read only their status
+  (`View::status`, `View::loading`) except the conversation, file, review,
+  history, setup and hub-settings slots, whose replies are still `Value`.
 - **`features::Request`** (about 75 variants) becomes one enum per context
   (`workspace::Request`, `fleet::Request`, …), each with a `run(&Backend)`
   next to its own wire calls. `Command::Request` wraps a `ContextRequest`
