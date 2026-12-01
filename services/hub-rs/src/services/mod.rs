@@ -328,7 +328,6 @@ pub(crate) fn install_config(
             async move { coordinator.fork_for(caller, params).await }
         });
     }
-    options = manager_requests::install(options, workflow.requests.clone());
     options.workflow_runtime = Some(workflow.clone());
     options = options.handler("fleetWorkflows.request", move |_, params| {
         let workflow = workflow.clone();

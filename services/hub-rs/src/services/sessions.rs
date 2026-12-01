@@ -37,7 +37,6 @@ struct Sessions {
     history: Option<Arc<super::task_store::TaskStore>>,
     replacements: Option<Arc<super::manager_replacements::ReplacementState>>,
     message_tracker: Option<Arc<super::manager_replacements::MessageTracker>>,
-    requests: Option<Arc<super::manager_requests::ManagerRequests>>,
     wakes: Option<Arc<super::wakes::Wakes>>,
     workflow_artifacts: Option<Arc<super::workflow_artifacts::Service>>,
     /// Offers for the hub-owned automatic titler (see `titles`).
@@ -106,10 +105,6 @@ pub(crate) async fn install(
         replacements: options.replacements.clone(),
         message_tracker: options.message_tracker.clone(),
         wakes: options.wakes.clone(),
-        requests: options
-            .workflow_runtime
-            .as_ref()
-            .map(|workflow| workflow.requests.clone()),
         history: options
             .workflow_runtime
             .as_ref()
@@ -1414,7 +1409,6 @@ mod projection_tests {
             history: None,
             replacements: None,
             message_tracker: None,
-            requests: None,
             wakes: None,
             workflow_artifacts: None,
             titles: None,
@@ -1539,7 +1533,6 @@ mod projection_tests {
             history: None,
             replacements: None,
             message_tracker: None,
-            requests: None,
             wakes: None,
             workflow_artifacts: None,
             titles: None,
@@ -1633,7 +1626,6 @@ mod projection_tests {
             history: None,
             replacements: None,
             message_tracker: None,
-            requests: None,
             wakes: None,
             workflow_artifacts: None,
             titles: None,

@@ -31,10 +31,8 @@ impl MessageTracker {
         target: &str,
         message: &str,
         signatures: &[(String, String)],
-        source: Option<Value>,
-        outbox: bool,
     ) -> Result<BeginDelivery> {
-        if !outbox && self.state.hold_message(target, message, signatures, source)? {
+        if self.state.hold_message(target, message, signatures)? {
             return Ok(BeginDelivery::Held);
         }
         Ok(BeginDelivery::Send(TrackedDelivery {
@@ -90,18 +88,14 @@ impl DeliveryResult {
         }
     }
 }
-/// The common manager-bound transport. Normal sends may be held durably; only
-/// the handoff coordinator uses outbox=true to drain those journaled messages.
-#[allow(clippy::too_many_arguments)]
+/// The common manager-bound transport. A send to a manager an unfinished
+/// handoff still fences is held durably in the handoff journal.
 pub async fn send_engine(
     engine: &claudemon::daemon::embedded::EmbeddedClient,
     tracker: &Arc<MessageTracker>,
     target: &str,
     message: &str,
     signatures: &[(String, String)],
-    source_request: Option<Value>,
-    outbox: bool,
-    inbox: Option<&crate::services::manager_requests::ManagerRequests>,
 ) -> Result<DeliveryResult> {
     send_engine_with(
         engine,
@@ -109,9 +103,6 @@ pub async fn send_engine(
         target,
         message,
         signatures,
-        source_request,
-        outbox,
-        inbox,
         claudemon::session::Delivery::Steer,
         claudemon::session::MessageSender::Agent,
         None,
@@ -137,59 +128,13 @@ pub async fn send_engine_with(
     target: &str,
     message: &str,
     signatures: &[(String, String)],
-    source_request: Option<Value>,
-    outbox: bool,
-    inbox: Option<&crate::services::manager_requests::ManagerRequests>,
     delivery: claudemon::session::Delivery,
     sender: claudemon::session::MessageSender,
     message_uuid: Option<&str>,
     images: &[String],
 ) -> Result<DeliveryResult> {
-    use anyhow::{Context, bail};
     use claudemon::daemon::embedded::{Command, CommandRejected};
-    let resolved_target = if source_request.is_some() {
-        inbox
-            .context("Source request delivery requires manager inbox")?
-            .host_target(target)?
-    } else {
-        target.to_string()
-    };
-    let target = resolved_target.as_str();
-    let mut content = message.to_string();
-    if let Some(source) = &source_request {
-        let inbox = inbox.context("Source request delivery requires manager inbox")?;
-        let request = inbox.request(target, source["requestId"].as_str().unwrap_or(""))?;
-        let attempt = request["attempts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|a| a["deliveryId"] == source["deliveryId"])
-            .context("Request delivery attempt unavailable")?;
-        if attempt["status"] == "accepted" || request.get("intents").is_some() {
-            return Ok(DeliveryResult {
-                held: false,
-                outcome: SendOutcome::Accepted,
-                message_uuid: None,
-                images_as_markers: false,
-            });
-        }
-        if attempt["status"] != "pending" {
-            bail!(
-                "Only pending source delivery may send; unknown must not replay, rejected requires new attempt"
-            );
-        }
-        content = request["userContent"]
-            .as_str()
-            .context("Unresolved request content unavailable")?
-            .into();
-        if request["bootstrap"] == true {
-            content = format!(
-                "{}\n\nThe user says:\n\n{}",
-                crate::services::launch_instructions::manager_doctrine(),
-                content.trim()
-            );
-        }
-    }
+    let content = message.to_string();
     let journaled = if images.is_empty() {
         content.clone()
     } else {
@@ -200,13 +145,7 @@ pub async fn send_engine_with(
         marked.push_str(&content);
         marked
     };
-    let tracked = match tracker.begin(
-        target,
-        &journaled,
-        signatures,
-        source_request.clone(),
-        outbox,
-    )? {
+    let tracked = match tracker.begin(target, &journaled, signatures)? {
         BeginDelivery::Held => {
             return Ok(DeliveryResult {
                 held: true,
@@ -217,13 +156,6 @@ pub async fn send_engine_with(
         }
         BeginDelivery::Send(delivery) => delivery,
     };
-    if let Some(source) = &source_request {
-        inbox.unwrap().finish_delivery(
-            source["requestId"].as_str().unwrap_or(""),
-            source["deliveryId"].as_str().unwrap_or(""),
-            "unknown",
-        )?;
-    }
     let command = match message_uuid {
         Some(uuid) => Command::IdentifiedMessage {
             id: target.into(),
@@ -264,17 +196,6 @@ pub async fn send_engine_with(
             }
             Err(_) => SendOutcome::Uncertain("Daemon message acknowledgement timed out".into()),
         };
-    if let Some(source) = &source_request {
-        inbox.unwrap().finish_delivery(
-            source["requestId"].as_str().unwrap_or(""),
-            source["deliveryId"].as_str().unwrap_or(""),
-            match &outcome {
-                SendOutcome::Accepted => "accepted",
-                SendOutcome::Rejected { .. } => "rejected",
-                SendOutcome::Uncertain(_) => "unknown",
-            },
-        )?;
-    }
     tracked.finish(&outcome)?;
     Ok(DeliveryResult {
         held: false,

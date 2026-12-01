@@ -54,7 +54,6 @@
     "desktop.downloadProjectIcon",
     "desktop.fleetWorkflowRequest",
     "desktop.htmlCardReadDiff",
-    "desktop.managerRequestSend",
     "desktop.providerReadiness",
     "desktop.saveConfig",
     "federation.peers",

@@ -233,7 +233,6 @@ impl WorkflowRuntime {
         }
     }
     pub fn set_replacements(&self, state: Arc<super::manager_replacements::ReplacementState>) {
-        self.requests.set_replacements(state.clone());
         *self.replacements.lock().unwrap() = Some(state);
     }
     pub fn owner_snapshot(&self, session: &str) -> Option<Value> {

@@ -427,12 +427,11 @@ impl ReplacementState {
         id: &str,
         message: &str,
         signatures: &[(String, String)],
-        source_request: Option<Value>,
     ) -> Result<bool> {
         self.edit(|data|{
         let op=held(data,id).or_else(||related(data,id).filter(|o|o["phase"]=="activating"));let Some(op)=op else{return Ok(false);};if op["sourceSessionId"]==id&&op["phase"]=="complete"{bail!("Manager retired; send to successor {}",text(&op["successorSessionId"]));}
         let op=data.operations.iter_mut().find(|o|o["operationId"]==op["operationId"]).unwrap();if op["deliveries"].as_array().unwrap().len()>=256{bail!("Handoff message capacity reached; message was not accepted");}
-        let mut delivery=json!({"id":uuid::Uuid::new_v4().to_string(),"kind":"message","text":if source_request.is_some(){""}else{message},"status":"pending"});if let Some(source)=source_request{delivery["sourceRequest"]=source;}op["deliveries"].as_array_mut().unwrap().push(delivery);
+        op["deliveries"].as_array_mut().unwrap().push(json!({"id":uuid::Uuid::new_v4().to_string(),"kind":"message","text":message,"status":"pending"}));
         for(worker,signature)in signatures{op["signatures"][worker]=signature.clone().into();}op["updatedAt"]=chrono::Utc::now().timestamp_millis().into();Ok(true)
     })
     }
@@ -538,38 +537,6 @@ impl ReplacementState {
     }
     pub fn wake_target(&self, parent: &str) -> Result<String> {
         target(&self.data.lock().unwrap(), parent, true)
-    }
-    /// Host inbox capture follows durable transfer intent too: an input arriving
-    /// between task adoption and final acknowledgement must not be stranded on
-    /// the predecessor after the task-store transfer already ran.
-    pub fn request_target(&self, parent: &str) -> Result<String> {
-        let data = self.data.lock().unwrap();
-        let mut current = parent.to_string();
-        let mut seen = BTreeSet::new();
-        loop {
-            if !seen.insert(current.clone()) {
-                bail!("Replacement request routing contains a cycle");
-            }
-            let redirect = data
-                .operations
-                .iter()
-                .rev()
-                .find_map(|o| o["ownerRedirects"][&current].as_str().map(str::to_string));
-            let next = redirect.or_else(|| {
-                data.operations
-                    .iter()
-                    .find(|o| {
-                        o["sourceSessionId"] == current
-                            && (o["committed"] == true || o["transferIntent"] == true)
-                    })
-                    .and_then(|o| o["successorSessionId"].as_str())
-                    .map(str::to_string)
-            });
-            match next {
-                Some(next) => current = next,
-                None => return Ok(current),
-            }
-        }
     }
     pub fn automatic_wake_target(&self, parent: &str) -> Result<String> {
         target(&self.data.lock().unwrap(), parent, false)

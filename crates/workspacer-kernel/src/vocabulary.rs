@@ -63,7 +63,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::DESKTOP_DOWNLOAD_PROJECT_ICON,
     methods::DESKTOP_FLEET_WORKFLOW_REQUEST,
     methods::DESKTOP_HTML_CARD_READ_DIFF,
-    methods::DESKTOP_MANAGER_REQUEST_SEND,
     methods::DESKTOP_PROVIDER_READINESS,
     methods::DESKTOP_SAVE_CONFIG,
     methods::FEDERATION_PEERS,
@@ -350,8 +349,6 @@ pub mod methods {
     pub const DESKTOP_FLEET_WORKFLOW_REQUEST: &str = "desktop.fleetWorkflowRequest";
     /// `desktop.htmlCardReadDiff`
     pub const DESKTOP_HTML_CARD_READ_DIFF: &str = "desktop.htmlCardReadDiff";
-    /// `desktop.managerRequestSend`
-    pub const DESKTOP_MANAGER_REQUEST_SEND: &str = "desktop.managerRequestSend";
     /// `desktop.providerReadiness`
     pub const DESKTOP_PROVIDER_READINESS: &str = "desktop.providerReadiness";
     /// `desktop.saveConfig`

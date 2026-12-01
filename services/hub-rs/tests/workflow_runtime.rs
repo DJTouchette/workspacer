@@ -222,21 +222,15 @@ fn manager_request_intents_persist_the_canonical_project_selector() {
     let alias = f._dir.path().join("request-alias");
     std::fs::create_dir(&project).unwrap();
     std::os::unix::fs::symlink(&project, &alias).unwrap();
-    let request = f
-        .runtime
-        .requests
-        .prepare("manager", "Work through the selected alias", false)
-        .unwrap();
-    let id = request["requestId"].as_str().unwrap();
-    let delivery = f
-        .runtime
-        .requests
-        .begin_delivery("manager", id)
-        .unwrap()
-        .unwrap();
+    // Nothing captures new requests since the desktop composer went; the
+    // inbox still resolves requests an earlier build stored.
+    let id = "stored-request";
     f.runtime
-        .requests
-        .finish_delivery(id, delivery["deliveryId"].as_str().unwrap(), "accepted")
+        .tasks
+        .transaction(|h| {
+            h.requests.push(json!({"requestId":id,"ownerSessionId":"manager","sourceSessionId":"manager","sourceCwd":f.cwd,"createdAt":"2026-09-28T00:00:00Z","digest":"0".repeat(64),"delivery":"accepted","attempts":[{"deliveryId":"attempt","status":"accepted","at":"2026-09-28T00:00:00Z"}],"userContent":"Work through the selected alias","revision":2}));
+            Ok(())
+        })
         .unwrap();
     let stored = f.runtime.requests.request("manager", id).unwrap();
     let response = f.runtime.request(&json!({"op":"resolveRequest","requestId":id,"expectedRevision":stored["revision"],"intents":[{"key":"work","kind":"create","cwd":alias,"title":"Selected task","reason":"Explicit project request","provenance":"explicit"}]}), "manager");

@@ -223,7 +223,6 @@ fn operation_budgets_match_the_legacy_provider_contract() {
         ("claude.handoffAgentBrief", 180),
         ("claude.handoffSummaryBrief", 150),
         ("desktop.diagnose", 120),
-        ("desktop.managerRequestSend", 60),
         ("sessions.snapshots", 30),
     ] {
         assert_eq!(

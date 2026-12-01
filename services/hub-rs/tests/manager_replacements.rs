@@ -21,7 +21,7 @@ fn transfer_intent_routes_worker_wakes_to_held_successor_without_inventing_liven
     assert!(state.parked_successor("new"));
     assert!(
         state
-            .hold_message("new", "finished", &[("worker".into(), "sig".into())], None)
+            .hold_message("new", "finished", &[("worker".into(), "sig".into())])
             .unwrap()
     );
     assert_eq!(state.signature("worker").as_deref(), Some("sig"));
@@ -129,7 +129,6 @@ fn acknowledgement_and_hold_cannot_clear_a_newer_finish() {
             "old",
             "first message",
             &[("worker".into(), "first-sig".into())],
-            None,
         )
         .unwrap();
     assert_eq!(
@@ -304,7 +303,7 @@ fn an_interrupted_task_transfer_rolls_forward_to_the_successor() {
     assert_eq!(settled["committed"], true);
     assert_eq!(owner(&f), "new");
     assert!(f.state.assert_available("new").is_ok());
-    assert_eq!(f.state.request_target("old").unwrap(), "new");
+    assert_eq!(f.state.wake_target("old").unwrap(), "new");
 }
 #[test]
 fn a_refused_task_transfer_stays_fenced_and_settles_once_it_can() {

@@ -119,7 +119,6 @@
     "desktop.downloadProjectIcon",
     "desktop.fleetWorkflowRequest",
     "desktop.htmlCardReadDiff",
-    "desktop.managerRequestSend",
     "desktop.providerReadiness",
     "desktop.saveConfig",
     "files.receiveUpload",
@@ -274,6 +273,9 @@
     },
     "desktop.managerRequestPrepare": {
       "reason": "Electron-only manager replacement, request prepare, dispatch history and task inspector UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.managerRequestSend": {
+      "reason": "Sent a captured manager request; with desktop.managerRequestPrepare gone nothing captures one, so the method was inert and went with its delivery plumbing."
     },
     "desktop.moveBriefCard": {
       "reason": "Electron-only brief board UI, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."

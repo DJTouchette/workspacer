@@ -144,14 +144,18 @@ fn manager_fixture() -> (
     let service = ManagerRequests::new(store.clone(), lookup, pins);
     (dir, store, service, live)
 }
+/// A request an earlier build captured and delivered. Nothing captures new
+/// ones since the desktop composer went; the inbox still serves stored ones.
 fn submitted(service: &ManagerRequests, content: &str, status: &str) -> String {
-    let c = service.prepare("manager", content, false).unwrap();
-    let id = c["requestId"].as_str().unwrap();
-    let d = service.begin_delivery("manager", id).unwrap().unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
     service
-        .finish_delivery(id, d["deliveryId"].as_str().unwrap(), status)
+        .store
+        .transaction(|h| {
+            h.requests.push(json!({"requestId":id,"ownerSessionId":"manager","sourceSessionId":"manager","sourceCwd":"/project","createdAt":"2026-09-28T00:00:00Z","digest":"0".repeat(64),"delivery":status,"attempts":[{"deliveryId":"attempt","status":status,"at":"2026-09-28T00:00:00Z"}],"userContent":content,"revision":2}));
+            Ok(())
+        })
         .unwrap();
-    id.into()
+    id
 }
 fn create(key: &str, cwd: &str) -> Value {
     json!({"key":key,"kind":"create","title":key,"cwd":cwd,"provenance":"explicit","reason":"User requested work"})
@@ -160,14 +164,11 @@ fn resolve(service: &ManagerRequests, id: &str, intents: Value) -> Value {
     service.handle(json!({"op":"resolveRequest","requestId":id,"expectedRevision":service.request("manager",id).unwrap()["revision"],"intents":intents}),"manager")
 }
 #[test]
-fn request_delivery_uncertainty_never_replays_and_resolution_is_idempotent() {
+fn uncertain_request_resolution_is_idempotent() {
     let (dir, store, service, _) = manager_fixture();
     let project_cwd = fixture_cwd(&dir);
     let cwd = project_cwd.as_str();
-    let capture = service.prepare("manager", "two features", false).unwrap();
-    let id = capture["requestId"].as_str().unwrap();
-    service.begin_delivery("manager", id).unwrap().unwrap();
-    assert!(service.begin_delivery("manager", id).unwrap().is_none());
+    let id = &submitted(&service, "two features", "unknown");
     let first = resolve(
         &service,
         id,
@@ -309,14 +310,8 @@ fn outcome_acceptance_requires_exact_current_evidence_and_unblocks_dependents() 
 }
 
 #[test]
-fn rejected_delivery_can_retry_but_unknown_cannot_and_pending_content_is_bounded() {
+fn pending_request_content_is_deferred_and_bounded() {
     let (_dir, _store, service, _) = manager_fixture();
-    let id = submitted(&service, "retry me", "rejected");
-    let retry = service.begin_delivery("manager", &id).unwrap().unwrap();
-    service
-        .finish_delivery(&id, retry["deliveryId"].as_str().unwrap(), "unknown")
-        .unwrap();
-    assert!(service.begin_delivery("manager", &id).unwrap().is_none());
     let large = "x".repeat(17 * 1024);
     let large_id = submitted(&service, &large, "accepted");
     let pending = service.handle(json!({"op":"requestInbox","view":"pending"}), "manager");
@@ -463,43 +458,6 @@ fn accepted_attempt_recovery_does_not_reapply_new_dispatch_policy() {
     std::fs::create_dir(&other).unwrap();
     foreign["projectCwd"] = json!(other);
     assert!(store.accept(foreign, || Ok(())).is_err());
-}
-
-#[test]
-fn host_capture_during_transfer_intent_cannot_be_stranded_after_task_adoption() {
-    use workspacer_hub::services::manager_replacements::ReplacementState;
-    let (dir, store, service, _) = manager_fixture();
-    let project_cwd = fixture_cwd(&dir);
-    let cwd = project_cwd.as_str();
-    let state = ReplacementState::open(dir.path().join("manager-replacements.json")).unwrap();
-    service.set_replacements(state.clone());
-    let prior = service
-        .prepare("manager", "before transfer", false)
-        .unwrap();
-    state.edit(|d|{d.operations.push(json!({"operationId":uuid::Uuid::new_v4().to_string(),"sourceSessionId":"manager","successorSessionId":"successor","phase":"transferring","transferIntent":true,"committed":false,"bound":false,"paneId":"pane","workspaceId":"workspace","workerIds":[],"taskIds":[],"launch":{"options":{"manager":true,"toolScope":"operator","cwd":cwd}},"metadata":[],"signatures":{},"finishes":{},"deliveries":[]}));Ok(())}).unwrap();
-    store.adopt("manager", "successor").unwrap();
-    let fresh = service
-        .prepare("manager", "between adoption and ACK", false)
-        .unwrap();
-    let id = fresh["requestId"].as_str().unwrap();
-    assert_eq!(
-        service.request("successor", id).unwrap()["ownerSessionId"],
-        "successor"
-    );
-    assert_eq!(
-        service.request("successor", id).unwrap()["sourceSessionId"],
-        "manager"
-    );
-    assert!(service.begin_delivery("manager", id).unwrap().is_some());
-    assert!(
-        service
-            .host_request("manager", prior["requestId"].as_str().unwrap())
-            .is_ok()
-    );
-    assert_eq!(
-        service.handle(json!({"op":"requestContent","requestId":id}), "manager")["ok"],
-        false
-    );
 }
 
 #[test]

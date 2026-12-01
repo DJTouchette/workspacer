@@ -890,12 +890,8 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
         })
     });
     let tracker = options.message_tracker.clone();
-    let requests = options
-        .workflow_runtime
-        .as_ref()
-        .map(|workflow| workflow.requests.clone());
     let delivery: Delivery = Arc::new(move |id, message, signatures| {
-        let (engine, tracker, requests) = (engine.clone(), tracker.clone(), requests.clone());
+        let (engine, tracker) = (engine.clone(), tracker.clone());
         Box::pin(async move {
             if let Some(tracker) = tracker {
                 let result = super::manager_replacements::messages::send_engine(
@@ -904,9 +900,6 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
                     &id,
                     &message,
                     &signatures,
-                    None,
-                    false,
-                    requests.as_deref(),
                 )
                 .await?;
                 return match result.outcome {

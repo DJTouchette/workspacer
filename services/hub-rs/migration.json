@@ -1282,7 +1282,6 @@
       "tests": [
         "services/hub-rs/tests/agent_spawn.rs",
         "services/hub-rs/tests/manager_replacements.rs",
-        "services/hub-rs/tests/fleet_review.rs",
         "services/hub-rs/tests/worker_results.rs",
         "services/hub-rs/tests/workflow_artifacts.rs",
         "services/hub-rs/tests/legacy_preservation.rs",
@@ -1293,7 +1292,6 @@
       "replacement": [
         "services/hub-rs/src/services/agent_spawn.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/fleet_review.rs",
         "services/hub-rs/src/plugins/launch.rs"
       ],
       "review": "Reviewed original template/execution-cwd/schema, result/evidence/history, forged-owner-before-daemon, and private integration callback assertions. Real Git coordinator fixture checks rendered execution cwd, schema instructions and task reservation; fleet_review/worker_results check captured committed evidence, validation and cleanup survival. New forged_task_owner_is_rejected_before_any_engine_or_worktree_admission asserts zero engine plans/messages/launch records/worktree and unchanged existing task. Plugin launch tests check typed owner permit/context-only callback, final args/env patch, revoked reply and delayed cancellation. Agent_spawn14 PASS; tests compose actual Rust owners with a fake external engine, replacing rather than reproducing Go/Node transport.",
@@ -1301,7 +1299,6 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/agent_spawn.rs",
-        "services/hub-rs/tests/fleet_review.rs",
         "services/hub-rs/tests/worker_results.rs",
         "services/hub-rs/src/plugins/launch/tests.rs"
       ]
@@ -3427,26 +3424,28 @@
       ]
     },
     "services/hub/cmd/brain/replacement_integration_test.go": {
+      "reason": "The Electron manager handoff board (desktop.managerReplacement) was dropped with the desktop app; its Rust replacement service and embedded host were deleted. Startup settles handoffs an older build left open (ReplacementState::settle_abandoned) so no manager stays fenced.",
       "replacement": [
         "services/hub-rs/src/services/manager_replacements.rs",
-        "services/hub-rs/src/services/manager_replacements/service.rs",
         "services/hub-rs/src/services/manager_replacements/messages.rs",
-        "services/hub-rs/src/services/manager_replacements/native.rs"
+        "contracts/backend-capabilities.json",
+        "docs/architecture/domain-model.md"
       ],
       "review": "Reviewed task AND worker ownership transfer, binding wait, held message, predecessor retirement and kickoff assertions. binding_delivers_real_kickoff_then_exact_held_message_once_and_retires_predecessor uses real ReplacementService/MessageTracker and production kickoff formatter; external host only is fake. Checks ownership transfers before binding, no early held send, exact kickoff and original held bytes plus authoritative new-parent annotation, accepted journal, exactly-one original-text occurrence and no repeat on duplicate viewer bind. Existing actual-view-ACK, uncertain-delivery, late-spawn and restart cases retained. Corrected manager_replacements16 PASS. Initial fixture incorrectly expected raw-only text; corrected expectation preserves source-compatible transfer annotation rather than changing production behavior.",
       "sha256": "a4727fa2bb51527d4437c028643463d45d4142d8eb8b19734c98845149196f6e",
-      "status": "ported",
+      "status": "retired",
       "tests": [
-        "services/hub-rs/tests/manager_replacements.rs"
+        "services/hub-rs/tests/manager_replacements.rs",
+        "tools/capability-source-check/tests/policy.rs"
       ]
     },
     "services/hub/cmd/brain/replacementhost.go": {
+      "reason": "The Electron manager handoff board (desktop.managerReplacement) was dropped with the desktop app; its Rust replacement service and embedded host were deleted. Startup settles handoffs an older build left open (ReplacementState::settle_abandoned) so no manager stays fenced.",
       "replacement": [
-        "services/hub-rs/src/services/manager_replacements/native.rs",
-        "services/hub-rs/src/services/manager_replacements/service.rs",
+        "services/hub-rs/src/services/manager_replacements.rs",
         "services/hub-rs/src/services/manager_replacements/messages.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "contracts/backend-capabilities.json",
+        "docs/architecture/domain-model.md"
       ],
       "review": {
         "behaviors": [
@@ -3463,10 +3462,10 @@
         "validation": "Read-only audit on 2026-09-30; no production or test modifications required. Current full library396 checkpoint /tmp/workspacer-provider-recovery-full.log includes all8 plugins::launch tests passing. Existing unchanged-source manager_replacements16 passed /tmp/workspacer-manager-replacement-fixtures.log; lifecycle11 passed /tmp/workspacer-launch-truth-lifecycle.log, including real Unix embedded PTY stop reconciliation. Parameter agent confirmed unchanged source/receipts; git diff for these owners/tests is empty. Tests and complete legacy32/280-line sources were read; manager service host is modeled, not a claim of full native manager-provider end-to-end execution. Witness returned unmapped Rust files; explicit owner receipts used. No new native Windows/macOS execution claimed."
       },
       "sha256": "fb71b1e0207aa47ef2390e93d6b0737d437712204f90e09eeea3081132336eab",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/tests/manager_replacements.rs",
-        "services/hub-rs/tests/agent_lifecycle.rs"
+        "tools/capability-source-check/tests/policy.rs"
       ]
     },
     "services/hub/cmd/brain/repofile_test.go": {

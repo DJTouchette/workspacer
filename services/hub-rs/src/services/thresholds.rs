@@ -390,7 +390,7 @@ impl Thresholds {
                 None => parent,
             };
             if let Some(state) = &self.replacements {
-                match state.hold_message(&recipient, &message, &[], None) {
+                match state.hold_message(&recipient, &message, &[]) {
                     Ok(true) | Err(_) => continue,
                     Ok(false) => (),
                 }
