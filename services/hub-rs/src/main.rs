@@ -95,6 +95,11 @@ async fn main() -> anyhow::Result<()> {
     options.scoped_tokens = args.tokens_file;
     options.data_dir = args.data_dir;
     options.config_dir = args.config_dir;
+    // Taken before the backend writes here, as the other entry points do.
+    options.config_dir_before_start = options
+        .config_dir
+        .as_deref()
+        .map(workspacer_hub::state_loss::Snapshot::take);
     if options.scoped_tokens.is_none() {
         options.scoped_tokens = options
             .config_dir

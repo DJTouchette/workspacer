@@ -1,33 +1,80 @@
 //! Distinguish a missing create-once file from a genuinely empty first run.
 //! Empty bootstrap directories are not evidence; zero-byte files and unknown
 //! or unreadable child directories are. This is a diagnostic, not history.
-use std::{ffi::OsStr, path::Path};
+//!
+//! "Established" is a fact about the directory before this process touched
+//! it. A start writes its own files there (the pairing identity, lock and
+//! port files) before the config store first loads, so an entry point takes
+//! a [`Snapshot`] before its first write and the later checks read that
+//! instead of the directory as it stands by then.
+use std::{
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+};
 
-pub(crate) fn suspected(directory: &Path, missing: &OsStr) -> bool {
-    suspected_ignoring(directory, missing, &[])
+/// What a state directory held at one moment: the entries that count as
+/// evidence of an established install. Take it before this process writes
+/// into the directory.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    directory: PathBuf,
+    evidence: Vec<OsString>,
+}
+
+impl Snapshot {
+    /// A missing or unreadable directory holds no evidence, matching the
+    /// legacy Suspected contract.
+    pub fn take(directory: &Path) -> Self {
+        let evidence = std::fs::read_dir(directory)
+            .and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .filter(|entry| {
+                        !(entry.file_type().is_ok_and(|kind| kind.is_dir())
+                            && std::fs::read_dir(entry.path())
+                                .is_ok_and(|mut children| children.next().is_none()))
+                    })
+                    .map(|entry| entry.file_name())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            directory: directory.to_path_buf(),
+            evidence,
+        }
+    }
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+    fn suspected_ignoring(&self, missing: &OsStr, ignored: &[&OsStr]) -> bool {
+        self.evidence
+            .iter()
+            .any(|name| name != missing && !ignored.contains(&name.as_os_str()))
+    }
 }
 
 /// Exclusions are explicit host-created bookkeeping files, never a blanket
 /// dotfile/lock suffix exception that could hide real persisted state.
 pub(crate) fn suspected_ignoring(directory: &Path, missing: &OsStr, ignored: &[&OsStr]) -> bool {
-    let Ok(entries) = std::fs::read_dir(directory)
-        .and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())
-    else {
-        return false;
-    };
-    for entry in entries {
-        let name = entry.file_name();
-        if name == missing || ignored.iter().any(|ignored| name == *ignored) {
-            continue;
+    Snapshot::take(directory).suspected_ignoring(missing, ignored)
+}
+
+/// Judge `directory` by what it held before this process wrote into it when
+/// `before` describes it; otherwise (no snapshot, or one of another
+/// directory) by what it holds now.
+pub(crate) fn suspected_before(
+    before: Option<&Snapshot>,
+    directory: &Path,
+    missing: &OsStr,
+    ignored: &[&OsStr],
+) -> bool {
+    match before {
+        Some(before) if before.directory == directory => {
+            before.suspected_ignoring(missing, ignored)
         }
-        if entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && std::fs::read_dir(entry.path()).is_ok_and(|mut children| children.next().is_none())
-        {
-            continue;
-        }
-        return true;
+        _ => suspected_ignoring(directory, missing, ignored),
     }
-    false
 }
 
 #[cfg(test)]
@@ -120,7 +167,7 @@ mod tests {
                 }
             }
             assert_eq!(
-                suspected(&directory, OsStr::new(missing)),
+                suspected_ignoring(&directory, OsStr::new(missing), &[]),
                 *expected,
                 "{name}"
             );
@@ -128,7 +175,11 @@ mod tests {
         let directory = root.join("lock-only");
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join(".remote-token.lock"), b"").unwrap();
-        assert!(suspected(&directory, OsStr::new("remote-token")));
+        assert!(suspected_ignoring(
+            &directory,
+            OsStr::new("remote-token"),
+            &[]
+        ));
         assert!(!suspected_ignoring(
             &directory,
             OsStr::new("remote-token"),
@@ -139,6 +190,50 @@ mod tests {
             &directory,
             OsStr::new("remote-token"),
             &[OsStr::new(".remote-token.lock")]
+        ));
+    }
+
+    #[test]
+    fn a_snapshot_taken_before_this_start_ignores_what_the_start_wrote() {
+        let root = tempfile::tempdir().unwrap();
+        let fresh = root.path().join("fresh");
+        let before = Snapshot::take(&fresh);
+        std::fs::create_dir_all(fresh.join("plugins")).unwrap();
+        for name in [
+            ".remote-token.lock",
+            "remote-token",
+            "tokens.json",
+            "hub-port",
+        ] {
+            std::fs::write(fresh.join(name), b"x").unwrap();
+        }
+        let config = OsStr::new("config.yaml");
+        assert!(suspected_ignoring(&fresh, config, &[]));
+        assert!(!suspected_before(Some(&before), &fresh, config, &[]));
+
+        let established = root.path().join("established");
+        std::fs::create_dir_all(&established).unwrap();
+        std::fs::write(established.join("remote-token"), b"x").unwrap();
+        std::fs::write(established.join("tokens.json"), b"[]").unwrap();
+        let before = Snapshot::take(&established);
+        assert!(suspected_before(Some(&before), &established, config, &[]));
+        // The token's own check: the token itself is never evidence.
+        std::fs::remove_file(established.join("tokens.json")).unwrap();
+        let before = Snapshot::take(&established);
+        assert!(!suspected_before(
+            Some(&before),
+            &established,
+            OsStr::new("remote-token"),
+            &[]
+        ));
+
+        // A snapshot of some other directory says nothing about this one.
+        assert!(suspected_before(Some(&before), &fresh, config, &[]));
+        assert!(!suspected_before(
+            None,
+            &root.path().join("absent"),
+            config,
+            &[]
         ));
     }
 }

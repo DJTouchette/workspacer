@@ -99,6 +99,11 @@ pub struct Options {
     pub scoped_tokens: Option<std::path::PathBuf>,
     pub data_dir: Option<std::path::PathBuf>,
     pub config_dir: Option<std::path::PathBuf>,
+    /// What `config_dir` held before this process wrote into it. An entry
+    /// point takes it before it creates the pairing identity, so the config
+    /// store's first-load STATE LOSS check is not fooled by the files this
+    /// start wrote itself. `None`: that check reads the directory as it is.
+    pub config_dir_before_start: Option<crate::state_loss::Snapshot>,
     pub home_dir: Option<std::path::PathBuf>,
     pub jobs_file: Option<std::path::PathBuf>,
     /// The host work queue file. Defaults to `queue.json` next to `jobs_file`
@@ -162,6 +167,7 @@ impl Default for Options {
             scoped_tokens: None,
             data_dir: None,
             config_dir: None,
+            config_dir_before_start: None,
             home_dir: None,
             jobs_file: None,
             work_queue_file: None,
