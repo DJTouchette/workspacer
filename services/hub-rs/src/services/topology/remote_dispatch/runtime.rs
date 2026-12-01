@@ -33,7 +33,7 @@ impl Delivery for NativeDelivery {
             };
             Ok((self.lookup)(&target)
                 .filter(|row| {
-                    row["status"] != "ended"
+                    !crate::services::sessions::row::SessionRow::new(row).status_ended()
                         && row.get("hub").is_none_or(|hub| hub.is_null() || hub == "")
                 })
                 .map(|_| target))
@@ -211,7 +211,7 @@ fn install_origin(
         {
             let _ = super::paired::project_snapshot(
                 record,
-                &serde_json::json!({"status":"starting","connectionState":"offline"}),
+                &serde_json::json!({"status":workspacer_kernel::SessionStatus::Starting,"connectionState":"offline"}),
                 &proxies,
                 workflow.as_deref(),
                 &hub,

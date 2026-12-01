@@ -58,7 +58,7 @@ impl Dismissals {
             .values()
             .map(|(_, row)| {
                 let mut row = row.clone();
-                row["status"] = json!("ended");
+                row["status"] = json!(workspacer_kernel::SessionStatus::Ended);
                 row["mode"] = json!("stopped");
                 row
             })

@@ -382,7 +382,7 @@ impl Sessions {
             if !rows.contains_key(id) {
                 let mut row = row.clone();
                 row["mode"] = json!("stopped");
-                row["status"] = json!("ended");
+                row["status"] = json!(workspacer_kernel::SessionStatus::Ended);
                 observations.push(row);
             }
         }
@@ -405,7 +405,7 @@ impl Sessions {
             for (id, mut row) in old {
                 if !rows.contains_key(&id) {
                     row["mode"] = json!("stopped");
-                    row["status"] = json!("ended");
+                    row["status"] = json!(workspacer_kernel::SessionStatus::Ended);
                     if let Some(wakes) = &self.wakes {
                         wakes.observe(
                             &self.enrich(row.clone()),

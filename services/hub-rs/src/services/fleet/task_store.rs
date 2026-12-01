@@ -47,11 +47,7 @@ pub(crate) fn owner_label(owner: &Value) -> Value {
 }
 pub fn manager(owner: &Value) -> Result<()> {
     let row = SessionRow::new(owner);
-    if !row.is_wake_target()
-        || row.is_remote()
-        || row.status() == Some("ended")
-        || row.id_str().is_empty()
-    {
+    if !row.is_wake_target() || row.is_remote() || row.status_ended() || row.id_str().is_empty() {
         bail!("requires a live local manager");
     }
     Ok(())

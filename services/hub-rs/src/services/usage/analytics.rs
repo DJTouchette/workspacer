@@ -171,10 +171,10 @@ impl Analytics {
             .into_iter()
             .find_map(|v| v.as_str().filter(|s| !s.is_empty()))
             .unwrap_or("");
-            let stopped = row["status"] == "ended" || row["mode"] == "stopped";
+            let stopped = crate::services::sessions::row::SessionRow::new(row).ended();
             if background
                 && stopped
-                && prior["status"] == "ended"
+                && crate::services::sessions::row::SessionRow::new(&prior).status_ended()
                 && within(&folded, id, ENDED_CHECK_EVERY)
             {
                 continue;

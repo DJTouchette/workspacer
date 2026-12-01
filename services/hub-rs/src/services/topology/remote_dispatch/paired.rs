@@ -416,7 +416,7 @@ impl Paired {
                         json!({"sessionId":record.session_id}),
                     )
                     .await
-                    .unwrap_or(json!({"status":"starting"}));
+                    .unwrap_or(json!({"status":workspacer_kernel::SessionStatus::Starting}));
                 let _ = project_snapshot(
                     record,
                     &snapshot,
@@ -509,7 +509,7 @@ impl Booking for Source {
                     .tasks
                     .release_workflow_dispatch(&admission.task_id, &admission.token)?;
             }
-            let proxy = json!({"sessionId":self.session,"parentSessionId":self.owner,"isWakeTarget":false,"hub":"@paired","status":"starting","cwd":prepared["cwd"],"provider":self.params["provider"],"label":self.params["label"],"executionTarget":"paired","remoteDispatchId":record.dispatch_id});
+            let proxy = json!({"sessionId":self.session,"parentSessionId":self.owner,"isWakeTarget":false,"hub":"@paired","status":workspacer_kernel::SessionStatus::Starting,"cwd":prepared["cwd"],"provider":self.params["provider"],"label":self.params["label"],"executionTarget":"paired","remoteDispatchId":record.dispatch_id});
             self.proxies
                 .write()
                 .unwrap()
@@ -612,7 +612,7 @@ pub(crate) async fn project_snapshot(
     let Some(session) = &record.local_session_id else {
         return Ok(());
     };
-    let mut proxy = json!({"sessionId":session,"parentSessionId":record.owner_session_id,"hub":"@paired","isWakeTarget":false,"status":"running","cwd":record.cwd,"provider":record.provider,"label":record.label,"executionTarget":"paired","remoteSessionId":record.session_id});
+    let mut proxy = json!({"sessionId":session,"parentSessionId":record.owner_session_id,"hub":"@paired","isWakeTarget":false,"status":workspacer_kernel::SessionStatus::Running,"cwd":record.cwd,"provider":record.provider,"label":record.label,"executionTarget":"paired","remoteSessionId":record.session_id});
     for key in [
         "status",
         "ambientState",
@@ -635,7 +635,7 @@ pub(crate) async fn project_snapshot(
     }
     proxy["connectionState"] = "connected".into();
     if let Some(workflow) = workflow {
-        let lifecycle = if proxy["status"] == "ended" {
+        let lifecycle = if crate::services::sessions::row::SessionRow::new(&proxy).status_ended() {
             "ended"
         } else if proxy["ambientState"] == "idle" {
             "idle"
@@ -667,12 +667,11 @@ pub(crate) async fn project_retained(
         return Ok(());
     };
     let mut snapshot = update.entry.clone();
-    snapshot["status"] = if update.entry["stopped"] == true {
-        "ended"
+    snapshot["status"] = json!(if update.entry["stopped"] == true {
+        workspacer_kernel::SessionStatus::Ended
     } else {
-        "running"
-    }
-    .into();
+        workspacer_kernel::SessionStatus::Running
+    });
     snapshot["ambientState"] = if update.terminal {
         "idle"
     } else if update.kind == super::Kind::Blocked {

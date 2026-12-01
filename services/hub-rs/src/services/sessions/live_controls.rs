@@ -155,7 +155,7 @@ impl Controls {
             let Some(row) = rows.get_mut(id) else {
                 return Ok(());
             };
-            if SessionRow::new(row).status() == Some("ended") || SessionRow::new(row).is_remote() {
+            if SessionRow::new(row).status_ended() || SessionRow::new(row).is_remote() {
                 return Ok(());
             }
             if !self.confirmed.confirm(row, stamp, &patch) {

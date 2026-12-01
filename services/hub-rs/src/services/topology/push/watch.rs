@@ -70,7 +70,7 @@ impl Watcher {
         .to_string();
         let name = clip(&name);
         let previous = self.states.remove(id);
-        if s["status"] == "ended" {
+        if crate::services::sessions::row::SessionRow::new(s).status_ended() {
             return if previous.is_some() {
                 vec![Notification {
                     kind: Kind::Ended,

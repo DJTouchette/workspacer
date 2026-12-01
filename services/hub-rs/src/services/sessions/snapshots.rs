@@ -3,6 +3,7 @@
 use crate::services::sessions::row::SessionRow;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
+use workspacer_kernel::{SessionMode, SessionStatus};
 
 pub fn compat(mut snapshot: Value) -> Value {
     if snapshot["session_id"].as_str().unwrap_or("").is_empty() {
@@ -14,7 +15,7 @@ pub fn compat(mut snapshot: Value) -> Value {
         snapshot["executionEngine"] = value;
     }
     let mode = snapshot["mode"].as_str().unwrap_or("").to_owned();
-    snapshot["status"] = json!(if mode == "stopped" { "ended" } else { "active" });
+    snapshot["status"] = json!(SessionStatus::for_mode(&SessionMode::from_wire(&mode)));
     let background = snapshot["background_tasks"]
         .as_f64()
         .unwrap_or(0.0)
@@ -373,7 +374,8 @@ pub fn live(snapshot: &Value) -> bool {
         return false;
     }
     let mode = snapshot["mode"].as_str().unwrap_or("");
-    !matches!(mode, "unknown" | "stopped") && !(mode.is_empty() && snapshot["status"] == "ended")
+    !matches!(mode, "unknown" | "stopped")
+        && !(mode.is_empty() && SessionRow::new(snapshot).status_ended())
 }
 // Roster membership (which rows are listed and published) lives in
 // `crate::services::sessions::roster`; `live` above is process liveness only.

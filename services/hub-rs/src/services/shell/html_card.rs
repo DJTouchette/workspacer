@@ -134,7 +134,10 @@ pub(crate) fn install(registrar: &mut Registrar, services: &crate::services::Ser
                 }
                 let id = text(&params, "ownerId");
                 let owner = lookup(id)
-                    .filter(|s| s["status"] != "ended" && text(s, "hub").is_empty())
+                    .filter(|s| {
+                        !crate::services::sessions::row::SessionRow::new(s).status_ended()
+                            && text(s, "hub").is_empty()
+                    })
                     .ok_or_else(|| anyhow!("Owning session unavailable"))?;
                 let cwd = if text(&owner, "liveCwd").is_empty() {
                     text(&owner, "cwd")
@@ -144,7 +147,7 @@ pub(crate) fn install(registrar: &mut Registrar, services: &crate::services::Ser
                 let result = read(text(&params, "target"), Path::new(cwd), &config, &home).await;
                 let current = lookup(id);
                 if !current.as_ref().is_some_and(|s| {
-                    s["status"] != "ended"
+                    !crate::services::sessions::row::SessionRow::new(s).status_ended()
                         && text(s, "hub").is_empty()
                         && (if text(s, "liveCwd").is_empty() {
                             text(s, "cwd")

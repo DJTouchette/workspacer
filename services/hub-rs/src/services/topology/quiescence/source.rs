@@ -198,15 +198,14 @@ fn terminal_blockers(rows: &Value, owned: &std::collections::BTreeSet<String>) -
         .flatten()
         .filter_map(|row| {
             let id = crate::services::sessions::row::SessionRow::new(row).id_wire()?;
-            (owned.contains(id) && row["mode"] != "stopped" && row["status"] != "ended").then(
-                || {
+            (owned.contains(id) && !crate::services::sessions::row::SessionRow::new(row).ended())
+                .then(|| {
                     Blocker::new(
                         "terminal-unknown",
                         id,
                         "Owned shell has no trustworthy foreground-work telemetry",
                     )
-                },
-            )
+                })
         })
         .collect()
 }

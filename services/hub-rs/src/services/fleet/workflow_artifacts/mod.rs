@@ -176,7 +176,7 @@ impl Service {
                 );
             }
             let entry = watches.get_mut(&id).unwrap();
-            if view.status() != Some("ended") && row["ambientState"] != "idle" {
+            if !view.status_ended() && row["ambientState"] != "idle" {
                 entry.watch.last_poke = now;
             }
             if !entry.watch.active(now) {

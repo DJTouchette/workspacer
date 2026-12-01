@@ -245,9 +245,9 @@ impl TaskStore {
             for s in &snapshots{let row=SessionRow::new(s);if row.is_remote(){continue;}let id=row.id_str();
                 for task in &mut state.tasks{
                     let Some(a)=task["attempts"].as_array_mut().unwrap().iter_mut().find(|a|a["sessionId"]==id && a["executionTarget"]!="paired")else{continue;};
-                    let lifecycle=if s["status"]=="ended"{"ended"}else if !s["pendingApproval"].is_null()&&s["pendingApproval"]!=false||s["pendingQuestions"].as_array().is_some_and(|a|!a.is_empty())||s["pendingQuestions"]["length"].as_u64().unwrap_or(0)>0{"needs-decision"}else if s["status"]=="starting"{"starting"}else if s["ambientState"]=="idle"{"idle"}else{"running"};
-                    a["observedAt"]=at.clone().into();a["stale"]=false.into();a["live"]=(s["status"]!="ended").into();a["lifecycle"]=lifecycle.into();fresh.push((SessionId::from(id),at.clone()));
-                    if s["status"]=="ended"{if a.get("endedAt").is_none(){a["endedAt"]=at.clone().into();}}else{remove(a,"endedAt");}
+                    let lifecycle=if row.status_ended(){"ended"}else if !s["pendingApproval"].is_null()&&s["pendingApproval"]!=false||s["pendingQuestions"].as_array().is_some_and(|a|!a.is_empty())||s["pendingQuestions"]["length"].as_u64().unwrap_or(0)>0{"needs-decision"}else if row.status()==Some(workspacer_kernel::SessionStatus::Starting){"starting"}else if s["ambientState"]=="idle"{"idle"}else{"running"};
+                    a["observedAt"]=at.clone().into();a["stale"]=false.into();a["live"]=(!row.status_ended()).into();a["lifecycle"]=lifecycle.into();fresh.push((SessionId::from(id),at.clone()));
+                    if row.status_ended(){if a.get("endedAt").is_none(){a["endedAt"]=at.clone().into();}}else{remove(a,"endedAt");}
                     if let Ok(start)=chrono::DateTime::parse_from_rfc3339(text(&a["acceptedAt"])){a["metrics"]["wallMs"]=(chrono::Utc::now().signed_duration_since(start).num_milliseconds().max(0)).into();}
                     let sl=&s["statusLine"];let usage=&s["usage"];
                     for key in ["totalInputTokens","totalOutputTokens","costUSD"]{let input=sl.get(key).filter(|v|!v.is_null()).or_else(||usage.get(key).filter(|v|v.as_f64().is_some_and(|n|n>0.)));if let Some(v)=input.filter(|v|v.as_f64().is_some_and(|n|n>=0.&&n.is_finite())){a["metrics"][match key{"totalInputTokens"=>"inputTokens","totalOutputTokens"=>"outputTokens",_=>key}]=v.clone();}}
