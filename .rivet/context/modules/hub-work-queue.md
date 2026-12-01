@@ -30,8 +30,10 @@ change it first. This note is the map for changing the code.
 - `work_queue.rs` owns the durable queue (`queue.json`, 0600, atomic rewrite,
   next to `jobs.json`), admission, execution and the bus handlers
   (`host.resources`, `queue.list|submit|cancel|config|setConfig|targets`).
-  `WorkQueue::dispatch` routes host-aware methods to the async code and
-  everything else to the blocking `call` off the async workers.
+  `install` registers one handler per method (kernel `methods::` consts):
+  host-aware ones (`queue.submit`, `queue.cancel`, `queue.targets`,
+  `queue.list {includePeers}`, `projects.linkMatrix`) run async, the rest
+  run blocking off the async workers.
 - `model.rs`: pure rules — submit parsing, priority-then-FIFO order, per-kind
   slot admission (`plan`), restart recovery, retention, listing order.
 - `placement.rs`: pure, deterministic scoring for `queue.targets` and
