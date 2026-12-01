@@ -237,11 +237,9 @@ mod tests {
     use crate::providers::codex::*;
 
     use std::process::Stdio;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
 
     use futures_util::{SinkExt, StreamExt};
-    use serde_json::{json, Value};
+    use serde_json::json;
     use tokio::process::Command;
 
     use tokio_tungstenite::connect_async;

@@ -925,9 +925,9 @@ pub(super) fn command_text(params: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
-    use serde_json::{json, Value};
+    use serde_json::json;
 
-    use crate::providers::{apply_updates, AgentUpdate, UsageAcc};
+    use crate::providers::{apply_updates, UsageAcc};
 
     use crate::session::state::SessionMode;
 

@@ -826,11 +826,7 @@ pub(super) fn merge_pending_switch(
 mod tests {
     use super::*;
 
-    use serde_json::{json, Value};
-
-    use tokio::sync::mpsc;
-
-    use crate::session::store::{ManagedSessionControl, SessionControlAction};
+    use serde_json::json;
 
     fn user_item(turn: &str, text: &str) -> Value {
         user_item_id(&format!("{turn}/{text}"), turn, text)

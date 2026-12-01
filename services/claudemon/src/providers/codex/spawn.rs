@@ -451,8 +451,6 @@ pub(super) fn codex_override_args(
 mod tests {
     use super::*;
 
-    use crate::providers::Facade;
-
     // ── Rollout fallback keeps the facade, and says so ─────────────────────
     //
     // The bug these pin: `run_rollout_fallback` took no `facade` at all, so a

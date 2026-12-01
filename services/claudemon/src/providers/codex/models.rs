@@ -198,8 +198,6 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::providers::ModelInfo;
-
     #[cfg(unix)]
     #[tokio::test]
     async fn stalled_optional_bundled_catalog_is_killed_without_losing_live_models() {
