@@ -17,11 +17,10 @@ impl App {
             self.set_toast("remote session — rename it on its own machine");
             return;
         }
-        let cwd = agent.cwd_str().to_string();
-        if cwd.is_empty() {
+        let Some(cwd) = agent.cwd.clone().filter(|cwd| !cwd.is_empty()) else {
             self.set_toast("no working directory to name");
             return;
-        }
+        };
         let input = self.names.get(&cwd).cloned().unwrap_or_default();
         self.rename = Some(RenameForm { cwd, input });
     }
@@ -75,11 +74,10 @@ impl App {
             self.set_toast("remote session — notes are local-only");
             return;
         }
-        let cwd = agent.cwd_str().to_string();
-        if cwd.is_empty() {
+        let Some(cwd) = agent.cwd.clone().filter(|cwd| !cwd.is_empty()) else {
             self.set_toast("no working directory for notes");
             return;
-        }
+        };
         let text = self.notes.get(&cwd).cloned().unwrap_or_default();
         self.notes_view = Some(NotesState {
             cwd,
@@ -255,7 +253,7 @@ impl App {
     /// indexes into THIS, not into the full [`crate::providers::ALL_PROVIDERS`], so
     /// a machine with only claude has a one-entry picker rather than four
     /// choices that cannot launch.
-    pub(in crate::app) fn spawn_provider_choices(&self) -> Vec<&'static str> {
+    pub(in crate::app) fn spawn_provider_choices(&self) -> Vec<Provider> {
         self.offered_providers(None)
     }
 
@@ -297,11 +295,11 @@ impl App {
         let provider = self
             .spawn_provider_choices()
             .get(form.provider_idx)
-            .copied()
-            .unwrap_or("claude");
+            .cloned()
+            .unwrap_or_default();
         let initial_prompt = form.initial_prompt.clone();
         self.spawn_form = None;
-        if provider == "claude" {
+        if provider.is_claude() {
             let Some(profile) = self.profiles.get(form.profile_idx).cloned() else {
                 self.set_toast("no profile selected");
                 return;
@@ -317,15 +315,17 @@ impl App {
     /// managed behaviour), and optionally seed a first prompt once it's up.
     pub(in crate::app) fn spawn_managed_agent_in(
         &self,
-        provider: &str,
+        provider: Provider,
         cwd: String,
         initial_prompt: Option<String>,
     ) {
         let drv = self.driver();
         let tx = self.tx.clone();
-        let provider = provider.to_string();
         tokio::spawn(async move {
-            match drv.spawn_managed(&provider, &cwd, None, None, false).await {
+            match drv
+                .spawn_managed(provider.as_str(), &cwd, None, None, false)
+                .await
+            {
                 Ok(sid) => {
                     let _ = tx.send(AppMsg::ManagedSpawned {
                         session_id: sid.clone(),
@@ -336,7 +336,7 @@ impl App {
                     if let Some(prompt) = initial_prompt {
                         // Managed adapters boot async; the message pipeline queues
                         // until the agent is ready.
-                        let _ = drv.message(&sid, &prompt).await;
+                        let _ = drv.message(sid.as_str(), &prompt).await;
                     }
                 }
                 Err(e) => {
@@ -385,7 +385,7 @@ impl App {
                 }
             };
             if let Some(prompt) = initial_prompt {
-                seed_prompt(&drv.claudemon, &tx, &sid, &prompt).await;
+                seed_prompt(&drv.claudemon, &tx, sid.as_str(), &prompt).await;
             }
         });
     }
@@ -406,7 +406,7 @@ impl App {
             self.set_toast("remote session — respawn it on its own machine");
             return;
         }
-        if agent.state() != "stopped" {
+        if !agent.is_stopped() {
             self.set_toast("agent is still running");
             return;
         }

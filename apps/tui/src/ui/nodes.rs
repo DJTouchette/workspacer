@@ -162,7 +162,7 @@ pub(super) fn render_nodes(f: &mut Frame, area: Rect, app: &App) {
         // names the CONSEQUENCE, not the action, and it REPLACES the offer
         // rather than sitting under it: the cost sentence printed twice reads
         // as two separate warnings and dilutes the one that matters.
-        if view.confirm.as_deref() == Some(node.id.as_str()) {
+        if view.confirm.as_ref().map(|h| h.as_str()) == Some(node.id.as_str()) {
             lines.push(Line::from(Span::styled(
                 format!("    wake {}?", node.label),
                 Style::default().fg(t.warn).add_modifier(Modifier::BOLD),

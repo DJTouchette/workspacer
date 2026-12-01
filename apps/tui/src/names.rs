@@ -9,12 +9,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::types::ProjectPath;
+
 /// Load the saved cwd → name map (empty on any problem).
-pub fn load() -> HashMap<String, String> {
+pub fn load() -> HashMap<ProjectPath, String> {
     read().unwrap_or_default()
 }
 
-fn read() -> Option<HashMap<String, String>> {
+fn read() -> Option<HashMap<ProjectPath, String>> {
     let text = std::fs::read_to_string(path()?).ok()?;
     serde_json::from_str(&text).ok()
 }
@@ -25,7 +27,7 @@ fn read() -> Option<HashMap<String, String>> {
 /// write failed with ENOENT on EVERY save, forever, while the caller showed a
 /// success toast and the rename was gone on the next launch. Creating the
 /// directory here is the other half of the fix.
-pub fn save(names: &HashMap<String, String>) -> Result<(), String> {
+pub fn save(names: &HashMap<ProjectPath, String>) -> Result<(), String> {
     let path = path().ok_or_else(|| "no config directory".to_string())?;
     save_at(&path, names)
 }
@@ -34,7 +36,7 @@ pub fn save(names: &HashMap<String, String>) -> Result<(), String> {
 /// create-then-write without mutating the process's `XDG_CONFIG_HOME`.
 pub(crate) fn save_at(
     path: &std::path::Path,
-    names: &HashMap<String, String>,
+    names: &HashMap<ProjectPath, String>,
 ) -> Result<(), String> {
     crate::store::ensure_parent(path)?;
     let text = serde_json::to_string_pretty(names).map_err(|e| e.to_string())?;
@@ -47,7 +49,7 @@ pub(crate) fn save_at(
 /// does not, and `clippy --all-targets -D warnings` fails the bin build on the
 /// dead code rather than the test build that uses it.
 #[cfg(test)]
-pub(crate) fn load_at(path: &std::path::Path) -> HashMap<String, String> {
+pub(crate) fn load_at(path: &std::path::Path) -> HashMap<ProjectPath, String> {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())

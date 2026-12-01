@@ -14,7 +14,7 @@ impl App {
     /// ones, plus `keep` (the form's current pick, or a handoff's source
     /// harness) so a picker can never render with its own value missing. With
     /// no detection answer this is every harness — see [`crate::providers`].
-    pub fn offered_providers(&self, keep: Option<&str>) -> Vec<&'static str> {
+    pub fn offered_providers(&self, keep: Option<&Provider>) -> Vec<Provider> {
         crate::providers::offered(self.installed_providers.as_deref(), keep)
     }
 

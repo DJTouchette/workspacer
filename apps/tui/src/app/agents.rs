@@ -49,7 +49,7 @@ impl App {
             |a: &Agent| !a.is_remote() && open.is_some_and(|o| o.contains(a.session_id.as_str()));
         for a in &mut list {
             if !a.is_stopped() {
-                self.seen_live.insert(a.session_id.to_string());
+                self.seen_live.insert(a.session_id.clone());
             }
             a.paused = a.is_stopped()
                 && !a.is_remote()
@@ -72,10 +72,10 @@ impl App {
         // Drop warm terminals (and no-PTY marks) for sessions that have gone
         // away — keyed off the full live set, NOT the filtered view (a session
         // merely hidden by the `/` filter is still alive).
-        let live: HashSet<String> = self
+        let live: HashSet<SessionId> = self
             .all_agents
             .iter()
-            .map(|a| a.session_id.to_string())
+            .map(|a| a.session_id.clone())
             .collect();
         self.prune_terminals(&live);
         self.no_terminal.retain(|sid| live.contains(sid));
@@ -87,7 +87,7 @@ impl App {
         self.workspaces
             .retain(|agent_id, _| live.contains(agent_id));
         // Drop tiled panes whose session vanished, and keep the focus in range.
-        self.tiles.retain(|sid| live.contains(sid));
+        self.tiles.retain(|sid| live.contains(sid.as_str()));
         if self.tile_focus >= self.tiles.len() {
             self.tile_focus = self.tiles.len().saturating_sub(1);
         }
@@ -96,10 +96,14 @@ impl App {
         // pins whose agent isn't currently running).
         self.rebuild_harpoon();
         // Alternate / jump history follow the live session set.
-        if self.prev_focus.as_ref().is_some_and(|s| !live.contains(s)) {
+        if self
+            .prev_focus
+            .as_ref()
+            .is_some_and(|s| !live.contains(s.as_str()))
+        {
             self.prev_focus = None;
         }
-        self.jumplist.retain(|sid| live.contains(sid));
+        self.jumplist.retain(|sid| live.contains(sid.as_str()));
         if self.jump_idx >= self.jumplist.len() {
             self.jump_idx = self.jumplist.len().saturating_sub(1);
         }

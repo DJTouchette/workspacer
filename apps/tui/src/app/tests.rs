@@ -225,7 +225,12 @@ async fn one_keypress_arms_a_wake_and_spends_nothing() {
     let (mut app, mut calls) = app_at_the_node_overlay("operator").await;
     press(&mut app, 'w');
     assert_eq!(
-        app.nodes_view.as_ref().unwrap().confirm.as_deref(),
+        app.nodes_view
+            .as_ref()
+            .unwrap()
+            .confirm
+            .as_ref()
+            .map(|h| h.as_str()),
         Some("den"),
         "`w` arms the confirmation"
     );
@@ -342,7 +347,12 @@ async fn a_machine_shutting_down_is_never_armed_and_never_confirmed() {
     let (mut app, mut calls) = app_at_the_node_overlay("operator").await;
     press(&mut app, 'w');
     assert_eq!(
-        app.nodes_view.as_ref().unwrap().confirm.as_deref(),
+        app.nodes_view
+            .as_ref()
+            .unwrap()
+            .confirm
+            .as_ref()
+            .map(|h| h.as_str()),
         Some("den"),
         "armed while it was still asleep"
     );
@@ -472,7 +482,7 @@ async fn a_hub_stamped_snapshot_becomes_a_remote_row_beside_the_local_fleet() {
         .iter()
         .find(|a| a.session_id == "r1")
         .expect("remote row merged into the fleet");
-    assert_eq!(r1.hub.as_deref(), Some("work"));
+    assert_eq!(r1.hub.as_ref().map(|h| h.as_str()), Some("work"));
     assert!(r1.is_busy());
     // The local row is untouched — and NOT double-sourced from the bus.
     let s1 = app
@@ -521,7 +531,7 @@ async fn stamped_sparse_rows_join_the_fleet_and_unstamped_events_stay_local() {
         .iter()
         .find(|a| a.session_id == "b1")
         .expect("sparse remote row merged into the fleet");
-    assert_eq!(b1.hub.as_deref(), Some("work"));
+    assert_eq!(b1.hub.as_ref().map(|h| h.as_str()), Some("work"));
     assert!(b1.is_busy());
     assert!(b1.sparse);
     assert!(
@@ -659,7 +669,10 @@ async fn the_remote_drivers_calls_are_hub_qualified() {
         hub: "work".into(),
         agents: vec![remote_agent("work", "r1", "waiting_input")],
     });
-    assert_eq!(app.driver_for("r1").hub.as_deref(), Some("work"));
+    assert_eq!(
+        app.driver_for("r1").hub.as_ref().map(|h| h.as_str()),
+        Some("work")
+    );
     assert_eq!(app.driver_for("nope").hub, None, "unknown ids stay local");
     assert_eq!(app.driver().hub, None, "the plain driver is always local");
 }
@@ -1385,7 +1398,7 @@ async fn handoff_picker_lists_target_providers() {
     assert_eq!(p.items.len(), crate::providers::ALL_PROVIDERS.len());
     for want in crate::providers::ALL_PROVIDERS {
         assert!(
-            p.items.iter().any(|i| i.id == *want),
+            p.items.iter().any(|i| *want == i.id.as_str()),
             "handoff picker is missing {want}"
         );
     }
@@ -1412,8 +1425,8 @@ async fn managed_provider_spawn_flow_selects_provider() {
 async fn spawn_modal_offers_only_installed_harnesses() {
     let mut app = test_app();
     app.apply_msg(AppMsg::InstalledProviders(vec![
-        "claude".to_string(),
-        "opencode".to_string(),
+        Provider::Claude,
+        Provider::OpenCode,
     ]));
     assert_eq!(app.spawn_provider_choices(), vec!["claude", "opencode"]);
 
@@ -1439,7 +1452,7 @@ async fn an_answer_landing_late_clamps_the_open_modal() {
     app.spawn_form.as_mut().unwrap().provider_idx = 4; // "pi", in the full list
                                                        // The probe fired on open answers a moment later with a shorter list; the
                                                        // cursor must not be left pointing past its end.
-    app.apply_msg(AppMsg::InstalledProviders(vec!["claude".to_string()]));
+    app.apply_msg(AppMsg::InstalledProviders(vec![Provider::Claude]));
     assert_eq!(app.spawn_form.as_ref().unwrap().provider_idx, 0);
     assert_eq!(app.spawn_provider_choices(), vec!["claude"]);
 }
@@ -1454,7 +1467,7 @@ async fn handoff_picker_keeps_the_source_harness_when_it_is_not_detected() {
     // Detection knows only claude, but this session is demonstrably running on
     // opencode — dropping it would leave the picker unable to offer the
     // same-harness handoff that is its most common use.
-    app.apply_msg(AppMsg::InstalledProviders(vec!["claude".to_string()]));
+    app.apply_msg(AppMsg::InstalledProviders(vec![Provider::Claude]));
     app.open_handoff_picker();
     let ids: Vec<String> = app
         .picker

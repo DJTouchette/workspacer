@@ -84,7 +84,7 @@ impl App {
         }
         self.view = View::Agent { id: id.clone() };
         self.workspaces
-            .entry(id.clone())
+            .entry(SessionId::from(&id))
             .or_insert_with(|| Workspace {
                 tabs: vec![Tab {
                     title: "claude".into(),

@@ -6,10 +6,11 @@
 
 use serde::Deserialize;
 
+use crate::types::ProfileId;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Profile {
-    #[allow(dead_code)]
-    pub id: String,
+    pub id: ProfileId,
     pub name: String,
     #[serde(rename = "configDir", default)]
     pub config_dir: String,

@@ -2,7 +2,7 @@
 name = "workspacer-kernel"
 version = "0.1.0"
 edition = "2021"
-description = "Shared kernel for Workspacer: ids, provider/transport/mode enums and bus vocabulary consts"
+description = "Shared kernel for Workspacer: ids, project path, provider/transport/mode/status enums and bus vocabulary consts"
 license = "MIT"
 publish = false
 

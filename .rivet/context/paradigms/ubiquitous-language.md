@@ -5,6 +5,7 @@ related_paths:
   - "docs/architecture/domain-model.md"
   - "crates/workspacer-kernel/src/lib.rs"
   - "crates/workspacer-kernel/src/ids.rs"
+  - "crates/workspacer-kernel/src/project.rs"
   - "crates/workspacer-kernel/src/provider.rs"
   - "crates/workspacer-kernel/src/session.rs"
   - "crates/workspacer-kernel/src/transport.rs"
@@ -18,8 +19,9 @@ last_reviewed: 2026-12-01
 One name per concept, used the same way in code, bus methods, docs, UI copy
 and conversation. This is §2 of `docs/architecture/domain-model.md`; the plan
 there explains the bounded contexts and the rename roadmap. The shared types
-for the core terms (`SessionId`, `Provider`, `Transport`, `SessionMode`, the
-bus method consts) live in `crates/workspacer-kernel`.
+for the core terms (`SessionId` and the other ids, `ProjectPath`, `Provider`,
+`Transport`, `SessionMode`, `SessionStatus`, the bus method consts) live in
+`crates/workspacer-kernel`.
 
 Rule: the **canonical term** is the only one used in new code, docs and
 review. Terms in the *avoid* column get renamed when touched, or in the
@@ -45,7 +47,9 @@ dedicated rename PRs listed in §7 of the plan.
 
 | Canonical term | Meaning | Avoid |
 |---|---|---|
-| **Session status** | `Starting`, `Idle` (engine `Input`), `Responding`, `AwaitingApproval`, `AwaitingAnswer`, `Stopped`, plus the hub overlays `Paused` (stopped and in the open set) and `Archived`. One enum in the kernel. | `state: String`, `mode` (keep `SessionMode` inside the engine only) |
+| **Session mode** | What a Session is doing, as the engine reports it (`mode`): `unknown` (no hook yet), `input` (Idle, at the prompt), `responding`, `approval` (awaiting an Approval), `question` (awaiting an answer), `stopped`. Kernel `SessionMode`. The fine state clients render. | `state: String` |
+| **Session status** | The Hub's coarse lifecycle stamp beside the mode (`status`): `active` or `ended`, derived from the mode (`stopped` is ended, `SessionStatus::for_mode`), plus `starting`/`running` on a paired-hub dispatch's local stand-in. Kernel `SessionStatus`. A row is stopped when its mode is `stopped` *or* its status is `ended`. | `status` meaning the fine state; a string compare against `"ended"` |
+| **Display state** | What a client shows: the Session mode, overlaid with **Paused** (stopped and in the shared open set), **Starting** (the roster's `starting: true`) and **Archived** (`archived: true`). Composed at the call site from separate row facts; none of them is a mode or a status value. | inventing a status value for an overlay |
 | **Spawn** | Create a new Session (`launch.spawn`). | `create`, `start`, `launch` for the act |
 | **Launch** | The UI flow and parameters that assemble a Spawn (provider, model, effort, permission, host). | |
 | **Resume** | Restart a Stopped Session. | `open` for this |
@@ -85,6 +89,7 @@ dedicated rename PRs listed in §7 of the plan.
 | Canonical term | Meaning | Avoid |
 |---|---|---|
 | **Project** | A folder known to the Hub's project registry. One canonical type: `KnownProject` becomes `Project`. | the 4 other native `Project` types; `repo` when you mean project |
+| **Project path** | The directory that identifies a Project on its Host, as the wire spells it: the project registry key, a Launch's `cwd` and a Session's `cwd` (the directory its Provider CLI runs in, which is what clients file it under; a Worktree session's is the worktree directory). Kernel `ProjectPath`. Never normalized in the kernel: a call site that needs one key per directory normalizes there. | `cwd: String`, `dir`, `project` for the path; `PathBuf` on the wire |
 | **Project group** | A named set of Projects. | `group` alone |
 | **Project link** | The same Project on different Hosts (`projectLinks.*`). | `projects.*` for links (renamed) |
 | **Worktree** | A git worktree created for a Session. | |
@@ -98,10 +103,20 @@ dedicated rename PRs listed in §7 of the plan.
 ## In code today
 
 - The kernel's `SessionMode` mirrors the engine's wire values
-  (`unknown`, `input`, `responding`, `approval`, `question`, `stopped`). The
-  client-facing **Session status** enum, with the hub overlays `Paused` and
-  `Archived`, is still to come; until then derive status from `SessionMode`
-  plus the hub's open and archive sets.
+  (`unknown`, `input`, `responding`, `approval`, `question`, `stopped`), and
+  `SessionStatus` the Hub's `status` stamp (`active`, `ended`, `starting`,
+  `running`). Both keep an unknown wire value verbatim (`Other`). There is no
+  single enum with `Paused`/`Archived`: the display state is composed from
+  the mode, `status`, the shared open set, `starting` and `archived`, as the
+  TUI's `Agent::display_state` and native's session badge do.
+- `ProjectPath` holds a Session's `cwd` (claudemon's published
+  `SessionSnapshot.cwd`) and the project registry's keys. It is transparent
+  over `String` and does no I/O; normalization (the TUI's
+  `projects::project_key`, the Hub's registry lookups) stays at the call site.
+- The TUI keys its app state on kernel types (`SessionId`, `ProjectPath`,
+  `HostName` for peer hubs and Nodes, `ProfileId`) and reads wire payloads
+  through serde structs over them, not `["sessionId"]`. hub-rs and native
+  still use `String` for status and paths; they adopt next.
 - `Transport` has `pty` and `stream` on the wire today. `Rpc` and the Codex
   hybrid are target variants, not wire values yet.
 - Bus method and event names come from `workspacer_kernel::vocabulary`, which

@@ -25,7 +25,10 @@
   "properties": {
     "execution_engine": { "$ref": "#/$defs/executionEngine" },
     "session_id": { "type": "string", "description": "Kernel SessionId." },
-    "cwd": { "type": ["string", "null"] },
+    "cwd": {
+      "type": ["string", "null"],
+      "description": "Kernel ProjectPath: the directory the Provider CLI runs in, spelled as given (never normalized)."
+    },
     "mode": {
       "description": "Kernel SessionMode as the engine reports it. Hub overlays (paused, archived, starting) are not modes.",
       "enum": ["unknown", "input", "responding", "approval", "question", "stopped"]

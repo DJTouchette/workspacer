@@ -64,7 +64,7 @@ pub(super) fn render_rename(f: &mut Frame, area: Rect, app: &App) {
         Line::from(Span::styled(
             format!(
                 "  {}",
-                crate::types::truncate(&form.cwd, w.saturating_sub(4) as usize)
+                crate::types::truncate(form.cwd.as_str(), w.saturating_sub(4) as usize)
             ),
             Style::default().fg(t.dim),
         )),
@@ -107,9 +107,9 @@ pub(super) fn render_spawn_modal(f: &mut Frame, area: Rect, app: &App) {
     let providers = app.offered_providers(None);
     let provider = providers
         .get(form.provider_idx)
-        .copied()
-        .unwrap_or("claude");
-    let is_claude = provider == "claude";
+        .cloned()
+        .unwrap_or_default();
+    let is_claude = provider.is_claude();
 
     let mut lines = vec![
         Line::raw(""),
@@ -606,7 +606,7 @@ pub(super) fn render_notes(f: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .title(format!(
             " {mode} · {} ",
-            crate::types::truncate(&n.cwd, w.saturating_sub(12) as usize)
+            crate::types::truncate(n.cwd.as_str(), w.saturating_sub(12) as usize)
         ))
         .title_bottom(Line::from(Span::styled(bottom, Style::default().fg(t.dim))))
         .border_style(Style::default().fg(t.accent));

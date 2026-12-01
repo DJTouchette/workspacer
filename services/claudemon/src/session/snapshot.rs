@@ -29,7 +29,7 @@
 use serde::Serialize;
 use serde_json::Value;
 use time::OffsetDateTime;
-use workspacer_kernel::{Provider, SessionId, SessionMode, Transport};
+use workspacer_kernel::{ProjectPath, Provider, SessionId, SessionMode, Transport};
 
 use super::background_tasks::BackgroundTask;
 use super::codex_controls::{CodexGoal, WindowsSandboxStatus};
@@ -52,7 +52,9 @@ pub struct SessionSnapshot<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_engine: Option<&'a EngineLease>,
     pub session_id: SessionId,
-    pub cwd: Option<&'a str>,
+    /// The directory the Provider CLI runs in: the kernel's Project path.
+    /// Always present, `null` until known.
+    pub cwd: Option<ProjectPath>,
     pub mode: SessionMode,
     /// The single displayed card. Always present, `null` when there is none.
     /// The displaced card and its owner are never published.
@@ -129,7 +131,7 @@ impl<'a> SessionSnapshot<'a> {
         Self {
             execution_engine: state.execution_engine.as_ref(),
             session_id: SessionId::from(&state.session_id),
-            cwd: state.cwd.as_deref(),
+            cwd: state.cwd.as_deref().map(ProjectPath::from),
             mode: state.mode.into(),
             pending: state.pending(),
             started_at: state.started_at,
@@ -291,6 +293,8 @@ mod tests {
         assert_eq!(value["transport"], "pty");
         assert_eq!(value["mode"], "unknown");
         assert_eq!(value["session_id"], "s");
+        assert_eq!(value["cwd"], serde_json::Value::Null);
+        state.cwd = Some("/code/app".into());
         state.provider = Provider::from("future-agent");
         state.transport = Transport::Stream;
         state.mode = crate::session::SessionMode::Question;
@@ -298,5 +302,6 @@ mod tests {
         assert_eq!(value["provider"], "future-agent");
         assert_eq!(value["transport"], "stream");
         assert_eq!(value["mode"], "question");
+        assert_eq!(value["cwd"], "/code/app");
     }
 }
