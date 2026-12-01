@@ -320,12 +320,20 @@ fn a_refused_task_transfer_stays_fenced_and_settles_once_it_can() {
     f.state.settle_abandoned(&f.tasks).unwrap();
     let fenced = f.state.get(&id).unwrap();
     assert_eq!(fenced["phase"], "recovery-required");
-    assert!(fenced["error"].as_str().unwrap().contains("Task transfer refused"));
+    assert!(
+        fenced["error"]
+            .as_str()
+            .unwrap()
+            .contains("Task transfer refused")
+    );
     assert!(f.state.assert_available("old").is_err());
     assert_eq!(owner(&f), "old");
     f.tasks
         .transaction(|h| {
-            h.tasks[0].as_object_mut().unwrap().remove("dispatchReservation");
+            h.tasks[0]
+                .as_object_mut()
+                .unwrap()
+                .remove("dispatchReservation");
             Ok(())
         })
         .unwrap();
@@ -357,5 +365,9 @@ fn settlement_is_durable_and_leaves_finished_handoffs_alone() {
     assert_eq!(reopened.get(&id).unwrap()["phase"], "complete");
     assert_eq!(reopened.get(&done_id).unwrap()["error"], "kept");
     reopened.settle_abandoned(&f.tasks).unwrap();
-    assert_eq!(std::fs::read(&f.path).unwrap(), bytes, "a second start changes nothing");
+    assert_eq!(
+        std::fs::read(&f.path).unwrap(),
+        bytes,
+        "a second start changes nothing"
+    );
 }
