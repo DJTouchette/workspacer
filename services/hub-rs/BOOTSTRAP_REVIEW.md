@@ -18,8 +18,8 @@ hash and migration evidence are in `reviews/cmd-hub-main.json`.
 | Web Push | `services::topology::push::install` receives the host/scoped credential validator, opens private persistent state, installs handlers and starts the observer. Initialization failure logs and disables push without preventing readiness. The observer is explicitly stopped and joined. |
 | Plugin HTTP routes, SDK, static UI, settings and install lifecycle | Runtime builds the plugin manager and policy-bound HTTP router, seeds safe examples, then loads plugins after actor readiness. `plugin_manager.rs` exercises real HTTP authority, private settings, UI containment, install consent and process shutdown. Static SDK/origin routes remain in the plugin router. |
 | Remote/mobile/PWA/full web assets | `server/web.rs` owns the routes. Remote/full-app entry pages require operator credentials; static/mobile bootstrap remains public. HTTP host policy wraps the whole server. The CLI process fixture probes public assets and private entry pages; `tests/http.rs` checks host policy across the route registry. |
-| Brain and claudemon siblings | Full standalone uses `Backend` with an owned Rust engine and hub; there is no separate brain child. Catalog/control-plane mode is explicit `--hub-only`; borrowed daemon observation requires `--external-claudemon` and identity/readiness verification. Legacy child binary overrides fail with a clear ownership explanation. |
-| SSE bridge | Owned-engine sessions use the embedded event owner; hub-only borrowed engines use the explicitly configured external adapter. A free-standing arbitrary `--claudemon-events` stream is no longer a second independent source of truth. |
+| Brain and claudemon siblings | Full standalone uses `Backend` with an owned Rust engine and hub; there is no separate brain child. Catalog/control-plane mode is explicit `--hub-only`. Borrowed daemon observation (`--external-claudemon`) served only the Electron app and was removed with it. Legacy child binary overrides fail with a clear ownership explanation. |
+| SSE bridge | Owned-engine sessions use the embedded event owner. The hub-only external adapter went with the Electron app. A free-standing arbitrary `--claudemon-events` stream is no longer a second independent source of truth. |
 | Process confinement and parent death | Plugin children use the shared suspended-launch Windows job owner; PTY children have their own containment. This replaces confining the embedding GUI host in one global job. `cli/parent.rs` watches declared parent PID and stdin EOF; CLI process fixtures verify both signals independently. |
 | Startup/readiness/failure cleanup | `cli/serve.rs` preflights selected ports, retains ownership outside cancellable initialization, waits for the actual MCP catalog, and cleans up failed startup. `Backend::shutdown` joins hub before engine and retains database ownership if cleanup is uncertain. CLI and backend ownership tests use isolated roots/processes. |
 | Shutdown | Actor shutdown keeps the bus pumping while plugins and dispatch receivers stop, closes/drains queued commands before joining observers, then joins owned services, tasks and transports. `lifecycle.rs`, plugin shutdown, the visible-terminal watchdog and queue-drain regression prove the actual ordering. A second launcher signal may force exit; clean shutdown is explicitly awaited. |
@@ -37,8 +37,9 @@ supervisor under `deploy/fly/rust/fixtures` is not copied into the Rust images.
   or upstream `--provider-scope`; no redundant brain subprocess is restored.
   `--brain-mcp-facade` is replaced by the owned facade listener/readiness
   configuration (`--mcp-port`/`--no-mcp` and explicit MCP access policy).
-- `--claudemon`/`--claudemon-events` become owned engine configuration or an
-  explicitly borrowed read-only daemon integration.
+- `--claudemon`/`--claudemon-events` become owned engine configuration. (An
+  explicitly borrowed read-only daemon integration followed, for the Electron
+  app only, and was removed with it.)
 - `--layout-file`, `--routing-file`, and `--usage-prefs-file` component options
   are replaced by launcher configuration/data directories. The full standalone
   owner is persistent; an arbitrary per-component stateless layout/routing

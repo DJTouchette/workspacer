@@ -3,7 +3,7 @@ use std::sync::Arc;
 use workspacer_hub::services::{usage::analytics::Analytics, usage::pricing::Pricing};
 
 #[tokio::test]
-async fn catalog_leaves_analytics_to_the_real_desktop_provider() {
+async fn catalog_leaves_analytics_to_the_registered_provider() {
     use workspacer_hub::{Hub, Options, client::Client, protocol::Frame};
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("config");
@@ -34,7 +34,7 @@ async fn catalog_leaves_analytics_to_the_real_desktop_provider() {
             provider
                 .send(Frame {
                     id: call.id,
-                    result: Some(json!({"source":"desktop-fixture","method":call.method})),
+                    result: Some(json!({"source":"provider-fixture","method":call.method})),
                     ..Frame::op("result")
                 })
                 .unwrap();
@@ -61,7 +61,7 @@ async fn catalog_leaves_analytics_to_the_real_desktop_provider() {
     for (method, reply) in replies {
         assert_eq!(
             reply.unwrap(),
-            json!({"source":"desktop-fixture","method":method})
+            json!({"source":"provider-fixture","method":method})
         );
     }
 }

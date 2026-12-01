@@ -16,7 +16,6 @@
 //! also compose Launch's `launch.handoff*Brief`, which Launch registers.
 pub mod agent_ops;
 pub mod discovery;
-pub mod external_claudemon;
 pub(crate) mod fleet_hooks;
 pub mod image_preview;
 pub mod kept_sessions;

@@ -10,7 +10,6 @@ use std::{
 #[derive(Debug)]
 pub struct ServePlan {
     pub hub_only: bool,
-    pub external_claudemon: Option<String>,
     pub config: PathBuf,
     pub home: PathBuf,
     pub database: PathBuf,
@@ -21,10 +20,6 @@ pub struct ServePlan {
     pub mcp: Option<SocketAddr>,
 }
 pub fn plan_serve(args: &CommandLine, serve: &ServeArgs) -> Result<ServePlan> {
-    anyhow::ensure!(
-        serve.external_claudemon.is_none() || serve.hub_only,
-        "--external-claudemon requires explicit --hub-only: borrowed daemons are read-only integrations; full standalone mode owns its Rust engine"
-    );
     if !serve.hub_only
         && (serve.claudemon_api_port != 7891 || serve.claudemon_hook_port != 7890)
         && serve
@@ -78,13 +73,6 @@ pub fn plan_serve(args: &CommandLine, serve: &ServeArgs) -> Result<ServePlan> {
     Ok(ServePlan {
         usage_poll_on_boot,
         hub_only: serve.hub_only,
-        external_claudemon: serve.external_claudemon.as_ref().map(|url| {
-            if url.is_empty() {
-                format!("http://127.0.0.1:{}", serve.claudemon_api_port)
-            } else {
-                url.clone()
-            }
-        }),
         config,
         database: if serve.hub_only {
             serve.claudemon_db_path.clone().unwrap_or_default()
@@ -241,13 +229,6 @@ pub(super) async fn run(
     preflight(&plan)?;
     let mut shutdown_signal = Box::pin(signal());
     let mut parent_signal = Box::pin(super::parent::gone());
-    if let Some(external) = &plan.external_claudemon {
-        tokio::select! {
-            result=super::readiness::external(external,Duration::from_secs(20))=>result?,
-            result=&mut shutdown_signal=>return result.map(|_|0),
-            result=&mut parent_signal=>return result.map(|_|0),
-        }
-    }
     let relay = relay_config(serve)?;
     let supplied = if relay.is_some() {
         args.token.clone().unwrap_or_default()
@@ -274,7 +255,6 @@ pub(super) async fn run(
         None
     };
     let mut options = crate::Options::default();
-    options.external_claudemon_url = plan.external_claudemon.clone();
     options.mcp_static_token = match &serve.mcp_token {
         Some(token) => Some(token.clone()),
         None => std::env::var_os("WKS_MCP_TOKEN")

@@ -8,7 +8,6 @@ mod install;
 mod launcher_paths;
 mod parent;
 mod presentation;
-mod readiness;
 mod serve;
 mod usage;
 use anyhow::Result;
@@ -73,9 +72,6 @@ pub enum Command {
 pub struct ServeArgs {
     #[arg(long, conflicts_with = "upstream")]
     pub hub_only: bool,
-    /// Borrow a daemon only in explicit --hub-only mode; a bare flag uses its API port.
-    #[arg(long, num_args=0..=1, default_missing_value="")]
-    pub external_claudemon: Option<String>,
     #[arg(long)]
     pub quiet: bool,
     #[arg(long)]
@@ -139,7 +135,6 @@ impl Default for ServeArgs {
     fn default() -> Self {
         Self {
             hub_only: false,
-            external_claudemon: None,
             quiet: false,
             upstream: None,
             upstream_token_file: None,

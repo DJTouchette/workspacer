@@ -33,15 +33,14 @@ with an ownership explanation rather than choosing a legacy executable.
 - SIGTERM/interrupt, stdin EOF and a declared parent's death terminate the owned
   graph. A borrowed daemon's hook ports, storage and lifetime remain external.
 
-## Explicit borrowed-daemon change
+## Borrowed daemons retired
 
-`serve --external-claudemon` still accepts a bare flag, resolving to loopback at
-`--claudemon-api-port`. It now requires **explicit `--hub-only`**; an optional URL
-selects the same read-only integration. Its exact maintenance health marker and
-body must be present before startup continues. The old full-stack mode attached
-Go/Node launch controllers to an externally owned daemon. That process topology
-is retired, not silently converted into a partial owned backend. Full standalone
-and embedded operation own their Rust engine.
+`serve --external-claudemon` (a hub-only hub observing a separately run
+claudemon) existed for the Electron app, the only launcher that passed it. It
+was removed with that app: every hub either owns its Rust engine (full
+standalone, native) or owns none (`--hub-only`, whose upstream workers serve
+execution through the provider relay). `--hub-only` itself stays; the Fly hub
+runs it.
 
 ## Per-file evidence responsibility
 
@@ -53,7 +52,7 @@ and embedded operation own their Rust engine.
 | `serve.go` | `cli/serve.rs`, `backend.rs`, owned Hub/runtime; foreground startup/shutdown, collision, health, hooks, identity and parent lifetime tests. Restarting separately missing children is intentionally absent |
 | `servedb_test.go` | `cli/launcher_paths.rs`, `cli/identity.rs`, `ServePlan`; pure path matrix, subprocess relative/empty environment refusal, OS-home fallback and real pinned engine store lifecycle |
 | `serveinit_test.go` | Library hook initialization before backend startup and explicit opt-out; real CLI temporary-home hooks plus `tests/backend_hooks.rs`. No `claudemon init` child is launched |
-| `external_claudemon_test.go` | `cli/readiness.rs`, explicit `hub-only` plan and read-only adapter; fake HTTP identity/redirect matrix, real CLI attach/no writes, no DB/hooks ownership, owned-port collision and graceful shutdown while external HTTP remains live |
+| `external_claudemon_test.go` | Ported to `cli/readiness.rs` and a read-only adapter, both since removed with the Electron app (see above). `tests/cli.rs` keeps the hub-only owned-port collision refusal |
 | `dialhost_test.go` | `net_address.rs`, CLI authority/ready metadata; wildcard and concrete IP mapping, actual listener/plugin callback tests and real trusted-host request checks |
 | `plugindev.go`, `plugindev_test.go` | `cli/dev_watch.rs`, `cli/serve.rs`, plugin manager; deterministic quiet-scan/ignore tests plus real CLI test-executable build success/failure, isolated plugin list, reload and source-preserving cleanup |
 | `usagecfg.go`, `usagecfg_test.go` | `cli/usage.rs` → `ServePlan` → `EngineOptions`; raw bool/missing/malformed matrix and subprocess ambient-env precedence test without executing a provider |

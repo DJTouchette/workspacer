@@ -11,11 +11,8 @@ pub(super) fn banner(
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("token", token)
         .finish();
-    let daemon = if plan.hub_only {
-        plan.external_claudemon.clone()
-    } else {
-        Some(format!("http://127.0.0.1:{}", plan.api_port))
-    };
+    // A hub-only control plane owns no engine, so it names none.
+    let daemon = (!plan.hub_only).then(|| format!("http://127.0.0.1:{}", plan.api_port));
     json!({"service":"workspacer-rust","hubUrl":format!("http://{address}"),"busUrl":format!("ws://{address}/bus"),"mobileUrl":format!("http://{address}/m?{query}"),"remoteUrl":format!("http://{address}/remote?{query}"),"claudemonUrl":daemon,"mcpUrl":mcp.map(|address|format!("http://{address}/mcp")),"token":token,"database":(!plan.hub_only).then_some(&plan.database),"mode":if plan.hub_only{"hub-only"}else if worker{"worker"}else{"standalone"}})
 }
 pub(super) fn print_banner(banner: &Value, out: &mut dyn Write) -> std::io::Result<()> {
@@ -52,7 +49,6 @@ mod tests {
         let address: SocketAddr = "[::1]:7895".parse().unwrap();
         let plan = ServePlan {
             hub_only: false,
-            external_claudemon: None,
             config: "config".into(),
             home: "home".into(),
             database: "explicit.sqlite".into(),

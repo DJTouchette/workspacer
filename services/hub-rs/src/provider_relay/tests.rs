@@ -642,7 +642,7 @@ fn declared_scope_partition_matches_the_portable_contract() {
 }
 
 #[tokio::test]
-async fn desktop_hub_only_composition_leaves_notifications_with_desktop_provider() {
+async fn hub_only_composition_leaves_notifications_with_the_worker_provider() {
     let root = tempfile::tempdir().unwrap();
     let argv: Vec<std::ffi::OsString> = vec![
         "workspacer-rust".into(),
@@ -679,45 +679,45 @@ async fn desktop_hub_only_composition_leaves_notifications_with_desktop_provider
             .contains(&json!("notifications.post")),
         "hub-only must not claim log-only delivery"
     );
-    let mut desktop = hub.handle().connect().await.unwrap();
-    desktop.recv().await.unwrap();
-    desktop
+    let mut worker = hub.handle().connect().await.unwrap();
+    worker.recv().await.unwrap();
+    worker
         .send(Frame {
             methods: vec!["notifications.post".into()],
             ..Frame::op("register")
         })
         .unwrap();
-    let accepted = desktop.recv().await.unwrap();
+    let accepted = worker.recv().await.unwrap();
     assert_eq!(accepted.methods, ["notifications.post"]);
     let delivery = tokio::spawn(async move {
-        let call = desktop.recv().await.unwrap();
+        let call = worker.recv().await.unwrap();
         assert_eq!(call.method, "notifications.post");
         assert_eq!(
             call.params,
-            Some(json!({"title":"fixture","body":"desktop owned"}))
+            Some(json!({"title":"fixture","body":"worker owned"}))
         );
-        desktop
+        worker
             .send(Frame {
                 id: call.id,
-                result: Some(json!({"delivery":"desktop-fixture"})),
+                result: Some(json!({"delivery":"worker-fixture"})),
                 ..Frame::op("result")
             })
             .unwrap();
         // Keep the provider alive until the response has crossed the broker.
-        desktop
+        worker
     });
     let caller = Client::connect(&hub.handle()).await.unwrap();
     let result = caller
         .call(
             "notifications.post",
-            json!({"title":"fixture","body":"desktop owned"}),
+            json!({"title":"fixture","body":"worker owned"}),
         )
         .await
         .unwrap();
-    assert_eq!(result, json!({"delivery":"desktop-fixture"}));
-    let desktop = delivery.await.unwrap();
+    assert_eq!(result, json!({"delivery":"worker-fixture"}));
+    let worker = delivery.await.unwrap();
     caller.close();
-    drop(desktop);
+    drop(worker);
     tokio::task::spawn_blocking(move || hub.shutdown())
         .await
         .unwrap()

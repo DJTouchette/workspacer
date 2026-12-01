@@ -18,13 +18,17 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "services/hub-rs/migration.json"
 LEGACY = ROOT / "services/hub"
 # Recorded evidence deleted with the Electron app: its TypeScript guards and
-# fixtures, and the generator and contract fixture that existed only for them.
+# fixtures, the generator and contract fixture that existed only for them, and
+# the hub's link to a separately run claudemon (`serve --external-claudemon`),
+# which only the Electron app's hub-only launch used.
 # The ledger keeps naming them as history; their absence is not a problem.
 ELECTRON_EVIDENCE = ("apps/desktop/",)
 ELECTRON_EVIDENCE_FILES = {
     "scripts/generate-rust-fleet-assets.mjs",
     "services/hub-rs/examples/hub_contract_fixture.rs",
     "services/hub-rs/examples/support/paired.rs",
+    "services/hub-rs/src/cli/readiness.rs",
+    "services/hub-rs/src/services/sessions/external_claudemon.rs",
 }
 
 

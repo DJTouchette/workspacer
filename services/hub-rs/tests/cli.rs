@@ -459,16 +459,16 @@ async fn fleet_exit_codes_distinguish_busy_rest_and_unreachable() {
 }
 
 #[test]
-fn desktop_hub_only_flags_and_worker_roles_are_explicit() {
+fn hub_only_flags_and_worker_roles_are_explicit() {
+    // The Fly hub's control plane (deploy/fly/rust/launch.sh).
     let args = CommandLine::try_parse_from([
         "workspacer-rust",
         "serve",
         "--hub-only",
         "--quiet",
-        "--sidecar-node",
-        "/desktop/electron",
-        "--external-claudemon",
-        "http://127.0.0.1:7891",
+        "--no-mcp",
+        "--no-jobs",
+        "--uploads-to-worker",
         "--plugins-dir",
         "/plugins",
         "--examples-dir",
@@ -482,15 +482,22 @@ fn desktop_hub_only_flags_and_worker_roles_are_explicit() {
     let Command::Serve(serve) = &args.command else {
         panic!()
     };
-    assert!(serve.quiet && serve.hub_only);
-    assert_eq!(
-        serve.external_claudemon.as_deref(),
-        Some("http://127.0.0.1:7891")
+    assert!(serve.quiet && serve.hub_only && serve.no_jobs && serve.uploads_to_worker);
+    let plan = plan_serve(&args, serve).unwrap();
+    assert!(plan.hub_only && plan.mcp.is_none());
+    // Only the Electron app borrowed a separately run claudemon; the option
+    // went with it.
+    assert!(
+        CommandLine::try_parse_from([
+            "workspacer-rust",
+            "serve",
+            "--hub-only",
+            "--external-claudemon",
+            "http://127.0.0.1:7891",
+        ])
+        .is_err()
     );
-    assert_eq!(serve.sidecar_node.as_deref(), Some("/desktop/electron"));
-    assert!(plan_serve(&args, serve).is_ok());
     for flags in [
-        vec!["--external-claudemon", "http://127.0.0.1:7891"],
         vec!["--hub-only", "--upstream", "ws://localhost:7899/bus"],
         vec!["--upstream", "ws://localhost:7899/bus", "--no-mcp"],
     ] {
@@ -998,7 +1005,7 @@ async fn invalid_plugin_dev_manifest_has_no_identity_or_hook_side_effects() {
 }
 
 #[test]
-fn launcher_refuses_inferred_relative_database_and_explains_external_ownership() {
+fn launcher_refuses_an_inferred_relative_database() {
     let root = tempfile::tempdir().unwrap();
     for xdg in ["", "relative-data"] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_workspacer-rust"))
@@ -1017,35 +1024,6 @@ fn launcher_refuses_inferred_relative_database_and_explains_external_ownership()
         );
         assert!(!root.path().join("config").exists());
     }
-    let args =
-        CommandLine::try_parse_from(["workspacer", "serve", "--external-claudemon"]).unwrap();
-    let Command::Serve(serve) = &args.command else {
-        panic!()
-    };
-    let error = plan_serve(&args, serve).unwrap_err().to_string();
-    assert!(
-        error.contains("--hub-only") && error.contains("borrowed"),
-        "{error}"
-    );
-    let args = CommandLine::try_parse_from([
-        "workspacer",
-        "serve",
-        "--hub-only",
-        "--external-claudemon",
-        "--claudemon-api-port",
-        "19091",
-    ])
-    .unwrap();
-    let Command::Serve(serve) = &args.command else {
-        panic!()
-    };
-    assert_eq!(
-        plan_serve(&args, serve)
-            .unwrap()
-            .external_claudemon
-            .as_deref(),
-        Some("http://127.0.0.1:19091")
-    );
     assert!(
         CommandLine::try_parse_from(["workspacer", "plugin", "dev", ".", "--debounce", "400ms"])
             .is_ok()
@@ -1168,131 +1146,21 @@ fn standalone_parent_death_stops_hub_even_while_its_stdin_writer_remains_open() 
 }
 
 #[tokio::test]
-async fn bare_external_daemon_flag_attaches_read_only_and_never_owns_its_ports_or_store() {
-    use axum::{Router, body::Body, http::Request, response::IntoResponse, routing::any};
-    use std::{
-        process::Stdio,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
-        time::Duration,
-    };
-    use tokio::io::AsyncBufReadExt;
-    let writes = Arc::new(AtomicUsize::new(0));
-    let observed = writes.clone();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let fake = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            Router::new().fallback(any(move |request: Request<Body>| {
-                let observed = observed.clone();
-                async move {
-                    if request.method() != axum::http::Method::GET {
-                        observed.fetch_add(1, Ordering::SeqCst);
-                    }
-                    if request.uri().path() == "/health" {
-                        ([("X-Workspacer-Maintenance", "1")], "ok").into_response()
-                    } else {
-                        axum::Json(json!([])).into_response()
-                    }
-                }
-            })),
-        )
-        .await
-        .unwrap();
-    });
-    let hook = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let hook_port = hook.local_addr().unwrap().port();
+async fn hub_only_refuses_an_occupied_owned_port_before_writing_config() {
+    use std::time::Duration;
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir(&home).unwrap();
-    let database = root.path().join("must-not-open.sqlite");
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_workspacer-rust"))
-        .args([
-            "serve",
-            "--hub-only",
-            "--external-claudemon",
-            "--claudemon-api-port",
-            &address.port().to_string(),
-            "--claudemon-hook-port",
-            &hook_port.to_string(),
-            "--hub-port",
-            "0",
-            "--no-mcp",
-            "--no-jobs",
-            "--plugins-dir",
-            "",
-            "--json",
-            "--token",
-            "borrowed-fixture",
-            "--config-dir",
-        ])
-        .arg(root.path().join("config"))
-        .arg("--home-dir")
-        .arg(&home)
-        .arg("--claudemon-db-path")
-        .arg(&database)
-        .env("WORKSPACER_PARENT_PID", std::process::id().to_string())
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env("APPDATA", root.path().join("appdata"))
-        .env("XDG_CONFIG_HOME", root.path().join("xdg"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
-    let line = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
-        .await
-        .unwrap()
-        .unwrap();
-    let Some(line) = line else {
-        let output = child.wait_with_output().await.unwrap();
-        panic!(
-            "launcher exited before readiness: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    let banner: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(banner["mode"], "hub-only");
-    assert_eq!(banner["claudemonUrl"], format!("http://{address}"));
-    assert!(banner["database"].is_null());
-    assert!(!database.exists());
-    assert!(!home.join(".claude/settings.json").exists());
-    drop(child.stdin.take());
-    assert!(
-        tokio::time::timeout(Duration::from_secs(10), child.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success()
-    );
-    assert_eq!(writes.load(Ordering::SeqCst), 0);
-    let probe = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .get(format!("http://{address}/health"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(probe.status(), reqwest::StatusCode::OK);
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port().to_string();
     for mcp_collision in [false, true] {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_workspacer-rust"));
-        let port = address.port().to_string();
         command
             .args([
                 "serve",
                 "--hub-only",
-                "--external-claudemon",
-                "--claudemon-api-port",
-                &port,
                 "--token",
-                "borrowed-fixture",
+                "collision-fixture",
                 "--config-dir",
             ])
             .arg(root.path().join("collision-config"))
@@ -1313,9 +1181,7 @@ async fn bare_external_daemon_flag_attaches_read_only_and_never_owns_its_ports_o
         assert!(String::from_utf8_lossy(&output.stderr).contains("refusing to kill"));
         assert!(!root.path().join("collision-config").exists());
     }
-    assert_eq!(writes.load(Ordering::SeqCst), 0);
-    fake.abort();
-    let _ = fake.await;
+    drop(occupied);
 }
 
 #[test]
