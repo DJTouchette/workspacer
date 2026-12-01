@@ -1,5 +1,5 @@
 use crate::services::{
-    fleet_messages::clip, platform::paths, usage::pricing::Pricing, workspace::files,
+    fleet::fleet_messages::clip, platform::paths, usage::pricing::Pricing, workspace::files,
 };
 use serde_json::{Value, json};
 use std::{
@@ -144,7 +144,7 @@ impl Tail {
             .split(|b| *b == b'\n')
             .filter(|line| line.len() <= TAIL_LINE)
             .map(|line| String::from_utf8_lossy(line).into_owned())
-            .filter(|line| !super::super::dispatch_templates::trim_js(line).is_empty())
+            .filter(|line| !crate::services::dispatch_templates::trim_js(line).is_empty())
             .collect()
     }
 }
@@ -754,7 +754,7 @@ mod tests {
         let mut watch = Watch::new(root.clone(), 1767225600000);
         let mut telemetry = Telemetry::default();
         let steps: Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/workflow-watcher.json"
+            "../../../../tests/fixtures/workflow-watcher.json"
         ))
         .unwrap();
         for (index, step) in steps.as_array().unwrap().iter().enumerate() {

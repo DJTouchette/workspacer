@@ -5,13 +5,13 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/mod.rs",
-        "services/hub-rs/src/services/thresholds.rs",
-        "services/hub-rs/src/services/progress.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
+        "services/hub-rs/src/services/fleet/progress.rs",
         "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/hub-rs/src/services/live_streams.rs",
         "services/hub-rs/tests/progress.rs",
         "services/hub-rs/tests/wakes.rs"

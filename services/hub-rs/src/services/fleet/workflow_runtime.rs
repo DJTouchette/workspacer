@@ -1,9 +1,9 @@
 //! Manager-owned workflow interpretation and durable dispatch reservation.
-use super::{
+use crate::services::{
     dispatch_templates,
-    manager_requests::ManagerRequests,
-    task_store::{self, History, OwnerLookup, TaskStore},
-    workflows::WorkflowStore,
+    fleet::manager_requests::ManagerRequests,
+    fleet::task_store::{self, History, OwnerLookup, TaskStore},
+    fleet::workflows::WorkflowStore,
 };
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -181,7 +181,8 @@ pub struct WorkflowRuntime {
     pub tasks: Arc<TaskStore>,
     pub requests: Arc<ManagerRequests>,
     owner: OwnerLookup,
-    replacements: Arc<Mutex<Option<Arc<super::manager_replacements::ReplacementState>>>>,
+    replacements:
+        Arc<Mutex<Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>>>,
 }
 pub struct Admission {
     pub task_id: String,
@@ -208,8 +209,9 @@ impl WorkflowRuntime {
     pub fn new(definitions: Arc<WorkflowStore>, tasks: Arc<TaskStore>, owner: OwnerLookup) -> Self {
         let defs = definitions.clone();
         let pin = Arc::new(move |cwd: &str, id: Option<&str>| defs.pin_for(cwd, id));
-        let replacements: Arc<Mutex<Option<Arc<super::manager_replacements::ReplacementState>>>> =
-            Arc::new(Mutex::new(None));
+        let replacements: Arc<
+            Mutex<Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>>,
+        > = Arc::new(Mutex::new(None));
         let gate = replacements.clone();
         let raw_owner = owner.clone();
         let request_owner: OwnerLookup = Arc::new(move |id| {
@@ -232,7 +234,10 @@ impl WorkflowRuntime {
             replacements,
         }
     }
-    pub fn set_replacements(&self, state: Arc<super::manager_replacements::ReplacementState>) {
+    pub fn set_replacements(
+        &self,
+        state: Arc<crate::services::fleet::manager_replacements::ReplacementState>,
+    ) {
         *self.replacements.lock().unwrap() = Some(state);
     }
     pub fn owner_snapshot(&self, session: &str) -> Option<Value> {

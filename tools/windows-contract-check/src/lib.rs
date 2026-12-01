@@ -2,7 +2,7 @@
 //! SQLite C build dependencies. This is a type check, not a Windows test run.
 #![cfg(windows)]
 #![allow(dead_code)]
-#[path = "../../../services/hub-rs/src/services/task_store/directory.rs"]
+#[path = "../../../services/hub-rs/src/services/fleet/task_store/directory.rs"]
 mod directory;
 #[path = "../../../services/hub-rs/src/services/usage/routing/path.rs"]
 mod path;
@@ -58,7 +58,7 @@ pub mod child_job;
 #[path = "../../../services/hub-rs/src/services/platform/owned_process.rs"]
 mod owned_process;
 
-#[path = "../../../services/hub-rs/src/services/task_store/project.rs"]
+#[path = "../../../services/hub-rs/src/services/fleet/task_store/project.rs"]
 mod task_project;
 
 #[path = "../../../services/hub-rs/src/cli/install.rs"]

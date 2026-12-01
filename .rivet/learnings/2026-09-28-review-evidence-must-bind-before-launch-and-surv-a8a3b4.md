@@ -4,7 +4,7 @@ date: 2026-09-28
 suggested_doc: fleet-manager
 related_paths:
   - services/hub-rs/src/services/fleet_review.rs
-  - services/hub-rs/src/services/wakes.rs
+  - services/hub-rs/src/services/fleet/wakes.rs
 promoted: false
 ---
 

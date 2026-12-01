@@ -1,6 +1,6 @@
 //! Host-captured manager inbox. Content is untrusted prose, never an identity.
 //! Delivery uncertainty is persisted before I/O and cannot authorize replay.
-use super::task_store::{
+use crate::services::fleet::task_store::{
     self, History, OwnerLookup, TaskStore, dependency_state, now, references, remove, revision,
     text,
 };

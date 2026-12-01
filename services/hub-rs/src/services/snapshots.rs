@@ -379,7 +379,7 @@ pub fn live(snapshot: &Value) -> bool {
 pub(crate) fn with_host_metadata(
     mut row: serde_json::Value,
     lifecycle: Option<&super::agent_lifecycle::Lifecycle>,
-    replacements: Option<&super::manager_replacements::ReplacementState>,
+    replacements: Option<&crate::services::fleet::manager_replacements::ReplacementState>,
 ) -> serde_json::Value {
     if let Some(lifecycle) = lifecycle {
         row = lifecycle.enrich(row);
@@ -413,7 +413,7 @@ mod confirmed_control_tests {
     use super::*;
     use crate::services::{
         agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation},
-        manager_replacements::ReplacementState,
+        fleet::manager_replacements::ReplacementState,
         spawn_plan::Plan,
     };
     use std::sync::Arc;

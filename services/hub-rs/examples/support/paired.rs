@@ -21,13 +21,13 @@ use workspacer_hub::{
     auth::{self, Record},
     services::{
         agent_lifecycle::Operation,
-        progress::Progress,
+        fleet::progress::Progress,
+        fleet::wakes::Wakes,
         spawn_plan,
         topology::remote_dispatch::{
             Capabilities, Directory, Execution, Provider, Receiver, RemoteAdmission,
         },
         usage::routing,
-        wakes::Wakes,
     },
     test_support,
 };
@@ -364,14 +364,14 @@ pub async fn run(scratch: &Path) -> Result<()> {
     let address = hub.ready().await?.unwrap();
     let receiver = test_support::receiver(&hub.handle()).await?;
     *state.receiver.lock().unwrap() = Arc::downgrade(&receiver);
-    let lookup: workspacer_hub::services::task_store::OwnerLookup = {
+    let lookup: workspacer_hub::services::fleet::task_store::OwnerLookup = {
         let state = state.clone();
         Arc::new(move |id| state.lookup(id))
     };
     let list = {
         let state = state.clone();
         Arc::new(move || state.rows.lock().unwrap().values().cloned().collect())
-            as workspacer_hub::services::wakes::Inventory
+            as workspacer_hub::services::fleet::wakes::Inventory
     };
     let capture = {
         let state = state.clone();
@@ -382,7 +382,7 @@ pub async fn run(scratch: &Path) -> Result<()> {
                     json!({"items":[{"kind":"user_message","text":"fixture task"},{"kind":"assistant_text","text":state.replies.lock().unwrap().get(&id).cloned().unwrap_or_default()}]}),
                 )
             }) as futures_util::future::BoxFuture<'static, Result<Value>>
-        }) as workspacer_hub::services::wakes::Capture
+        }) as workspacer_hub::services::fleet::wakes::Capture
     };
     let wakes = test_support::wake_returns(
         Wakes::new(

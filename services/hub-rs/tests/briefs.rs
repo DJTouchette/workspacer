@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
-use workspacer_hub::services::briefs::{Briefs, document, report};
+use workspacer_hub::services::fleet::briefs::{Briefs, document, report};
 #[test]
 fn shared_document_archive_and_check_contract() {
     #[path = "support/sweepguard.rs"]

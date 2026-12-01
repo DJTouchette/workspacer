@@ -4,11 +4,11 @@
       "status": "ported",
       "sha256": "81a25ddd9d7847aff7913500d6538ba04d5a83c13560f5190d797b4e53fc8d2d",
       "replacement": [
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "contracts/context-health-cases.json"
       ],
       "tests": [
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/claudemon/src/providers/codex.rs",
         "apps/desktop/src/main/services/thresholdWatch.test.ts"
       ],
@@ -105,7 +105,7 @@
     "services/hub-rs/src/services/shell/stores.rs",
     "services/hub-rs/src/services/shell/stores/yaml_strings.rs",
     "services/hub-rs/src/services/workspace/library.rs",
-    "services/hub-rs/src/services/thresholds.rs",
+    "services/hub-rs/src/services/fleet/thresholds.rs",
     "services/hub-rs/tests/provider_parity.rs",
     "services/hub-rs/tests/stores.rs",
     "services/hub-rs/tests/library.rs",

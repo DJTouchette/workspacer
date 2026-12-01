@@ -34,11 +34,11 @@ struct Sessions {
     roster: super::roster::Sources,
     hub: Handle,
     lifecycle: Option<Arc<super::agent_lifecycle::Lifecycle>>,
-    history: Option<Arc<super::task_store::TaskStore>>,
-    replacements: Option<Arc<super::manager_replacements::ReplacementState>>,
-    message_tracker: Option<Arc<super::manager_replacements::MessageTracker>>,
-    wakes: Option<Arc<super::wakes::Wakes>>,
-    workflow_artifacts: Option<Arc<super::workflow_artifacts::Service>>,
+    history: Option<Arc<crate::services::fleet::task_store::TaskStore>>,
+    replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
+    message_tracker: Option<Arc<crate::services::fleet::manager_replacements::MessageTracker>>,
+    wakes: Option<Arc<crate::services::fleet::wakes::Wakes>>,
+    workflow_artifacts: Option<Arc<crate::services::fleet::workflow_artifacts::Service>>,
     /// Offers for the hub-owned automatic titler (see `titles`).
     titles: Option<tokio::sync::mpsc::Sender<String>>,
     /// Hub-owned outbound message queues (see `queue`).
@@ -255,12 +255,12 @@ pub(crate) async fn install(
 /// churn waits for the periodic full record, and is flushed if the observer
 /// stops first.
 struct DeferredHistory {
-    history: Option<Arc<super::task_store::TaskStore>>,
+    history: Option<Arc<crate::services::fleet::task_store::TaskStore>>,
     recorded: BTreeMap<String, Value>,
     pending: BTreeMap<String, Value>,
 }
 impl DeferredHistory {
-    fn new(history: Option<Arc<super::task_store::TaskStore>>) -> Self {
+    fn new(history: Option<Arc<crate::services::fleet::task_store::TaskStore>>) -> Self {
         Self {
             history,
             recorded: BTreeMap::new(),
@@ -531,7 +531,7 @@ impl Sessions {
             }
             // Merge into the current row under the shared write lock, so other
             // observers' controls/status/usage cannot be overwritten by a scan.
-            *row = super::workflow_artifacts::merge(row.clone(), update);
+            *row = crate::services::fleet::workflow_artifacts::merge(row.clone(), update);
             row.clone()
         };
         self.publish(next).await?;
@@ -1272,7 +1272,8 @@ mod deferred_history_tests {
         let cwd = crate::services::platform::paths::canonicalize(&project).unwrap();
         let cwd = cwd.to_str().unwrap();
         let path = dir.path().join("history.json");
-        let store = Arc::new(super::super::task_store::TaskStore::open(path.clone()).unwrap());
+        let store =
+            Arc::new(crate::services::fleet::task_store::TaskStore::open(path.clone()).unwrap());
         let receipt = store
             .accept(
                 json!({"owner":{"sessionId":"manager","cwd":cwd,"isWakeTarget":true,"status":"active"},
@@ -1282,7 +1283,7 @@ mod deferred_history_tests {
             .unwrap()
             .unwrap();
         let task = receipt["taskId"].as_str().unwrap().to_owned();
-        let tokens = |store: &super::super::task_store::TaskStore| {
+        let tokens = |store: &crate::services::fleet::task_store::TaskStore| {
             store.task(&task).unwrap().unwrap()["attempts"][0]["metrics"]["inputTokens"].clone()
         };
         let row = |status: &str, input: u64| {

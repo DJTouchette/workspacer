@@ -2,7 +2,7 @@
 title: Brief result composition must distinguish sentence references from fact text
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/briefs/report.rs
+  - services/hub-rs/src/services/fleet/briefs/report.rs
 promoted: false
 ---
 

@@ -5,9 +5,9 @@ use crate::{
     services::{
         agent_lifecycle::{Lifecycle, Phase},
         agent_spawn::SpawnCoordinator,
-        manager_replacements::ReplacementState,
+        fleet::manager_replacements::ReplacementState,
+        fleet::workflow_runtime::WorkflowRuntime,
         scheduling::jobs,
-        workflow_runtime::WorkflowRuntime,
     },
 };
 use claudemon::daemon::embedded::{Command, EmbeddedClient};

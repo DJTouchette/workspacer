@@ -121,7 +121,7 @@ impl Sessions {
                 let label = self.sender_label(from);
                 format!(
                     "{}{text}",
-                    super::super::fleet_messages::sender_header(
+                    crate::services::fleet::fleet_messages::sender_header(
                         from,
                         label.as_deref().unwrap_or("")
                     )
@@ -244,32 +244,34 @@ impl Sessions {
                 },
                 None => id.into(),
             };
-            let result = match super::super::manager_replacements::messages::send_engine_with(
-                &self.engine,
-                tracker,
-                &target,
-                text,
-                &[],
-                delivery,
-                sender,
-                uuid,
-                images,
-            )
-            .await
-            {
-                Ok(result) => result,
-                // The tracker's own bookkeeping failed somewhere around the
-                // send (hold journal, finish record): it may have gone out.
-                Err(error) => return MessageOutcome::Uncertain(error),
-            };
+            let result =
+                match crate::services::fleet::manager_replacements::messages::send_engine_with(
+                    &self.engine,
+                    tracker,
+                    &target,
+                    text,
+                    &[],
+                    delivery,
+                    sender,
+                    uuid,
+                    images,
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    // The tracker's own bookkeeping failed somewhere around the
+                    // send (hold journal, finish record): it may have gone out.
+                    Err(error) => return MessageOutcome::Uncertain(error),
+                };
             return match result.outcome {
-                super::super::manager_replacements::SendOutcome::Accepted => {
+                crate::services::fleet::manager_replacements::SendOutcome::Accepted => {
                     MessageOutcome::Delivered(result.wire())
                 }
-                super::super::manager_replacements::SendOutcome::Rejected { reason, .. } => {
-                    MessageOutcome::Rejected(anyhow!("message delivery rejected: {reason}"))
-                }
-                super::super::manager_replacements::SendOutcome::Uncertain(reason) => {
+                crate::services::fleet::manager_replacements::SendOutcome::Rejected {
+                    reason,
+                    ..
+                } => MessageOutcome::Rejected(anyhow!("message delivery rejected: {reason}")),
+                crate::services::fleet::manager_replacements::SendOutcome::Uncertain(reason) => {
                     MessageOutcome::Uncertain(anyhow!(
                         "message delivery outcome is unknown; do not retry automatically: {reason}"
                     ))

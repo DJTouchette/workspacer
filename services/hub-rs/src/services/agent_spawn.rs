@@ -5,12 +5,12 @@ use crate::services::{
     accounts::profiles::Profiles,
     agent_lifecycle::Lifecycle,
     dispatch_templates,
+    fleet::task_store,
+    fleet::workflow_runtime::{Admission, WorkflowRuntime},
     platform::paths,
     shell::config::Config,
     spawn_plan::{self, Plan},
-    task_store,
     usage::routing::RoutingService,
-    workflow_runtime::{Admission, WorkflowRuntime},
     workspace::library::Library,
     workspace::worktrees::{Reservation, Worktrees},
 };
@@ -58,7 +58,8 @@ pub struct SpawnCoordinator {
     pub workflow: Arc<WorkflowRuntime>,
     worktrees: Arc<Worktrees>,
     routing: Arc<RoutingService>,
-    replacements: Mutex<Option<Arc<super::manager_replacements::ReplacementState>>>,
+    replacements:
+        Mutex<Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>>,
     launch_integrations: Mutex<Option<(crate::Handle, Arc<crate::plugins::launch::Preparation>)>>,
     accepting: Mutex<bool>,
     active: AtomicUsize,
@@ -92,7 +93,10 @@ impl SpawnCoordinator {
             stopping: tokio::sync::Notify::new(),
         })
     }
-    pub fn set_replacements(&self, state: Arc<super::manager_replacements::ReplacementState>) {
+    pub fn set_replacements(
+        &self,
+        state: Arc<crate::services::fleet::manager_replacements::ReplacementState>,
+    ) {
         *self.replacements.lock().unwrap() = Some(state);
     }
     pub fn set_launch_integrations(
@@ -767,7 +771,7 @@ impl SpawnCoordinator {
         }
         let result=async {
             if let Some(template)=&template{if admission.is_some()&&!template["resultSchema"].is_null(){params["resultSchema"]=template["resultSchema"].clone();}}
-            if let Some(schema)=params.get("resultSchema").filter(|v|!v.is_null()){super::worker_results::check_schema(schema).map_err(|error|anyhow!(error))?;}
+            if let Some(schema)=params.get("resultSchema").filter(|v|!v.is_null()){crate::services::fleet::worker_results::check_schema(schema).map_err(|error|anyhow!(error))?;}
             let mut reservation:Option<Reservation>=None;let mut worktree=None;let mut execution=project.clone();
             if params["worktree"]==true{
                 let created=self.preparation(self.worktrees.create_reserved(json!({"repoCwd":project,"name":params["label"]}))).await;
@@ -797,7 +801,7 @@ impl SpawnCoordinator {
                 plan.metadata["remoteOrigin"]=remote.origin();
                 plan.metadata["projectCwd"]=json!(remote.repo_cwd());
                 let mut instructions=plan.request["instructions"].as_str().unwrap_or("").to_owned();
-                if !instructions.contains(super::worker_results::ESCALATION_CONTRACT) {instructions.push_str("\n\n");instructions.push_str(super::worker_results::ESCALATION_CONTRACT);}
+                if !instructions.contains(crate::services::fleet::worker_results::ESCALATION_CONTRACT) {instructions.push_str("\n\n");instructions.push_str(crate::services::fleet::worker_results::ESCALATION_CONTRACT);}
                 plan.request["instructions"]=json!(instructions);
                 if remote.worktree() {worktree=Some(json!({"projectCwd":remote.repo_cwd(),"executionCwd":remote.cwd(),"requested":true,"allocated":true,"fallback":false,"branch":remote.branch()}));}
             }

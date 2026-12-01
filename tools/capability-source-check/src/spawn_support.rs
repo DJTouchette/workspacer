@@ -297,7 +297,7 @@ pub fn workflow_roots(index: &Index) -> Result<BTreeSet<String>, String> {
     }
     let function = index
         .functions
-        .get("services::workflow_runtime::WorkflowRuntime::admit")
+        .get("services::fleet::workflow_runtime::WorkflowRuntime::admit")
         .ok_or("workflow admission function missing")?;
     let mut reads = Reads {
         fields: BTreeSet::new(),

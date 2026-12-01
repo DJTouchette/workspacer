@@ -1,9 +1,9 @@
 //! Owned finish/block wake scheduling over the shared engine projection.
-use super::{
-    fleet_messages,
-    manager_replacements::ReplacementState,
-    task_store::{OwnerLookup, TaskStore},
-    worker_results,
+use crate::services::{
+    fleet::fleet_messages,
+    fleet::manager_replacements::ReplacementState,
+    fleet::task_store::{OwnerLookup, TaskStore},
+    fleet::worker_results,
 };
 use anyhow::{Result, anyhow};
 use futures_util::future::BoxFuture;
@@ -677,7 +677,9 @@ impl Wakes {
                                         steps.iter().any(|step| step["sessionId"] == session)
                                     })
                             })
-                            .map(|task| super::workflow_runtime::instructions(task, &tasks))
+                            .map(|task| {
+                                crate::services::fleet::workflow_runtime::instructions(task, &tasks)
+                            })
                             .collect();
                         if !instructions.is_empty() {
                             entry["workflowInstructions"] = instructions.join("\n\n").into();
@@ -832,12 +834,12 @@ fn final_turn(result: Result<Value>) -> (bool, String) {
 }
 pub fn failure_reason(row: &Value, reply: &str) -> Option<String> {
     let raw = reply
-        .trim_start_matches(super::progress::js_space)
+        .trim_start_matches(crate::services::fleet::progress::js_space)
         .strip_prefix("⚠️ Error: ")?
         .split('\n')
         .next()
         .unwrap_or("");
-    let flat = super::progress::flatten_note(raw);
+    let flat = crate::services::fleet::progress::flatten_note(raw);
     let flattened = regex::Regex::new(r" [—–-]{1,2} ")
         .unwrap()
         .replace_all(&flat, " - ");
@@ -860,7 +862,7 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
     let Some(engine) = options.engine.clone() else {
         return options;
     };
-    let lookup = super::local_lookup(&options);
+    let lookup = crate::services::fleet::local_lookup(&options);
     let rows = options.session_snapshots.clone();
     let lifecycle = options.launch_lifecycle.clone();
     let replacements = options.replacements.clone();
@@ -868,7 +870,7 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
         let rows: Vec<_> = rows.read().unwrap().values().cloned().collect();
         rows.into_iter()
             .map(|row| {
-                super::snapshots::with_host_metadata(
+                crate::services::snapshots::with_host_metadata(
                     row,
                     lifecycle.as_deref(),
                     replacements.as_deref(),
@@ -895,7 +897,7 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
         let (engine, tracker) = (engine.clone(), tracker.clone());
         Box::pin(async move {
             if let Some(tracker) = tracker {
-                let result = super::manager_replacements::messages::send_engine(
+                let result = crate::services::fleet::manager_replacements::messages::send_engine(
                     &engine,
                     &tracker,
                     &id,
@@ -904,11 +906,14 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
                 )
                 .await?;
                 return match result.outcome {
-                    super::manager_replacements::SendOutcome::Accepted => Ok(()),
-                    super::manager_replacements::SendOutcome::Rejected { reason, .. } => {
-                        Err(anyhow!("wake rejected: {reason}"))
-                    }
-                    super::manager_replacements::SendOutcome::Uncertain(reason) => Err(anyhow!(
+                    crate::services::fleet::manager_replacements::SendOutcome::Accepted => Ok(()),
+                    crate::services::fleet::manager_replacements::SendOutcome::Rejected {
+                        reason,
+                        ..
+                    } => Err(anyhow!("wake rejected: {reason}")),
+                    crate::services::fleet::manager_replacements::SendOutcome::Uncertain(
+                        reason,
+                    ) => Err(anyhow!(
                         "wake outcome unknown; not replaying immediately: {reason}"
                     )),
                 };

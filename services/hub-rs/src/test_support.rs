@@ -32,15 +32,15 @@ pub async fn receiver(handle: &Handle) -> Result<Arc<Receiver>> {
 }
 
 pub fn wake_returns(
-    wakes: Arc<crate::services::wakes::Wakes>,
+    wakes: Arc<crate::services::fleet::wakes::Wakes>,
     receiver: Arc<Receiver>,
-) -> Arc<crate::services::wakes::Wakes> {
-    crate::services::wakes::Wakes::fixture_remote(wakes, receiver)
+) -> Arc<crate::services::fleet::wakes::Wakes> {
+    crate::services::fleet::wakes::Wakes::fixture_remote(wakes, receiver)
 }
 pub fn progress_returns(
-    progress: crate::services::progress::Progress,
+    progress: crate::services::fleet::progress::Progress,
     receiver: Arc<Receiver>,
-) -> crate::services::progress::Progress {
+) -> crate::services::fleet::progress::Progress {
     progress.fixture_remote(receiver)
 }
 pub async fn git(cwd: &std::path::Path, args: &[&str]) -> Result<Vec<u8>> {

@@ -4,15 +4,17 @@ use crate::{
     Handle, Options,
     client::Client,
     federation::Routes,
-    services::{agent_lifecycle::Operation, progress::Deliver, task_store::OwnerLookup},
+    services::{
+        agent_lifecycle::Operation, fleet::progress::Deliver, fleet::task_store::OwnerLookup,
+    },
 };
 use anyhow::Result;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 struct NativeDelivery {
     lookup: OwnerLookup,
-    replacements: Option<Arc<crate::services::manager_replacements::ReplacementState>>,
+    replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
     send: Deliver,
-    workflow: Option<Arc<crate::services::workflow_runtime::WorkflowRuntime>>,
+    workflow: Option<Arc<crate::services::fleet::workflow_runtime::WorkflowRuntime>>,
 }
 impl Delivery for NativeDelivery {
     fn recipient<'a>(&'a self, owner: &'a str) -> Operation<'a, Option<String>> {
@@ -79,7 +81,7 @@ impl Delivery for NativeDelivery {
                 }
             }
             let kind = serde_json::to_value(update.kind)?;
-            let mut text = crate::services::fleet_messages::build(
+            let mut text = crate::services::fleet::fleet_messages::build(
                 kind.as_str().unwrap(),
                 &[entry],
                 (self.lookup)(recipient).is_none_or(|row| row["isWakeTarget"] != true),
@@ -94,7 +96,7 @@ impl Delivery for NativeDelivery {
                     })
                 }) {
                     text.push_str("\n\n");
-                    text.push_str(&crate::services::workflow_runtime::instructions(
+                    text.push_str(&crate::services::fleet::workflow_runtime::instructions(
                         task,
                         &history.tasks,
                     ));
@@ -142,9 +144,9 @@ fn install_origin(
         delivery
     } else if let Some(engine) = options.engine.clone() {
         Arc::new(NativeDelivery {
-            lookup: crate::services::local_lookup(&options),
+            lookup: crate::services::fleet::local_lookup(&options),
             replacements: options.replacements.clone(),
-            send: crate::services::progress::engine_delivery(&options, engine),
+            send: crate::services::fleet::progress::engine_delivery(&options, engine),
             workflow: options.workflow_runtime.clone(),
         })
     } else {

@@ -2,8 +2,8 @@ use anyhow::bail;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use workspacer_hub::services::{
-    manager_requests::{ManagerRequests, WorkflowPin},
-    task_store::{OwnerLookup, TaskStore, dependency_state, revision},
+    fleet::manager_requests::{ManagerRequests, WorkflowPin},
+    fleet::task_store::{OwnerLookup, TaskStore, dependency_state, revision},
 };
 fn fixture_cwd(dir: &tempfile::TempDir) -> String {
     let project = dir.path().join("project");
@@ -335,7 +335,7 @@ fn source_mapping_rejects_identifier_substrings_and_foreign_links() {
     let dir = tempfile::tempdir().unwrap();
     let project_cwd = fixture_cwd(&dir);
     let cwd = project_cwd.as_str();
-    use workspacer_hub::services::task_store::references::map_request;
+    use workspacer_hub::services::fleet::task_store::references::map_request;
     let mut intent = create("feature", cwd);
     intent["references"] = json!([{"kind":"ticket","id":"TASK-1"}]);
     assert!(map_request("Please fix éTASK-1 and TASK-1-extra", &[intent.clone()]).is_err());

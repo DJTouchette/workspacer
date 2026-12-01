@@ -119,7 +119,7 @@ pub async fn read(target: &str, cwd: &Path, config: &Path, home: &Path) -> Value
 }
 pub(crate) fn install(mut options: Options) -> Options {
     if let (Some(config), Some(home)) = (options.config_dir.clone(), options.home_dir.clone()) {
-        let lookup = crate::services::local_lookup(&options);
+        let lookup = crate::services::fleet::local_lookup(&options);
         options = options.handler("desktop.htmlCardReadDiff", move |caller, params| {
             let config = config.clone();
             let home = home.clone();

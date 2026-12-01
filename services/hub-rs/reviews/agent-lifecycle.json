@@ -337,7 +337,7 @@
       "replacement": [
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/workflow_artifacts/mod.rs",
+        "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/agent_ops.rs"
       ],
@@ -368,7 +368,7 @@
       "replacement": [
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/workflow_artifacts/mod.rs",
+        "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/agent_ops.rs"
       ],
@@ -445,16 +445,16 @@
       "sha256": "bd53cc9d957914c180e7174e5e3fe88211f530ebbca3e1853277b04246f307f3",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/progress.rs",
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/progress.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/hub-rs/src/services/agent_ops.rs",
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/manager_replacements.rs"
+        "services/hub-rs/src/services/fleet/manager_replacements.rs"
       ],
       "tests": [
         "services/hub-rs/tests/progress.rs",
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/hub-rs/src/services/agent_ops.rs",
         "services/hub-rs/tests/local_spawn.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
@@ -478,10 +478,10 @@
       "sha256": "951543cb2859e915c54168a5099a73da6fb0dd31eedf89f9c5706092db3533e5",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/thresholds.rs"
+        "services/hub-rs/src/services/fleet/thresholds.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/thresholds.rs"
+        "services/hub-rs/src/services/fleet/thresholds.rs"
       ],
       "review": {
         "behaviors": [
@@ -497,10 +497,10 @@
       "sha256": "2837ade8594f7e01f7c586d119ab55a835f78c0f58350b26cadf2c3f71d4bf03",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/fleet_messages.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs",
         "services/hub-rs/assets/fleet-messages.json",
-        "services/hub-rs/src/services/progress.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/progress.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "tests": [
         "services/hub-rs/tests/fleet_messages.rs",

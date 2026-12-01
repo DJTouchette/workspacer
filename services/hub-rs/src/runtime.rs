@@ -62,7 +62,7 @@ pub struct Options {
     mcp_access: Option<Arc<crate::mcp::access::Policy>>,
     pub(crate) external_claudemon: Option<Arc<crate::services::external_claudemon::ExternalDaemon>>,
     pub(crate) provider_utilities: Option<Arc<crate::services::shell::provider_utilities::Service>>,
-    pub(crate) workflow_artifacts: Option<Arc<crate::services::workflow_artifacts::Service>>,
+    pub(crate) workflow_artifacts: Option<Arc<crate::services::fleet::workflow_artifacts::Service>>,
     /// Claude settings file to strip legacy claudemon hook entries from at
     /// startup. Nothing is written into it; PTY launches carry their hooks.
     pub claude_hook_settings: Option<std::path::PathBuf>,
@@ -109,8 +109,10 @@ pub struct Options {
     pub(crate) routing: Option<Arc<crate::services::usage::routing::RoutingService>>,
     pub(crate) session_snapshots: Arc<std::sync::RwLock<BTreeMap<String, Value>>>,
     pub(crate) confirmed_controls: Arc<crate::services::live_controls::ConfirmedControls>,
-    pub(crate) workflow_runtime: Option<Arc<crate::services::workflow_runtime::WorkflowRuntime>>,
-    pub(crate) replacements: Option<Arc<crate::services::manager_replacements::ReplacementState>>,
+    pub(crate) workflow_runtime:
+        Option<Arc<crate::services::fleet::workflow_runtime::WorkflowRuntime>>,
+    pub(crate) replacements:
+        Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
     pub(crate) worktrees: Option<Arc<crate::services::workspace::worktrees::Worktrees>>,
     /// Pull request providers and session links (see `services::workspace::pull_requests`).
     pub(crate) pull_requests: Option<Arc<crate::services::workspace::pull_requests::Service>>,
@@ -126,8 +128,9 @@ pub struct Options {
     pub(crate) remote_receiver: Option<Arc<crate::services::topology::remote_dispatch::Receiver>>,
     pub(crate) spawn_coordinator: Option<Arc<crate::services::agent_spawn::SpawnCoordinator>>,
     pub(crate) launch_preparation: Option<Arc<crate::plugins::launch::Preparation>>,
-    pub(crate) message_tracker: Option<Arc<crate::services::manager_replacements::MessageTracker>>,
-    pub(crate) wakes: Option<Arc<crate::services::wakes::Wakes>>,
+    pub(crate) message_tracker:
+        Option<Arc<crate::services::fleet::manager_replacements::MessageTracker>>,
+    pub(crate) wakes: Option<Arc<crate::services::fleet::wakes::Wakes>>,
     pub(crate) mcp_ready: Arc<AtomicBool>,
     pub engine: Option<claudemon::daemon::embedded::EmbeddedClient>,
     pub(crate) layout: Option<Arc<crate::services::shell::layout::Layout>>,
@@ -2357,9 +2360,9 @@ async fn run(
             options.session_snapshots.clone(),
         );
     }
-    options = crate::services::wakes::install(options);
+    options = crate::services::fleet::wakes::install(options);
     if options.engine.is_some() {
-        options = crate::services::workflow_artifacts::prepare(options, handle.clone());
+        options = crate::services::fleet::workflow_artifacts::prepare(options, handle.clone());
     }
     let sessions_started = Instant::now();
     let (configured, mut session_task) =
@@ -2372,7 +2375,7 @@ async fn run(
     if let Some(service) = &configured.workflow_artifacts {
         service.start();
     }
-    options = crate::services::desktop_workflows::install(configured);
+    options = crate::services::fleet::desktop_workflows::install(configured);
     options = crate::services::shell::html_card::install(options);
     options = crate::services::live_controls::install(options, handle.clone());
     options = crate::services::live_streams::install(options);
@@ -2417,9 +2420,9 @@ async fn run(
         let hub = handle.clone();
         tokio::spawn(async move { watcher.run(hub).await })
     });
-    options = crate::services::progress::install(options);
+    options = crate::services::fleet::progress::install(options);
     let (configured, thresholds, mut threshold_task) =
-        crate::services::thresholds::install(options, handle.clone());
+        crate::services::fleet::thresholds::install(options, handle.clone());
     options = configured;
     // The queue first: queued jobs submit through it.
     let (configured, mut work_queue_task) =

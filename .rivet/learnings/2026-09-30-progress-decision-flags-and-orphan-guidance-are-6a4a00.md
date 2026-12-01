@@ -3,7 +3,7 @@ title: Progress decision flags and orphan guidance are part of the worker contra
 date: 2026-09-30
 confidence: high
 related_paths:
-  - services/hub-rs/src/services/progress.rs
+  - services/hub-rs/src/services/fleet/progress.rs
   - services/hub-rs/src/services/agent_ops.rs
 promoted: false
 ---

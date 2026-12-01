@@ -551,7 +551,7 @@ fn shipping_mobile_reads_are_backed_by_production_snapshot_and_metadata_projecti
     }
     // Use the actual durable metadata owner that with_host_metadata invokes.
     // A literal enriched JSON fixture would not detect a broken production overlay.
-    use workspacer_hub::services::manager_replacements::ReplacementState;
+    use workspacer_hub::services::fleet::manager_replacements::ReplacementState;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("manager-replacements.json");
     let metadata = ReplacementState::open(path.clone()).unwrap();

@@ -38,7 +38,7 @@ fn current_support_has_exact_source_closure_and_inverse_exceptions() {
     }
     let mut middleware = sources;
     let source = middleware
-        .get_mut("services/hub-rs/src/services/workflow_runtime.rs")
+        .get_mut("services/hub-rs/src/services/fleet/workflow_runtime.rs")
         .unwrap();
     *source = source.replace(
         "let params = &params;",
@@ -103,7 +103,7 @@ fn stale_directional_and_semantic_exceptions_cannot_hide_changes() {
 }
 fn workflow(body: &str) -> Index {
     Index::parse(BTreeMap::from([(
-        "services/hub-rs/src/services/workflow_runtime.rs".into(),
+        "services/hub-rs/src/services/fleet/workflow_runtime.rs".into(),
         format!("struct WorkflowRuntime;impl WorkflowRuntime{{fn admit(params:Value){{{body}}}}}"),
     )]))
     .unwrap()

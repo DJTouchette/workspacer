@@ -8,7 +8,7 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 fn assets() -> &'static Value {
     static ASSETS: OnceLock<Value> = OnceLock::new();
     ASSETS.get_or_init(|| {
-        serde_json::from_str(include_str!("../../assets/fleet-messages.json")).unwrap()
+        serde_json::from_str(include_str!("../../../assets/fleet-messages.json")).unwrap()
     })
 }
 /// Attribution uses a recorded label when supplied; it never invents a name.
@@ -28,10 +28,14 @@ pub fn clip(text: &str, max: usize, suffix: &str) -> String {
     format!("{}{suffix}", String::from_utf16_lossy(&units))
 }
 pub fn excerpt(reply: &str) -> String {
-    clip(&super::progress::flatten_note(reply), 400, "…")
+    clip(
+        &crate::services::fleet::progress::flatten_note(reply),
+        400,
+        "…",
+    )
 }
 fn full_reply(reply: &str) -> String {
-    let reply = reply.trim_matches(super::progress::js_space);
+    let reply = reply.trim_matches(crate::services::fleet::progress::js_space);
     let size = reply.encode_utf16().count();
     if size <= 32768 {
         return reply.into();

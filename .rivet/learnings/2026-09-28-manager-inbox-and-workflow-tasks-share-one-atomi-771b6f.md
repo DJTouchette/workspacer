@@ -3,8 +3,8 @@ title: Manager inbox and workflow tasks share one atomic revision boundary
 date: 2026-09-28
 suggested_doc: fleet-manager
 related_paths:
-  - services/hub-rs/src/services/task_store.rs
-  - services/hub-rs/src/services/manager_requests.rs
+  - services/hub-rs/src/services/fleet/task_store.rs
+  - services/hub-rs/src/services/fleet/manager_requests.rs
 promoted: false
 ---
 

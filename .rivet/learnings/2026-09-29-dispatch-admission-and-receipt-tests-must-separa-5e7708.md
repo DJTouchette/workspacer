@@ -4,7 +4,7 @@ date: 2026-09-29
 related_paths:
   - services/hub-rs/src/services/topology/remote_dispatch/receiver.rs
   - services/hub-rs/src/services/topology/remote_dispatch/lease_audit_tests.rs
-  - services/hub-rs/src/services/wakes.rs
+  - services/hub-rs/src/services/fleet/wakes.rs
 promoted: false
 ---
 

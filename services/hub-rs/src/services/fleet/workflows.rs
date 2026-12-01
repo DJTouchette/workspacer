@@ -62,7 +62,7 @@ fn keys(value: &Value, allowed: &[&str]) -> Result<()> {
 fn bounded_text(value: &Value, max: usize, empty: bool) -> Result<()> {
     if !value.as_str().is_some_and(|s| {
         s.encode_utf16().count() <= max
-            && (empty || !super::dispatch_templates::trim_js(s).is_empty())
+            && (empty || !crate::services::dispatch_templates::trim_js(s).is_empty())
     }) {
         bail!(
             "Expected {} text, at most {max} characters",
@@ -212,7 +212,7 @@ impl WorkflowStore {
         }
     }
     fn starters() -> Vec<Value> {
-        serde_json::from_str(include_str!("../../assets/workflow-starters.json"))
+        serde_json::from_str(include_str!("../../../assets/workflow-starters.json"))
             .expect("generated workflow starter definitions")
     }
     fn read(&self) -> Result<Document> {
@@ -292,7 +292,9 @@ impl WorkflowStore {
                     text(template, "id")
                 );
             }
-            if super::worker_results::check_schema(&template["resultSchema"]).is_err() {
+            if crate::services::fleet::worker_results::check_schema(&template["resultSchema"])
+                .is_err()
+            {
                 bail!("Template {} needs a result contract", text(template, "id"));
             }
         }

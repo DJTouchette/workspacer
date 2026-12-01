@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 use std::sync::{Arc, RwLock};
 use workspacer_hub::services::{
-    shell::config::Config, task_store::TaskStore, workflow_runtime::WorkflowRuntime,
-    workflows::WorkflowStore,
+    fleet::task_store::TaskStore, fleet::workflow_runtime::WorkflowRuntime,
+    fleet::workflows::WorkflowStore, shell::config::Config,
 };
 struct Fixture {
     _dir: tempfile::TempDir,

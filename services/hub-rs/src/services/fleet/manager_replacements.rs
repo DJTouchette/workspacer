@@ -2,7 +2,7 @@
 //! builds left behind. No bus method starts a replacement any more (the desktop
 //! handoff board was dropped); startup settles any operation an older build
 //! left unfinished, and an unacknowledged send is never replayed.
-use super::task_store::{TaskStore, text};
+use crate::services::fleet::task_store::{TaskStore, text};
 pub mod messages;
 use anyhow::{Context, Result, bail};
 pub use messages::{BeginDelivery, MessageTracker, SendOutcome};

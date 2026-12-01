@@ -276,12 +276,12 @@
     },
     "services/hub/cmd/brain/agentops.go": {
       "replacement": [
-        "services/hub-rs/src/services/progress.rs",
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/progress.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/hub-rs/src/services/agent_ops.rs",
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/manager_replacements.rs"
+        "services/hub-rs/src/services/fleet/manager_replacements.rs"
       ],
       "review": {
         "behaviors": [
@@ -300,7 +300,7 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/progress.rs",
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/hub-rs/src/services/agent_ops.rs",
         "services/hub-rs/tests/local_spawn.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
@@ -309,7 +309,7 @@
     },
     "services/hub/cmd/brain/agentops_race_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/thresholds.rs"
+        "services/hub-rs/src/services/fleet/thresholds.rs"
       ],
       "review": {
         "behaviors": [
@@ -323,7 +323,7 @@
       "sha256": "951543cb2859e915c54168a5099a73da6fb0dd31eedf89f9c5706092db3533e5",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/thresholds.rs"
+        "services/hub-rs/src/services/fleet/thresholds.rs"
       ]
     },
     "services/hub/cmd/brain/analytics_test.go": {
@@ -351,8 +351,8 @@
     },
     "services/hub/cmd/brain/blockwake.go": {
       "replacement": [
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/fleet_messages.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs"
       ],
       "review": {
         "behaviors": [
@@ -371,13 +371,13 @@
         "services/hub-rs/tests/wakes.rs",
         "services/hub-rs/tests/fleet_messages.rs",
         "services/hub-rs/tests/local_spawn.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ]
     },
     "services/hub/cmd/brain/blockwake_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/fleet_messages.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs"
       ],
       "review": {
         "behaviors": [
@@ -396,7 +396,7 @@
         "services/hub-rs/tests/wakes.rs",
         "services/hub-rs/tests/fleet_messages.rs",
         "services/hub-rs/tests/local_spawn.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ]
     },
     "services/hub/cmd/brain/bootdoc.go": {
@@ -446,9 +446,9 @@
     },
     "services/hub/cmd/brain/brief.go": {
       "replacement": [
-        "services/hub-rs/src/services/briefs/mod.rs",
-        "services/hub-rs/src/services/briefs/document.rs",
-        "services/hub-rs/src/services/briefs/report.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs",
+        "services/hub-rs/src/services/fleet/briefs/report.rs"
       ],
       "review": {
         "behaviors": [
@@ -466,14 +466,14 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/briefs.rs",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ]
     },
     "services/hub/cmd/brain/brief_windows_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/briefs/mod.rs",
-        "services/hub-rs/src/services/briefs/document.rs",
-        "services/hub-rs/src/services/briefs/report.rs",
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs",
+        "services/hub-rs/src/services/fleet/briefs/report.rs",
         "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
@@ -495,9 +495,9 @@
     },
     "services/hub/cmd/brain/briefboard.go": {
       "replacement": [
-        "services/hub-rs/src/services/briefs/mod.rs",
-        "services/hub-rs/src/services/briefs/document.rs",
-        "services/hub-rs/src/services/briefs/report.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs",
+        "services/hub-rs/src/services/fleet/briefs/report.rs"
       ],
       "review": {
         "behaviors": [
@@ -514,14 +514,14 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/briefs.rs",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ]
     },
     "services/hub/cmd/brain/briefboard_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/briefs/mod.rs",
-        "services/hub-rs/src/services/briefs/document.rs",
-        "services/hub-rs/src/services/briefs/report.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs",
+        "services/hub-rs/src/services/fleet/briefs/report.rs"
       ],
       "review": {
         "behaviors": [
@@ -536,14 +536,14 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/briefs.rs",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ]
     },
     "services/hub/cmd/brain/briefcheck.go": {
       "replacement": [
-        "services/hub-rs/src/services/briefs/mod.rs",
-        "services/hub-rs/src/services/briefs/document.rs",
-        "services/hub-rs/src/services/briefs/report.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs",
+        "services/hub-rs/src/services/fleet/briefs/report.rs"
       ],
       "review": {
         "behaviors": [
@@ -560,14 +560,14 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/briefs.rs",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ]
     },
     "services/hub/cmd/brain/briefconfinement_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/briefs/mod.rs",
-        "services/hub-rs/src/services/briefs/document.rs",
-        "services/hub-rs/src/services/briefs/report.rs",
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs",
+        "services/hub-rs/src/services/fleet/briefs/report.rs",
         "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/image_preview.rs"
       ],
@@ -589,8 +589,8 @@
     },
     "services/hub/cmd/brain/briefresult.go": {
       "replacement": [
-        "services/hub-rs/src/services/briefs/report.rs",
-        "services/hub-rs/src/services/briefs/document.rs"
+        "services/hub-rs/src/services/fleet/briefs/report.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs"
       ],
       "review": {
         "behaviors": [
@@ -611,8 +611,8 @@
     },
     "services/hub/cmd/brain/briefresult_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/briefs/report.rs",
-        "services/hub-rs/src/services/briefs/document.rs"
+        "services/hub-rs/src/services/fleet/briefs/report.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs"
       ],
       "review": {
         "behaviors": [
@@ -1073,7 +1073,7 @@
       "replacement": [
         "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/lib/fileLock.ts",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ],
       "review": {
         "behaviors": [
@@ -1094,12 +1094,12 @@
         "apps/desktop/src/main/lib/fileLock.test.ts",
         "apps/desktop/src/main/lib/configLock.test.ts",
         "apps/desktop/src/main/services/configService.test.ts",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ]
     },
     "services/hub/cmd/brain/contexthealth_contract_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "contracts/context-health-cases.json"
       ],
       "review": {
@@ -1116,7 +1116,7 @@
       "sha256": "81a25ddd9d7847aff7913500d6538ba04d5a83c13560f5190d797b4e53fc8d2d",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/claudemon/src/providers/codex.rs",
         "apps/desktop/src/main/services/thresholdWatch.test.ts"
       ]
@@ -1272,8 +1272,8 @@
         "services/hub-rs/src/backend.rs",
         "services/hub-rs/src/services/agent_spawn.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/workflow_artifacts/mod.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
         "services/hub-rs/src/plugins/launch.rs"
       ],
       "review": "Mixed file ported, not blanket retired: private Node discovery/stdio/correlation/child-generation lifecycle disappears with owned Backend; desktop owner services, host-observed context, result capture, workflow observations and spawn admission remain in the listed Rust owners. New agent_spawn14 PASS pins Unicode scalar16000 echo without shortening engine prompt, once-only fallback after acknowledged unqueued launch, accepted receipt on message uncertainty, no fallback after unknown spawn, and forged owner refused before engine/worktree effects. Existing concrete tests cover real Git/template execution cwd and schema, failed post-acceptance tracking, result validation/review persistence, workflow events, heartbeat bounds and typed launch callback context/revocation. There is no replacement private subprocess.",
@@ -1343,8 +1343,8 @@
     },
     "services/hub/cmd/brain/desktopworkflow_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/workflow_artifacts/mod.rs",
-        "services/hub-rs/src/services/workflow_artifacts/state.rs"
+        "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
+        "services/hub-rs/src/services/fleet/workflow_artifacts/state.rs"
       ],
       "review": {
         "behaviors": [
@@ -1359,7 +1359,7 @@
       "sha256": "7098ae18a6f231d1eb2ab29d12c2f9d95864fc9ce443d41bd5710259511d3ebc",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/workflow_artifacts/mod.rs",
+        "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
         "services/hub-rs/tests/workflow_artifacts.rs"
       ]
     },
@@ -1425,7 +1425,7 @@
       "tests": [
         "services/hub-rs/src/services/topology/remote_dispatch/tests.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/lease_audit_tests.rs",
-        "services/hub-rs/src/services/wakes.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs",
         "apps/desktop/tests/integration/dispatchChain.integration.ts"
       ]
     },
@@ -1456,7 +1456,7 @@
       "tests": [
         "services/hub-rs/src/services/topology/remote_dispatch/tests.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/lease_audit_tests.rs",
-        "services/hub-rs/src/services/wakes.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs",
         "apps/desktop/tests/integration/dispatchChain.integration.ts"
       ]
     },
@@ -1859,10 +1859,10 @@
     },
     "services/hub/cmd/brain/finishwake.go": {
       "replacement": [
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/fleet_messages.rs",
-        "services/hub-rs/src/services/worker_results.rs",
-        "services/hub-rs/src/services/task_store.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs",
+        "services/hub-rs/src/services/fleet/worker_results.rs",
+        "services/hub-rs/src/services/fleet/task_store.rs"
       ],
       "review": {
         "behaviors": [
@@ -1881,16 +1881,16 @@
         "services/hub-rs/tests/wakes.rs",
         "services/hub-rs/tests/fleet_messages.rs",
         "services/hub-rs/tests/local_spawn.rs",
-        "services/hub-rs/src/services/wakes.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs",
         "services/hub-rs/tests/worker_results.rs"
       ]
     },
     "services/hub/cmd/brain/finishwake_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/fleet_messages.rs",
-        "services/hub-rs/src/services/worker_results.rs",
-        "services/hub-rs/src/services/task_store.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs",
+        "services/hub-rs/src/services/fleet/worker_results.rs",
+        "services/hub-rs/src/services/fleet/task_store.rs"
       ],
       "review": {
         "behaviors": [
@@ -1909,18 +1909,18 @@
         "services/hub-rs/tests/wakes.rs",
         "services/hub-rs/tests/fleet_messages.rs",
         "services/hub-rs/tests/local_spawn.rs",
-        "services/hub-rs/src/services/wakes.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs",
         "services/hub-rs/tests/worker_results.rs"
       ]
     },
     "services/hub/cmd/brain/fleet_workflows.go": {
       "replacement": [
         "services/hub-rs/src/services/shell/config.rs",
-        "services/hub-rs/src/services/workflows.rs",
-        "services/hub-rs/src/services/workflow_runtime.rs",
-        "services/hub-rs/src/services/manager_requests.rs",
-        "services/hub-rs/src/services/manager_replacements/messages.rs",
-        "services/hub-rs/src/services/desktop_workflows.rs",
+        "services/hub-rs/src/services/fleet/workflows.rs",
+        "services/hub-rs/src/services/fleet/workflow_runtime.rs",
+        "services/hub-rs/src/services/fleet/manager_requests.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements/messages.rs",
+        "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "review": {
@@ -1943,18 +1943,18 @@
         "services/hub-rs/tests/workflow_runtime.rs",
         "services/hub-rs/tests/task_store.rs",
         "services/hub-rs/tests/manager_replacements.rs",
-        "services/hub-rs/src/services/desktop_workflows.rs",
+        "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ]
     },
     "services/hub/cmd/brain/fleet_workflows_test.go": {
       "replacement": [
         "services/hub-rs/src/services/shell/config.rs",
-        "services/hub-rs/src/services/workflows.rs",
-        "services/hub-rs/src/services/workflow_runtime.rs",
-        "services/hub-rs/src/services/manager_requests.rs",
-        "services/hub-rs/src/services/manager_replacements/messages.rs",
-        "services/hub-rs/src/services/desktop_workflows.rs",
+        "services/hub-rs/src/services/fleet/workflows.rs",
+        "services/hub-rs/src/services/fleet/workflow_runtime.rs",
+        "services/hub-rs/src/services/fleet/manager_requests.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements/messages.rs",
+        "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "review": {
@@ -1978,16 +1978,16 @@
         "services/hub-rs/tests/workflow_runtime.rs",
         "services/hub-rs/tests/task_store.rs",
         "services/hub-rs/tests/manager_replacements.rs",
-        "services/hub-rs/src/services/desktop_workflows.rs",
+        "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ]
     },
     "services/hub/cmd/brain/fleetmsg.go": {
       "replacement": [
-        "services/hub-rs/src/services/fleet_messages.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs",
         "services/hub-rs/assets/fleet-messages.json",
-        "services/hub-rs/src/services/progress.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/progress.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "review": {
         "behaviors": [
@@ -2051,10 +2051,10 @@
     "services/hub/cmd/brain/fleetview.go": {
       "replacement": [
         "services/hub-rs/src/services/mod.rs",
-        "services/hub-rs/src/services/thresholds.rs",
-        "services/hub-rs/src/services/progress.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
+        "services/hub-rs/src/services/fleet/progress.rs",
         "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "review": {
         "behaviors": [
@@ -2074,7 +2074,7 @@
       "sha256": "9546561bbca1a77c086149fecbb32c467f4f535646a10ef2f9aec95e6a55147a",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/hub-rs/src/services/live_streams.rs",
         "services/hub-rs/tests/progress.rs",
         "services/hub-rs/tests/wakes.rs"
@@ -2431,13 +2431,13 @@
     },
     "services/hub/cmd/brain/headlessport_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/progress.rs",
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/progress.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/hub-rs/src/services/agent_ops.rs",
         "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/fleet_messages.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs",
         "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
         "services/hub-rs/src/services/image_preview.rs"
       ],
       "review": {
@@ -2467,7 +2467,7 @@
         "services/hub-rs/tests/local_spawn.rs",
         "services/hub-rs/tests/visible_terminal.rs",
         "services/hub-rs/tests/terminals.rs",
-        "services/hub-rs/src/services/thresholds.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
         "services/hub-rs/src/services/agent_ops.rs"
       ]
     },
@@ -2854,11 +2854,11 @@
     "services/hub/cmd/brain/managerrequests.go": {
       "replacement": [
         "services/hub-rs/src/services/shell/config.rs",
-        "services/hub-rs/src/services/workflows.rs",
-        "services/hub-rs/src/services/workflow_runtime.rs",
-        "services/hub-rs/src/services/manager_requests.rs",
-        "services/hub-rs/src/services/manager_replacements/messages.rs",
-        "services/hub-rs/src/services/desktop_workflows.rs",
+        "services/hub-rs/src/services/fleet/workflows.rs",
+        "services/hub-rs/src/services/fleet/workflow_runtime.rs",
+        "services/hub-rs/src/services/fleet/manager_requests.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements/messages.rs",
+        "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "review": {
@@ -2883,7 +2883,7 @@
         "services/hub-rs/tests/workflow_runtime.rs",
         "services/hub-rs/tests/task_store.rs",
         "services/hub-rs/tests/manager_replacements.rs",
-        "services/hub-rs/src/services/desktop_workflows.rs",
+        "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ]
     },
@@ -2990,7 +2990,7 @@
       "tests": [
         "services/hub-rs/src/services/topology/remote_dispatch/tests.rs",
         "services/hub-rs/src/services/topology/remote_dispatch/lease_audit_tests.rs",
-        "services/hub-rs/src/services/wakes.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs",
         "apps/desktop/tests/integration/dispatchChain.integration.ts"
       ]
     },
@@ -3426,8 +3426,8 @@
     "services/hub/cmd/brain/replacement_integration_test.go": {
       "reason": "The Electron manager handoff board (desktop.managerReplacement) was dropped with the desktop app; its Rust replacement service and embedded host were deleted. Startup settles handoffs an older build left open (ReplacementState::settle_abandoned) so no manager stays fenced.",
       "replacement": [
-        "services/hub-rs/src/services/manager_replacements.rs",
-        "services/hub-rs/src/services/manager_replacements/messages.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements/messages.rs",
         "contracts/backend-capabilities.json",
         "docs/architecture/domain-model.md"
       ],
@@ -3442,8 +3442,8 @@
     "services/hub/cmd/brain/replacementhost.go": {
       "reason": "The Electron manager handoff board (desktop.managerReplacement) was dropped with the desktop app; its Rust replacement service and embedded host were deleted. Startup settles handoffs an older build left open (ReplacementState::settle_abandoned) so no manager stays fenced.",
       "replacement": [
-        "services/hub-rs/src/services/manager_replacements.rs",
-        "services/hub-rs/src/services/manager_replacements/messages.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements/messages.rs",
         "contracts/backend-capabilities.json",
         "docs/architecture/domain-model.md"
       ],
@@ -3986,7 +3986,7 @@
       "replacement": [
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/workflow_artifacts/mod.rs",
+        "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/agent_ops.rs"
       ],
@@ -4017,7 +4017,7 @@
       "replacement": [
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/workflow_artifacts/mod.rs",
+        "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
         "services/hub-rs/src/services/agent_ops.rs"
       ],
@@ -4406,9 +4406,9 @@
     },
     "services/hub/cmd/brain/workerescalation.go": {
       "replacement": [
-        "services/hub-rs/src/services/worker_results.rs",
+        "services/hub-rs/src/services/fleet/worker_results.rs",
         "services/hub-rs/src/services/session_facade.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "review": {
         "behaviors": [
@@ -4431,9 +4431,9 @@
     },
     "services/hub/cmd/brain/workerescalation_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/worker_results.rs",
+        "services/hub-rs/src/services/fleet/worker_results.rs",
         "services/hub-rs/src/services/session_facade.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "review": {
         "behaviors": [
@@ -4456,8 +4456,8 @@
     },
     "services/hub/cmd/brain/workerfailure.go": {
       "replacement": [
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/fleet_messages.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs",
         "services/hub-rs/assets/fleet-messages.json"
       ],
       "review": {
@@ -4480,8 +4480,8 @@
     },
     "services/hub/cmd/brain/workerfailure_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/fleet_messages.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs",
         "services/hub-rs/assets/fleet-messages.json"
       ],
       "review": {

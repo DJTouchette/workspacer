@@ -294,7 +294,7 @@ impl Origin {
             .get("resultSchema")
             .filter(|schema| !schema.is_null())
         {
-            crate::services::worker_results::check_schema(schema)
+            crate::services::fleet::worker_results::check_schema(schema)
                 .map_err(|error| anyhow!(error))?;
         }
         let id = dispatch_id()?;
@@ -355,7 +355,7 @@ impl Origin {
             let mut wire=json!({"remoteOrigin":stamp,"cwd":actual,"provider":provider,"transport":"stream","skipPermissions":false});
             for key in ["message","label","model","modelIdentity","contextWindow","effort","role","capability","decisionId","exactModel","toolScope"]{if let Some(value)=params.get(key){wire[key]=value.clone();}}
             let booked=if let Some(booking)=&booking { let booked=booking.prepare(&record,&prepared).await?;wire["message"]=booked["renderedMessage"].clone();Some(booked) }else{None};
-            if let Some(schema)=&record.result_schema {let contract=crate::services::worker_results::result_contract(schema).map_err(|error|anyhow!(error))?;wire["message"]=format!("{}\n\n{contract}",wire["message"].as_str().unwrap_or("")).into();}
+            if let Some(schema)=&record.result_schema {let contract=crate::services::fleet::worker_results::result_contract(schema).map_err(|error|anyhow!(error))?;wire["message"]=format!("{}\n\n{contract}",wire["message"].as_str().unwrap_or("")).into();}
             let response=self.link.call(peer,"agents.spawn",wire.clone()).await?;
             let session=response["sessionId"].as_str().filter(|session|!session.is_empty()).ok_or_else(||anyhow!("remote admission uncertain; do not repeat spawn"))?;
             if (booking.is_some()||wire["message"].as_str().is_some_and(|message|!message.trim().is_empty()))&&response["messageQueued"]!=true{bail!("remote first-message delivery uncertain; do not repeat spawn or initial message")}

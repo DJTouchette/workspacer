@@ -1,6 +1,6 @@
 //! Bounded, one-way worker progress to its current parent. Session identity is
 //! provided by the trusted facade, never selected by an untrusted bus caller.
-use super::task_store::OwnerLookup;
+use crate::services::fleet::task_store::OwnerLookup;
 use anyhow::{Result, anyhow, bail};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ pub struct Progress {
     budgets: Mutex<HashMap<String, Budget>>,
     lookup: OwnerLookup,
     deliver: Deliver,
-    replacements: Option<Arc<super::manager_replacements::ReplacementState>>,
+    replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
     remote:
         Option<Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>>,
 }
@@ -50,7 +50,8 @@ pub(super) fn label(row: &Value) -> String {
 }
 pub fn message(row: &Value, note: &str, decision: bool) -> String {
     let entry = json!({"label":label(row),"sessionId":row["sessionId"],"cwd":row["cwd"],"note":note,"needsDecision":decision});
-    super::fleet_messages::build("progress", &[entry], false).expect("known progress message kind")
+    crate::services::fleet::fleet_messages::build("progress", &[entry], false)
+        .expect("known progress message kind")
 }
 
 impl Progress {
@@ -73,7 +74,7 @@ impl Progress {
     }
     pub fn with_replacements(
         mut self,
-        state: Arc<super::manager_replacements::ReplacementState>,
+        state: Arc<crate::services::fleet::manager_replacements::ReplacementState>,
     ) -> Self {
         self.replacements = Some(state);
         self
@@ -192,7 +193,7 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
     let Some(engine) = options.engine.clone() else {
         return options;
     };
-    let lookup = super::local_lookup(&options);
+    let lookup = crate::services::fleet::local_lookup(&options);
     let deliver = engine_delivery(&options, engine);
     let mut service = Progress::new(lookup, deliver);
     service.remote = options.remote_receiver.clone().map(|receiver| {
@@ -214,7 +215,7 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
     options
 }
 
-pub(super) fn engine_delivery(
+pub(crate) fn engine_delivery(
     options: &crate::Options,
     engine: claudemon::daemon::embedded::EmbeddedClient,
 ) -> Deliver {
@@ -224,7 +225,7 @@ pub(super) fn engine_delivery(
         let tracker = tracker.clone();
         Box::pin(async move {
             if let Some(tracker) = tracker {
-                let delivery = super::manager_replacements::messages::send_engine(
+                let delivery = crate::services::fleet::manager_replacements::messages::send_engine(
                     &engine,
                     &tracker,
                     &id,
@@ -233,11 +234,14 @@ pub(super) fn engine_delivery(
                 )
                 .await?;
                 return match delivery.outcome {
-                    super::manager_replacements::SendOutcome::Accepted => Ok(()),
-                    super::manager_replacements::SendOutcome::Rejected { reason, .. } => {
-                        Err(anyhow!("progress delivery rejected: {reason}"))
-                    }
-                    super::manager_replacements::SendOutcome::Uncertain(reason) => Err(anyhow!(
+                    crate::services::fleet::manager_replacements::SendOutcome::Accepted => Ok(()),
+                    crate::services::fleet::manager_replacements::SendOutcome::Rejected {
+                        reason,
+                        ..
+                    } => Err(anyhow!("progress delivery rejected: {reason}")),
+                    crate::services::fleet::manager_replacements::SendOutcome::Uncertain(
+                        reason,
+                    ) => Err(anyhow!(
                         "progress delivery outcome is unknown; do not retry automatically: {reason}"
                     )),
                 };

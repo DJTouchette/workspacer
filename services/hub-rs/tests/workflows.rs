@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
 use workspacer_hub::services::{
+    fleet::workflows::{WorkflowStore, validate_definition},
     shell::config::Config,
-    workflows::{WorkflowStore, validate_definition},
     workspace::library::Library,
 };
 fn fixture_cwd(dir: &tempfile::TempDir) -> String {

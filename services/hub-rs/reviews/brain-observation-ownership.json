@@ -27,11 +27,11 @@
       "status": "ported",
       "sha256": "7098ae18a6f231d1eb2ab29d12c2f9d95864fc9ce443d41bd5710259511d3ebc",
       "replacement": [
-        "services/hub-rs/src/services/workflow_artifacts/mod.rs",
-        "services/hub-rs/src/services/workflow_artifacts/state.rs"
+        "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
+        "services/hub-rs/src/services/fleet/workflow_artifacts/state.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/workflow_artifacts/mod.rs",
+        "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
         "services/hub-rs/tests/workflow_artifacts.rs"
       ],
       "review": {
@@ -57,7 +57,7 @@
   "readyToStage": [
     "services/hub-rs/src/services/mod.rs",
     "services/hub-rs/tests/analytics.rs",
-    "services/hub-rs/src/services/workflow_artifacts/mod.rs",
+    "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
     ".rivet/context/domains/usage-accounting.md",
     ".rivet/learnings/2026-09-29-catalog-analytics-must-not-claim-a-desktop-owned-ef00c7.md",
     ".rivet/learnings/2026-09-29-hub-dependency-edges-must-be-mirrored-in-the-nat-605e6c.md",

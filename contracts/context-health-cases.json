@@ -9,7 +9,7 @@
         ],
         "loaders": [
           "apps/desktop/src/main/services/thresholdWatch.test.ts::formatPctCases",
-          "services/hub-rs/src/services/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"
+          "services/hub-rs/src/services/fleet/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"
         ],
         "referenceLoaders": [
           "services/hub/cmd/brain/contexthealth_contract_test.go::FormatPctCases"
@@ -22,7 +22,7 @@
         ],
         "loaders": [
           "apps/desktop/src/main/services/thresholdWatch.test.ts::unsupportedProviders",
-          "services/hub-rs/src/services/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"
+          "services/hub-rs/src/services/fleet/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"
         ],
         "referenceLoaders": [
           "services/hub/cmd/brain/contexthealth_contract_test.go::UnsupportedProviders"
@@ -39,7 +39,7 @@
         "loaders": [
           "services/claudemon/src/providers/codex.rs::cumulativeCodex",
           "apps/desktop/src/main/services/thresholdWatch.test.ts::cumulativeCodex",
-          "services/hub-rs/src/services/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"
+          "services/hub-rs/src/services/fleet/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"
         ],
         "referenceLoaders": [
           "services/hub/cmd/brain/contexthealth_contract_test.go::CumulativeCodex"

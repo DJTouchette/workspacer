@@ -3,7 +3,7 @@ title: Task CAS revisions include telemetry; periodic observers must deduplicate
 date: 2026-09-28
 suggested_doc: fleet-manager
 related_paths:
-  - services/hub-rs/src/services/task_store/admission.rs
+  - services/hub-rs/src/services/fleet/task_store/admission.rs
   - apps/desktop/src/main/services/dispatchHistoryStore.ts
 promoted: false
 ---

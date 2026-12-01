@@ -7,9 +7,9 @@ use crate::{
     services::{
         agent_lifecycle::Operation,
         dispatch_templates,
+        fleet::task_store,
+        fleet::workflow_runtime::{Admission, WorkflowRuntime},
         platform::paths,
-        task_store,
-        workflow_runtime::{Admission, WorkflowRuntime},
         workspace::library::Library,
     },
 };
@@ -92,7 +92,7 @@ pub(crate) struct Paired {
     library: Library,
     hub: Handle,
     proxies: Arc<std::sync::RwLock<std::collections::BTreeMap<String, Value>>>,
-    replacements: Option<Arc<crate::services::manager_replacements::ReplacementState>>,
+    replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
     closing: AtomicBool,
     active: AtomicUsize,
     idle: tokio::sync::Notify,
@@ -548,7 +548,7 @@ pub(crate) fn result_entry(
             .unwrap_or("")
             .to_owned();
         // Remote assertions are text, never local validated result authority.
-        if let Some(escalation) = crate::services::worker_results::read_escalation(&reply) {
+        if let Some(escalation) = crate::services::fleet::worker_results::read_escalation(&reply) {
             if let Some(value) = escalation.json {
                 entry["escalation"] = value.into();
             }
@@ -558,7 +558,7 @@ pub(crate) fn result_entry(
         }
         if entry.get("escalation").is_none() {
             if let Some(schema) = &record.result_schema {
-                let result = crate::services::worker_results::read_result(&reply, schema);
+                let result = crate::services::fleet::worker_results::read_result(&reply, schema);
                 if let Some(value) = result.json {
                     entry["result"] = value.into();
                 }

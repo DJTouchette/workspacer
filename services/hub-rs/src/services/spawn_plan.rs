@@ -485,11 +485,13 @@ pub fn resolve(
     }
     let mut contracts = Vec::new();
     if !manager && !text(params, "parentSessionId").trim().is_empty() {
-        contracts.push(super::worker_results::ESCALATION_CONTRACT.to_owned());
+        contracts.push(crate::services::fleet::worker_results::ESCALATION_CONTRACT.to_owned());
     }
     if let Some(schema) = params.get("resultSchema").filter(|v| !v.is_null()) {
-        contracts
-            .push(super::worker_results::result_contract(schema).map_err(|error| anyhow!(error))?);
+        contracts.push(
+            crate::services::fleet::worker_results::result_contract(schema)
+                .map_err(|error| anyhow!(error))?,
+        );
         metadata["resultSchema"] = schema.clone();
     }
     if !contracts.is_empty() {

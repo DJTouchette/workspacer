@@ -32,7 +32,7 @@
       "replacement": [
         "services/hub-rs/src/services/shell/config.rs",
         "apps/desktop/src/main/lib/fileLock.ts",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ],
       "tests": [
         "services/hub-rs/src/services/shell/config.rs",
@@ -40,7 +40,7 @@
         "apps/desktop/src/main/lib/fileLock.test.ts",
         "apps/desktop/src/main/lib/configLock.test.ts",
         "apps/desktop/src/main/services/configService.test.ts",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ],
       "review": {
         "behaviors": [

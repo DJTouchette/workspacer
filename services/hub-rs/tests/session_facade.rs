@@ -638,7 +638,7 @@ async fn worker_escalation_survives_facade_preparation_and_profile_prompt_forms(
     assert!(expected.len() > 900);
     assert!(captured["literalCount"].as_u64().unwrap() > 5);
     assert_eq!(
-        workspacer_hub::services::worker_results::ESCALATION_CONTRACT,
+        workspacer_hub::services::fleet::worker_results::ESCALATION_CONTRACT,
         expected
     );
     let mut checked = 0;

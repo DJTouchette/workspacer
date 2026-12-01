@@ -1,6 +1,6 @@
 //! One-shot host observations. Cumulative usage never substitutes for a
 //! correlated runtime context sample; epoch identity survives JSON precision.
-use super::{progress::Deliver, task_store::OwnerLookup};
+use crate::services::{fleet::progress::Deliver, fleet::task_store::OwnerLookup};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -235,7 +235,7 @@ pub struct Thresholds {
     lookup: OwnerLookup,
     deliver: Deliver,
     stopped: tokio::sync::watch::Sender<bool>,
-    replacements: Option<Arc<super::manager_replacements::ReplacementState>>,
+    replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
 }
 impl Thresholds {
     pub fn new(lookup: OwnerLookup, deliver: Deliver) -> Arc<Self> {
@@ -373,13 +373,15 @@ impl Thresholds {
             let Some(target)=(self.lookup)(&watch.session_id)else{return false};
             if ended(&target)||(self.lookup)(&watch.watcher_session_id).is_none_or(|row|ended(&row)){return false;}
             let Some(crossed)=watch.crossing(&target,now)else{return true};
-            let label=super::progress::label(&target);
+            let label=crate::services::fleet::progress::label(&target);
             fired.entry(watch.watcher_session_id.clone()).or_default().push(json!({"label":label,"sessionId":watch.session_id,"cwd":target["cwd"],"crossed":crossed}));false
         });
         }
         for (parent, mut entries) in fired {
             entries.sort_by(|a, b| text(a, "sessionId").cmp(text(b, "sessionId")));
-            let Ok(message) = super::fleet_messages::build("threshold", &entries, false) else {
+            let Ok(message) =
+                crate::services::fleet::fleet_messages::build("threshold", &entries, false)
+            else {
                 continue;
             };
             let recipient = match &self.replacements {
@@ -439,8 +441,8 @@ pub(crate) fn install(
         return (options, None, None);
     };
     let mut service = Thresholds::new(
-        super::local_lookup(&options),
-        super::progress::engine_delivery(&options, engine),
+        crate::services::fleet::local_lookup(&options),
+        crate::services::fleet::progress::engine_delivery(&options, engine),
     );
     Arc::get_mut(&mut service).unwrap().replacements = options.replacements.clone();
     let handler = service.clone();
@@ -551,11 +553,11 @@ mod tests {
     #[tokio::test]
     async fn shared_context_contract_does_not_launder_cumulative_usage() {
         let corpus: Value = serde_json::from_str(include_str!(
-            "../../../../contracts/context-health-cases.json"
+            "../../../../../contracts/context-health-cases.json"
         ))
         .unwrap();
         for block in ["formatPctCases", "unsupportedProviders", "cumulativeCodex"] {
-            assert!(corpus["vocabulary"]["blocks"][block]["loaders"].as_array().unwrap().iter().any(|loader|loader == "services/hub-rs/src/services/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"),"Rust watch consumer missing from {block} contract");
+            assert!(corpus["vocabulary"]["blocks"][block]["loaders"].as_array().unwrap().iter().any(|loader|loader == "services/hub-rs/src/services/fleet/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"),"Rust watch consumer missing from {block} contract");
         }
         assert_eq!(corpus["formatPctCases"].as_array().unwrap().len(), 10);
         for case in corpus["formatPctCases"].as_array().unwrap() {

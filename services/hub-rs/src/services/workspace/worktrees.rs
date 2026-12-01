@@ -313,7 +313,10 @@ fn lookup<'a>(map: &'a Value, dir: &Path) -> Option<&'a Value> {
     map.as_object()?
         .iter()
         .find(|(candidate, _)| {
-            crate::services::task_store::project::same_cwd(candidate, dir.to_str().unwrap_or(""))
+            crate::services::fleet::task_store::project::same_cwd(
+                candidate,
+                dir.to_str().unwrap_or(""),
+            )
         })
         .map(|(_, value)| value)
 }

@@ -1,4 +1,5 @@
 //! Host-owned services, shared by embedded and standalone runtimes.
+pub mod fleet;
 pub mod topology;
 /// Kept at the old path for the native app (`PowerProvider`).
 pub use topology::machine_power;
@@ -6,23 +7,17 @@ pub mod accounts;
 pub mod agent_lifecycle;
 pub mod agent_ops;
 pub mod agent_spawn;
-pub mod briefs;
-pub mod desktop_workflows;
 pub mod discovery;
 pub mod dispatch_templates;
 pub mod external_claudemon;
-pub mod fleet_messages;
 pub mod harness_binaries;
 pub mod image_preview;
 pub mod kept_sessions;
 pub mod launch_instructions;
 pub mod live_controls;
-pub mod manager_replacements;
-pub mod manager_requests;
 pub mod message_queue;
 pub mod models;
 pub mod platform;
-pub mod progress;
 pub mod roster;
 pub mod scheduling;
 pub mod session_archive;
@@ -33,33 +28,12 @@ pub mod sessions;
 pub mod shell;
 pub mod snapshots;
 pub mod spawn_plan;
-pub mod task_store;
 pub mod terminals;
-pub mod thresholds;
 pub mod uploads;
 pub mod usage;
-pub mod wakes;
-pub mod worker_results;
-pub mod workflow_artifacts;
-pub mod workflow_runtime;
-pub mod workflows;
 pub mod workspace;
 use crate::{Handle, Options};
 use std::{path::PathBuf, sync::Arc};
-
-pub(crate) fn local_lookup(options: &Options) -> task_store::OwnerLookup {
-    let rows = options.session_snapshots.clone();
-    let lifecycle = options.launch_lifecycle.clone();
-    let replacements = options.replacements.clone();
-    Arc::new(move |id| {
-        let row = rows.read().unwrap().get(id).cloned()?;
-        Some(snapshots::with_host_metadata(
-            row,
-            lifecycle.as_deref(),
-            replacements.as_deref(),
-        ))
-    })
-}
 
 /// Minutes a quiet Claude or Codex session keeps its process when hub config
 /// does not set `sessions.idleShutdownMinutes`.
@@ -196,7 +170,7 @@ pub(crate) fn install_config(
     if let Some(home) = options.home_dir.clone() {
         options = discovery::install(options, home.clone());
         options = shell::ui_assets::install(options, home.clone(), directory.clone());
-        options = briefs::install(options, handle.clone());
+        options = fleet::briefs::install(options, handle.clone());
     }
     options = workspace::worktrees::install(options, config.clone());
     let pull_requests = Arc::new(workspace::pull_requests::Service::new(
@@ -207,9 +181,10 @@ pub(crate) fn install_config(
     ));
     options.pull_requests = Some(pull_requests.clone());
     options = workspace::pull_requests::install(options, pull_requests);
-    let replacements =
-        manager_replacements::ReplacementState::open(directory.join("manager-replacements.json"))?;
-    options.message_tracker = Some(manager_replacements::MessageTracker::new(
+    let replacements = fleet::manager_replacements::ReplacementState::open(
+        directory.join("manager-replacements.json"),
+    )?;
+    options.message_tracker = Some(fleet::manager_replacements::MessageTracker::new(
         replacements.clone(),
     ));
     options.replacements = Some(replacements);
@@ -231,12 +206,12 @@ pub(crate) fn install_config(
             options.analytics_watcher = Some(watcher);
         }
     }
-    let owner = local_lookup(&options);
-    let definitions = Arc::new(workflows::WorkflowStore::new(
+    let owner = fleet::local_lookup(&options);
+    let definitions = Arc::new(fleet::workflows::WorkflowStore::new(
         directory.clone(),
         config.clone(),
     ));
-    let tasks = Arc::new(task_store::TaskStore::open(
+    let tasks = Arc::new(fleet::task_store::TaskStore::open(
         directory.join("dispatch-history.json"),
     )?);
     options
@@ -244,7 +219,7 @@ pub(crate) fn install_config(
         .as_ref()
         .unwrap()
         .settle_abandoned(&tasks)?;
-    let workflow = Arc::new(workflow_runtime::WorkflowRuntime::new(
+    let workflow = Arc::new(fleet::workflow_runtime::WorkflowRuntime::new(
         definitions,
         tasks,
         owner,

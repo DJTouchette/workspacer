@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
-use workspacer_hub::services::{manager_replacements::ReplacementState, task_store::TaskStore};
+use workspacer_hub::services::{
+    fleet::manager_replacements::ReplacementState, fleet::task_store::TaskStore,
+};
 fn operation() -> Value {
     json!({"operationId":uuid::Uuid::new_v4().to_string(),"sourceSessionId":"old","successorSessionId":"new","paneId":"pane","workspaceId":"workspace","phase":"preparing","createdAt":1,"updatedAt":1,"committed":false,"bound":false,"artifactPath":"/project/.workspacer/handoff.json","workerIds":["worker"],"taskIds":["task"],"deliveries":[],"launch":{"options":{"manager":true,"toolScope":"operator","cwd":"/project","provider":"codex","transport":"stream"},"grants":"identity"},"metadata":[{"sessionId":"old","cwd":"/project","isWakeTarget":true},{"sessionId":"worker","cwd":"/project","parentSessionId":"old"}],"signatures":{},"finishes":{}})
 }

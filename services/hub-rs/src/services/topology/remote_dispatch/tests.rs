@@ -752,7 +752,7 @@ async fn paired_workflow_books_local_proxy_before_remote_execution_and_unknown_i
     assert_ne!(result["sessionId"], result["remoteSessionId"]);
     assert_ne!(result["dispatchId"], result["remoteDispatchId"]);
     assert_eq!(result["executionTarget"], "paired");
-    let history = crate::services::task_store::TaskStore::open(
+    let history = crate::services::fleet::task_store::TaskStore::open(
         local_root.path().join("dispatch-history.json"),
     )
     .unwrap();
@@ -839,8 +839,8 @@ fn pairing_identity_changes_with_credential_and_rejects_url_authority() {
 #[test]
 fn paired_result_validation_uses_local_schema_and_rejects_peer_claimed_result_authority() {
     use crate::services::{
-        shell::config::Config, task_store::TaskStore, workflow_runtime::WorkflowRuntime,
-        workflows::WorkflowStore,
+        fleet::task_store::TaskStore, fleet::workflow_runtime::WorkflowRuntime,
+        fleet::workflows::WorkflowStore, shell::config::Config,
     };
     let root = tempfile::tempdir().unwrap();
     let owner = json!({"sessionId":"manager","isWakeTarget":true,"status":"running"});

@@ -8,7 +8,7 @@ pub struct Watcher {
     home: PathBuf,
     cancelled: tokio::sync::watch::Sender<bool>,
     lifecycle: Option<Arc<crate::services::agent_lifecycle::Lifecycle>>,
-    replacements: Option<Arc<crate::services::manager_replacements::ReplacementState>>,
+    replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
 }
 impl Watcher {
     pub fn new(

@@ -11,12 +11,12 @@ use std::{
 use workspacer_hub::services::{
     agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation},
     agent_spawn::SpawnCoordinator,
+    fleet::task_store::TaskStore,
+    fleet::workflow_runtime::WorkflowRuntime,
+    fleet::workflows::WorkflowStore,
     shell::config::Config,
     spawn_plan::Plan,
-    task_store::TaskStore,
     usage::routing::RoutingService,
-    workflow_runtime::WorkflowRuntime,
-    workflows::WorkflowStore,
     workspace::worktrees::Worktrees,
 };
 #[derive(Default)]
@@ -847,7 +847,7 @@ async fn symlink_project_workflow_spawns_with_canonical_or_legacy_manager_and_ta
                     })
                     .unwrap();
                 params["expectedTaskRevision"] =
-                    json!(workspacer_hub::services::task_store::revision(
+                    json!(workspacer_hub::services::fleet::task_store::revision(
                         &fixture
                             .coordinator
                             .workflow

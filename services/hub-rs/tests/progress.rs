@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use workspacer_hub::services::progress::{Deliver, Progress, flatten_note};
+use workspacer_hub::services::fleet::progress::{Deliver, Progress, flatten_note};
 
 fn fixture(
     fail: bool,
