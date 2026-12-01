@@ -6,6 +6,7 @@ related_paths:
   - "services/claudemon/src/store/schema.rs"
   - "services/claudemon/src/daemon/mod.rs"
   - "services/claudemon/src/session/store.rs"
+  - "services/claudemon/src/session/store/registry.rs"
   - "services/claudemon/src/session/state.rs"
 owner: Damien Touchette
 last_reviewed: 2026-11-01
