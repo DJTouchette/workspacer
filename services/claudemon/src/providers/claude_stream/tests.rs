@@ -431,7 +431,9 @@ fn the_cli_reported_permission_mode_is_mirrored_on_the_session() {
                        "permissionMode": "acceptEdits" }),
     );
     assert_eq!(mode(&l).as_deref(), Some("acceptEdits"));
-    let wire = serde_json::to_value(l.store.get("sid-e").unwrap()).unwrap();
+    let wire =
+        crate::session::snapshot::SessionSnapshot::from_state(&l.store.get("sid-e").unwrap(), None)
+            .to_value();
     assert_eq!(wire["permission_mode"], "acceptEdits");
 }
 

@@ -9,7 +9,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::session::{usage, SessionState};
+use crate::session::{
+    snapshot::{SessionSnapshot, SessionUpdateFrame},
+    usage, SessionState,
+};
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct ListSessionsQuery {
@@ -32,39 +35,37 @@ pub(super) struct ListSessionsQuery {
     pub(super) include_empty: bool,
 }
 
-/// The daemon-owned session publication shape. The canonical request rides on
-/// `SessionState` itself; the resolved window is deliberately derived from the
-/// exact same owner resolver as `usage.context_limit`, never from an occupancy
-/// percentage or a downstream guess.
-pub(super) fn published_session_value(state: &SessionState, usage: &usage::Usage) -> Value {
-    let mut value = serde_json::to_value(state).unwrap_or(Value::Null);
-    if let (Some(object), Some(window)) = (value.as_object_mut(), usage.context_limit) {
-        object.insert("resolved_context_window".into(), Value::from(window));
-    }
-    // When the session's prompt cache expires, from the same fold as `usage`
-    // plus the live feed. Clients judge warm/cold against their own clock.
-    if let (Some(object), Some(cache)) = (
-        value.as_object_mut(),
-        crate::session::prompt_cache::derive(state, usage),
-    ) {
-        object.insert(
-            "prompt_cache".into(),
-            serde_json::to_value(cache).unwrap_or(Value::Null),
-        );
-    }
-    value
+/// A REST row (`GET /sessions`, `GET /sessions/:id`): the [`SessionSnapshot`]
+/// with what the usage fold derives (`resolved_context_window`, from the exact
+/// same owner resolver as `usage.context_limit`, never from an occupancy
+/// percentage or a downstream guess; and `prompt_cache`, from the same fold
+/// plus the live feed — clients judge warm/cold against their own clock), the
+/// fold itself as `usage`, and the archived flag.
+pub(super) fn session_row(state: &SessionState, usage: &usage::Usage, archived: bool) -> Value {
+    SessionSnapshot::from_state(state, Some(usage))
+        .with_usage(usage)
+        .with_archived(archived)
+        .to_value()
+}
+
+/// A `state_only` list row: retained state only, no transcript-derived extras.
+pub(super) fn state_only_row(state: &SessionState, archived: bool) -> Value {
+    SessionSnapshot::from_state(state, None)
+        .with_archived(archived)
+        .to_value()
 }
 
 pub(super) fn serialize_session_update(
     update: crate::session::store::SessionUpdate,
 ) -> serde_json::Result<String> {
     let usage = usage::usage_for_session(&update.state);
-    let state = published_session_value(&update.state, &usage);
-    let mut value = serde_json::to_value(update)?;
-    if let Some(object) = value.as_object_mut() {
-        object.insert("state".into(), state);
-    }
-    serde_json::to_string(&value)
+    let frame = SessionUpdateFrame {
+        session_id: &update.session_id,
+        event: &update.event,
+        state: SessionSnapshot::from_state(&update.state, Some(&usage)),
+    };
+    // Through a `Value`, like every other route, so keys are sorted.
+    serde_json::to_string(&serde_json::to_value(&frame)?)
 }
 
 pub(super) async fn list_sessions(
@@ -99,23 +100,11 @@ pub(super) async fn list_sessions(
                 if state.is_empty_stopped() && !include_empty {
                     return None;
                 }
-                let mut v = if state_only {
-                    serde_json::to_value(&state).unwrap_or(Value::Null)
+                Some(if state_only {
+                    state_only_row(&state, archived)
                 } else {
-                    let u = usage::usage_for_session(&state);
-                    let mut v = published_session_value(&state, &u);
-                    if let Some(obj) = v.as_object_mut() {
-                        obj.insert(
-                            "usage".to_string(),
-                            serde_json::to_value(&u).unwrap_or(Value::Null),
-                        );
-                    }
-                    v
-                };
-                if let Some(obj) = v.as_object_mut() {
-                    obj.insert("archived".to_string(), Value::Bool(archived));
-                }
-                Some(v)
+                    session_row(&state, &usage::usage_for_session(&state), archived)
+                })
             })
             .collect()
     })
@@ -159,15 +148,7 @@ pub(super) async fn get_session(
             let u = tokio::task::spawn_blocking(move || usage::usage_for_session(&for_usage))
                 .await
                 .unwrap_or_default();
-            let mut v = published_session_value(&state, &u);
-            if let Some(obj) = v.as_object_mut() {
-                obj.insert(
-                    "usage".to_string(),
-                    serde_json::to_value(&u).unwrap_or(Value::Null),
-                );
-                obj.insert("archived".to_string(), Value::Bool(archived));
-            }
-            Json(v).into_response()
+            Json(session_row(&state, &u, archived)).into_response()
         }
         // Evicted from memory (stopped and idle past the archive window) but
         // still in permanent history: answer with the sparse stopped row, so a
@@ -222,19 +203,8 @@ mod tests {
             .into_iter()
             .map(|case| {
                 let value = match case.surface {
-                    Surface::Get => {
-                        let mut v = published_session_value(&case.state, &case.usage);
-                        let obj = v.as_object_mut().unwrap();
-                        obj.insert("usage".into(), serde_json::to_value(&case.usage).unwrap());
-                        obj.insert("archived".into(), Value::Bool(case.archived));
-                        v
-                    }
-                    Surface::StateOnly => {
-                        let mut v = serde_json::to_value(&case.state).unwrap();
-                        let obj = v.as_object_mut().unwrap();
-                        obj.insert("archived".into(), Value::Bool(case.archived));
-                        v
-                    }
+                    Surface::Get => session_row(&case.state, &case.usage, case.archived),
+                    Surface::StateOnly => state_only_row(&case.state, case.archived),
                     Surface::Update => serde_json::from_str(
                         &serialize_session_update(crate::session::store::SessionUpdate {
                             session_id: case.state.session_id.clone(),

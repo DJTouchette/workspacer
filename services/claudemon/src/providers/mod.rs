@@ -2349,7 +2349,11 @@ mod tests {
             &mut SessionMode::Input,
             &mut UsageAcc::new(),
         );
-        let state = serde_json::to_value(store.get("s-cmd").unwrap()).unwrap();
+        let state = crate::session::snapshot::SessionSnapshot::from_state(
+            &store.get("s-cmd").unwrap(),
+            None,
+        )
+        .to_value();
         assert_eq!(
             state["slash_commands"],
             serde_json::json!([{ "name": "compact", "insert": "/compact", "kind": "command" }])
@@ -2364,7 +2368,12 @@ mod tests {
         let mut acc = UsageAcc::new();
         let mut mode = SessionMode::Input;
         let menu = |store: &SessionStore| {
-            serde_json::to_value(store.get("s-mcp").unwrap()).unwrap()["slash_commands"].clone()
+            crate::session::snapshot::SessionSnapshot::from_state(
+                &store.get("s-mcp").unwrap(),
+                None,
+            )
+            .to_value()["slash_commands"]
+                .clone()
         };
         // `commands_changed` as CLI 2.1.332 sends it once a server connects,
         // before any turn (and so before any init frame).
@@ -2422,7 +2431,12 @@ mod tests {
         let mut acc = UsageAcc::new();
         let mut mode = SessionMode::Input;
         let menu = |store: &SessionStore| {
-            serde_json::to_value(store.get("s-colon").unwrap()).unwrap()["slash_commands"].clone()
+            crate::session::snapshot::SessionSnapshot::from_state(
+                &store.get("s-colon").unwrap(),
+                None,
+            )
+            .to_value()["slash_commands"]
+                .clone()
         };
         apply_updates(
             &store,
