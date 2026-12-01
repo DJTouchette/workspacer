@@ -661,7 +661,6 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     assert!(delegated.is_subset(&catalog));
     assert!(main.is_disjoint(&catalog));
     assert!(main.contains("fs.readImage") && !delegated.contains("fs.readImage"));
-    assert!(main.contains("agents.summarizeStatus") && !full.contains("agents.summarizeStatus"));
     for methods in [&full, &catalog] {
         assert!(methods.contains("brain.info"));
     }
@@ -675,7 +674,7 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     // the frozen Electron app still declares the old name.
     assert_eq!(
         rows.len(),
-        38,
+        33,
         "review the declared overlap contract, do not silently shrink it"
     );
     let allowed: BTreeSet<String> = rows

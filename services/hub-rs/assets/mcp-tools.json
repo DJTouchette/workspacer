@@ -966,14 +966,6 @@
       "name": "list_dispatch_targets"
     },
     {
-      "description": "Read origin dispatch records, including uncertain admission and delivery. Do not repeat a spawn whose admission is unknown.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "type": "object"
-      },
-      "name": "list_dispatches"
-    },
-    {
       "description": "List files and directories at a host path (gitignore-aware), for an editor-style file tree.",
       "inputSchema": {
         "additionalProperties": false,
@@ -3165,27 +3157,6 @@
       "name": "start_workflow"
     },
     {
-      "description": "On demand: summarize what a visible agent is doing from bounded task and recent text. Uses the source hub's configured CLI provider/model; requires a compatible desktop and daemon there. Availability status is not worker lifecycle. Never poll this tool or substitute it for direct blocked/completion evidence or the final worker report. Include hub from list_agents for remote sessions.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "hub": {
-            "description": "the peer hub this session lives on — the hub field on its list_agents row; omit for a local session",
-            "type": "string"
-          },
-          "sessionId": {
-            "description": "Session id from list_agents; include its hub for a remote session",
-            "type": "string"
-          }
-        },
-        "required": [
-          "sessionId"
-        ],
-        "type": "object"
-      },
-      "name": "summarize_agent_status"
-    },
-    {
       "description": "Type raw bytes into a session's terminal (PTY) — e.g. a command followed by a carriage return (\\r), or Ctrl-C (\\u0003).",
       "inputSchema": {
         "additionalProperties": false,
@@ -3690,27 +3661,6 @@
         "type": "object"
       },
       "name": "signal"
-    },
-    {
-      "description": "On demand: summarize what a visible agent is doing from bounded task and recent text. Uses the source hub's configured CLI provider/model; requires a compatible desktop and daemon there. Availability status is not worker lifecycle. Never poll this tool or substitute it for direct blocked/completion evidence or the final worker report. Include hub from list_agents for remote sessions.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "hub": {
-            "description": "the peer hub this session lives on — the hub field on its list_agents row; omit for a local session",
-            "type": "string"
-          },
-          "sessionId": {
-            "description": "Session id from list_agents; include its hub for a remote session",
-            "type": "string"
-          }
-        },
-        "required": [
-          "sessionId"
-        ],
-        "type": "object"
-      },
-      "name": "summarize_agent_status"
     }
   ],
   "view": [
@@ -3858,27 +3808,6 @@
         "type": "object"
       },
       "name": "report_progress"
-    },
-    {
-      "description": "On demand: summarize what a visible agent is doing from bounded task and recent text. Uses the source hub's configured CLI provider/model; requires a compatible desktop and daemon there. Availability status is not worker lifecycle. Never poll this tool or substitute it for direct blocked/completion evidence or the final worker report. Include hub from list_agents for remote sessions.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "hub": {
-            "description": "the peer hub this session lives on — the hub field on its list_agents row; omit for a local session",
-            "type": "string"
-          },
-          "sessionId": {
-            "description": "Session id from list_agents; include its hub for a remote session",
-            "type": "string"
-          }
-        },
-        "required": [
-          "sessionId"
-        ],
-        "type": "object"
-      },
-      "name": "summarize_agent_status"
     }
   ]
 }

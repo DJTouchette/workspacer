@@ -141,20 +141,9 @@ pub(super) fn offered(scope: Scope, available: &BTreeSet<String>) -> BTreeMap<St
     let mut allowed: BTreeSet<String> = CATALOG.iter().map(|method| (*method).into()).collect();
     if scope == Scope::Full {
         allowed.extend(FULL.iter().map(|method| (*method).into()));
-        let vocabulary: serde_json::Value =
-            serde_json::from_str(include_str!("../../assets/hub-vocabulary.json")).unwrap();
-        allowed.extend(
-            vocabulary["methods"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|method| {
-                    method
-                        .as_str()
-                        .filter(|method| method.starts_with("desktop."))
-                        .map(str::to_string)
-                }),
-        );
+        // The owner-only methods (once `desktop.*`): the full relay offers
+        // them, and the central hub still answers them only to its owner.
+        allowed.extend(crate::auth::owner_methods().map(str::to_string));
     }
     let mut methods = allowed
         .into_iter()

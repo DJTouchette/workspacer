@@ -618,7 +618,6 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "fleet.tasks"
             | "fleet.workers"
             | "fleet.managers"
-            | "fleet.dispatches"
             | "routing.preferences.get"
             | "routing.preview"
     )

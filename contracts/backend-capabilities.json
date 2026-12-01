@@ -218,6 +218,9 @@
       "reason": "Merged into sessions.snapshots, which the same handler answered with the same rows (domain model, section 5a: one name per method).",
       "mergedInto": "sessions.snapshots"
     },
+    "agents.summarizeStatus": {
+      "reason": "Only the Electron main process answered it; no Rust handler serves it, and its MCP tool summarize_agent_status always reported it unavailable, so both are removed (domain model, section 5)."
+    },
     "app.supervisorHome": {
       "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
     },
@@ -333,6 +336,9 @@
     },
     "federation.savePeersConfig": {
       "reason": "Electron-only federation peer config editor, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "fleet.dispatches": {
+      "reason": "Only the Electron main process answered it; no Rust handler serves it, and its MCP tool list_dispatches always failed, so both are removed (domain model, section 5)."
     },
     "git.commitNumstat": {
       "reason": "Electron-only sharing info, usage pacing schedule and commit numstat views, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."

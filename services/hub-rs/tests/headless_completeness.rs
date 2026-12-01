@@ -129,14 +129,10 @@ static ENGINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Vocabulary methods no Rust owner registers in the standalone composition.
 /// `fleet.selectDispatchModel` exists only with a workers-only pairing
-/// (`Paired::install`). The other two were answered by the Electron main
-/// process; their MCP tools (`summarize_agent_status`, `list_dispatches`) now
-/// report the method unavailable. Shrink this list, never grow it.
-const UNOWNED: &[&str] = &[
-    "agents.summarizeStatus",
-    "fleet.dispatches",
-    "fleet.selectDispatchModel",
-];
+/// (`Paired::install`). (agents.summarizeStatus and fleet.dispatches, which
+/// only the Electron main process answered, left the vocabulary with their
+/// MCP tools.) Shrink this list, never grow it.
+const UNOWNED: &[&str] = &["fleet.selectDispatchModel"];
 
 /// The production registration is the Published Language: building it
 /// proves no method has two owners (`Options::handler` panics on a duplicate,

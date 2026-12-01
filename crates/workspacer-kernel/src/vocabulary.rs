@@ -11,7 +11,6 @@ pub const VOCABULARY_VERSION: u64 = 1;
 pub const ALL_METHODS: &[&str] = &[
     methods::AGENTS_DISPATCH_PREPARE,
     methods::AGENTS_DISPATCH_REPLAY,
-    methods::AGENTS_SUMMARIZE_STATUS,
     methods::ANALYTICS_RECENT,
     methods::ANALYTICS_SUMMARY,
     methods::FS_CWD,
@@ -36,7 +35,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FILES_UPLOAD,
     methods::FLEET_DISPATCH_CAPABILITIES,
     methods::FLEET_DISPATCH_TARGETS,
-    methods::FLEET_DISPATCHES,
     methods::FLEET_NOTIFY_WHEN,
     methods::FLEET_QUIESCENCE,
     methods::FLEET_REPORT_PROGRESS,
@@ -251,8 +249,6 @@ pub mod methods {
     pub const AGENTS_DISPATCH_PREPARE: &str = "agents.dispatchPrepare";
     /// `agents.dispatchReplay`
     pub const AGENTS_DISPATCH_REPLAY: &str = "agents.dispatchReplay";
-    /// `agents.summarizeStatus`
-    pub const AGENTS_SUMMARIZE_STATUS: &str = "agents.summarizeStatus";
     /// `analytics.recent`
     pub const ANALYTICS_RECENT: &str = "analytics.recent";
     /// `analytics.summary`
@@ -301,8 +297,6 @@ pub mod methods {
     pub const FLEET_DISPATCH_CAPABILITIES: &str = "fleet.dispatchCapabilities";
     /// `fleet.dispatchTargets`
     pub const FLEET_DISPATCH_TARGETS: &str = "fleet.dispatchTargets";
-    /// `fleet.dispatches`
-    pub const FLEET_DISPATCHES: &str = "fleet.dispatches";
     /// `fleet.notifyWhen`
     pub const FLEET_NOTIFY_WHEN: &str = "fleet.notifyWhen";
     /// `fleet.quiescence`

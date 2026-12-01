@@ -848,7 +848,7 @@ async fn mcp_calls_the_in_memory_hub_and_revalidates_each_http_request() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["get_config", "help", "summarize_agent_status"]);
+    assert_eq!(names, vec!["get_config", "help"]);
     let help = result(
         rpc(
             &client,

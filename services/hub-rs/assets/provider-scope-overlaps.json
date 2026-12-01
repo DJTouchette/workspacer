@@ -14,31 +14,6 @@
       "requiresAdoptedNote": true
     },
     {
-      "method": "app.getCwd",
-      "rationale": "Returns the serving process cwd; per-process context is intentional and not a directory authorization grant.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "brief.append",
-      "rationale": "Both modify the same selected brief using additive insertion, lock/CAS checks and selected-object containment.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "brief.archive",
-      "rationale": "Both preserve archive-first ordering and whole-line splicing under the same selected brief ownership contract.",
-      "requiresAdoptedNote": false
-    },
-    {
-      "method": "brief.check",
-      "rationale": "Document parsing is shared, but liveness comes from the serving owner snapshots; desktop-only rows cannot be inferred.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "fleetWorkflows.request",
-      "rationale": "The legacy agent-facing V1 name retains its documented availability boundary; desktop.* workflow owner methods have separate contracts.",
-      "requiresAdoptedNote": true
-    },
-    {
       "method": "fs.readImage",
       "rationale": "Rust performs header-only format/dimension probing and returns bounded original inline bytes; it has no image decoder/resizer. Electron can produce thumbnails and handle large eligible images differently, so the adopted-provider disclosure remains current.",
       "requiresAdoptedNote": true

@@ -17,7 +17,6 @@ mod pull_request;
 mod raw_preferences;
 mod respawn;
 mod spawn;
-mod status_summary;
 mod ui;
 mod wire;
 mod workflow_dispatch;
@@ -185,10 +184,8 @@ fn method(name: &str) -> Option<&'static str> {
         "create_terminal" => "terminals.create",
         "open_terminal" => "terminals.open",
         "notify" => "notifications.post",
-        "list_dispatches" => "fleet.dispatches",
         "list_resumable_sessions" => "sessions.forDirectory",
         "set_approval_gate" => "sessions.gate",
-        "summarize_agent_status" => "agents.summarizeStatus",
         "list_dispatch_targets" => "fleet.dispatchTargets",
         "select_dispatch_model" => "fleet.selectDispatchModel",
         "get_snapshot" => "sessions.snapshot",
@@ -345,7 +342,7 @@ impl ServerHandler for Adapter {
             .into_iter()
             .flatten()
             .filter(|tool| {
-                matches!(tool.name.as_ref(), "help" | "summarize_agent_status")
+                tool.name.as_ref() == "help"
                     || ui::topic(&tool.name).is_some()
                     || method(&tool.name).is_some_and(|m| {
                         self.upstream.is_some() || registered.iter().any(|v| v == m)
@@ -603,9 +600,7 @@ impl ServerHandler for Adapter {
                     }
                 }
             };
-            let value = if request.name == "summarize_agent_status" {
-                status_summary::call(&client, params.clone()).await?
-            } else if request.name == "set_approval_gate" {
+            let value = if request.name == "set_approval_gate" {
                 gate::call(&client, params.clone()).await?
             } else if request.name == "project_status" {
                 project_status::call(&client, params.clone()).await?
