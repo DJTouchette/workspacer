@@ -1,7 +1,7 @@
 //! Which context owns which bus namespace.
 //!
 //! A method's namespace is the text before its first `.` (`sessions` in
-//! `sessions.list`). [`OWNERS`] gives each namespace its one owning context
+//! `sessions.snapshots`). [`OWNERS`] gives each namespace its one owning context
 //! (domain model, section 3). The runtime records which context's `install`
 //! registered each handler (`Registrar::enter`), and
 //! [`registration_violations`] holds every registration to this table.
@@ -134,11 +134,6 @@ pub const EXCEPTIONS: &[(&str, Context)] = &[
     ("fleet.dispatchCapabilities", Topology),
     ("fleet.dispatchTargets", Topology),
     ("fleet.quiescence", Topology),
-    // Saved layout presets are Shell (target `layoutPresets.*`).
-    ("sessions.delete", Shell),
-    ("sessions.list", Shell),
-    ("sessions.load", Shell),
-    ("sessions.save", Shell),
     // A session's pull request link is held by the session service.
     ("pr.link", Sessions),
     ("pr.session", Sessions),

@@ -59,7 +59,7 @@
       ],
       "review": {
         "behaviors": [
-          "Mapped every original assertion: sessions.save and layouts.save remove launch fields; terminal argv/initial commands and plugin token-mint identity are removed; unrelated pane and agent data survive; a clean write removes a stale caller note; loss receipts describe only the affected agent.",
+          "Mapped every original assertion: layoutPresets.save (and the layouts.save it absorbed) remove launch fields; terminal argv/initial commands and plugin token-mint identity are removed; unrelated pane and agent data survive; a clean write removes a stale caller note; loss receipts describe only the affected agent.",
           "Actual persistence paths are exercised instead of only calling the pure helper. Separate layout tests retain host versus non-host behavior, generic pane receipts and shape semantics. Live TS declaration comparison proves both agent and pane list populations, while behavioral construction proves every extracted key is removed."
         ],
         "intentionalChanges": [],

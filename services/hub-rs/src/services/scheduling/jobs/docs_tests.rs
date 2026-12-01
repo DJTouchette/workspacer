@@ -105,7 +105,7 @@ fn canonical_spec_fields_and_kinds_remain_documented() {
         name: "fixture".into(),
         enabled: true,
         trigger: trigger.clone(),
-        action: json!({"kind":"call","call":{"method":"sessions.list"}}),
+        action: json!({"kind":"call","call":{"method":"layoutPresets.list"}}),
         proposed_by: "author".into(),
         replaces: "target".into(),
         host: "any".into(),
@@ -132,8 +132,8 @@ fn canonical_spec_fields_and_kinds_remain_documented() {
     ] {
         for action in [
             json!({"kind":"shell","shell":{"command":"true"}}),
-            json!({"kind":"call","call":{"method":"sessions.list"}}),
-            json!({"kind":"spawn","spawn":{"cwd":"/fixture","prompt":"{{output}}","context":[{"kind":"shell","shell":{"command":"fixture"},"skipIfEmpty":true,"skipUnlessMatch":"FAIL","ignoreExitCode":true},{"kind":"call","call":{"method":"sessions.list"},"skipIfEmpty":true}]}}),
+            json!({"kind":"call","call":{"method":"layoutPresets.list"}}),
+            json!({"kind":"spawn","spawn":{"cwd":"/fixture","prompt":"{{output}}","context":[{"kind":"shell","shell":{"command":"fixture"},"skipIfEmpty":true,"skipUnlessMatch":"FAIL","ignoreExitCode":true},{"kind":"call","call":{"method":"layoutPresets.list"},"skipIfEmpty":true}]}}),
         ] {
             assert!(DOCS.contains(trigger["kind"].as_str().unwrap()));
             assert!(DOCS.contains(action["kind"].as_str().unwrap()));

@@ -645,11 +645,9 @@ async fn routing_forecast_fields_reach_weighted_selection_and_help_tracks_live_t
     });
     options.scoped_tokens = Some(tokens);
     let facade = Facade::start(options).await;
-    let worker = provider(
-        &facade,
-        &["launch.spawn", "workflows.request"],
-        |_, _| Ok(json!({})),
-    )
+    let worker = provider(&facade, &["launch.spawn", "workflows.request"], |_, _| {
+        Ok(json!({}))
+    })
     .await;
     let input = json!({"role":"implementer","expectedWork":[{"phase":"implementation","count":2},{"phase":"review","count":4},{"phase":"haruspicy","count":3}]});
     let choice = success(&facade.call("parity-owner", "select_model", input).await);
@@ -893,8 +891,7 @@ async fn progress_schema_tiers_non_session_identity_and_provider_refusal_are_pre
 }
 #[tokio::test]
 async fn actual_wildcard_facade_pins_health_and_mcp_hosts_to_the_accepting_socket() {
-    let mut options =
-        Options::default().handler("fs.cwd", |_, _| async { Ok(json!("/fixture")) });
+    let mut options = Options::default().handler("fs.cwd", |_, _| async { Ok(json!("/fixture")) });
     options.control_plane_only = true;
     options.token = "host-pin".into();
     options.mcp_listen = Some("0.0.0.0:0".parse().unwrap());

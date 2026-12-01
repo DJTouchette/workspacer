@@ -172,7 +172,7 @@ every derived `<dir>/*.md` — so a symlink you were allowed to write returned
 `remote-token`, which promotes a connection to trusted, which unlocks
 `/plugins/install`. `fs.read` of the identical symlink was refused, which is what
 proved containment was real and specifically bypassed. Same shape in
-`library.remove`, `layouts.list`, `sessions.list`, `library.save`.
+`library.remove`, `layoutPresets.list`, `library.save`.
 
 **Data becomes instruction.** `fs.write` a `.git/config` with `core.fsmonitor`,
 then `fs.listEntries` — git executes it. `fs.write` a `.claude/settings.json`, then

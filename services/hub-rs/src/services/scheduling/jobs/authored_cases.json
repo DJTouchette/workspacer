@@ -134,7 +134,7 @@
               {
                 "kind": "call",
                 "call": {
-                  "method": "sessions.list",
+                  "method": "layoutPresets.list",
                   "params": {}
                 }
               }

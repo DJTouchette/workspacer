@@ -1514,7 +1514,7 @@ mod tests {
     fn host_and_priority_validate_and_call_actions_refuse_a_host() {
         let job = |host: &str, priority: i64, kind: &str| -> Job {
             let action = match kind {
-                "call" => json!({"kind":"call","call":{"method":"sessions.list"}}),
+                "call" => json!({"kind":"call","call":{"method":"layoutPresets.list"}}),
                 _ => json!({"kind":"shell","shell":{"command":"true"}}),
             };
             serde_json::from_value(json!({"name":"q","trigger":{"kind":"manual"},"host":host,"priority":priority,"action":action})).unwrap()

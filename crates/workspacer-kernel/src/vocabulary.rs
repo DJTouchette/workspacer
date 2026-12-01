@@ -77,9 +77,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::LAUNCH_SPAWN,
     methods::LAYOUT_GET,
     methods::LAYOUT_SET,
-    methods::LAYOUTS_DELETE,
-    methods::LAYOUTS_LIST,
-    methods::LAYOUTS_SAVE,
     methods::LIBRARY_LIST,
     methods::LIBRARY_REMOVE,
     methods::LIBRARY_SAVE,
@@ -137,12 +134,12 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_CLOSE,
     methods::SESSIONS_COMPACT,
     methods::SESSIONS_CONVERSATION,
-    methods::SESSIONS_DELETE,
+    methods::LAYOUT_PRESETS_DELETE,
     methods::SESSIONS_DETACH_TERMINAL,
     methods::SESSIONS_GATE,
     methods::SESSIONS_KEPT,
-    methods::SESSIONS_LIST,
-    methods::SESSIONS_LOAD,
+    methods::LAYOUT_PRESETS_LIST,
+    methods::LAYOUT_PRESETS_LOAD,
     methods::SESSIONS_MCP_RECONNECT,
     methods::SESSIONS_MCP_STATUS,
     methods::SESSIONS_ORPHANS,
@@ -161,7 +158,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_REVERT,
     methods::SESSIONS_REVIEW,
     methods::SESSIONS_REWIND_FILES,
-    methods::SESSIONS_SAVE,
+    methods::LAYOUT_PRESETS_SAVE,
     methods::SESSIONS_SEND_MESSAGE,
     methods::SESSIONS_FOR_DIRECTORY,
     methods::SESSIONS_SET_EFFORT,
@@ -387,12 +384,6 @@ pub mod methods {
     pub const LAYOUT_GET: &str = "layout.get";
     /// `layout.set`
     pub const LAYOUT_SET: &str = "layout.set";
-    /// `layouts.delete`
-    pub const LAYOUTS_DELETE: &str = "layouts.delete";
-    /// `layouts.list`
-    pub const LAYOUTS_LIST: &str = "layouts.list";
-    /// `layouts.save`
-    pub const LAYOUTS_SAVE: &str = "layouts.save";
     /// `library.list`
     pub const LIBRARY_LIST: &str = "library.list";
     /// `library.remove`
@@ -507,18 +498,18 @@ pub mod methods {
     pub const SESSIONS_COMPACT: &str = "sessions.compact";
     /// `sessions.conversation`
     pub const SESSIONS_CONVERSATION: &str = "sessions.conversation";
-    /// `sessions.delete`
-    pub const SESSIONS_DELETE: &str = "sessions.delete";
+    /// `layoutPresets.delete`
+    pub const LAYOUT_PRESETS_DELETE: &str = "layoutPresets.delete";
     /// `sessions.detachTerminal`
     pub const SESSIONS_DETACH_TERMINAL: &str = "sessions.detachTerminal";
     /// `sessions.gate`
     pub const SESSIONS_GATE: &str = "sessions.gate";
     /// `sessions.kept`
     pub const SESSIONS_KEPT: &str = "sessions.kept";
-    /// `sessions.list`
-    pub const SESSIONS_LIST: &str = "sessions.list";
-    /// `sessions.load`
-    pub const SESSIONS_LOAD: &str = "sessions.load";
+    /// `layoutPresets.list`
+    pub const LAYOUT_PRESETS_LIST: &str = "layoutPresets.list";
+    /// `layoutPresets.load`
+    pub const LAYOUT_PRESETS_LOAD: &str = "layoutPresets.load";
     /// `sessions.mcpReconnect`
     pub const SESSIONS_MCP_RECONNECT: &str = "sessions.mcpReconnect";
     /// `sessions.mcpStatus`
@@ -555,8 +546,8 @@ pub mod methods {
     pub const SESSIONS_REVIEW: &str = "sessions.review";
     /// `sessions.rewindFiles`
     pub const SESSIONS_REWIND_FILES: &str = "sessions.rewindFiles";
-    /// `sessions.save`
-    pub const SESSIONS_SAVE: &str = "sessions.save";
+    /// `layoutPresets.save`
+    pub const LAYOUT_PRESETS_SAVE: &str = "layoutPresets.save";
     /// `sessions.sendMessage`
     pub const SESSIONS_SEND_MESSAGE: &str = "sessions.sendMessage";
     /// `sessions.forDirectory`

@@ -1,5 +1,4 @@
 use crate::Registrar;
-use workspacer_kernel::methods;
 use crate::runtime::params::{lenient, parse, present};
 use crate::services::shell::config::{ConfigLock, atomic_bytes};
 use anyhow::{Result, anyhow, bail};
@@ -9,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+use workspacer_kernel::methods;
 
 #[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -180,12 +180,8 @@ impl Profiles {
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
         match method {
             methods::PROFILES_LIST => Ok(json!(self.list_checked()?)),
-            methods::PROFILES_ADD => {
-                Ok(json!(self.add(parse(params)?)?))
-            }
-            methods::PROFILES_UPDATE => {
-                Ok(json!(self.update(parse(params)?)?))
-            }
+            methods::PROFILES_ADD => Ok(json!(self.add(parse(params)?)?)),
+            methods::PROFILES_UPDATE => Ok(json!(self.update(parse(params)?)?)),
             methods::PROFILES_REMOVE => self.remove(parse(params)?),
             _ => bail!("unknown profile method"),
         }

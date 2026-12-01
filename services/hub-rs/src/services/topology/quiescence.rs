@@ -540,10 +540,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             }
         }
     };
-    if matches!(
-        method,
-        "desktop.providerReadiness" | "workflows.request"
-    ) {
+    if matches!(method, "desktop.providerReadiness" | "workflows.request") {
         return parameter_read().unwrap_or(false);
     }
     matches!(
@@ -557,7 +554,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "fleet.quiescence"
             | "sessions.snapshots"
             | "sessions.snapshot"
-            | "sessions.list"
+            | "layoutPresets.list"
             | "sessions.recent"
             | "sessions.conversation"
             | "sessions.taskOutput"
@@ -569,7 +566,6 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "config.get"
             | "config.getPath"
             | "layout.get"
-            | "layouts.list"
             | "federation.peers"
             | "nodes.list"
             | "brain.info"
@@ -579,7 +575,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "analytics.recent"
             | "launch.providers"
             | "launch.models"
-            | "sessions.load"
+            | "layoutPresets.load"
             | "git.commitDiff"
             | "profiles.list"
             | "sessions.forDirectory"

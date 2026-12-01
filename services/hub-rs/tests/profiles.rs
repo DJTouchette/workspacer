@@ -40,9 +40,7 @@ fn shared_profile_store_contract_covers_list_add_and_mutation() {
     }
     for case in fixture["add"].as_array().unwrap() {
         let (dir, profiles) = seed(case);
-        let mut added = profiles
-            .call("profiles.add", case["add"].clone())
-            .unwrap();
+        let mut added = profiles.call("profiles.add", case["add"].clone()).unwrap();
         let id = added["id"].as_str().unwrap().to_owned();
         add.ran("other");
         assert_eq!(id.len(), 36);
@@ -66,19 +64,15 @@ fn shared_profile_store_contract_covers_list_add_and_mutation() {
         profiles.list();
         mutate.ran("other");
         if let Some(id) = case["updateId"].as_str() {
-            let result = profiles.call(
-                "profiles.update",
-                json!({"id":id,"updates":case["update"]}),
-            );
+            let result =
+                profiles.call("profiles.update", json!({"id":id,"updates":case["update"]}));
             assert_eq!(result.is_ok(), case["expectFound"].as_bool().unwrap());
             if case["expectFound"] == true {
                 assert_eq!(result.unwrap()["name"], case["update"]["name"]);
             }
         }
         if let Some(id) = case["removeId"].as_str() {
-            profiles
-                .call("profiles.remove", json!({"id":id}))
-                .unwrap();
+            profiles.call("profiles.remove", json!({"id":id})).unwrap();
         }
         if let Some(expected) = case.get("expectedFileIds") {
             let ids: Vec<_> = disk(dir.path()).into_iter().map(|p| p.id).collect();
@@ -214,10 +208,7 @@ fn fractional_desktop_weights_survive_read_and_update_without_losing_profiles() 
     assert!(profiles.call("profiles.list", json!({})).is_err());
     assert!(
         profiles
-            .call(
-                "profiles.add",
-                json!({"name":"must not replace data"})
-            )
+            .call("profiles.add", json!({"name":"must not replace data"}))
             .is_err()
     );
     assert_eq!(std::fs::read(&path).unwrap(), b"{broken");

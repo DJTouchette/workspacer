@@ -34,11 +34,10 @@ fn setup() -> (Policy, Surface, serde_json::Value, Report) {
     opaque.opaque_paths.insert("overrides".into());
     for (m, f) in [
         ("terminals.create", "shell"),
-        ("sessions.load", "filename"),
+        ("layoutPresets.load", "filename"),
         ("profiles.update", "configDir"),
         ("sessions.terminalInput", "bytesB64"),
-        ("layouts.save", "name"),
-        ("sessions.save", "name"),
+        ("layoutPresets.save", "name"),
     ] {
         r.methods
             .entry(m.into())

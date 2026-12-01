@@ -119,7 +119,6 @@
     "desktop.saveConfig",
     "files.receiveUpload",
     "fleet.dispatchCapabilities",
-    "workflows.request",
     "fs.compareWrite",
     "fs.listDir",
     "fs.listEntries",
@@ -139,9 +138,9 @@
     "git.stage",
     "git.status",
     "git.unstage",
-    "layouts.delete",
-    "layouts.list",
-    "layouts.save",
+    "layoutPresets.delete",
+    "layoutPresets.list",
+    "layoutPresets.save",
     "library.list",
     "library.remove",
     "library.save",
@@ -163,10 +162,8 @@
     "search.project",
     "sessions.attachTerminal",
     "sessions.conversation",
-    "sessions.delete",
     "sessions.detachTerminal",
-    "sessions.list",
-    "sessions.load",
+    "layoutPresets.load",
     "sessions.mcpStatus",
     "sessions.queueAdd",
     "sessions.queueClear",
@@ -178,7 +175,6 @@
     "sessions.forget",
     "sessions.history",
     "sessions.recent",
-    "sessions.save",
     "sessions.snapshot",
     "sessions.snapshots",
     "sessions.subagentConversation",
@@ -209,16 +205,13 @@
     "fs.listEntries",
     "fs.read",
     "fs.write",
-    "layouts.delete",
-    "layouts.list",
-    "layouts.save",
+    "layoutPresets.delete",
+    "layoutPresets.list",
+    "layoutPresets.save",
     "library.list",
     "library.remove",
     "library.save",
-    "sessions.delete",
-    "sessions.list",
-    "sessions.load",
-    "sessions.save"
+    "layoutPresets.load"
   ],
   "architecturalRetirements": {},
   "droppedMethods": {
@@ -340,6 +333,18 @@
     },
     "git.commitNumstat": {
       "reason": "Electron-only sharing info, usage pacing schedule and commit numstat views, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "layouts.delete": {
+      "reason": "Merged into layoutPresets.delete: saved layout templates and saved sessions were two stores of the same thing, a saved layout preset; the saved-session store (load, summaries, the legacy tab form) answers both (domain model, section 5a: one name per method).",
+      "mergedInto": "layoutPresets.delete"
+    },
+    "layouts.list": {
+      "reason": "Merged into layoutPresets.list: saved layout templates and saved sessions were two stores of the same thing, a saved layout preset; the saved-session store (load, summaries, the legacy tab form) answers both (domain model, section 5a: one name per method).",
+      "mergedInto": "layoutPresets.list"
+    },
+    "layouts.save": {
+      "reason": "Merged into layoutPresets.save: saved layout templates and saved sessions were two stores of the same thing, a saved layout preset; the saved-session store (load, summaries, the legacy tab form) answers both (domain model, section 5a: one name per method).",
+      "mergedInto": "layoutPresets.save"
     },
     "plugins.prepareLaunch": {
       "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
@@ -476,6 +481,10 @@
     "claude.signal": "sessions.signal",
     "fleetWorkflows.request": "workflows.request",
     "providers.checkAll": "launch.providers",
-    "providers.listModels": "launch.models"
+    "providers.listModels": "launch.models",
+    "sessions.delete": "layoutPresets.delete",
+    "sessions.list": "layoutPresets.list",
+    "sessions.load": "layoutPresets.load",
+    "sessions.save": "layoutPresets.save"
   }
 }

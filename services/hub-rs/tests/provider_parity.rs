@@ -225,7 +225,7 @@ fn actual_saved_timestamps_are_quoted_and_roundtrip() {
         } else {
             let filename = saved.as_str().unwrap().to_owned();
             let loaded = stores
-                .call("sessions.load", json!({"filename":filename}))
+                .call("layoutPresets.load", json!({"filename":filename}))
                 .unwrap();
             (filename, loaded)
         };
@@ -340,7 +340,10 @@ fn old_rust_saved_timestamps_keep_dates_order_and_load_documents() {
             if store == "sessions" {
                 assert_eq!(
                     stores
-                        .call("sessions.load", json!({"filename":format!("{id}.yaml")}))
+                        .call(
+                            "layoutPresets.load",
+                            json!({"filename":format!("{id}.yaml")})
+                        )
                         .unwrap(),
                     document
                 );

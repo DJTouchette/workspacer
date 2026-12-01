@@ -342,11 +342,10 @@ impl Policy {
         }
         for (method, key) in [
             ("terminals.create", "shell"),
-            ("sessions.load", "filename"),
+            ("layoutPresets.load", "filename"),
             ("profiles.update", "configDir"),
             ("sessions.terminalInput", "bytesB64"),
-            ("layouts.save", "name"),
-            ("sessions.save", "name"),
+            ("layoutPresets.save", "name"),
         ] {
             if !report
                 .methods

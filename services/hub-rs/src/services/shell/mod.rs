@@ -5,10 +5,9 @@
 //! layout presets, view stores, UI assets and HTML cards, provider utilities
 //! (titles, prompt helpers) and the installed-capability inventory.
 //!
-//! Bus namespaces: `config.*`, `layout.*`, `layouts.*` (target
-//! `layoutPresets.*`), `ui.*`, `app.*`, `notifications.*`. Today saved
-//! layout presets answer as `sessions.list/load/save/delete`, and five
-//! `desktop.*` methods are registered here (see `services::namespaces`).
+//! Bus namespaces: `config.*`, `layout.*`, `layoutPresets.*`, `ui.*`,
+//! `app.*`, `notifications.*`. Today five `desktop.*` methods are also
+//! registered here (see `services::namespaces`).
 pub mod capability_inventory;
 pub mod config;
 pub mod html_card;

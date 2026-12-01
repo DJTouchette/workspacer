@@ -4,7 +4,7 @@
     "",
     "Two writers share every config store. The desktop's fileUtils.ts (slugLibrary,",
     "slugLayout, slugSession) and the Go brain's cmd/brain/slug.go decide the",
-    "on-disk NAME for library.save, layouts.save and sessions.save, and either one",
+    "on-disk NAME for library.save and layoutPresets.save, and either one",
     "can answer depending on DELEGATE_CATALOG_TO_BRAIN. slug.go's own header says",
     "it is 'a Go port of fileUtils.ts slug() ... so the brain writes and deletes the",
     "exact same filenames the app does', and layoutService.ts says its path rule",

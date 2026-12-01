@@ -694,7 +694,7 @@ async fn a_job_with_host_local_enqueues_and_records_where_it_went() {
             .call(
                 "jobs.upsert",
                 json!({"name":"bad","host":"local","trigger":{"kind":"manual"},
-                    "action":{"kind":"call","call":{"method":"sessions.list"}}}),
+                    "action":{"kind":"call","call":{"method":"layoutPresets.list"}}}),
             )
             .await
             .is_err()

@@ -923,7 +923,7 @@ workspacer token revoke &lt;token-or-prefix&gt;</code></pre>
         {
           "kind": "shell",        // shell | call
           "shell": { "command": "git log --oneline -20", "cwd": "" },
-          "call":  { "method": "sessions.list", "params": {} },
+          "call":  { "method": "layoutPresets.list", "params": {} },
           "skipIfEmpty": true,    // no output -> skip the run, spawn nothing
           "skipUnlessMatch": "",  // regex; spawn only on a match
           "ignoreExitCode": false // nonzero exit is data, not failure
