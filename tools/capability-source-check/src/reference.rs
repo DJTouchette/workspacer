@@ -23,7 +23,19 @@ pub struct Binding {
 }
 const MANIFEST: &str = "tools/capability-source-check/go-reference-provenance.json";
 const SEAL: &str = "0b06d5507b2ab23d2bd63400e0921fbcaa76407029987607acb7bbe1137d4525";
-const VOCABULARY: &str = "apps/desktop/tests/fixtures/capability-parameter-vocabulary.json";
+/// Where the vocabulary lived when the Go reference was captured (in the
+/// retired Electron app's test fixtures). The sealed capture's digest is of
+/// that historical file; only `--verify-go-reference` reads it, from the
+/// pinned checkout.
+const HISTORICAL_VOCABULARY: &str =
+    "apps/desktop/tests/fixtures/capability-parameter-vocabulary.json";
+/// The live dangerous-name vocabulary the policy check uses.
+pub const VOCABULARY: &str = "tools/capability-source-check/capability-parameter-vocabulary.json";
+/// The reviewed digest of the live vocabulary. It had already drifted from
+/// the Go capture (`vocabularySha256`) before it left the Electron app, so it
+/// carries its own seal: changing the vocabulary means reviewing the change
+/// and updating this constant, never a silent edit.
+const VOCABULARY_SEAL: &str = "53a6f1f58e565acc2118688c6c0ad4f2962343145260736997e6af3f5f5df9c5";
 const SCANNER: &str = "services/hub/cmd/brain/capspec_params_test.go";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -98,13 +110,13 @@ impl Reference {
             }
         }
         errors.extend(self.source_bytes(checkout, false));
-        match std::fs::read(checkout.join(VOCABULARY)) {
+        match std::fs::read(checkout.join(HISTORICAL_VOCABULARY)) {
             Ok(bytes) if digest(&bytes) == self.vocabulary_sha256 => (),
             Ok(_) => errors.push(format!(
-                "historical vocabulary provenance changed: {VOCABULARY}"
+                "historical vocabulary provenance changed: {HISTORICAL_VOCABULARY}"
             )),
             Err(error) => errors.push(format!(
-                "historical vocabulary unavailable: {VOCABULARY}: {error}"
+                "historical vocabulary unavailable: {HISTORICAL_VOCABULARY}: {error}"
             )),
         }
         errors
@@ -172,8 +184,10 @@ impl Reference {
         errors.extend(self.source_bytes(root, sealed));
         // This current independent vocabulary is never an optional historical path.
         match std::fs::read(root.join(VOCABULARY)) {
-            Ok(bytes) if digest(&bytes) == self.vocabulary_sha256 => (),
-            Ok(_) => errors.push(format!("Go reference provenance changed: {VOCABULARY}")),
+            Ok(bytes) if digest(&bytes) == VOCABULARY_SEAL => (),
+            Ok(_) => errors.push(format!(
+                "live vocabulary changed without review: {VOCABULARY}"
+            )),
             Err(error) => errors.push(format!(
                 "live vocabulary unavailable: {VOCABULARY}: {error}"
             )),

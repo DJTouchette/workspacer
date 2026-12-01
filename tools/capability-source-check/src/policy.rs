@@ -130,8 +130,8 @@ impl Policy {
         policy
     }
     /// This policy as it reads after `renamed` (old name to new): decisions
-    /// recorded under an old name apply to its new one. The policy file is
-    /// shared with the frozen desktop tests and keeps the old names.
+    /// recorded under an old name apply to its new one. The policy file keeps
+    /// the old names, as the sealed Go reference does.
     pub fn renamed(&self, renamed: &BTreeMap<String, String>) -> Self {
         let mut policy = self.clone();
         carry(&mut policy.path_parameters, renamed);

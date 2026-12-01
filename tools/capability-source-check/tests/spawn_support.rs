@@ -18,7 +18,7 @@ fn current_support_has_exact_source_closure_and_inverse_exceptions() {
     let report = scan(sources.clone()).unwrap();
     let index = Index::parse(sources.clone()).unwrap();
     let policy = policy();
-    assert_eq!(policy.cases.len(), 52);
+    assert_eq!(policy.cases.len(), 48);
     assert_eq!(
         spawn_support::check(&report, &index, &policy),
         Vec::<String>::new()
@@ -63,21 +63,16 @@ fn current_support_has_exact_source_closure_and_inverse_exceptions() {
     );
 }
 #[test]
-fn stale_directional_and_semantic_exceptions_cannot_hide_changes() {
+fn stale_or_unreviewed_rows_cannot_hide_changes() {
     let baseline = policy();
     assert!(spawn_support::structure(&baseline).is_empty());
     let mut p = baseline.clone();
-    p.differences
-        .desktop_only
-        .insert("model".into(), "obsolete decline".into());
-    assert!(!spawn_support::structure(&p).is_empty());
-    let mut p = baseline.clone();
     p.cases
         .iter_mut()
-        .find(|r| r.name == "remoteCwd")
+        .find(|r| r.name == "model")
         .unwrap()
         .rust
-        .observed = true;
+        .observed = false;
     assert!(!spawn_support::structure(&p).is_empty());
     let mut p = baseline.clone();
     p.cases
@@ -88,17 +83,14 @@ fn stale_directional_and_semantic_exceptions_cannot_hide_changes() {
         .disposition = "refused".into();
     assert!(!spawn_support::structure(&p).is_empty());
     let mut p = baseline.clone();
-    p.differences
-        .semantics
-        .get_mut("targetHub")
-        .unwrap()
-        .desktop = "supported".into();
-    assert!(!spawn_support::structure(&p).is_empty());
-    let mut p = baseline.clone();
     p.cases[0].rust.reason.clear();
     assert!(!spawn_support::structure(&p).is_empty());
+    let mut p = baseline.clone();
+    p.cases[0].rust.evidence.clear();
+    assert!(!spawn_support::structure(&p).is_empty());
     let mut p = baseline;
-    p.mirrored_supported.pop();
+    let duplicate = p.cases[0].clone();
+    p.cases.push(duplicate);
     assert!(!spawn_support::structure(&p).is_empty());
 }
 fn workflow(body: &str) -> Index {
