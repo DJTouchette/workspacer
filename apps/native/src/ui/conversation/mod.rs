@@ -9,7 +9,7 @@ pub(super) mod transcript;
 pub(super) mod work;
 use super::*;
 use crate::ui::sessions::attachments;
-use wks_native::sessions::session_controls::ApprovalCard;
+use wks_native::sessions::approval::Approval;
 
 /// How far each sloped side of the status tab runs in from its base.
 const NOTCH_SLANT: f32 = 14.;
@@ -465,12 +465,7 @@ impl Workspace {
                 d.child(self.render_pending(window, cx))
             })
             .when_some(selected.and_then(|s| s.approval.as_ref()), |d, approval| {
-                d.child(self.render_approval_card(
-                    &wks_native::sessions::session_controls::approval_card(approval),
-                    layout,
-                    window,
-                    cx,
-                ))
+                d.child(self.render_approval_card(approval, layout, window, cx))
             })
             .children(selected.and_then(|session| self.render_limit_card(session, compact, cx)))
             .when_some(selected.filter(|s| s.questions.is_some()), |d, session| {
@@ -588,7 +583,7 @@ impl Workspace {
 
     fn render_approval_card(
         &self,
-        approval: &ApprovalCard,
+        approval: &Approval,
         layout: ChatLayout,
         window: &mut Window,
         cx: &mut Context<Self>,

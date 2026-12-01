@@ -96,6 +96,7 @@ use wks_native::conversation::timing::{self, TurnClock};
 use wks_native::kernel::Provider;
 use wks_native::launch::LaunchProvider;
 use wks_native::launch::{CatalogKey, ModelChoice, Permission};
+use wks_native::sessions::display_state::{DisplayState, Overlays};
 use wks_native::sessions::session::Session;
 use wks_native::shell::appearance::{Appearance, Palette, preference_path};
 use wks_native::shell::navigation::Settings;
@@ -341,31 +342,28 @@ fn keycap(label: &'static str, p: Palette) -> Div {
         .child(label)
 }
 
+/// The status label and its colour for a session row, without the shared
+/// open set or archive (a History row): see [`state_label`].
 fn session_status(session: &Session, p: Palette) -> (&str, u32) {
-    if session.stopped() {
-        return ("Ended", p.muted);
-    }
-    if session.approval.is_some() {
-        return ("Needs approval", p.warning);
-    }
-    if session.questions.is_some() {
-        return ("Needs your input", p.warning);
-    }
-    if session.starting() {
-        return ("Starting", p.muted);
-    }
-    match session.mode_str() {
-        "responding" | "working" | "thinking" | "streaming" | "running" => ("Working", p.busy),
-        "approval" | "waiting_approval" => ("Needs approval", p.warning),
-        "question" | "waiting_input" => ("Needs your input", p.warning),
-        "starting" | "initializing" => ("Starting", p.muted),
-        "background" => ("Background", p.muted),
+    state_label(session.display_state(Overlays::NONE), p)
+}
+
+/// The label and colour a Display state reads as. Archived is a list
+/// filter, not a label: an archived session reads Ended.
+fn state_label(state: DisplayState<'_>, p: Palette) -> (&str, u32) {
+    match state {
+        DisplayState::Paused => ("Paused", p.accent),
+        DisplayState::Archived | DisplayState::Ended => ("Ended", p.muted),
+        DisplayState::Approval => ("Needs approval", p.warning),
+        DisplayState::Question => ("Needs your input", p.warning),
+        DisplayState::Starting => ("Starting", p.muted),
+        DisplayState::Responding => ("Working", p.busy),
+        DisplayState::Background => ("Background", p.muted),
         // Seen and waiting for the next message; a turn nobody has opened
         // reads as Finished (`Workspace::status_of`).
-        "input" | "idle" => ("Idle", p.muted),
-        "stopped" | "ended" => ("Ended", p.muted),
-        "" => ("Session", p.muted),
-        state => (state, p.muted),
+        DisplayState::Input => ("Idle", p.muted),
+        DisplayState::Unreported => ("Session", p.muted),
+        DisplayState::Other(mode) => (mode, p.muted),
     }
 }
 

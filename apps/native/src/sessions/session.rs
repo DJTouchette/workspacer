@@ -3,8 +3,6 @@
 //! [`crate::conversation::transcript`].
 use std::sync::Arc;
 
-use serde_json::Value;
-
 use crate::kernel::{
     JobId, PendingRequestId, ProjectPath, Provider, SessionId, SessionMode, SessionStatus,
     Transport,
@@ -12,6 +10,7 @@ use crate::kernel::{
 use crate::launch::model_catalog::{
     context_window_label, model_display_name, model_family, model_is_pinned,
 };
+use crate::sessions::display_state::{DisplayState, ModeReading, Overlays};
 use crate::sessions::slash_commands::SlashCommand;
 use crate::usage::{
     context_usage::ContextUsage, prompt_cache::PromptCache, usage_window::UsageWindows,
@@ -25,15 +24,17 @@ pub struct Session {
     pub label: String,
     /// The project path the session runs in (`cwd`).
     pub cwd: ProjectPath,
-    /// What the session is doing (`mode`, or the hub's `ambientState`
-    /// overlay); `None` until a row reports it. Hub overlay values the
-    /// engine's [`SessionMode`] does not name (`idle`, `working`,
-    /// `background`, `starting`, `ended`...) arrive as
-    /// [`SessionMode::Other`]; [`Session::mode_str`] reads either as text.
+    /// What the engine says the session is doing (`mode`, or the hub's
+    /// `ambientState` overlay where a row has no mode); `None` until a row
+    /// reports it. Hub overlay values the engine's [`SessionMode`] does not
+    /// name (`idle`, `working`, `background`, `starting`, `ended`...) arrive
+    /// as [`SessionMode::Other`]; [`Session::display_state`] reads them as
+    /// the mode they overlay.
     pub mode: Option<SessionMode>,
     /// The hub's lifecycle stamp (`status`) from the latest row that carried
-    /// one; `None` from an engine row (claudemon never sends it). An `ended`
-    /// one also holds [`Self::mode`] at `stopped` (see [`Self::stopped`]).
+    /// one; `None` from an engine row (claudemon never sends it). Kept beside
+    /// the mode, never folded into it: [`Self::stopped`] reads either, and
+    /// [`Self::display_state`] composes them.
     pub session_status: Option<SessionStatus>,
     /// The hub lists this row as launching or resuming (`starting: true`):
     /// no runtime event yet. See [`Session::starting`].
@@ -51,11 +52,12 @@ pub struct Session {
     pub job_id: Option<JobId>,
     /// Shared, not copied: the session list is rebuilt whenever any session
     /// changes, and these inventories are a session's largest fields.
-    pub skills: Arc<Value>,
+    pub skills: Arc<Vec<crate::sessions::inventory::Skill>>,
     /// Provider-native subagents, unfinished ones first (at most
     /// [`crate::sessions::child_agents::MAX_PROVIDER_CHILDREN`]).
     pub subagents: Arc<Vec<crate::sessions::child_agents::Subagent>>,
-    pub workflows: Arc<Value>,
+    /// The workflow runs it started.
+    pub workflows: Arc<Vec<crate::sessions::inventory::WorkflowRun>>,
     pub model: String,
     /// Resolved model the runtime reports (`claude-opus-5-5`); never cleared
     /// by snapshots that omit it, unlike the selection alias in `model`.
@@ -70,7 +72,8 @@ pub struct Session {
     pub effort: String,
     pub context: ContextUsage,
     pub telemetry: crate::sessions::child_agents::Telemetry,
-    pub approval: Option<Value>,
+    /// The pending Approval, decoded from the hub's document.
+    pub approval: Option<crate::sessions::approval::Approval>,
     pub questions: Option<crate::sessions::question_card::QuestionSet>,
     /// The hub marks a Fleet Manager with `isWakeTarget`. Its role (journal,
     /// tasks, workers) moves only through manager replacement, never through
@@ -136,8 +139,9 @@ impl Session {
         self.provider.as_str()
     }
 
-    /// The mode as wire text, `""` while unreported. For the hub overlay
-    /// values [`SessionMode`] does not name.
+    /// The mode as wire text, `""` while unreported: what a Workspacer child
+    /// session reports in the subagent vocabulary. Views read
+    /// [`Self::display_state`] or the predicates below instead.
     pub fn mode_str(&self) -> &str {
         self.mode.as_ref().map_or("", SessionMode::as_str)
     }
@@ -244,29 +248,66 @@ impl Session {
         }
     }
 
-    pub fn working(&self) -> bool {
-        !self.stopped()
-            && self.approval.is_none()
-            && self.questions.is_none()
-            && matches!(
-                self.mode_str(),
-                "responding" | "working" | "thinking" | "streaming" | "running"
-            )
+    /// What a client shows for this session: its mode, status, `starting`
+    /// mark and pending cards, with the shared sets' `overlays` (see
+    /// [`DisplayState`] for the order they win in).
+    pub fn display_state(&self, overlays: Overlays) -> DisplayState<'_> {
+        if self.stopped() {
+            return if overlays.paused {
+                DisplayState::Paused
+            } else if overlays.archived {
+                DisplayState::Archived
+            } else {
+                DisplayState::Ended
+            };
+        }
+        if self.approval.is_some() {
+            return DisplayState::Approval;
+        }
+        if self.questions.is_some() {
+            return DisplayState::Question;
+        }
+        if self.starting() {
+            return DisplayState::Starting;
+        }
+        match self.reading() {
+            ModeReading::Unreported => DisplayState::Unreported,
+            ModeReading::Starting => DisplayState::Starting,
+            ModeReading::Input => DisplayState::Input,
+            ModeReading::Background => DisplayState::Background,
+            ModeReading::Responding => DisplayState::Responding,
+            ModeReading::Approval => DisplayState::Approval,
+            ModeReading::Question => DisplayState::Question,
+            ModeReading::Stopped => DisplayState::Ended,
+            ModeReading::Other(mode) => DisplayState::Other(mode),
+        }
     }
 
+    fn reading(&self) -> ModeReading<'_> {
+        ModeReading::of(self.mode.as_ref())
+    }
+
+    /// Mid-turn with nothing pending: the mode says it is producing a turn
+    /// and no card waits on a person.
+    pub fn working(&self) -> bool {
+        self.mid_turn() && self.approval.is_none() && self.questions.is_none()
+    }
+
+    /// Over: the engine's mode is `stopped` (or the hub's `ended` overlay),
+    /// or the hub stamped the row `ended`.
     pub fn stopped(&self) -> bool {
-        // `ended` is the hub's `ambientState` overlay for a finished row, a
-        // mode spelling; an `ended` status has already set the mode.
-        self.mode
-            .as_ref()
-            .is_some_and(|mode| mode.is_stopped() || *mode == "ended")
+        self.reading() == ModeReading::Stopped
+            || self
+                .session_status
+                .as_ref()
+                .is_some_and(SessionStatus::is_ended)
     }
 
     /// Launching or resuming, before its first runtime event: the hub's
     /// `starting` mark, or a row still in `unknown` (the hub lists those only
     /// while they start; shells are filtered out before this). Never stopped.
     pub fn starting(&self) -> bool {
-        !self.stopped() && (self.starting_flag || matches!(self.mode_str(), "unknown" | "starting"))
+        !self.stopped() && (self.starting_flag || self.reading() == ModeReading::Starting)
     }
 
     /// Mid-turn, or waiting on the user's decision: a message sent now is
@@ -277,9 +318,37 @@ impl Session {
             && (self.approval.is_some()
                 || self.questions.is_some()
                 || !matches!(
-                    self.mode_str(),
-                    "" | "input" | "idle" | "done" | "background"
+                    self.reading(),
+                    ModeReading::Unreported | ModeReading::Input | ModeReading::Background
                 ))
+    }
+
+    /// The mode says a turn is under way (a pending card may be holding it).
+    pub fn mid_turn(&self) -> bool {
+        !self.stopped() && self.reading() == ModeReading::Responding
+    }
+
+    /// Waiting on a person's decision or answer: a pending card, or the mode
+    /// says so. Never stopped.
+    pub fn blocked(&self) -> bool {
+        !self.stopped()
+            && (self.approval.is_some()
+                || self.questions.is_some()
+                || matches!(
+                    self.reading(),
+                    ModeReading::Approval | ModeReading::Question
+                ))
+    }
+
+    /// Back at its prompt, ready for the next message (`input`, `idle`).
+    pub fn at_prompt(&self) -> bool {
+        !self.stopped() && self.reading() == ModeReading::Input
+    }
+
+    /// The turn is over and the session is not stopped: at its prompt, or
+    /// at its prompt with background work running (`background`).
+    pub fn at_rest(&self) -> bool {
+        !self.stopped() && matches!(self.reading(), ModeReading::Input | ModeReading::Background)
     }
 }
 
@@ -289,11 +358,7 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
         Some("Approval needed")
     } else if new.questions.is_some() && new.questions != old.questions {
         Some("Your answer is needed")
-    } else if matches!(
-        old.mode_str(),
-        "working" | "thinking" | "running" | "responding" | "tool" | "executing"
-    ) && matches!(new.mode_str(), "idle" | "done" | "input")
-    {
+    } else if old.mid_turn() && new.at_prompt() {
         Some("Work completed")
     } else {
         None
@@ -315,7 +380,7 @@ mod tests {
         assert_eq!(attention_transition(&old, &new), Some("Work completed"));
         assert_eq!(attention_transition(&new, &new), None);
         let approval = Session {
-            approval: Some(json!({"tool":"Read"})),
+            approval: Some(crate::wire::dto::session::approval(&json!({"tool":"Read"}))),
             ..new
         };
         assert_eq!(

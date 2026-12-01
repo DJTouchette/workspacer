@@ -109,6 +109,43 @@ pub struct KnownProject {
     pub git: GitSettings,
 }
 
+/// What a project mark draws, for a project or a project group: the
+/// registry's colour and icon (else the title's initials) and the downloaded
+/// icon. It carries no path: the default hue is seeded by the caller (a
+/// project path, or a group's [`crate::workspace::project_groups::Group::hue_key`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectMark {
+    /// The name whose initials stand in for a missing icon.
+    pub title: String,
+    /// `#rrggbb`, when the user picked one.
+    pub color: Option<u32>,
+    /// An emoji or one or two letters.
+    pub icon: Option<String>,
+    /// The downloaded icon under the hub's `<configDir>/project-icons/`.
+    pub icon_file: Option<String>,
+}
+
+impl ProjectMark {
+    /// The configured icon, else initials. An emoji may be several code
+    /// points (ZWJ sequences, flags), so a short icon is kept whole; only a
+    /// longer string is cut to two characters.
+    pub fn mark(&self) -> String {
+        if let Some(icon) = self
+            .icon
+            .as_deref()
+            .map(str::trim)
+            .filter(|i| !i.is_empty())
+        {
+            return if icon.chars().count() <= MAX_ICON_CHARS {
+                icon.to_owned()
+            } else {
+                icon.chars().take(2).collect()
+            };
+        }
+        initials(&self.title)
+    }
+}
+
 /// A project's `git` settings in the hub's registry: the pull request
 /// provider (`github`, `azure-devops`; empty = decided from the remote) and
 /// the remote to read (empty = `origin`).
@@ -185,22 +222,18 @@ impl KnownProject {
     }
 
     /// The mark drawn for the project: the configured icon, else initials.
-    /// An emoji may be several code points (ZWJ sequences, flags), so a short
-    /// icon is kept whole; only a longer string is cut to two characters.
     pub fn mark(&self) -> String {
-        if let Some(icon) = self
-            .icon
-            .as_deref()
-            .map(str::trim)
-            .filter(|i| !i.is_empty())
-        {
-            return if icon.chars().count() <= MAX_ICON_CHARS {
-                icon.to_owned()
-            } else {
-                icon.chars().take(2).collect()
-            };
+        self.as_mark().mark()
+    }
+
+    /// What the project's mark draws.
+    pub fn as_mark(&self) -> ProjectMark {
+        ProjectMark {
+            title: self.title().to_owned(),
+            color: self.color,
+            icon: self.icon.clone(),
+            icon_file: self.icon_file.clone(),
         }
-        initials(self.title())
     }
 
     /// The registry's identity for this project, as an editable baseline.

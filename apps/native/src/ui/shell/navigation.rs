@@ -1175,7 +1175,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap_3()
-            .child(self.project_mark(Some(project), project.path.as_str(), 32.))
+            .child(self.project_mark(Some(&project.as_mark()), project.path.as_str(), 32.))
             .child(details)
             .child(actions);
         div().h(px(80.)).px(px(gutter)).pb_2().child(row)

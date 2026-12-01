@@ -736,7 +736,7 @@ async fn fleet_reads_keep_child_status_from_events_seen_while_pending() {
         Some(9),
         "new work evidence must not roll back"
     );
-    assert_eq!(parent.workflows[0]["status"], "completed");
+    assert_eq!(parent.workflows[0].status.as_deref(), Some("completed"));
     let children = &parent.subagents;
     assert_eq!(children.len(), 2, "{children:?}");
     assert_eq!(children[0].status(), "complete");
@@ -843,7 +843,7 @@ async fn decisions_carry_their_card_and_a_stale_card_is_reread_not_retried() {
     })
     .await;
     assert_eq!(
-        v.sessions.roster[0].approval.as_ref().unwrap()["toolName"],
+        v.sessions.roster[0].approval.as_ref().unwrap().label,
         "Write"
     );
 }

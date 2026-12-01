@@ -1,12 +1,15 @@
 //! Sessions: the live roster's read model, live controls, the per-session
 //! Message queue, terminals, Pending requests, background tasks and history.
+pub mod approval;
 pub mod attachments;
 pub mod background_tasks;
 pub mod child_agents;
 pub mod codex_extras;
 pub mod controls;
+pub mod display_state;
 pub mod elicitation;
 pub mod history;
+pub mod inventory;
 pub mod message_queue;
 pub mod provider_status;
 pub mod question_card;

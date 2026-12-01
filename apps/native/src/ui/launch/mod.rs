@@ -710,7 +710,11 @@ impl Workspace {
                 )
             }
             None => (
-                self.project_mark(project.as_ref(), &cwd, HERO_MARK),
+                self.project_mark(
+                    project.as_ref().map(KnownProject::as_mark).as_ref(),
+                    &cwd,
+                    HERO_MARK,
+                ),
                 project
                     .as_ref()
                     .map(|p| p.title().to_owned())

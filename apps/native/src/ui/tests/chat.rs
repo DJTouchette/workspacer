@@ -1379,7 +1379,9 @@ fn fleet_wake_view(wake: &str, approval: bool) -> View {
     let mut view = state("manager");
     let mut sessions = fleet_sessions();
     if approval {
-        sessions[2].approval = Some(serde_json::json!({"toolName":"Bash"}));
+        sessions[2].approval = Some(wks_native::wire::dto::session::approval(
+            &serde_json::json!({"toolName":"Bash"}),
+        ));
     }
     view.sessions.roster = Arc::new(sessions);
     view.conversation.transcript.snapshot(ConversationSnapshot {

@@ -777,7 +777,9 @@ mod sidebar_tests {
             &serde_json::json!([{"question": "Which?"}]),
         ));
         let mut approving = timed("approving", "", "working", 30, 30);
-        approving.approval = Some(serde_json::json!({"toolName": "Bash"}));
+        approving.approval = Some(crate::wire::dto::session::approval(
+            &serde_json::json!({"toolName": "Bash"}),
+        ));
         let sessions = vec![
             timed("old-idle", "", "input", 1, 50),
             timed("ended-recently", "", "stopped", 2, 90),
@@ -802,7 +804,9 @@ mod sidebar_tests {
     #[test]
     fn a_lineage_moves_together_into_its_most_urgent_section() {
         let mut child = timed("child", "mgr", "input", 30, 30);
-        child.approval = Some(serde_json::json!({"toolName": "Edit"}));
+        child.approval = Some(crate::wire::dto::session::approval(
+            &serde_json::json!({"toolName": "Edit"}),
+        ));
         let sessions = vec![
             timed("mgr", "", "stopped", 10, 12),
             timed("sibling", "mgr", "stopped", 20, 20),

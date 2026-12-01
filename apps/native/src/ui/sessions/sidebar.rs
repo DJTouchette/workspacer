@@ -663,8 +663,8 @@ impl Workspace {
                 || s.approval.is_some()
                 || s.questions.is_some()
                 || matches!(
-                    s.mode_str(),
-                    "approval" | "question" | "waiting_approval" | "waiting_input" | "background"
+                    s.display_state(Overlays::NONE),
+                    DisplayState::Approval | DisplayState::Question | DisplayState::Background
                 )
                 || marks
                     .get(&key)
@@ -1169,16 +1169,19 @@ impl Workspace {
                 // and name.
                 let group = self.filter_group();
                 let folders = self.filter_folders();
-                let (known, title) = match &group {
-                    Some(group) => (Some(group.as_known()), group.name.clone()),
-                    None => (
-                        self.known_projects()
-                            .into_iter()
-                            .find(|k| wks_native::workspace::projects::same_dir(k.path.as_str(), &filter)),
-                        self.project_name(&filter),
-                    ),
+                let (mark, mark_path, title) = match &group {
+                    Some(group) => (Some(group.as_mark()), group.hue_key(), group.name.clone()),
+                    None => {
+                        let known = self.known_projects().into_iter().find(|k| {
+                            wks_native::workspace::projects::same_dir(k.path.as_str(), &filter)
+                        });
+                        (
+                            known.as_ref().map(|k| k.as_mark()),
+                            known.map_or(filter.clone(), |k| k.path.to_string()),
+                            self.project_name(&filter),
+                        )
+                    }
                 };
-                let mark_path = known.as_ref().map_or(filter.clone(), |k| k.path.to_string());
                 let spawn_in = folders.first().cloned();
                 let can_spawn = self.view.shell.connected && !self.demo && spawn_in.is_some();
                 d.child(
@@ -1189,7 +1192,7 @@ impl Workspace {
                         .items_center()
                         .gap_2()
                         .debug_selector(|| "sidebar-project-filter".into())
-                        .child(self.project_mark(known.as_ref(), &mark_path, 18.))
+                        .child(self.project_mark(mark.as_ref(), &mark_path, 18.))
                         .child(
                             div()
                                 .flex_1()
@@ -1927,16 +1930,21 @@ impl Workspace {
     fn rail_filter(&self) -> Option<Stateful<Div>> {
         let filter = self.project_filter.clone()?;
         let p = self.palette();
-        let (known, title) = match self.filter_group() {
-            Some(group) => (Some(group.as_known()), group.name),
-            None => (
-                self.known_projects()
+        let (mark, path, title) = match self.filter_group() {
+            Some(group) => (Some(group.as_mark()), group.hue_key(), group.name),
+            None => {
+                let known = self
+                    .known_projects()
                     .into_iter()
-                    .find(|k| wks_native::workspace::projects::same_dir(k.path.as_str(), &filter)),
-                self.project_name(&filter),
-            ),
+                    .find(|k| wks_native::workspace::projects::same_dir(k.path.as_str(), &filter));
+                let title = self.project_name(&filter);
+                (
+                    known.as_ref().map(|k| k.as_mark()),
+                    known.map_or(filter, |k| k.path.to_string()),
+                    title,
+                )
+            }
         };
-        let path = known.as_ref().map_or(filter, |k| k.path.to_string());
         let tip: SharedString =
             format!("Showing {title} only · click to show every session").into();
         Some(
@@ -1946,7 +1954,7 @@ impl Workspace {
                 .rounded(px(p.control_radius))
                 .border_color(rgb(p.accent))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(self.project_mark(known.as_ref(), &path, 24.)),
+                .child(self.project_mark(mark.as_ref(), &path, 24.)),
         )
     }
 }

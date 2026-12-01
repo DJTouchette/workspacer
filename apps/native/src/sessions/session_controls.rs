@@ -48,44 +48,6 @@ pub fn refusal(error: &str) -> String {
         .unwrap_or_else(|| error.to_owned())
 }
 
-/// One "Always allow …" choice on an approval card.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AlwaysOption {
-    pub id: String,
-    /// The hub's exact words (`Always allow Bash(npm test:*) this session`).
-    pub label: String,
-    pub kind: String,
-}
-
-/// At most this many options are shown on one card.
-pub const MAX_ALWAYS_OPTIONS: usize = 6;
-
-/// The card's session-scoped grants, in the hub's order. Options without an
-/// id or a label are dropped: a button must say exactly what it allows.
-pub fn always_options(approval: &Value) -> Vec<AlwaysOption> {
-    approval["alwaysOptions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|option| {
-            let id = option["id"].as_str().filter(|id| !id.is_empty())?;
-            let label = option["label"]
-                .as_str()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())?;
-            (option["scope"].as_str().unwrap_or("session") == "session").then(|| AlwaysOption {
-                id: crate::conversation::presentation::head(id, 256),
-                label: crate::conversation::presentation::head(label, 240),
-                kind: crate::conversation::presentation::head(
-                    option["kind"].as_str().unwrap_or(""),
-                    64,
-                ),
-            })
-        })
-        .take(MAX_ALWAYS_OPTIONS)
-        .collect()
-}
-
 /// Token counts the way the compaction divider reads them: `950`, `2.8k`,
 /// `25k`, `1.2M`.
 pub fn tokens_short(tokens: u64) -> String {
@@ -231,62 +193,6 @@ pub fn usable_uuid(uuid: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_:.".contains(&b))
 }
 
-/// A pending approval as its card shows it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ApprovalCard {
-    /// `ExitPlanMode`'s plan: the card is the plan to approve.
-    pub plan: Option<String>,
-    /// The tool asking ("Tool" when unnamed).
-    pub label: String,
-    /// The first line of its command or file path.
-    pub summary: String,
-    /// The tool's input (or the raw request), pretty JSON.
-    pub details: String,
-    /// The session-scoped "Always allow" options it offers.
-    pub always: Vec<AlwaysOption>,
-}
-
-/// Read a session's pending approval (`pendingApproval`) for its card.
-pub fn approval_card(approval: &Value) -> ApprovalCard {
-    let plan = approval
-        .get("toolName")
-        .and_then(Value::as_str)
-        .filter(|tool| *tool == "ExitPlanMode")
-        .and(approval.pointer("/toolInput/plan"))
-        .and_then(Value::as_str)
-        .filter(|plan| !plan.trim().is_empty())
-        .map(str::to_owned);
-    let label = approval
-        .get("toolName")
-        .or_else(|| approval.get("tool"))
-        .and_then(Value::as_str)
-        .unwrap_or("Tool")
-        .to_owned();
-    let summary = approval
-        .pointer("/toolInput/command")
-        .or_else(|| approval.pointer("/toolInput/file_path"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .lines()
-        .next()
-        .unwrap_or("")
-        .to_owned();
-    let details = serde_json::to_string_pretty(
-        approval
-            .get("toolInput")
-            .or_else(|| approval.get("raw"))
-            .unwrap_or(approval),
-    )
-    .unwrap_or_default();
-    ApprovalCard {
-        plan,
-        label,
-        summary,
-        details,
-        always: always_options(approval),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,29 +217,6 @@ mod tests {
             "No file checkpoint found for this message."
         );
         assert_eq!(refusal("plain"), "plain");
-    }
-
-    #[test]
-    fn always_options_keep_the_hub_words_and_need_an_id() {
-        let approval = json!({"alwaysOptions":[
-            {"id":"r1:0","label":"Always allow Bash(npm test:*) this session","scope":"session","kind":"addRules"},
-            {"id":"","label":"No id"},
-            {"id":"r1:2","label":"  "},
-            {"id":"r1:3","label":"Forever","scope":"always"},
-            {"id":"r1:1","label":"Allow all edits this session","scope":"session","kind":"setMode"}
-        ]});
-        let options = always_options(&approval);
-        assert_eq!(
-            options
-                .iter()
-                .map(|o| (o.id.as_str(), o.label.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                ("r1:0", "Always allow Bash(npm test:*) this session"),
-                ("r1:1", "Allow all edits this session")
-            ]
-        );
-        assert!(always_options(&json!({"toolName":"Bash"})).is_empty());
     }
 
     #[test]
