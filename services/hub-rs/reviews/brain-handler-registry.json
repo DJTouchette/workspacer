@@ -7,7 +7,7 @@
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/profiles.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/git.rs"
@@ -51,7 +51,7 @@
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/profiles.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/git.rs"
@@ -93,7 +93,7 @@
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/profiles.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/git.rs",

@@ -169,7 +169,7 @@ impl Controls {
     /// label, then the user's cwd rename, then the hub's automatic title.
     fn namer(&self) -> impl Fn(&str, &str) -> String + use<> {
         let names = if self.config.is_absolute() {
-            super::profile_accounts::read(&self.config.join("tui-names.json"))
+            crate::services::accounts::profile_accounts::read(&self.config.join("tui-names.json"))
         } else {
             Value::Null
         };

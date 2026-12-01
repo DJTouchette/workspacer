@@ -2324,7 +2324,7 @@
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/profiles.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/git.rs"
@@ -2368,7 +2368,7 @@
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/profiles.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/git.rs"
@@ -3035,7 +3035,7 @@
         "services/hub-rs/src/services/sessions.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/profiles.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/shell/stores.rs",
         "services/hub-rs/src/services/files.rs",
         "services/hub-rs/src/services/git.rs",
@@ -3188,7 +3188,7 @@
     "services/hub/cmd/brain/profilegrant_test.go": {
       "replacement": [
         "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/profiles.rs"
+        "services/hub-rs/src/services/accounts/profiles.rs"
       ],
       "review": {
         "behaviors": [
@@ -3210,7 +3210,7 @@
     },
     "services/hub/cmd/brain/profiles.go": {
       "replacement": [
-        "services/hub-rs/src/services/profiles.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/models.rs",
         "services/hub-rs/src/services/session_facade.rs",
@@ -3243,7 +3243,7 @@
     },
     "services/hub/cmd/brain/profiles_contract_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/profiles.rs"
+        "services/hub-rs/src/services/accounts/profiles.rs"
       ],
       "review": {
         "behaviors": [
@@ -3261,7 +3261,7 @@
     },
     "services/hub/cmd/brain/profiles_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/profiles.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/models.rs",
         "services/hub-rs/src/services/session_facade.rs",
@@ -4505,7 +4505,7 @@
     "services/hub/cmd/brain/yologrant_test.go": {
       "replacement": [
         "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/profiles.rs"
+        "services/hub-rs/src/services/accounts/profiles.rs"
       ],
       "review": {
         "behaviors": [

@@ -317,7 +317,7 @@ async fn owned_watcher_records_terminal_hooks_without_an_analytics_query_and_joi
     };
     use workspacer_hub::{
         Hub, Options,
-        services::{analytics::Watcher, profiles::Profiles},
+        services::{accounts::profiles::Profiles, analytics::Watcher},
     };
     let dir = tempfile::tempdir().unwrap();
     let mut engine = EmbeddedDaemon::start_with_options(

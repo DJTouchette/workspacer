@@ -4,7 +4,7 @@ use std::time::Duration;
 pub struct Watcher {
     service: Arc<Analytics>,
     engine: Option<EmbeddedClient>,
-    profiles: Arc<super::super::profiles::Profiles>,
+    profiles: Arc<crate::services::accounts::profiles::Profiles>,
     home: PathBuf,
     cancelled: tokio::sync::watch::Sender<bool>,
     lifecycle: Option<Arc<super::super::agent_lifecycle::Lifecycle>>,
@@ -14,7 +14,7 @@ impl Watcher {
     pub fn new(
         service: Arc<Analytics>,
         engine: Option<EmbeddedClient>,
-        profiles: Arc<super::super::profiles::Profiles>,
+        profiles: Arc<crate::services::accounts::profiles::Profiles>,
         home: PathBuf,
     ) -> Arc<Self> {
         let (cancelled, _) = tokio::sync::watch::channel(false);
@@ -212,7 +212,7 @@ impl Watcher {
 pub fn install(
     mut options: crate::Options,
     service: Arc<Analytics>,
-    profiles: Arc<super::super::profiles::Profiles>,
+    profiles: Arc<crate::services::accounts::profiles::Profiles>,
     home: PathBuf,
 ) -> (crate::Options, Arc<Watcher>) {
     let mut watcher = Watcher::new(service, options.engine.clone(), profiles, home);

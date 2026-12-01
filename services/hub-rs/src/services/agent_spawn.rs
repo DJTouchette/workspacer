@@ -2,11 +2,11 @@
 //! provenance sanitizer before calling `spawn_sanitized`. Remote dispatch and
 //! plugin launch callbacks remain explicit admission adapters, not fallbacks.
 use crate::services::{
+    accounts::profiles::Profiles,
     agent_lifecycle::Lifecycle,
     dispatch_templates,
     library::Library,
     platform::paths,
-    profiles::Profiles,
     routing::RoutingService,
     shell::config::Config,
     spawn_plan::{self, Plan},

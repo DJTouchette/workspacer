@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use workspacer_hub::services::profiles::{Profile, Profiles};
+use workspacer_hub::services::accounts::profiles::{Profile, Profiles};
 
 fn seed(case: &Value) -> (tempfile::TempDir, Profiles) {
     let dir = tempfile::tempdir().unwrap();
@@ -114,7 +114,7 @@ fn harness_normalization_keeps_identity_specific_metadata_separate() {
 
 #[test]
 fn profile_wire_lists_never_become_null_and_environment_uses_provider_home() {
-    use workspacer_hub::services::profiles::environment;
+    use workspacer_hub::services::accounts::profiles::environment;
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("claude-profiles.json");
     std::fs::write(&path, r#"{"profiles":[{"id":"old","name":"Old","isDefault":true,"extraArgs":null,"mcpItemIds":null}]}"#).unwrap();

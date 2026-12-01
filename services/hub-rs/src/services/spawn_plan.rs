@@ -3,9 +3,9 @@
 //! workflow, tool-facade and plugin preparation stages are connected.
 use crate::model_selection::{context_for_new_spawn, manager_preferences, normalize_model_input};
 use crate::services::{
+    accounts::profiles::{Profile, environment},
     models::resolve_spawn_binary,
     platform::paths,
-    profiles::{Profile, environment},
 };
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};

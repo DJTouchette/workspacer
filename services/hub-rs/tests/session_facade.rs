@@ -642,7 +642,7 @@ async fn worker_escalation_survives_facade_preparation_and_profile_prompt_forms(
         expected
     );
     let mut checked = 0;
-    use workspacer_hub::services::{profiles::Profile, session_facade::Readiness};
+    use workspacer_hub::services::{accounts::profiles::Profile, session_facade::Readiness};
     let dir = tempfile::tempdir().unwrap();
     let facade = SessionFacade {
         endpoint: None,

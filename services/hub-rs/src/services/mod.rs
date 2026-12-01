@@ -1,4 +1,5 @@
 //! Host-owned services, shared by embedded and standalone runtimes.
+pub mod accounts;
 pub mod agent_lifecycle;
 pub mod agent_ops;
 pub mod agent_spawn;
@@ -32,8 +33,6 @@ pub mod models;
 pub mod nodes;
 pub mod platform;
 pub mod pricing;
-pub mod profile_accounts;
-pub mod profiles;
 pub mod progress;
 pub mod project_groups;
 pub mod pull_requests;
@@ -191,7 +190,7 @@ pub(crate) fn install_config(
     });
     options = library::install(options, directory.clone(), handle.clone());
     options = shell::stores::install(options, directory.clone());
-    options = profiles::install(options, directory.clone());
+    options = accounts::profiles::install(options, directory.clone());
     let config = Arc::new(shell::config::Config::open(directory.join("config.yaml")));
     // The work queue's `queue.*` limits live in this same shared file.
     options.shared_config = Some(config.clone());
@@ -243,7 +242,7 @@ pub(crate) fn install_config(
             let (configured, watcher) = analytics::install(
                 options,
                 analytics,
-                Arc::new(profiles::Profiles::new(directory.clone())),
+                Arc::new(accounts::profiles::Profiles::new(directory.clone())),
                 home,
             );
             options = configured;

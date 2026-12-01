@@ -474,7 +474,9 @@ impl Sessions {
                 .config_dir
                 .as_ref()
                 .filter(|path| path.is_absolute())
-                .map(|path| super::profile_accounts::read(&path.join("tui-names.json")))
+                .map(|path| {
+                    crate::services::accounts::profile_accounts::read(&path.join("tui-names.json"))
+                })
                 .unwrap_or(Value::Null);
             snapshots::with_cwd_name(row, &names)
         } else {

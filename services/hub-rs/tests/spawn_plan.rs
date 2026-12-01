@@ -1,5 +1,7 @@
 use serde_json::json;
-use workspacer_hub::services::{profiles::Profile, shell::config::defaults, spawn_plan::resolve};
+use workspacer_hub::services::{
+    accounts::profiles::Profile, shell::config::defaults, spawn_plan::resolve,
+};
 #[test]
 fn legacy_claude_argv_flags_keep_pins_order_and_resume_exclusivity() {
     let root = tempfile::tempdir().unwrap();

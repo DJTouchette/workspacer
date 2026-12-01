@@ -4,7 +4,7 @@
       "sha256": "52641e61217e1e84d025df85793f312f9e211485d16f128b40ceb75a2418b1ad",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/profiles.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/models.rs",
         "services/hub-rs/src/services/session_facade.rs",
@@ -37,7 +37,7 @@
       "sha256": "559519ed3d28a443e352829262a62218635cb32b88e86c5508ee9d2248c5393e",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/profiles.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
         "services/hub-rs/src/services/spawn_plan.rs",
         "services/hub-rs/src/services/models.rs",
         "services/hub-rs/src/services/session_facade.rs",
@@ -68,7 +68,7 @@
       "sha256": "4e81a64f8204887312a3a4835d61e184204686e90900c204e0d0bf90a9b74dcc",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/profiles.rs"
+        "services/hub-rs/src/services/accounts/profiles.rs"
       ],
       "tests": [
         "services/hub-rs/tests/profiles.rs"

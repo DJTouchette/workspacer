@@ -1,7 +1,7 @@
 //! The owner-only adapter for persisted workflows, and the Claude transcript
 //! lookup workflow artifacts use.
 use crate::Options;
-use crate::services::{platform::paths, profiles::Profiles};
+use crate::services::{accounts::profiles::Profiles, platform::paths};
 use anyhow::bail;
 use serde_json::Value;
 use std::path::PathBuf;
