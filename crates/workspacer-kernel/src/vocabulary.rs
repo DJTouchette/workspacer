@@ -29,7 +29,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::CONFIG_SAVE,
     methods::DESKTOP_DIAGNOSE,
     methods::DESKTOP_DOWNLOAD_PROJECT_ICON,
-    methods::DESKTOP_FLEET_WORKFLOW_REQUEST,
     methods::DESKTOP_HTML_CARD_READ_DIFF,
     methods::DESKTOP_PROVIDER_READINESS,
     methods::DESKTOP_SAVE_CONFIG,
@@ -43,7 +42,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FLEET_QUIESCENCE,
     methods::FLEET_REPORT_PROGRESS,
     methods::FLEET_SELECT_DISPATCH_MODEL,
-    methods::FLEET_WORKFLOWS_REQUEST,
+    methods::WORKFLOWS_REQUEST,
     methods::FS_LIST_DIR,
     methods::FS_LIST_ENTRIES,
     methods::FS_READ,
@@ -292,8 +291,6 @@ pub mod methods {
     pub const DESKTOP_DIAGNOSE: &str = "desktop.diagnose";
     /// `desktop.downloadProjectIcon`
     pub const DESKTOP_DOWNLOAD_PROJECT_ICON: &str = "desktop.downloadProjectIcon";
-    /// `desktop.fleetWorkflowRequest`
-    pub const DESKTOP_FLEET_WORKFLOW_REQUEST: &str = "desktop.fleetWorkflowRequest";
     /// `desktop.htmlCardReadDiff`
     pub const DESKTOP_HTML_CARD_READ_DIFF: &str = "desktop.htmlCardReadDiff";
     /// `desktop.providerReadiness`
@@ -320,8 +317,8 @@ pub mod methods {
     pub const FLEET_REPORT_PROGRESS: &str = "fleet.reportProgress";
     /// `fleet.selectDispatchModel`
     pub const FLEET_SELECT_DISPATCH_MODEL: &str = "fleet.selectDispatchModel";
-    /// `fleetWorkflows.request`
-    pub const FLEET_WORKFLOWS_REQUEST: &str = "fleetWorkflows.request";
+    /// `workflows.request`
+    pub const WORKFLOWS_REQUEST: &str = "workflows.request";
     /// `fs.listDir`
     pub const FS_LIST_DIR: &str = "fs.listDir";
     /// `fs.listEntries`

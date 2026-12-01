@@ -36,7 +36,7 @@
       "tests": [
         "services/hub-rs/tests/mcp.rs"
       ],
-      "review": "All four manager inbox/outcome tools remain operator-only and route literal fleetWorkflows.request operations with identity from authenticated session context. Added missing preforward empty requestId and outcome taskId/cwd/reason checks, preserving required revision guards and Go typed omission for empty optional strings/intents. Compact remains facade-only; host conflict ok:false/code/conflicting request content stays a successful MCP transport result, with no inferred replay or execution authority. Sessionless requests remain rejected by existing actual MCP identity fixture; host service retains ownership/atomicity.",
+      "review": "All four manager inbox/outcome tools remain operator-only and route literal workflows.request operations with identity from authenticated session context. Added missing preforward empty requestId and outcome taskId/cwd/reason checks, preserving required revision guards and Go typed omission for empty optional strings/intents. Compact remains facade-only; host conflict ok:false/code/conflicting request content stays a successful MCP transport result, with no inferred replay or execution authority. Sessionless requests remain rejected by existing actual MCP identity fixture; host service retains ownership/atomicity.",
       "status": "ported"
     },
     "services/hub/cmd/mcp/manager_requests_test.go": {

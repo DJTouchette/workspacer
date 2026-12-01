@@ -164,7 +164,7 @@ fn method(name: &str) -> Option<&'static str> {
         return Some("__facade.ui");
     }
     if workflows::op(name).is_some() {
-        return Some("fleetWorkflows.request");
+        return Some("workflows.request");
     }
     Some(match name {
         "help" => "__facade.help",
@@ -176,7 +176,7 @@ fn method(name: &str) -> Option<&'static str> {
         "brief_append" => "briefs.append",
         "brief_archive" => "briefs.archive",
         "brief_check" => "briefs.check",
-        "manager_context" => "fleetWorkflows.request",
+        "manager_context" => "workflows.request",
         "dispatch_workflow_step" => "launch.spawn",
         "respawn_with" => "launch.spawn",
         "project_status" => "git.status",

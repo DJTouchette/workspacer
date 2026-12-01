@@ -336,17 +336,12 @@ async fn passive_request_shapes_preserve_foreground_activity() {
             false,
         ),
         (
-            "fleetWorkflows.request",
+            "workflows.request",
             Some(json!({"op":"list", "request": 3})),
             false,
         ),
         (
-            "desktop.fleetWorkflowRequest",
-            Some(json!({"op":3,"request":{"op":"list"}})),
-            false,
-        ),
-        (
-            "hub:remote/fleetWorkflows.request",
+            "hub:remote/workflows.request",
             Some(json!({"OP":"next"})),
             true,
         ),

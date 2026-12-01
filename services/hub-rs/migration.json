@@ -5675,7 +5675,7 @@
         "services/hub-rs/src/mcp/workflows.rs",
         "services/hub-rs/assets/mcp-tools.json"
       ],
-      "review": "All four manager inbox/outcome tools remain operator-only and route literal fleetWorkflows.request operations with identity from authenticated session context. Added missing preforward empty requestId and outcome taskId/cwd/reason checks, preserving required revision guards and Go typed omission for empty optional strings/intents. Compact remains facade-only; host conflict ok:false/code/conflicting request content stays a successful MCP transport result, with no inferred replay or execution authority. Sessionless requests remain rejected by existing actual MCP identity fixture; host service retains ownership/atomicity.",
+      "review": "All four manager inbox/outcome tools remain operator-only and route literal workflows.request operations with identity from authenticated session context. Added missing preforward empty requestId and outcome taskId/cwd/reason checks, preserving required revision guards and Go typed omission for empty optional strings/intents. Compact remains facade-only; host conflict ok:false/code/conflicting request content stays a successful MCP transport result, with no inferred replay or execution authority. Sessionless requests remain rejected by existing actual MCP identity fixture; host service retains ownership/atomicity.",
       "sha256": "3fd6a85f5a2567f7e7b92f263fd373cfa674d6be9e80a2c7b83eaeb24aab4a56",
       "status": "ported",
       "tests": [

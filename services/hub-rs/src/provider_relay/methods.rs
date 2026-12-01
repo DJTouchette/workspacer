@@ -31,7 +31,7 @@ const CATALOG: &[&str] = &[
 ];
 const FULL: &[&str] = &[
     "files.receiveUpload",
-    "fleetWorkflows.request",
+    "workflows.request",
     "launch.spawn",
     "launch.fork",
     "sessions.sendMessage",
@@ -209,7 +209,6 @@ pub(super) fn event_allowed(
     if !publisher.is_empty() {
         accepted.contains(publisher)
     } else {
-        accepted.contains("fleetWorkflows.request")
-            || accepted.contains("desktop.fleetWorkflowRequest")
+        accepted.contains("workflows.request")
     }
 }

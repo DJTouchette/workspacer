@@ -156,7 +156,6 @@ pub const EXCEPTIONS: &[(&str, Context)] = &[
     ("desktop.htmlCardReadDiff", Shell),
     ("desktop.providerReadiness", Shell),
     ("desktop.saveConfig", Shell),
-    ("desktop.fleetWorkflowRequest", Fleet),
 ];
 
 /// The namespace of `method`: the text before its first `.`.

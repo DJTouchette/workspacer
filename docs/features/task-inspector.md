@@ -108,7 +108,7 @@ No headless store or external issue-provider integration is added.
 ## Manager task references
 
 `get_task_references` and `update_task_references` are the only task write a manager
-agent has, added to the existing `fleetWorkflows.request` capability (ops
+agent has, added to the existing `workflows.request` capability (ops
 `taskReferences` / `setTaskReferences`). They exist so that a PR, ticket or link the
 user pastes into chat lands on the task the user is looking at.
 
@@ -142,7 +142,7 @@ or bare ticket id is a `ticket`.
 
 `editByHostUser` (the step waiver) is deliberately unreachable from here and has no bus
 method. `decide_workflow_step` keeps its required-review refusal. A headless owner
-returns the existing explicit unavailable for the whole `fleetWorkflows.request`
+returns the existing explicit unavailable for the whole `workflows.request`
 method, so the new ops inherit it rather than gaining a headless store.
 
 Manager doctrine (`fleetWorkflow.ts` dispatch guidance) and the facade `help`

@@ -1,10 +1,7 @@
-//! The owner-only adapter for persisted workflows, and the Claude transcript
-//! lookup workflow artifacts use.
+//! The Claude transcript lookup workflow artifacts use.
 use crate::services::{accounts::profiles::Profiles, platform::paths};
-use anyhow::bail;
 use serde_json::Value;
 use std::path::PathBuf;
-use workspacer_kernel::methods;
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -85,37 +82,10 @@ impl Artifacts {
         None
     }
 }
-pub(crate) fn install(
-    registrar: &mut crate::Registrar,
-    runtime: Option<std::sync::Arc<crate::services::fleet::workflow_runtime::WorkflowRuntime>>,
-) {
-    if let Some(runtime) = runtime {
-        registrar.handler(
-            methods::DESKTOP_FLEET_WORKFLOW_REQUEST,
-            move |caller, params| {
-                let runtime = runtime.clone();
-                async move {
-                    if !caller.authenticated_host {
-                        bail!("desktop services require authenticated owner authority");
-                    }
-                    tokio::task::spawn_blocking(move || Ok(runtime.request(&params["request"], "")))
-                        .await?
-                }
-            },
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::{
-        fleet::task_store::TaskStore, fleet::workflow_runtime::WorkflowRuntime,
-        fleet::workflows::WorkflowStore, shell::config::Config,
-    };
-    use crate::{Hub, client::Client};
     use serde_json::json;
-    use std::sync::Arc;
     #[test]
     fn artifact_lookup_discovers_profile_transcripts_and_confines_paths() {
         let dir = tempfile::tempdir().unwrap();
@@ -149,38 +119,5 @@ mod tests {
             std::os::unix::fs::symlink(secret, &transcript).unwrap();
             assert_eq!(reader.locate("session", &row), None);
         }
-    }
-    #[tokio::test]
-    async fn owner_workflow_wrapper_preserves_no_implicit_manager_authority() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = Arc::new(Config::open(dir.path().join("config.yaml")));
-        let definitions = Arc::new(WorkflowStore::new(dir.path().into(), config));
-        let tasks = Arc::new(TaskStore::open(dir.path().join("tasks.json")).unwrap());
-        let mut options = crate::Options::default();
-        install(
-            options.registrar(),
-            Some(Arc::new(WorkflowRuntime::new(
-                definitions,
-                tasks,
-                Arc::new(|id| {
-                    (id == "manager").then(||json!({"sessionId":"manager","isWakeTarget":true,"cwd":"/tmp","status":"active"}))
-                }),
-            ))),
-        );
-        // A hub without a config directory builds no runtime of its own.
-        let hub = Hub::start(options).unwrap();
-        hub.ready().await.unwrap();
-        let client = Client::connect(&hub.handle()).await.unwrap();
-        let listed = client
-            .call(
-                "desktop.fleetWorkflowRequest",
-                json!({"request":{"op":"list"}}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(listed["ok"], true);
-        let result=client.call("desktop.fleetWorkflowRequest",json!({"request":{"op":"start","title":"claimed","cwd":"/tmp","callerSessionId":"manager"}})).await.unwrap();
-        assert_eq!(result["ok"], false);
-        hub.shutdown().unwrap();
     }
 }

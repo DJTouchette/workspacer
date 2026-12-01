@@ -524,14 +524,9 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             },
             _ => {
                 let op = activity_string(activity_field(params, "op")?)?;
+                // A `request` field must still read unambiguously.
                 let request = activity_field(params, "request")?;
-                let nested =
-                    activity_string(activity_field(request.unwrap_or(&Value::Null), "op")?)?;
-                let op = if method == "desktop.fleetWorkflowRequest" {
-                    nested
-                } else {
-                    op
-                };
+                activity_string(activity_field(request.unwrap_or(&Value::Null), "op")?)?;
                 Ok(matches!(
                     op,
                     "list"
@@ -547,7 +542,7 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
     };
     if matches!(
         method,
-        "desktop.providerReadiness" | "desktop.fleetWorkflowRequest" | "fleetWorkflows.request"
+        "desktop.providerReadiness" | "workflows.request"
     ) {
         return parameter_read().unwrap_or(false);
     }

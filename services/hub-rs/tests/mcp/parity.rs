@@ -156,7 +156,7 @@ async fn task_reference_requests_preserve_cas_conflicts_and_refuse_invalid_ident
     let mut options = Options::default();
     options.scoped_tokens = Some(tokens.clone());
     let facade = Facade::start(options).await;
-    let worker=provider(&facade,&["fleetWorkflows.request"],move|_,params|{captured.lock().unwrap().push(params);Ok(json!({"ok":false,"code":"conflict","currentRevision":8,"references":{"tickets":[{"id":"HUMAN"}]}}))}).await;
+    let worker=provider(&facade,&["workflows.request"],move|_,params|{captured.lock().unwrap().push(params);Ok(json!({"ok":false,"code":"conflict","currentRevision":8,"references":{"tickets":[{"id":"HUMAN"}]}}))}).await;
 
     for (tool, args, op) in [
         (
@@ -647,7 +647,7 @@ async fn routing_forecast_fields_reach_weighted_selection_and_help_tracks_live_t
     let facade = Facade::start(options).await;
     let worker = provider(
         &facade,
-        &["launch.spawn", "fleetWorkflows.request"],
+        &["launch.spawn", "workflows.request"],
         |_, _| Ok(json!({})),
     )
     .await;
@@ -974,7 +974,7 @@ async fn composed_workflow_inputs_cannot_forge_host_metadata_or_start_unbounded_
     let count = calls.clone();
     let worker = provider(
         &facade,
-        &["fleetWorkflows.request", "launch.spawn"],
+        &["workflows.request", "launch.spawn"],
         move |_, _| {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(json!({}))
@@ -1103,13 +1103,13 @@ async fn explicit_null_context_remains_provider_default_across_canonical_mcp_spa
     let facade = Facade::start(options).await;
     let seen = Arc::new(Mutex::new(Vec::new()));
     let calls = seen.clone();
-    let worker=provider(&facade,&["config.get","launch.spawn","sessions.snapshot","sessions.conversation","sessions.setModel","fleetWorkflows.request","fleet.notifyWhen"],move|method,params|{
+    let worker=provider(&facade,&["config.get","launch.spawn","sessions.snapshot","sessions.conversation","sessions.setModel","workflows.request","fleet.notifyWhen"],move|method,params|{
         calls.lock().unwrap().push((method.to_owned(),params.clone()));
         match method{
             "config.get"=>Ok(json!({"claude":{}})),
             "sessions.snapshot"=>Ok(json!({"provider":"codex","cwd":"/repo","requestedSelection":{"model":"gpt-fixture","contextWindow":400000}})),
             "sessions.conversation"=>Ok(json!({"items":[{"kind":"user_message","text":"original task"}]})),
-            "fleetWorkflows.request"=>Ok(json!({"ok":true,"dispatch":{"taskId":"task","cwd":"/repo","stepId":"implement","expectedTaskRevision":0,"role":"implementer","stage":"implement","template":"ship-task","toolScope":"operator"}})),
+            "workflows.request"=>Ok(json!({"ok":true,"dispatch":{"taskId":"task","cwd":"/repo","stepId":"implement","expectedTaskRevision":0,"role":"implementer","stage":"implement","template":"ship-task","toolScope":"operator"}})),
             "launch.spawn"=>Ok(json!({"sessionId":"successor","messageQueued":true,"params":params})),
             "sessions.setModel"|"fleet.notifyWhen"=>Ok(params),_=>panic!("unexpected composed call")
         }

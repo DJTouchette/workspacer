@@ -7,7 +7,7 @@ function healthy() {
   return {
     registeredMethods: [
       'git.stage', 'git.unstage', 'git.commit', 'git.push', 'git.commitDiff',
-      'fs.watch', 'fs.unwatch', 'fleetWorkflows.request', 'files.receiveUpload',
+      'fs.watch', 'fs.unwatch', 'workflows.request', 'files.receiveUpload',
       'launch.spawn', 'plugins.manifests', 'federation.peers', 'remote.tailscaleServe',
       'ui.asset',
     ],

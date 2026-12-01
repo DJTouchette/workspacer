@@ -1,7 +1,6 @@
 {
   "ownerMethods": [
     "desktop.htmlCardReadDiff",
-    "desktop.fleetWorkflowRequest",
     "desktop.saveConfig",
     "desktop.diagnose",
     "desktop.providerReadiness",

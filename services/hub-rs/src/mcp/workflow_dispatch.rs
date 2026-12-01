@@ -145,7 +145,7 @@ async fn dispatch(input: Value, session: &str, call: Call, launch: Launch) -> Re
         prepare["run"] = input["run"].clone();
         prepare["reason"] = input["reason"].clone();
     }
-    let prepared = match call("fleetWorkflows.request".into(), prepare).await {
+    let prepared = match call("workflows.request".into(), prepare).await {
         Ok(value) => value,
         Err(error) => return Ok(failure("prepare", error, false)),
     };
@@ -340,7 +340,7 @@ mod tests {
                     .unwrap()
                     .push((method.clone(), params.clone()));
                 match method.as_str() {
-                    "fleetWorkflows.request" => {
+                    "workflows.request" => {
                         assert_eq!(params["callerSessionId"], "manager");
                         Ok(plan())
                     }
@@ -396,7 +396,7 @@ mod tests {
             json!({"ok":true,"dispatch":{"taskId":"other"}}),
         ] {
             let call: Call = Arc::new(move |method, _| {
-                assert_eq!(method, "fleetWorkflows.request");
+                assert_eq!(method, "workflows.request");
                 let value = response.clone();
                 Box::pin(async move { Ok(value) })
             });
@@ -421,7 +421,7 @@ mod tests {
         params["modelSelection"] =
             json!({"provider":"claude","model":"sonnet","contextWindow":200000});
         let call: Call = Arc::new(|method, _| {
-            assert_eq!(method, "fleetWorkflows.request");
+            assert_eq!(method, "workflows.request");
             Box::pin(async { Ok(plan()) })
         });
         let count = Arc::new(Mutex::new(0));
@@ -492,7 +492,7 @@ mod tests {
         params["run"] = false.into();
         params["reason"] = "not needed".into();
         let call: Call = Arc::new(|method, params| {
-            assert_eq!(method, "fleetWorkflows.request");
+            assert_eq!(method, "workflows.request");
             assert_eq!(params["run"], false);
             Box::pin(async { Ok(json!({"ok":true,"skipped":true})) })
         });
@@ -523,7 +523,7 @@ mod tests {
                 Box::pin(async move {
                     *seen.lock().unwrap() += 1;
                     match method.as_str() {
-                        "fleetWorkflows.request" => Ok(plan()),
+                        "workflows.request" => Ok(plan()),
                         "routing.select" => Ok(response),
                         _ => panic!("unexpected post-refusal call"),
                     }

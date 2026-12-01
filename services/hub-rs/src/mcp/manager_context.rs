@@ -12,7 +12,7 @@ pub(super) async fn call(client: &Client, params: Value, session: &str) -> Resul
         session,
         Arc::new(move |params| {
             let client = client.clone();
-            Box::pin(async move { client.call(methods::FLEET_WORKFLOWS_REQUEST, params).await })
+            Box::pin(async move { client.call(methods::WORKFLOWS_REQUEST, params).await })
         }),
     )
     .await

@@ -20,7 +20,6 @@
     "config.save",
     "desktop.diagnose",
     "desktop.downloadProjectIcon",
-    "desktop.fleetWorkflowRequest",
     "desktop.htmlCardReadDiff",
     "desktop.providerReadiness",
     "desktop.saveConfig",
@@ -34,7 +33,7 @@
     "fleet.quiescence",
     "fleet.reportProgress",
     "fleet.selectDispatchModel",
-    "fleetWorkflows.request",
+    "workflows.request",
     "fs.listDir",
     "fs.listEntries",
     "fs.read",
@@ -1372,28 +1371,28 @@
       "Disposition": "open-by-decision",
       "Method": "",
       "Reason": "per-agent roll-up of a run — label, model, status, tokens, toolCalls, phaseTitle. Model and token counts for a visible session are already in that session's snapshot and statusline",
-      "Publisher": "fleetWorkflows.request"
+      "Publisher": "workflows.request"
     },
     {
       "Pattern": "workflow.completed",
       "Disposition": "open-by-decision",
       "Method": "",
       "Reason": "the completion half of workflow.started: status, durationMs, token and tool-call totals for a run whose cwd the tier already sees on sessions.snapshot",
-      "Publisher": "fleetWorkflows.request"
+      "Publisher": "workflows.request"
     },
     {
       "Pattern": "workflow.failed",
       "Disposition": "open-by-decision",
       "Method": "",
       "Reason": "the failure half of workflow.started, same payload shape and the same disclosure as the completion one",
-      "Publisher": "fleetWorkflows.request"
+      "Publisher": "workflows.request"
     },
     {
       "Pattern": "workflow.started",
       "Disposition": "open-by-decision",
       "Method": "",
       "Reason": "run name, phases, agents and the absolute cwd — and that cwd is already in the view-reachable sessions.snapshot for the same session, so the topic adds a run label to a disclosure the tier already has. The workflow feed is what Mission Control's remote views render",
-      "Publisher": "fleetWorkflows.request"
+      "Publisher": "workflows.request"
     }
   ],
   "version": 1

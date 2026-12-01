@@ -113,13 +113,13 @@
     "config.save",
     "desktop.diagnose",
     "desktop.downloadProjectIcon",
-    "desktop.fleetWorkflowRequest",
+    "workflows.request",
     "desktop.htmlCardReadDiff",
     "desktop.providerReadiness",
     "desktop.saveConfig",
     "files.receiveUpload",
     "fleet.dispatchCapabilities",
-    "fleetWorkflows.request",
+    "workflows.request",
     "fs.compareWrite",
     "fs.listDir",
     "fs.listEntries",
@@ -270,6 +270,10 @@
     },
     "desktop.fleetReviewRead": {
       "reason": "Electron-only fleet review board, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
+    },
+    "desktop.fleetWorkflowRequest": {
+      "reason": "Merged into workflows.request: the owner's wrapper answered the same workflow runtime without a caller session, which workflows.request does when no callerSessionId is given (domain model, section 5a: one name per method).",
+      "mergedInto": "workflows.request"
     },
     "desktop.installUiFont": {
       "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
@@ -470,6 +474,7 @@
     "claude.setModel": "sessions.setModel",
     "claude.setPermissionMode": "sessions.setPermissionMode",
     "claude.signal": "sessions.signal",
+    "fleetWorkflows.request": "workflows.request",
     "providers.checkAll": "launch.providers",
     "providers.listModels": "launch.models"
   }

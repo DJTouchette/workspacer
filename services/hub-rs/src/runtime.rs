@@ -2095,7 +2095,7 @@ impl Core {
                 } else {
                     self.remote.receiver.is_none() && !external_provider
                 })
-            || (bare == "fleetWorkflows.request"
+            || (bare == "workflows.request"
                 && (qualified.is_some()
                     || (self.services.workflow_runtime.is_none() && !external_provider)))
             || (bare == "launch.spawn"
@@ -2114,8 +2114,8 @@ impl Core {
                 caller,
                 Frame::error(
                     frame.id,
-                    if bare == "fleetWorkflows.request" {
-                        "fleet workflows require the local desktop service"
+                    if bare == "workflows.request" {
+                        "fleet workflows require this hub's own workflow runtime"
                     } else {
                         "operation requires a configured execution service"
                     },

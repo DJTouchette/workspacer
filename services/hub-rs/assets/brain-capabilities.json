@@ -76,7 +76,6 @@
     "config.save",
     "desktop.diagnose",
     "desktop.downloadProjectIcon",
-    "desktop.fleetWorkflowRequest",
     "desktop.htmlCardReadDiff",
     "desktop.providerReadiness",
     "desktop.saveConfig",
@@ -84,7 +83,6 @@
     "fleet.dispatchCapabilities",
     "fleet.notifyWhen",
     "fleet.reportProgress",
-    "fleetWorkflows.request",
     "fs.compareWrite",
     "fs.cwd",
     "fs.listDir",
@@ -187,7 +185,8 @@
     "terminals.create",
     "terminals.open",
     "ui.asset",
-    "usage.refresh"
+    "usage.refresh",
+    "workflows.request"
   ],
   "catalog": [
     "brain.info",

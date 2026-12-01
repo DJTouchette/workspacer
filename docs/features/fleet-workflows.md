@@ -26,7 +26,7 @@ Pins survive definition edits, disable/deletion and desktop reload; active pins 
 
 Selection lives separately in `config.yaml`: `agents.defaultWorkflowId`, `agents.workflowSelectionRevision`, and `projects[cwd].workflowId`. Absence inherits the shipped default/global selection. Selection changes compare `expectedRevision` against `selectionRevision`. Both TS and Go generic config writers preserve existing selection fields and refuse attempts to change them or remove a selected project. Use the workflow API to inherit before forgetting that project. An unrelated project settings save does not erase its workflow. Stale edits return `code: conflict` with `currentRevision`; the editor preserves the draft and offers reload/discard recovery.
 
-The local IPC `fleetWorkflowRequest` and desktop capability `fleetWorkflows.request` share one service. MCP exposes:
+The hub capability `workflows.request` is the one entry point to the workflow service. MCP exposes:
 
 - `list_workflows`, `get_workflow`, `validate_workflow`
 - `create_workflow`, `update_workflow`, `clone_workflow`, `disable_workflow`, `delete_workflow`

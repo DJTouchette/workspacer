@@ -785,7 +785,7 @@ async fn workflow_facade_requires_session_identity_and_raw_scopes_cannot_assert_
     assert!(
         scoped
             .call(
-                "fleetWorkflows.request",
+                "workflows.request",
                 json!({"op":"list","callerSessionId":"manager"})
             )
             .await
@@ -795,7 +795,7 @@ async fn workflow_facade_requires_session_identity_and_raw_scopes_cannot_assert_
         .await
         .unwrap();
     assert_eq!(
-        host.call("fleetWorkflows.request", json!({"op":"list"}))
+        host.call("workflows.request", json!({"op":"list"}))
             .await
             .unwrap()["ok"],
         true
@@ -1367,7 +1367,7 @@ async fn workflow_operation_schemas_and_compact_transport_preserve_evidence() {
     provider
         .send(Frame {
             op: "register".into(),
-            methods: vec!["fleetWorkflows.request".into()],
+            methods: vec!["workflows.request".into()],
             ..Frame::default()
         })
         .unwrap();
@@ -1379,7 +1379,7 @@ async fn workflow_operation_schemas_and_compact_transport_preserve_evidence() {
             if frame.op != "call" {
                 continue;
             }
-            assert_eq!(frame.method, "fleetWorkflows.request");
+            assert_eq!(frame.method, "workflows.request");
             let params = frame.params.unwrap();
             let conflict = params["op"] == "resolveRequest";
             observed.lock().unwrap().push(params);
