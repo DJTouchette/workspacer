@@ -1,0 +1,19 @@
+[package]
+name = "workspacer-kernel"
+version = "0.1.0"
+edition = "2021"
+description = "Shared kernel for Workspacer: ids, provider/transport/mode enums and bus vocabulary consts"
+license = "MIT"
+publish = false
+
+[lib]
+name = "workspacer_kernel"
+path = "src/lib.rs"
+
+# Kept deliberately tiny: no I/O, no async runtime. Anything new here needs a
+# reason in review (see docs/architecture/domain-model.md §4).
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

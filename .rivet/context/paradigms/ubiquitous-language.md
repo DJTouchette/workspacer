@@ -105,6 +105,7 @@ dedicated rename PRs listed in §7 of the plan.
 - `Transport` has `pty` and `stream` on the wire today. `Rpc` and the Codex
   hybrid are target variants, not wire values yet.
 - Bus method and event names come from `workspacer_kernel::vocabulary`, which
-  is generated from `hub-vocabulary.json`
-  (`node scripts/gen-kernel-vocabulary.mjs`). Do not write a method string by
-  hand in new code.
+  is generated from `hub-vocabulary.json` (regenerate with
+  `UPDATE_KERNEL_VOCABULARY=1 cargo test --test vocabulary` in
+  `crates/workspacer-kernel`; the same test fails when they drift). Do not
+  write a method string by hand in new code.

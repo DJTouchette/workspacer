@@ -1,0 +1,114 @@
+//! [`Provider`]: the agent family a Session runs on.
+
+wire_enum! {
+    /// The agent family a Session runs on. The wire form is the lowercase id
+    /// the engine dispatches on (`claudemon` `daemon/spawn.rs`) and the Hub
+    /// stamps on every snapshot (`provider`).
+    ///
+    /// An id this build does not know (a newer engine's provider) parses as
+    /// [`Provider::Unknown`] and serializes back unchanged.
+    pub enum Provider {
+        /// Claude Code. The default: an absent `provider` means Claude.
+        Claude => "claude",
+        /// OpenAI Codex.
+        Codex => "codex",
+        /// GitHub Copilot CLI.
+        Copilot => "copilot",
+        /// Google Antigravity.
+        Antigravity => "antigravity",
+        /// Pi coding agent.
+        Pi => "pi",
+        /// OpenCode.
+        OpenCode => "opencode",
+        ;
+        /// A provider id this build does not know, kept verbatim.
+        Unknown(String),
+    }
+}
+
+impl Default for Provider {
+    /// Claude, matching the engine's `default_provider`: older rows omit the
+    /// field, and the un-managed PTY path is Claude.
+    fn default() -> Self {
+        Provider::Claude
+    }
+}
+
+impl Provider {
+    /// The name shown to people ("Claude", "OpenCode"). For an unknown
+    /// provider, its raw id.
+    pub fn label(&self) -> &str {
+        match self {
+            Provider::Claude => "Claude",
+            Provider::Codex => "Codex",
+            Provider::Copilot => "Copilot",
+            Provider::Antigravity => "Antigravity",
+            Provider::Pi => "Pi",
+            Provider::OpenCode => "OpenCode",
+            Provider::Unknown(id) => id,
+        }
+    }
+
+    /// True for Claude.
+    pub fn is_claude(&self) -> bool {
+        matches!(self, Provider::Claude)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_wire_values_round_trip() {
+        let expected = [
+            (Provider::Claude, "claude"),
+            (Provider::Codex, "codex"),
+            (Provider::Copilot, "copilot"),
+            (Provider::Antigravity, "antigravity"),
+            (Provider::Pi, "pi"),
+            (Provider::OpenCode, "opencode"),
+        ];
+        assert_eq!(Provider::ALL.len(), expected.len());
+        for (provider, wire) in expected {
+            assert_eq!(provider.as_str(), wire);
+            assert_eq!(provider.to_string(), wire);
+            assert_eq!(wire.parse::<Provider>().unwrap(), provider);
+            let json = serde_json::to_string(&provider).unwrap();
+            assert_eq!(json, format!("\"{wire}\""));
+            assert_eq!(serde_json::from_str::<Provider>(&json).unwrap(), provider);
+            assert!(provider.is_known());
+        }
+    }
+
+    #[test]
+    fn unknown_values_round_trip_verbatim() {
+        for wire in ["gemini", "Claude", "", " codex"] {
+            let parsed: Provider = serde_json::from_value(serde_json::json!(wire)).unwrap();
+            assert_eq!(parsed, Provider::Unknown(wire.to_owned()));
+            assert!(!parsed.is_known());
+            assert_eq!(parsed.label(), wire);
+            assert_eq!(
+                serde_json::to_value(&parsed).unwrap(),
+                serde_json::json!(wire)
+            );
+        }
+    }
+
+    #[test]
+    fn labels_and_defaults() {
+        assert_eq!(Provider::default(), Provider::Claude);
+        assert_eq!(Provider::OpenCode.label(), "OpenCode");
+        assert_eq!(Provider::Pi.label(), "Pi");
+        assert_eq!(Provider::from(String::from("codex")), Provider::Codex);
+        assert_eq!(String::from(Provider::Unknown("x".into())), "x");
+        assert_eq!(Provider::Codex, "codex");
+        assert!(Provider::Claude.is_claude());
+    }
+
+    #[test]
+    fn rejects_non_strings() {
+        assert!(serde_json::from_str::<Provider>("3").is_err());
+        assert!(serde_json::from_str::<Provider>("null").is_err());
+    }
+}
