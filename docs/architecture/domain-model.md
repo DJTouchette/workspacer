@@ -235,8 +235,10 @@ Each context exposes one `install(&mut Registrar)`. The `Registrar` is a thin
 wrapper over `Options::handler` and:
 
 - **rejects** a method outside the context's namespace list;
-- **panics** on duplicate registration. Today `Options::handler` silently
-  replaces a handler (`runtime.rs:251`).
+- **panics** on duplicate registration. Done (step 15): `Options::handler`
+  panics naming both sites; `fallback_handler` installs a default only if no
+  owner registered first, and `replace_handler` is the explicit override.
+  `headless_completeness` checks the production set against the vocabulary.
 - has no alias support, by design (see §5).
 
 Session rows move from `BTreeMap<String, Value>` to a typed `SessionSnapshot`.
