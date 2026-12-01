@@ -1,5 +1,5 @@
 //! Model-authored card targets stay within their owning project's selected file.
-use crate::Options;
+use crate::Registrar;
 use crate::services::{platform::paths, workspace::files};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -117,10 +117,13 @@ pub async fn read(target: &str, cwd: &Path, config: &Path, home: &Path) -> Value
     .await;
     result.unwrap_or_else(|error| json!({"ok":false,"error":error.to_string()}))
 }
-pub(crate) fn install(mut options: Options) -> Options {
-    if let (Some(config), Some(home)) = (options.config_dir.clone(), options.home_dir.clone()) {
-        let lookup = crate::services::fleet::local_lookup(&options);
-        options = options.handler("desktop.htmlCardReadDiff", move |caller, params| {
+pub(crate) fn install(registrar: &mut Registrar, services: &crate::services::Services) {
+    if let (Some(config), Some(home)) = (
+        services.host.config_dir.clone(),
+        services.host.home_dir.clone(),
+    ) {
+        let lookup = services.local_lookup();
+        registrar.handler("desktop.htmlCardReadDiff", move |caller, params| {
             let config = config.clone();
             let home = home.clone();
             let lookup = lookup.clone();
@@ -156,7 +159,6 @@ pub(crate) fn install(mut options: Options) -> Options {
             }
         });
     }
-    options
 }
 
 fn spelling(path: &Path) -> PathBuf {

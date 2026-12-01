@@ -1,6 +1,5 @@
 //! The owner-only adapter for persisted workflows, and the Claude transcript
 //! lookup workflow artifacts use.
-use crate::Options;
 use crate::services::{accounts::profiles::Profiles, platform::paths};
 use anyhow::bail;
 use serde_json::Value;
@@ -85,9 +84,12 @@ impl Artifacts {
         None
     }
 }
-pub(crate) fn install(mut options: Options) -> Options {
-    if let Some(runtime) = options.workflow_runtime.clone() {
-        options = options.handler("desktop.fleetWorkflowRequest", move |caller, params| {
+pub(crate) fn install(
+    registrar: &mut crate::Registrar,
+    runtime: Option<std::sync::Arc<crate::services::fleet::workflow_runtime::WorkflowRuntime>>,
+) {
+    if let Some(runtime) = runtime {
+        registrar.handler("desktop.fleetWorkflowRequest", move |caller, params| {
             let runtime = runtime.clone();
             async move {
                 if !caller.authenticated_host {
@@ -98,7 +100,6 @@ pub(crate) fn install(mut options: Options) -> Options {
             }
         });
     }
-    options
 }
 
 #[cfg(test)]
@@ -151,15 +152,18 @@ mod tests {
         let config = Arc::new(Config::open(dir.path().join("config.yaml")));
         let definitions = Arc::new(WorkflowStore::new(dir.path().into(), config));
         let tasks = Arc::new(TaskStore::open(dir.path().join("tasks.json")).unwrap());
-        let mut options = Options::default();
-        options.workflow_runtime = Some(Arc::new(WorkflowRuntime::new(
-            definitions,
-            tasks,
-            Arc::new(|id| {
-                (id == "manager").then(||json!({"sessionId":"manager","isWakeTarget":true,"cwd":"/tmp","status":"active"}))
-            }),
-        )));
-        // Hub::start runs this module's install itself.
+        let mut options = crate::Options::default();
+        install(
+            options.registrar(),
+            Some(Arc::new(WorkflowRuntime::new(
+                definitions,
+                tasks,
+                Arc::new(|id| {
+                    (id == "manager").then(||json!({"sessionId":"manager","isWakeTarget":true,"cwd":"/tmp","status":"active"}))
+                }),
+            ))),
+        );
+        // A hub without a config directory builds no runtime of its own.
         let hub = Hub::start(options).unwrap();
         hub.ready().await.unwrap();
         let client = Client::connect(&hub.handle()).await.unwrap();

@@ -1,8 +1,7 @@
-use crate::services::{platform::paths, shell::config::Config};
-use crate::{
-    Options,
-    model_selection::{ModelSelection, claude_argv_model, normalize_model_selection, window_for},
+use crate::model_selection::{
+    ModelSelection, claude_argv_model, normalize_model_selection, window_for,
 };
+use crate::services::{platform::paths, shell::config::Config};
 use claudemon::daemon::embedded::Command;
 use serde_json::{Value, json};
 use std::{
@@ -220,11 +219,15 @@ pub fn check_all(config: &Value) -> Value {
         json!({"provider":provider,"found":resolved.is_some(),"resolvedPath":resolved,"customBin":custom,"source":chosen.tier.as_str()})
     }).collect())
 }
-pub(crate) fn install(mut options: Options, config: Arc<Config>) -> Options {
-    let engine = options.engine.clone();
+pub(crate) fn install(
+    registrar: &mut crate::Registrar,
+    services: &crate::services::Services,
+    config: Arc<Config>,
+) {
+    let engine = services.host.engine.clone();
     let cfg = config.clone();
-    let routing = options.routing.clone();
-    options = options.handler("claude.listModels", move |_, _| {
+    let routing = services.routing.clone();
+    registrar.handler("claude.listModels", move |_, _| {
         let engine = engine.clone();
         let cfg = cfg.clone();
         let routing = routing.clone();
@@ -270,14 +273,15 @@ pub(crate) fn install(mut options: Options, config: Arc<Config>) -> Options {
             Ok(result)
         }
     });
-    let engine = options.engine.clone();
+    let engine = services.host.engine.clone();
     let cfg = config.clone();
-    let routing = options.routing.clone();
-    let home = options
+    let routing = services.routing.clone();
+    let home = services
+        .host
         .home_dir
         .clone()
         .or_else(|| directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf()));
-    options = options.handler("providers.listModels", move |_, params| {
+    registrar.handler("providers.listModels", move |_, params| {
         let engine = engine.clone();
         let cfg = cfg.clone();
         let routing = routing.clone();
@@ -310,10 +314,10 @@ pub(crate) fn install(mut options: Options, config: Arc<Config>) -> Options {
             Ok(Value::Array(rows))
         }
     });
-    options.handler("providers.checkAll", move |_, _| {
+    registrar.handler("providers.checkAll", move |_, _| {
         let cfg = config.clone();
         async move { tokio::task::spawn_blocking(move || Ok(check_all(&cfg.get()))).await? }
-    })
+    });
 }
 
 #[cfg(test)]

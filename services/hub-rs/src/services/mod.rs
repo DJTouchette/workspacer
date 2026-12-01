@@ -1,10 +1,16 @@
 //! Host-owned services, grouped by bounded context (see
-//! `docs/architecture/domain-model.md`, sections 3 and 4).
+//! `docs/architecture/domain-model.md`, sections 3, 4 and 6).
 //!
 //! Each context folder names what it owns in its module doc and has one
-//! `install` that registers its bus handlers; [`namespaces`] says which
-//! method namespaces each context owns, and a test holds every registration
-//! to it. `platform` is the shared technical kernel and registers nothing.
+//! `install(&mut Registrar, &Services)` that registers its bus handlers;
+//! [`namespaces`] says which method namespaces each context owns, and a test
+//! holds every registration to it. `platform` is the shared technical kernel
+//! and registers nothing.
+//!
+//! Startup is two explicit phases. [`Services::build`] constructs every
+//! service more than one context (or the runtime) shares, once, in
+//! data-flow order. Then [`install`] lets each context register its handlers
+//! against those services. No install publishes a service for a later one.
 pub mod accounts;
 pub mod fleet;
 pub mod launch;
@@ -23,10 +29,18 @@ pub use launch::models;
 /// Kept at the old path for the native app (`PowerProvider`).
 pub use topology::machine_power;
 
-use crate::{Handle, Options};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use crate::{Handle, Options, Registrar};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, RwLock},
+};
 
 type Task = tokio::task::JoinHandle<anyhow::Result<()>>;
+/// Session rows by id: the hub projection, or the paired-worker proxies.
+pub(crate) type Rows = Arc<RwLock<BTreeMap<String, Value>>>;
 
 /// The config directory of a hub that serves its own configuration: set, and
 /// not an Electron `--hub-only` control plane.
@@ -40,7 +54,333 @@ pub(crate) fn configured_dir(options: &Options) -> Option<PathBuf> {
 /// What the bus server listens on, for the contexts that expose it.
 pub(crate) struct Endpoints {
     pub address: Option<SocketAddr>,
+    pub mcp_address: Option<SocketAddr>,
     pub trusted_hosts: crate::server::policy::TrustedHosts,
+}
+
+/// The shared service handles, built once by [`Services::build`] and given
+/// by reference to every context's `install`.
+///
+/// A handle is here because another context or the runtime reads it; a
+/// service only one context uses is built inside that context's install. Each
+/// is `None` when this hub's configuration does not provide it (no config
+/// directory, no engine, a control plane), exactly as before the split.
+pub struct Services {
+    /// The host configuration the hub started with.
+    pub(crate) host: Arc<Options>,
+    pub(crate) handle: Handle,
+    pub(crate) endpoints: Endpoints,
+    /// The hub's session projection, and paired workers' proxied rows.
+    pub(crate) session_snapshots: Rows,
+    pub(crate) remote_proxy_snapshots: Rows,
+    /// Each context's facts about a session row, in a fixed order.
+    pub(crate) enrichers: sessions::snapshots::SnapshotEnrichers,
+    /// Topology's provider relay curates with the central hub's layout.
+    pub(crate) upstream_layout: Option<Arc<RwLock<Value>>>,
+
+    // Shell
+    pub(crate) config: Option<Arc<shell::config::Config>>,
+    pub(crate) layout: Option<Arc<shell::layout::Layout>>,
+    pub(crate) provider_utilities: Option<Arc<shell::provider_utilities::Service>>,
+
+    // Fleet
+    pub(crate) replacements: Option<Arc<fleet::manager_replacements::ReplacementState>>,
+    pub(crate) message_tracker: Option<Arc<fleet::manager_replacements::MessageTracker>>,
+    pub(crate) workflow_runtime: Option<Arc<fleet::workflow_runtime::WorkflowRuntime>>,
+    pub(crate) wakes: Option<Arc<fleet::wakes::Wakes>>,
+    pub(crate) workflow_artifacts: Option<Arc<fleet::workflow_artifacts::Service>>,
+    /// Fleet behind the port Sessions owns.
+    pub(crate) fleet_hooks: Arc<dyn sessions::fleet_hooks::FleetHooks>,
+
+    // Launch
+    pub(crate) lifecycle: Option<Arc<launch::agent_lifecycle::Lifecycle>>,
+    pub(crate) spawn_coordinator: Option<Arc<launch::agent_spawn::SpawnCoordinator>>,
+    /// How this hub runs a paired worker's launch (host-supplied, or the
+    /// spawn coordinator's); Scheduling and Topology both read it.
+    pub(crate) remote_execution: Option<Arc<dyn topology::remote_dispatch::Execution>>,
+
+    // Usage & Routing
+    pub(crate) routing: Option<Arc<usage::routing::RoutingService>>,
+
+    // Workspace
+    pub(crate) pull_requests: Option<Arc<workspace::pull_requests::Service>>,
+
+    // Sessions
+    pub(crate) confirmed_controls: Arc<sessions::live_controls::ConfirmedControls>,
+    pub(crate) view_sets: Option<sessions::ViewSets>,
+    pub(crate) terminals: Option<Arc<sessions::terminals::Terminals>>,
+    pub(crate) roster: sessions::roster::Sources,
+    pub(crate) live_streams: Option<Arc<sessions::live_streams::LiveStreams>>,
+    pub(crate) external_claudemon: Option<Arc<sessions::external_claudemon::ExternalDaemon>>,
+
+    // Scheduling
+    pub(crate) work_queue: Option<Arc<scheduling::work_queue::WorkQueue>>,
+    pub(crate) jobs: Option<scheduling::Jobs>,
+}
+
+impl Services {
+    /// Build every shared service from the host configuration, in data-flow
+    /// order: each step reads only what an earlier step built.
+    pub(crate) fn build(
+        mut host: Options,
+        handle: Handle,
+        endpoints: Endpoints,
+        external_claudemon: Option<Arc<sessions::external_claudemon::ExternalDaemon>>,
+    ) -> anyhow::Result<Self> {
+        let configured = configured_dir(&host);
+        let session_snapshots = host.session_snapshots.clone();
+        let remote_proxy_snapshots = host.remote_proxy_snapshots.clone();
+        let confirmed_controls = host.confirmed_controls.clone();
+        let upstream_layout = host.upstream_layout.take().or_else(|| {
+            host.provider_relay
+                .as_ref()
+                .is_some_and(|relay| relay.scope == crate::provider_relay::Scope::Full)
+                .then(|| Arc::new(RwLock::new(Value::Null)))
+        });
+
+        // Shell: the shared config.yaml, the layout and provider utilities.
+        let config = configured
+            .as_ref()
+            .map(|directory| Arc::new(shell::config::Config::open(directory.join("config.yaml"))));
+        let layout = host.data_dir.as_ref().map(|directory| {
+            Arc::new(shell::layout::Layout::open(
+                Some(directory.join("layout.json")),
+                handle.clone(),
+            ))
+        });
+        let provider_utilities = match (&config, &host.home_dir) {
+            (Some(config), Some(home)) => Some(shell::provider_utilities::Service::new(
+                config.clone(),
+                home.clone(),
+                host.engine.clone(),
+            )),
+            _ => None,
+        };
+
+        // Fleet: manager replacement state, which owner lookups, the spawn
+        // coordinator and the session service all read.
+        let lineage = configured
+            .as_ref()
+            .map(|directory| fleet::open_lineage(directory))
+            .transpose()?;
+
+        // Launch: the lifecycle journal and its MCP launch preparation.
+        let (lifecycle, launch_preparation) =
+            launch::open_lifecycle(&host, &handle, endpoints.mcp_address)?;
+
+        // Usage & Routing: the routing policy (or the one a fixture supplied).
+        let routing = match host.routing.take() {
+            Some(routing) => Some(routing),
+            None => match host.config_dir.clone() {
+                Some(directory) => Some(Arc::new(usage::routing::RoutingService::open(directory)?)),
+                None => None,
+            },
+        };
+
+        // Snapshot enrichment, applied in this order: Launch's lifecycle,
+        // then Fleet's replacement facts.
+        let mut enrichers = sessions::snapshots::SnapshotEnrichers::default();
+        if let Some(lifecycle) = &lifecycle {
+            enrichers.register(lifecycle.clone());
+        }
+        if let Some(lineage) = &lineage {
+            enrichers.register(lineage.state.clone());
+        }
+        let owner_lookup =
+            sessions::snapshots::local_lookup(session_snapshots.clone(), enrichers.clone());
+
+        // Workspace: worktrees (the spawn coordinator allocates them) and
+        // pull request links (the session service enriches rows with them).
+        let (worktrees, pull_requests) = match (&configured, &config) {
+            (Some(directory), Some(config)) => (
+                host.home_dir
+                    .clone()
+                    .map(|home| workspace::worktrees::Worktrees::new(home, config.clone())),
+                Some(workspace::open_pull_requests(directory, config.clone())),
+            ),
+            _ => (None, None),
+        };
+
+        // Fleet: dispatch records and the workflow runtime over them, wakes,
+        // and workflow artifacts (with an engine).
+        let workflow_runtime = match (&configured, &config) {
+            (Some(directory), Some(config)) => Some(fleet::open_workflow_runtime(
+                directory,
+                config.clone(),
+                lineage
+                    .as_ref()
+                    .map(|lineage| lineage.state.clone())
+                    .expect("replacement state opens with the config directory"),
+                owner_lookup.clone(),
+            )?),
+            _ => None,
+        };
+        let tasks = workflow_runtime
+            .as_ref()
+            .map(|workflow| workflow.tasks.clone());
+        let wakes = host.engine.clone().map(|engine| {
+            fleet::wakes::open(
+                engine,
+                owner_lookup.clone(),
+                session_snapshots.clone(),
+                enrichers.clone(),
+                tasks.clone(),
+                lineage.as_deref(),
+            )
+        });
+        let workflow_artifacts = match (&host.engine, &host.home_dir, &host.config_dir) {
+            (Some(_), Some(home), Some(config_dir)) => Some(fleet::workflow_artifacts::open(
+                home.clone(),
+                config_dir.clone(),
+                session_snapshots.clone(),
+                lifecycle.clone(),
+            )),
+            _ => None,
+        };
+        let fleet_hooks = Arc::new(fleet::hooks::SessionHooks {
+            tasks,
+            wakes: wakes.clone(),
+            lineage: lineage.clone(),
+            artifacts: workflow_artifacts.clone(),
+        });
+
+        // Launch: the spawn coordinator, and the execution remote dispatch
+        // runs paired workers' launches with.
+        let mut remote_execution = host.remote_dispatch_execution.take();
+        let spawn_coordinator = match (
+            &configured,
+            &config,
+            &host.home_dir,
+            &lifecycle,
+            &worktrees,
+            &routing,
+            &workflow_runtime,
+        ) {
+            (
+                Some(directory),
+                Some(config),
+                Some(home),
+                Some(lifecycle),
+                Some(worktrees),
+                Some(routing),
+                Some(workflow),
+            ) => {
+                let coordinator = launch::agent_spawn::SpawnCoordinator::new(
+                    directory.clone(),
+                    home.clone(),
+                    config.clone(),
+                    lifecycle.clone(),
+                    workflow.clone(),
+                    worktrees.clone(),
+                    routing.clone(),
+                );
+                coordinator.set_replacements(
+                    lineage
+                        .as_ref()
+                        .map(|lineage| lineage.state.clone())
+                        .expect("replacement state opens with the config directory"),
+                );
+                if let Some(preparation) = launch_preparation.clone() {
+                    coordinator.set_launch_integrations(handle.clone(), preparation);
+                }
+                if remote_execution.is_none()
+                    && let Some(engine) = host.engine.clone()
+                {
+                    remote_execution = Some(launch::remote_execution(
+                        &coordinator,
+                        config.clone(),
+                        engine,
+                    ));
+                }
+                Some(coordinator)
+            }
+            _ => None,
+        };
+
+        // Sessions: the shared open/seen/archive sets, terminals, the roster
+        // inputs and live conversation streams.
+        let view_sets = host
+            .data_dir
+            .as_ref()
+            .map(|directory| sessions::ViewSets::open(directory, &handle));
+        let terminals = host.engine.clone().map(|engine| {
+            sessions::terminals::Terminals::new(
+                engine,
+                handle.clone(),
+                sessions::terminals::home(&host),
+            )
+        });
+        let roster = sessions::roster::Sources {
+            layout: layout.clone(),
+            upstream_layout: upstream_layout.clone(),
+            open: view_sets.as_ref().map(|sets| sets.open.clone()),
+            terminals: terminals.clone(),
+        };
+        let live_streams = host.engine.clone().map(|engine| {
+            sessions::live_streams::LiveStreams::new(
+                engine,
+                session_snapshots.clone(),
+                roster.clone(),
+            )
+        });
+
+        // Scheduling: the work queue, then jobs, which submit through it.
+        let work_queue = scheduling::work_queue::open(
+            &host,
+            handle.clone(),
+            config.clone(),
+            remote_execution.clone(),
+        )?;
+        let jobs = scheduling::Jobs::open(&host, handle.clone(), work_queue.clone());
+
+        Ok(Self {
+            host: Arc::new(host),
+            handle,
+            endpoints,
+            session_snapshots,
+            remote_proxy_snapshots,
+            enrichers,
+            upstream_layout,
+            config,
+            layout,
+            provider_utilities,
+            replacements: lineage.as_ref().map(|lineage| lineage.state.clone()),
+            message_tracker: lineage.as_ref().map(|lineage| lineage.tracker.clone()),
+            workflow_runtime,
+            wakes,
+            workflow_artifacts,
+            fleet_hooks,
+            lifecycle,
+            spawn_coordinator,
+            remote_execution,
+            routing,
+            pull_requests,
+            confirmed_controls,
+            view_sets,
+            terminals,
+            roster,
+            live_streams,
+            external_claudemon,
+            work_queue,
+            jobs,
+        })
+    }
+
+    /// The config directory of a hub that serves its own configuration.
+    pub(crate) fn configured_dir(&self) -> Option<PathBuf> {
+        configured_dir(&self.host)
+    }
+
+    /// A session row from the hub projection with every context's host
+    /// metadata: who owns a dispatch record, whom a wake reaches.
+    pub(crate) fn local_lookup(&self) -> sessions::snapshots::RowLookup {
+        sessions::snapshots::local_lookup(self.session_snapshots.clone(), self.enrichers.clone())
+    }
+
+    /// The shared open set, with a data directory.
+    pub(crate) fn session_open(&self) -> Option<Arc<sessions::session_open::SessionOpen>> {
+        self.view_sets.as_ref().map(|sets| sets.open.clone())
+    }
 }
 
 /// The observers and tasks the installed contexts started. The runtime owns
@@ -48,6 +388,8 @@ pub(crate) struct Endpoints {
 pub(crate) struct Running {
     pub file_watches: Option<Arc<workspace::filewatch::Watches>>,
     pub filewatch_task: Option<Task>,
+    pub library_watcher: Option<Arc<workspace::library_watch::Watcher>>,
+    pub analytics_watcher: Option<Arc<usage::analytics::Watcher>>,
     pub thresholds: Option<Arc<fleet::thresholds::Thresholds>>,
     pub threshold_task: Option<Task>,
     pub session_task: Option<Task>,
@@ -56,43 +398,37 @@ pub(crate) struct Running {
     pub topology: topology::Running,
 }
 
-/// Installs every context, in data-flow order: a context reads the services
-/// an earlier one put on `Options` (the config file, replacement state, the
-/// spawn coordinator, the work queue). Handler registration itself is order-
-/// free except for the few `fallback_handler` defaults, which each context
-/// registers after anything that could own the method first.
+/// Installs every context on `registrar`, against the services built before.
+/// Registration is order-free except for the few `fallback_handler` defaults,
+/// which each context registers after anything that could own the method
+/// first; the order below also starts each context's work in data-flow
+/// order (workflow artifacts start after the session service's first seed).
 pub(crate) async fn install(
-    options: Options,
-    handle: Handle,
-    endpoints: Endpoints,
-) -> anyhow::Result<(Options, Running)> {
-    // Manager replacement state is read by the owner lookups the shell,
-    // usage and fleet installs build, so it opens before any of them.
-    let options = fleet::prepare(options)?;
-    let options = shell::install(options, &handle);
-    let options = accounts::install(options);
-    let options = usage::install(options, &handle)?;
-    let (options, file_watches, filewatch_task) = workspace::install(options, &handle);
-    let (options, thresholds, threshold_task) = fleet::install(options, &handle)?;
-    let options = launch::install(options, &handle);
-    let (options, session_task) = sessions::install(options, &handle).await?;
-    if let Some(service) = &options.workflow_artifacts {
+    registrar: &mut Registrar,
+    services: &Services,
+) -> anyhow::Result<Running> {
+    shell::install(registrar, services);
+    accounts::install(registrar, services);
+    let analytics_watcher = usage::install(registrar, services)?;
+    let (file_watches, filewatch_task, library_watcher) = workspace::install(registrar, services);
+    let (thresholds, threshold_task) = fleet::install(registrar, services);
+    launch::install(registrar, services);
+    let session_task = sessions::install(registrar, services).await?;
+    if let Some(service) = &services.workflow_artifacts {
         service.start();
     }
-    // The queue first: queued jobs submit through it.
-    let (options, work_queue_task, jobs_task) = scheduling::install(options, &handle)?;
-    let (options, topology) = topology::install(options, &handle, endpoints).await?;
-    Ok((
-        options,
-        Running {
-            file_watches,
-            filewatch_task,
-            thresholds,
-            threshold_task,
-            session_task,
-            work_queue_task,
-            jobs_task,
-            topology,
-        },
-    ))
+    let (work_queue_task, jobs_task) = scheduling::install(registrar, services);
+    let topology = topology::install(registrar, services).await?;
+    Ok(Running {
+        file_watches,
+        filewatch_task,
+        library_watcher,
+        analytics_watcher,
+        thresholds,
+        threshold_task,
+        session_task,
+        work_queue_task,
+        jobs_task,
+        topology,
+    })
 }

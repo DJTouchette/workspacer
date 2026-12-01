@@ -302,7 +302,7 @@ impl Manager {
             json!({"ok":true,"devices":devices,"delivered":statuses.iter().filter(|status|(200..300).contains(*status)).count(),"gone":statuses.iter().filter(|status|**status==404||**status==410).count(),"failed":statuses.iter().filter(|status|!(200..300).contains(*status)&&**status!=404&&**status!=410).count()}),
         )
     }
-    fn handlers(self: &Arc<Self>, mut options: Options) -> Options {
+    fn handlers(self: &Arc<Self>, registrar: &mut crate::Registrar) {
         for method in [
             "push.key",
             "push.subscribe",
@@ -311,7 +311,7 @@ impl Manager {
             "push.test",
         ] {
             let service = self.clone();
-            options = options.handler(method, move |caller, params| {
+            registrar.handler(method, move |caller, params| {
                 let service = service.clone();
                 async move {
                     match method {
@@ -335,7 +335,6 @@ impl Manager {
                 }
             });
         }
-        options
     }
     pub fn stop(&self) {
         self.stop.send_replace(true);
@@ -368,16 +367,20 @@ impl Observer {
         self.manager.stop();
     }
 }
-pub(crate) fn install(options: Options, hub: Handle) -> (Options, Option<Observer>) {
+pub(crate) fn install(
+    registrar: &mut crate::Registrar,
+    options: &Options,
+    hub: Handle,
+) -> Option<Observer> {
     let Some(root) = options
         .push_dir
         .clone()
         .or_else(|| options.config_dir.clone())
     else {
-        return (options, None);
+        return None;
     };
     if root.as_os_str().is_empty() {
-        return (options, None);
+        return None;
     }
     let host = crate::auth::fingerprint(&options.token);
     let scoped = options.scoped_tokens.clone();
@@ -406,14 +409,14 @@ pub(crate) fn install(options: Options, hub: Handle) -> (Options, Option<Observe
     })();
     match opened {
         Ok(manager) => {
-            let options = manager.handlers(options);
+            manager.handlers(registrar);
             let running = manager.clone();
             let task = tokio::spawn(async move { running.run(hub).await });
-            (options, Some(Observer { manager, task }))
+            Some(Observer { manager, task })
         }
         Err(error) => {
             eprintln!("push: disabled ({error})");
-            (options, None)
+            None
         }
     }
 }

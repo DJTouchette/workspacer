@@ -148,6 +148,34 @@ fn target(data: &Journal, parent: &str, manual: bool) -> Result<String> {
         }
     }
 }
+/// Fleet's facts on a session row: lineage and launch settings a
+/// replacement journal restores.
+impl crate::services::sessions::snapshots::SnapshotEnricher for ReplacementState {
+    fn enrich_snapshot(&self, mut row: Value) -> Value {
+        // Replacement journals restore lineage and fill launch settings, but
+        // their saved launch tuple must not roll back an acknowledged live
+        // control.
+        let controls: Vec<_> = ["model", "effort", "permissionMode"]
+            .into_iter()
+            .filter_map(|key| {
+                row["settings"][key]
+                    .as_str()
+                    .map(|value| (key, value.to_owned()))
+            })
+            .collect();
+        row = self.enrich(row);
+        if !controls.is_empty() {
+            if !row["settings"].is_object() {
+                row["settings"] = serde_json::json!({});
+            }
+            for (key, value) in controls {
+                row["settings"][key] = value.into();
+            }
+        }
+        row
+    }
+}
+
 impl ReplacementState {
     pub fn open(path: PathBuf) -> Result<Arc<Self>> {
         let data = read(&path)?;

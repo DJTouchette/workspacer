@@ -131,6 +131,13 @@ pub struct Lifecycle {
     closing: std::sync::atomic::AtomicBool,
     stopping: tokio::sync::Notify,
 }
+/// Launch's facts on a session row: its lifecycle phase and launch settings.
+impl crate::services::sessions::snapshots::SnapshotEnricher for Lifecycle {
+    fn enrich_snapshot(&self, row: Value) -> Value {
+        self.enrich(row)
+    }
+}
+
 impl Lifecycle {
     pub fn open(
         path: PathBuf,

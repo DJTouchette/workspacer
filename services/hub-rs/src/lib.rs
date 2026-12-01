@@ -17,7 +17,7 @@ mod runtime;
 pub mod server;
 pub mod services;
 pub(crate) use runtime::LaunchPermit;
-pub use runtime::{Caller, Connection, Handle, Hub, Options, Status};
+pub use runtime::{Caller, Connection, Handle, Hub, Options, Registrar, Status};
 
 pub mod provider_relay;
 

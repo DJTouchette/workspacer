@@ -1,7 +1,7 @@
 //! The existing desktop/headless snapshot projection. Provider facts are
 //! retained alongside camelCase fields; unknown measurements stay unknown.
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub fn compat(mut snapshot: Value) -> Value {
     if snapshot["session_id"].as_str().unwrap_or("").is_empty() {
@@ -376,36 +376,45 @@ pub fn live(snapshot: &Value) -> bool {
 }
 // Roster membership (which rows are listed and published) lives in
 // `crate::services::sessions::roster`; `live` above is process liveness only.
-pub(crate) fn with_host_metadata(
-    mut row: serde_json::Value,
-    lifecycle: Option<&crate::services::launch::agent_lifecycle::Lifecycle>,
-    replacements: Option<&crate::services::fleet::manager_replacements::ReplacementState>,
-) -> serde_json::Value {
-    if let Some(lifecycle) = lifecycle {
-        row = lifecycle.enrich(row);
+/// One context's facts about a session row that the engine does not know:
+/// Launch adds its lifecycle (phase, launch settings), Fleet its manager
+/// replacement lineage. Contexts register one on `services::Services`.
+pub(crate) trait SnapshotEnricher: Send + Sync {
+    fn enrich_snapshot(&self, row: Value) -> Value;
+}
+
+/// The registered [`SnapshotEnricher`]s, applied in registration order. The
+/// order is fixed where `Services` is built: Launch's lifecycle first, then
+/// Fleet's replacement facts, which must see (and keep) the lifecycle's live
+/// launch settings.
+#[derive(Clone, Default)]
+pub(crate) struct SnapshotEnrichers(Vec<Arc<dyn SnapshotEnricher>>);
+
+impl SnapshotEnrichers {
+    pub(crate) fn register(&mut self, enricher: Arc<dyn SnapshotEnricher>) {
+        self.0.push(enricher);
     }
-    // Replacement journals restore lineage and fill launch settings, but their
-    // saved launch tuple must not roll back an acknowledged live control.
-    let controls: Vec<_> = ["model", "effort", "permissionMode"]
-        .into_iter()
-        .filter_map(|key| {
-            row["settings"][key]
-                .as_str()
-                .map(|value| (key, value.to_owned()))
-        })
-        .collect();
-    if let Some(replacements) = replacements {
-        row = replacements.enrich(row);
+    /// `row` with every registered context's host metadata.
+    pub(crate) fn apply(&self, row: Value) -> Value {
+        self.0
+            .iter()
+            .fold(row, |row, enricher| enricher.enrich_snapshot(row))
     }
-    if !controls.is_empty() {
-        if !row["settings"].is_object() {
-            row["settings"] = json!({});
-        }
-        for (key, value) in controls {
-            row["settings"][key] = value.into();
-        }
-    }
-    row
+}
+
+/// A session row by id, as some context reads it.
+pub(crate) type RowLookup = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
+
+/// The session row from the hub projection, with its host metadata: who owns
+/// a dispatch record, whom a wake or progress note reaches.
+pub(crate) fn local_lookup(
+    rows: Arc<std::sync::RwLock<std::collections::BTreeMap<String, Value>>>,
+    enrichers: SnapshotEnrichers,
+) -> RowLookup {
+    Arc::new(move |id| {
+        let row = rows.read().unwrap().get(id).cloned()?;
+        Some(enrichers.apply(row))
+    })
 }
 
 #[cfg(test)]
@@ -416,7 +425,6 @@ mod confirmed_control_tests {
         launch::agent_lifecycle::{LaunchEngine, LaunchPreparation, Lifecycle, Operation},
         launch::spawn_plan::Plan,
     };
-    use std::sync::Arc;
     struct NoProcess;
     impl LaunchEngine for NoProcess {
         fn spawn<'a>(&'a self, _: &'a Plan) -> Operation<'a, Value> {
@@ -484,6 +492,19 @@ mod confirmed_control_tests {
         state.remember_child(json!({"sessionId":"manager","cwd":dir.path(),"isWakeTarget":true,"parentSessionId":"adopted-parent","settings":{"model":"saved-model","effort":"low","permissionMode":"plan","profileId":"retained-profile"}})).unwrap();
         assert!(lifecycle.note_live_control("manager","current",&json!({"settings":{"model":"confirmed-model","effort":"high","permissionMode":"default"},"livePermissionMode":"default"})).await.unwrap());
         let lifecycle = Lifecycle::open(path, Arc::new(NoProcess), Arc::new(NoProcess)).unwrap();
+        let with_host_metadata =
+            |row: Value,
+             lifecycle: Option<&Arc<Lifecycle>>,
+             state: Option<&Arc<ReplacementState>>| {
+                let mut enrichers = SnapshotEnrichers::default();
+                if let Some(lifecycle) = lifecycle {
+                    enrichers.register(lifecycle.clone());
+                }
+                if let Some(state) = state {
+                    enrichers.register(state.clone());
+                }
+                enrichers.apply(row)
+            };
         let row = with_host_metadata(
             json!({"sessionId":"manager","status":"active"}),
             Some(&lifecycle),

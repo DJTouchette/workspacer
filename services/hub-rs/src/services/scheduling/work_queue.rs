@@ -934,28 +934,38 @@ fn queue_path(options: &Options) -> Option<PathBuf> {
         .filter(|path| !path.as_os_str().is_empty())
 }
 
-pub(crate) fn install(
-    mut options: Options,
+/// The host work queue, unless its file is disabled (`Services::build`).
+/// Its `queue.*` limits live in the shared config file when there is one.
+pub(crate) fn open(
+    options: &Options,
     hub: Handle,
-) -> Result<(Options, Option<tokio::task::JoinHandle<Result<()>>>)> {
-    let Some(path) = queue_path(&options) else {
-        return Ok((options, None));
+    config: Option<Arc<crate::services::shell::config::Config>>,
+    execution: Option<Arc<dyn crate::services::topology::remote_dispatch::Execution>>,
+) -> Result<Option<Arc<WorkQueue>>> {
+    let Some(path) = queue_path(options) else {
+        return Ok(None);
     };
     let state_dir = path
         .parent()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     let monitor = Arc::new(Monitor::new(state_dir));
-    let limits = match options.shared_config.clone() {
+    let limits = match config {
         Some(config) => Limits::Shared(config),
         None => Limits::Memory(Mutex::new(json!({}))),
     };
     let wiring = Wiring {
         host_fingerprint: crate::auth::fingerprint(&options.token),
-        execution: options.remote_dispatch_execution.clone(),
+        execution,
     };
-    let queue = WorkQueue::open(path, hub, monitor, limits, wiring)?;
-    options.work_queue = Some(queue.clone());
+    Ok(Some(WorkQueue::open(path, hub, monitor, limits, wiring)?))
+}
+
+/// Registers the work queue (and today's project links) and starts it.
+pub(crate) fn install(
+    registrar: &mut crate::Registrar,
+    queue: Arc<WorkQueue>,
+) -> tokio::task::JoinHandle<Result<()>> {
     for method in [
         "host.resources",
         "queue.list",
@@ -970,9 +980,9 @@ pub(crate) fn install(
         "projects.removeLink",
     ] {
         let queue = queue.clone();
-        options = options.handler(method, move |caller, params| {
+        registrar.handler(method, move |caller, params| {
             queue.clone().dispatch(caller, method, params)
         });
     }
-    Ok((options, Some(tokio::spawn(queue.run()))))
+    tokio::spawn(queue.run())
 }

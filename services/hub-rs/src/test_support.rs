@@ -1,17 +1,18 @@
 //! Explicitly opt-in fixture construction; excluded from production builds.
+pub use crate::runtime::AfterServices;
 use crate::{
-    Handle, Options,
+    Handle, Options, Registrar,
     services::{
+        Services,
         topology::remote_dispatch::{Execution, Receiver},
         usage::routing::RoutingService,
     },
 };
 use anyhow::Result;
 use std::sync::Arc;
-pub type AfterServices = Arc<dyn Fn(Options) -> Options + Send + Sync>;
 pub fn after_services(
     mut options: Options,
-    configure: impl Fn(Options) -> Options + Send + Sync + 'static,
+    configure: impl Fn(&mut Registrar, &mut Services) + Send + Sync + 'static,
 ) -> Options {
     options.test_after_services = Some(Arc::new(configure));
     options
@@ -20,9 +21,16 @@ pub fn with_execution(mut options: Options, execution: Arc<dyn Execution>) -> Op
     options.remote_dispatch_execution = Some(execution);
     options
 }
+/// Supply the routing service before start, in place of the one the hub
+/// would open from its config directory.
 pub fn with_routing(mut options: Options, routing: Arc<RoutingService>) -> Options {
     options.routing = Some(routing);
     options
+}
+/// Swap the routing service the runtime admits spawns with (inside
+/// [`after_services`]).
+pub fn set_routing(services: &mut Services, routing: Arc<RoutingService>) {
+    services.routing = Some(routing);
 }
 pub async fn receiver(handle: &Handle) -> Result<Arc<Receiver>> {
     handle

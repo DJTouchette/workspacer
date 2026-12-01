@@ -1,7 +1,7 @@
 //! Host-side observation and delivery for durable origin receipts.
 use super::{Delivery, Origin, OriginRecord, Update};
 use crate::{
-    Handle, Options,
+    Registrar,
     client::Client,
     federation::Routes,
     services::{
@@ -120,51 +120,78 @@ impl Observer {
         self.stop.send_replace(true);
     }
 }
+/// What remote dispatch's origin side started: the receipt observer, the
+/// origin itself and, with a configured pairing, the paired workers.
+pub(crate) struct Started {
+    pub observer: Option<Observer>,
+    pub origin: Option<Arc<Origin>>,
+    pub paired: Option<Arc<super::paired::Paired>>,
+}
+
 pub(crate) fn install(
-    options: Options,
-    hub: Handle,
+    registrar: &mut Registrar,
+    services: &crate::services::Services,
+    paired_target: Option<super::paired::Target>,
     routes: Routes,
-) -> Result<(Options, Option<Observer>)> {
-    let (mut options, observer) = install_origin(options, hub, routes)?;
+) -> Result<Started> {
+    let started = install_origin(registrar, services, paired_target, routes)?;
     // A configured workers-only pairing answers this itself (Paired::install);
     // without one the method still exists and says none is configured.
-    if !options.control_plane_only {
-        options=options.fallback_handler("fleet.dispatchTargets",|_,_|async{Ok(serde_json::json!({"targets":[],"linkedButNotEnabled":[],"note":"No workers-only pairing is configured."}))});
+    if !services.host.control_plane_only {
+        registrar.fallback_handler("fleet.dispatchTargets",|_,_|async{Ok(serde_json::json!({"targets":[],"linkedButNotEnabled":[],"note":"No workers-only pairing is configured."}))});
     }
-    Ok((options, observer))
+    Ok(started)
 }
 fn install_origin(
-    mut options: Options,
-    hub: Handle,
+    registrar: &mut Registrar,
+    services: &crate::services::Services,
+    paired_target: Option<super::paired::Target>,
     routes: Routes,
-) -> Result<(Options, Option<Observer>)> {
+) -> Result<Started> {
+    let nothing = || Started {
+        observer: None,
+        origin: None,
+        paired: None,
+    };
+    let options = &services.host;
+    let hub = services.handle.clone();
     let Some(directory) = options.config_dir.clone() else {
-        return Ok((options, None));
+        return Ok(nothing());
     };
     let delivery = if let Some(delivery) = options.remote_dispatch_delivery.clone() {
         delivery
     } else if let Some(engine) = options.engine.clone() {
         Arc::new(NativeDelivery {
-            lookup: crate::services::fleet::local_lookup(&options),
-            replacements: options.replacements.clone(),
-            send: crate::services::fleet::progress::engine_delivery(&options, engine),
-            workflow: options.workflow_runtime.clone(),
+            lookup: services.local_lookup(),
+            replacements: services.replacements.clone(),
+            send: crate::services::fleet::progress::engine_delivery(
+                services.message_tracker.clone(),
+                engine,
+            ),
+            workflow: services.workflow_runtime.clone(),
         })
     } else {
-        return Ok((options, None));
+        return Ok(nothing());
     };
     let origin = Origin::open_with_routing(
         directory,
         hub.clone(),
         Arc::new(routes.clone()),
         delivery,
-        options.routing.clone(),
+        services.routing.clone(),
     )?;
     origin.observer_ready(false);
-    options.remote_origin = Some(origin.clone());
-    options = super::paired::Paired::install(options, origin.clone(), routes.clone(), hub.clone())?;
-    let proxies = options.remote_proxy_snapshots.clone();
-    let workflow = options.workflow_runtime.clone();
+    let paired = super::paired::Paired::install(
+        registrar,
+        services,
+        paired_target,
+        origin.clone(),
+        routes.clone(),
+        hub.clone(),
+    )?;
+    let proxies = services.remote_proxy_snapshots.clone();
+    let workflow = services.workflow_runtime.clone();
+    let started_origin = origin.clone();
     let (stop, mut stopping) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
         tokio::select! {_=stopping.changed()=>return Ok(()),ready=hub.ready()=>{ready?;}}
@@ -210,5 +237,9 @@ fn install_origin(
             }
         }
     });
-    Ok((options, Some(Observer { task, stop })))
+    Ok(Started {
+        observer: Some(Observer { task, stop }),
+        origin: Some(started_origin),
+        paired,
+    })
 }

@@ -1,4 +1,4 @@
-use crate::Options;
+use crate::Registrar;
 use crate::services::platform::paths;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -11,14 +11,14 @@ use std::{
 
 type GitCommand = Arc<dyn Fn() -> tokio::process::Command + Send + Sync>;
 
-pub(crate) fn install(options: Options, home: PathBuf) -> Options {
+pub(crate) fn install(registrar: &mut Registrar, home: PathBuf) {
     install_with_git(
-        options,
+        registrar,
         home,
         Arc::new(|| tokio::process::Command::new("git")),
     )
 }
-fn install_with_git(mut options: Options, home: PathBuf, git: GitCommand) -> Options {
+fn install_with_git(registrar: &mut Registrar, home: PathBuf, git: GitCommand) {
     for method in [
         "fs.listDir",
         "fs.listEntries",
@@ -30,7 +30,7 @@ fn install_with_git(mut options: Options, home: PathBuf, git: GitCommand) -> Opt
     ] {
         let home = home.clone();
         let git = git.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let home = home.clone();
             let git = git.clone();
             async move {
@@ -69,7 +69,6 @@ fn install_with_git(mut options: Options, home: PathBuf, git: GitCommand) -> Opt
             }
         });
     }
-    options
 }
 pub fn call(method: &str, params: Value, home: &Path) -> Result<Value> {
     if method == "app.getCwd" {
@@ -634,6 +633,7 @@ mod read_tests {
 #[cfg(all(test, unix))]
 mod listing_process_tests {
     use super::*;
+    use crate::Options;
     use crate::{Hub, client::Client};
     use std::{os::unix::fs::PermissionsExt, time::Duration};
     #[tokio::test]
@@ -729,12 +729,9 @@ mod listing_process_tests {
                 ]);
                 command
             });
-            let hub = Hub::start(install_with_git(
-                Options::default(),
-                root.path().into(),
-                git,
-            ))
-            .unwrap();
+            let mut options = Options::default();
+            install_with_git(options.registrar(), root.path().into(), git);
+            let hub = Hub::start(options).unwrap();
             hub.ready().await.unwrap();
             let client = Client::connect(&hub.handle()).await.unwrap();
             let result = client
@@ -821,12 +818,9 @@ wait
             command.env("PROVIDER_FIXTURE_KEY", "retained");
             command
         });
-        let hub = Hub::start(install_with_git(
-            Options::default(),
-            root.path().into(),
-            git,
-        ))
-        .unwrap();
+        let mut options = Options::default();
+        install_with_git(options.registrar(), root.path().into(), git);
+        let hub = Hub::start(options).unwrap();
         hub.ready().await.unwrap();
         let client = Client::connect(&hub.handle()).await.unwrap();
         let selected = cwd.clone();

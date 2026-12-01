@@ -16,6 +16,7 @@
 pub mod briefs;
 pub mod desktop_workflows;
 pub mod fleet_messages;
+pub(crate) mod hooks;
 pub mod manager_replacements;
 pub mod manager_requests;
 pub mod progress;
@@ -27,96 +28,85 @@ pub mod workflow_artifacts;
 pub mod workflow_runtime;
 pub mod workflows;
 
-use crate::Options;
-use std::sync::Arc;
+use crate::{
+    Registrar,
+    services::{Services, namespaces::Context, shell::config::Config},
+};
+use std::{path::Path, sync::Arc};
 
-/// Who owns a dispatch record: the session row from the hub projection, with
-/// its launch and replacement metadata.
-pub(crate) fn local_lookup(options: &Options) -> task_store::OwnerLookup {
-    let rows = options.session_snapshots.clone();
-    let lifecycle = options.launch_lifecycle.clone();
-    let replacements = options.replacements.clone();
-    Arc::new(move |id| {
-        let row = rows.read().unwrap().get(id).cloned()?;
-        Some(crate::services::sessions::snapshots::with_host_metadata(
-            row,
-            lifecycle.as_deref(),
-            replacements.as_deref(),
-        ))
-    })
+/// Opens the manager replacement state of a configured hub, with the message
+/// tracker that delivers through it (`Services::build`). Owner lookups, the
+/// spawn coordinator, wakes and the session service all read it.
+pub(crate) fn open_lineage(directory: &Path) -> anyhow::Result<Arc<hooks::Lineage>> {
+    let state =
+        manager_replacements::ReplacementState::open(directory.join("manager-replacements.json"))?;
+    Ok(Arc::new(hooks::Lineage {
+        tracker: manager_replacements::MessageTracker::new(state.clone()),
+        state,
+    }))
 }
 
-use crate::{Handle, services::configured_dir, services::namespaces::Context};
-
-/// Opens the manager replacement state of a configured hub. It registers no
-/// handler: Shell, Usage, Fleet and Launch all read it (owner lookups, the
-/// spawn coordinator), so it exists before any of them installs.
-pub(crate) fn prepare(mut options: Options) -> anyhow::Result<Options> {
-    if let Some(directory) = configured_dir(&options) {
-        let replacements = manager_replacements::ReplacementState::open(
-            directory.join("manager-replacements.json"),
-        )?;
-        options.message_tracker = Some(manager_replacements::MessageTracker::new(
-            replacements.clone(),
-        ));
-        options.replacements = Some(replacements);
-    }
-    Ok(options)
+/// The workflow runtime over this hub's dispatch records, after settling any
+/// replacement a previous run abandoned (`Services::build`).
+pub(crate) fn open_workflow_runtime(
+    directory: &Path,
+    config: Arc<Config>,
+    replacements: Arc<manager_replacements::ReplacementState>,
+    owner: task_store::OwnerLookup,
+) -> anyhow::Result<Arc<workflow_runtime::WorkflowRuntime>> {
+    let definitions = Arc::new(workflows::WorkflowStore::new(directory.into(), config));
+    let tasks = Arc::new(task_store::TaskStore::open(
+        directory.join("dispatch-history.json"),
+    )?);
+    replacements.settle_abandoned(&tasks)?;
+    let workflow = Arc::new(workflow_runtime::WorkflowRuntime::new(
+        definitions,
+        tasks,
+        owner,
+    ));
+    workflow.set_replacements(replacements);
+    Ok(workflow)
 }
 
-/// Registers Fleet: briefs, the workflow runtime over dispatch records
-/// (`fleetWorkflows.request`), wakes, workflow artifacts (with an engine),
-/// the owner's workflow adapter, progress and context thresholds.
-#[allow(clippy::type_complexity)]
+/// Registers Fleet: briefs, the workflow runtime (`fleetWorkflows.request`),
+/// the owner's workflow adapter, progress and context thresholds. Wakes,
+/// workflow artifacts and the runtime itself are built with the shared
+/// services; the thresholds are returned for the runtime to run.
 pub(crate) fn install(
-    options: Options,
-    handle: &Handle,
-) -> anyhow::Result<(
-    Options,
+    registrar: &mut Registrar,
+    services: &Services,
+) -> (
     Option<Arc<thresholds::Thresholds>>,
     Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
-)> {
-    let mut options = options.enter(Context::Fleet);
-    if let (Some(directory), Some(config)) =
-        (configured_dir(&options), options.shared_config.clone())
-    {
-        if options.home_dir.is_some() {
-            options = briefs::install(options, handle.clone());
+) {
+    registrar.enter(Context::Fleet);
+    let host = &services.host;
+    if services.configured_dir().is_some() && services.config.is_some() {
+        if host.home_dir.is_some() {
+            briefs::install(
+                registrar,
+                services.handle.clone(),
+                host.engine.clone(),
+                services.session_snapshots.clone(),
+                services.remote_proxy_snapshots.clone(),
+            );
         }
-        let owner = local_lookup(&options);
-        let definitions = Arc::new(workflows::WorkflowStore::new(directory.clone(), config));
-        let tasks = Arc::new(task_store::TaskStore::open(
-            directory.join("dispatch-history.json"),
-        )?);
-        let replacements = options
-            .replacements
-            .clone()
-            .expect("fleet::prepare opens replacement state on a configured hub");
-        replacements.settle_abandoned(&tasks)?;
-        let workflow = Arc::new(workflow_runtime::WorkflowRuntime::new(
-            definitions,
-            tasks,
-            owner,
-        ));
-        workflow.set_replacements(replacements);
-        options.workflow_runtime = Some(workflow.clone());
-        options = options.handler("fleetWorkflows.request", move |_, params| {
-            let workflow = workflow.clone();
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    let caller = params["callerSessionId"].as_str().unwrap_or("");
-                    anyhow::Ok(workflow.request(&params, caller))
-                })
-                .await?
-            }
-        });
+        if let Some(workflow) = services.workflow_runtime.clone() {
+            registrar.handler("fleetWorkflows.request", move |_, params| {
+                let workflow = workflow.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let caller = params["callerSessionId"].as_str().unwrap_or("");
+                        anyhow::Ok(workflow.request(&params, caller))
+                    })
+                    .await?
+                }
+            });
+        }
     }
-    options = wakes::install(options);
-    if options.engine.is_some() {
-        options = workflow_artifacts::prepare(options, handle.clone());
-    }
-    options = desktop_workflows::install(options);
-    options = progress::install(options);
-    let (options, thresholds, task) = thresholds::install(options, handle.clone());
-    Ok((options.leave(), thresholds, task))
+    desktop_workflows::install(registrar, services.workflow_runtime.clone());
+    progress::install(registrar, services);
+    let running = thresholds::install(registrar, services);
+    registrar.leave();
+    running
 }

@@ -1,7 +1,7 @@
 //! Managed display assets are distinct from arbitrary filesystem reads: ui.* is
 //! view-scoped, whereas downloading a project icon is an authenticated owner
 //! operation.
-use crate::Options;
+use crate::Registrar;
 use crate::services::{
     platform::paths, shell::config::atomic_bytes, workspace::files::bounded_bytes,
 };
@@ -177,11 +177,11 @@ impl Assets {
         Ok(json!({"ok":true,"file":file}))
     }
 }
-pub(crate) fn install(mut options: Options, home: PathBuf, config: PathBuf) -> Options {
+pub(crate) fn install(registrar: &mut Registrar, home: PathBuf, config: PathBuf) {
     let service = Arc::new(Assets::new(home, config));
     for method in ["ui.asset", "desktop.downloadProjectIcon"] {
         let service = service.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let service = service.clone();
             async move {
                 if method == "desktop.downloadProjectIcon" {
@@ -192,5 +192,4 @@ pub(crate) fn install(mut options: Options, home: PathBuf, config: PathBuf) -> O
             }
         });
     }
-    options
 }

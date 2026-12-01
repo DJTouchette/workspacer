@@ -372,4 +372,5 @@ fn index(roots: &[PathBuf]) -> std::collections::BTreeMap<String, PathBuf> {
 }
 
 pub mod watcher;
-pub use watcher::{Watcher, install};
+pub use watcher::Watcher;
+pub(crate) use watcher::install;

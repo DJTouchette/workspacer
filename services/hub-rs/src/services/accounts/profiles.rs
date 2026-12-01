@@ -1,4 +1,4 @@
-use crate::Options;
+use crate::Registrar;
 use crate::services::shell::config::{ConfigLock, atomic_bytes};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -325,7 +325,7 @@ pub fn environment(profile: &Profile, home: &Path) -> BTreeEnv {
     env
 }
 type BTreeEnv = std::collections::BTreeMap<String, String>;
-pub(crate) fn install(mut options: Options, directory: PathBuf) -> Options {
+pub(crate) fn install(registrar: &mut Registrar, directory: PathBuf) {
     let profiles = Arc::new(Profiles::new(directory));
     for method in [
         "claude.profiles.list",
@@ -336,12 +336,11 @@ pub(crate) fn install(mut options: Options, directory: PathBuf) -> Options {
         "desktop.claudeProfilesUpdate",
     ] {
         let profiles = profiles.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let profiles = profiles.clone();
             async move { tokio::task::spawn_blocking(move || profiles.call(method, params)).await? }
         });
     }
-    options
 }
 
 #[cfg(test)]

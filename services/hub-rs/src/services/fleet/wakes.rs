@@ -858,25 +858,19 @@ pub fn failure_reason(row: &Value, reply: &str) -> Option<String> {
     )
 }
 
-pub(crate) fn install(mut options: crate::Options) -> crate::Options {
-    let Some(engine) = options.engine.clone() else {
-        return options;
-    };
-    let lookup = crate::services::fleet::local_lookup(&options);
-    let rows = options.session_snapshots.clone();
-    let lifecycle = options.launch_lifecycle.clone();
-    let replacements = options.replacements.clone();
+/// The wakes of an engine-owning hub, delivering through the replacement
+/// tracker when this hub keeps replacement state (`Services::build`).
+pub(crate) fn open(
+    engine: claudemon::daemon::embedded::EmbeddedClient,
+    lookup: OwnerLookup,
+    rows: crate::services::Rows,
+    enrichers: crate::services::sessions::snapshots::SnapshotEnrichers,
+    tasks: Option<Arc<TaskStore>>,
+    lineage: Option<&crate::services::fleet::hooks::Lineage>,
+) -> Arc<Wakes> {
     let list: Inventory = Arc::new(move || {
         let rows: Vec<_> = rows.read().unwrap().values().cloned().collect();
-        rows.into_iter()
-            .map(|row| {
-                crate::services::sessions::snapshots::with_host_metadata(
-                    row,
-                    lifecycle.as_deref(),
-                    replacements.as_deref(),
-                )
-            })
-            .collect()
+        rows.into_iter().map(|row| enrichers.apply(row)).collect()
     });
     let capture_engine = engine.clone();
     let capture: Capture = Arc::new(move |id| {
@@ -892,7 +886,7 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
                 .await
         })
     });
-    let tracker = options.message_tracker.clone();
+    let tracker = lineage.map(|lineage| lineage.tracker.clone());
     let delivery: Delivery = Arc::new(move |id, message, signatures| {
         let (engine, tracker) = (engine.clone(), tracker.clone());
         Box::pin(async move {
@@ -929,23 +923,14 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
             Ok(())
         })
     });
-    let mut wakes = Wakes::new(
+    Wakes::new(
         lookup,
         list,
         capture,
         delivery,
-        options
-            .workflow_runtime
-            .as_ref()
-            .map(|workflow| workflow.tasks.clone()),
-        options.replacements.clone(),
-    );
-    Arc::get_mut(&mut wakes).unwrap().remote = options.remote_receiver.clone().map(|receiver| {
-        receiver
-            as Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>
-    });
-    options.wakes = Some(wakes);
-    options
+        tasks,
+        lineage.map(|lineage| lineage.state.clone()),
+    )
 }
 
 #[cfg(test)]

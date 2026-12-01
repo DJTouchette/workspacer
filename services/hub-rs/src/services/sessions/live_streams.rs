@@ -1,6 +1,6 @@
 //! Engine-owned conversation fragments and status lines on the shared bus.
 //! Ready is a broker-committed generation barrier, not a subscribe acknowledgement.
-use crate::{Handle, Options, protocol::Event};
+use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
 use claudemon::{
     daemon::embedded::EmbeddedClient,
@@ -372,21 +372,11 @@ impl LiveStreams {
         }
     }
 }
-pub fn install(mut options: Options) -> Options {
-    if let Some(engine) = options.engine.clone() {
-        let roster = crate::services::sessions::roster::Sources::from_options(&options);
-        options.live_streams = Some(LiveStreams::new(
-            engine,
-            options.session_snapshots.clone(),
-            roster,
-        ));
-    }
-    options
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Options;
     use claudemon::session::{conversation::ConversationItem, state::StatusLine};
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct FixtureSource {
@@ -470,7 +460,10 @@ mod tests {
         );
         let mut options = Options::default();
         options.session_snapshots = rows;
-        options.live_streams = Some(service.clone());
+        let injected = service.clone();
+        options.test_after_services = Some(Arc::new(move |_, services| {
+            services.live_streams = Some(injected.clone());
+        }));
         let hub = crate::Hub::start(options).unwrap();
         hub.ready().await.unwrap();
         let client = crate::client::Client::connect(&hub.handle()).await.unwrap();

@@ -1,5 +1,4 @@
 //! Resume-picker metadata from the same 8KiB transcript heads as Go/desktop.
-use crate::Options;
 use claudemon::session::transcript::project_dir_name as directory_name;
 use serde_json::{Value, json};
 use std::{io::Read, path::Path};
@@ -79,8 +78,8 @@ pub fn list(home: &Path, cwd: &str) -> Value {
     }).collect();
     json!(rows)
 }
-pub(crate) fn install(options: Options, home: std::path::PathBuf) -> Options {
-    options.handler("claude.sessionsForDir", move |_, params| {
+pub(crate) fn install(registrar: &mut crate::Registrar, home: std::path::PathBuf) {
+    registrar.handler("claude.sessionsForDir", move |_, params| {
         let home = home.clone();
         async move {
             let cwd = match params.get("cwd") {
@@ -92,7 +91,7 @@ pub(crate) fn install(options: Options, home: std::path::PathBuf) -> Options {
             .to_owned();
             tokio::task::spawn_blocking(move || Ok(list(&home, &cwd))).await?
         }
-    })
+    });
 }
 #[cfg(test)]
 mod tests {

@@ -413,11 +413,7 @@ fn icon(params: &Value) -> Result<Option<String>> {
 
 // ---- bus ------------------------------------------------------------------
 
-pub(crate) fn install(
-    mut options: crate::Options,
-    config_dir: PathBuf,
-    hub: crate::Handle,
-) -> crate::Options {
+pub(crate) fn install(registrar: &mut crate::Registrar, config_dir: PathBuf, hub: crate::Handle) {
     let service = Arc::new(ProjectGroups::new(config_dir.join(FILE)));
     for method in [
         "projectGroups.list",
@@ -426,7 +422,7 @@ pub(crate) fn install(
     ] {
         let service = service.clone();
         let hub = hub.clone();
-        options = options.handler(method, move |_caller, params| {
+        registrar.handler(method, move |_caller, params| {
             let service = service.clone();
             let hub = hub.clone();
             async move {
@@ -451,7 +447,6 @@ pub(crate) fn install(
             }
         });
     }
-    options
 }
 
 #[cfg(test)]

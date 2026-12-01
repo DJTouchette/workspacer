@@ -3,7 +3,7 @@ mod confirmation;
 mod handoff;
 pub(crate) mod summary;
 use crate::services::launch::agent_lifecycle::Lifecycle;
-use crate::{Handle, Options, protocol::Event};
+use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
 pub(crate) use confirmation::ConfirmedControls;
@@ -782,20 +782,20 @@ fn recent(raw: &Value, name: impl Fn(&str, &str) -> String) -> Value {
     rows.sort_by_key(|r| std::cmp::Reverse(r["updatedAt"].as_i64().unwrap_or(0)));
     json!(rows)
 }
-pub(crate) fn install(mut options: Options, hub: Handle) -> Options {
-    let Some(engine) = options.engine.clone() else {
-        return options;
+pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::services::Services) {
+    let Some(engine) = services.host.engine.clone() else {
+        return;
     };
     let service = Arc::new(Controls {
         engine,
-        confirmed: options.confirmed_controls.clone(),
-        lifecycle: options.launch_lifecycle.clone(),
-        rows: options.session_snapshots.clone(),
-        open: options.session_open.clone(),
-        hub,
-        home: options.home_dir.clone().unwrap_or_default(),
-        config: options.config_dir.clone().unwrap_or_default(),
-        utilities: options.provider_utilities.clone(),
+        confirmed: services.confirmed_controls.clone(),
+        lifecycle: services.lifecycle.clone(),
+        rows: services.session_snapshots.clone(),
+        open: services.session_open(),
+        hub: services.handle.clone(),
+        home: services.host.home_dir.clone().unwrap_or_default(),
+        config: services.host.config_dir.clone().unwrap_or_default(),
+        utilities: services.provider_utilities.clone(),
     });
     for method in [
         "claude.setModel",
@@ -809,16 +809,16 @@ pub(crate) fn install(mut options: Options, hub: Handle) -> Options {
         "sessions.forget",
     ] {
         let service = service.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let service = service.clone();
             async move { service.call(method, params).await }
         });
     }
-    options
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Options;
     #[test]
     fn canonical_live_selection_does_not_default_codex_window_or_send_empty_model() {
         assert_eq!(
@@ -1184,6 +1184,7 @@ mod tests {
 #[cfg(test)]
 mod history_tests {
     use super::*;
+    use crate::Options;
 
     #[test]
     fn history_params_map_to_the_daemon_query_and_reject_bad_input() {

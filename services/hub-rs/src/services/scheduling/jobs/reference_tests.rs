@@ -1,5 +1,6 @@
 //! Retained hand-edit and proposal invariants, with real files and owned runtime.
 use super::*;
+use crate::Options;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 fn owner() -> Caller {
     Caller {

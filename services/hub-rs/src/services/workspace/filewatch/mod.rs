@@ -2,7 +2,7 @@
 //! contents. Named browser leases expire; legacy references remain explicit.
 mod sample;
 use crate::services::platform::paths;
-use crate::{Handle, Options, protocol::Event};
+use crate::{Handle, protocol::Event};
 use anyhow::{Result, anyhow, bail};
 use sample::Sample;
 use serde_json::{Value, json};
@@ -148,20 +148,20 @@ impl Watches {
     }
 }
 pub(crate) fn install(
-    mut options: Options,
+    registrar: &mut crate::Registrar,
+    home: Option<&std::path::Path>,
     hub: Handle,
 ) -> (
-    Options,
     Option<Arc<Watches>>,
     Option<tokio::task::JoinHandle<Result<()>>>,
 ) {
-    if options.home_dir.is_none() {
-        return (options, None, None);
+    if home.is_none() {
+        return (None, None);
     }
     let watches = Watches::new();
     for method in ["fs.watch", "fs.unwatch"] {
         let service = watches.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let service = service.clone();
             async move {
                 tokio::task::spawn_blocking(move || {
@@ -177,7 +177,7 @@ pub(crate) fn install(
     }
     let service = watches.clone();
     let task = tokio::spawn(async move { service.run(hub).await });
-    (options, Some(watches), Some(task))
+    (Some(watches), Some(task))
 }
 #[cfg(test)]
 mod tests {

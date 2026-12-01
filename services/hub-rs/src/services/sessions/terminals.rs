@@ -1,6 +1,6 @@
 //! Leased terminal byte forwarding over the bus. The embedded daemon owns every
 //! shell/process; this service owns only subscriptions and visible-pane requests.
-use crate::{Caller, Handle, Options, protocol::Event};
+use crate::{Caller, Handle, protocol::Event};
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
@@ -613,19 +613,17 @@ async fn forward(
         }
     }
 }
-pub(crate) fn install(mut options: Options, hub: Handle) -> Options {
-    let Some(engine) = options.engine.clone() else {
-        return options;
-    };
-    let home = options
-        .home_dir
+/// Where a terminal opens by default: the hub's home, else the user's.
+pub(crate) fn home(host: &crate::Options) -> PathBuf {
+    host.home_dir
         .clone()
         .or_else(|| {
             std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
         })
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")));
-    let service = Terminals::new(engine, hub, home);
-    options.terminals = Some(service.clone());
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")))
+}
+
+pub(crate) fn install(registrar: &mut crate::Registrar, service: Arc<Terminals>) {
     for method in [
         "terminals.open",
         "terminals.create",
@@ -637,12 +635,11 @@ pub(crate) fn install(mut options: Options, hub: Handle) -> Options {
         "sessions.terminalResize",
     ] {
         let service = service.clone();
-        options = options.handler(method, move |caller, params| {
+        registrar.handler(method, move |caller, params| {
             let service = service.clone();
             async move { service.call(caller, method, params).await }
         });
     }
-    options
 }
 #[cfg(test)]
 mod tests {

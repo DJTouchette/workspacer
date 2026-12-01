@@ -7,8 +7,11 @@ mod queue;
 mod send;
 mod sidebar_fill;
 mod titles;
-use crate::services::sessions::snapshots;
-use crate::{Handle, Options, protocol::Event};
+use crate::services::sessions::{
+    fleet_hooks::{FleetHooks, ManagerLineage, TaskHistory, WakeObserver, WorkflowRows},
+    snapshots,
+};
+use crate::{Handle, Registrar, protocol::Event};
 use anyhow::{Result, anyhow, bail};
 use claudemon::{
     daemon::embedded::{Command, EmbeddedClient},
@@ -34,11 +37,15 @@ struct Sessions {
     roster: crate::services::sessions::roster::Sources,
     hub: Handle,
     lifecycle: Option<Arc<crate::services::launch::agent_lifecycle::Lifecycle>>,
-    history: Option<Arc<crate::services::fleet::task_store::TaskStore>>,
-    replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
-    message_tracker: Option<Arc<crate::services::fleet::manager_replacements::MessageTracker>>,
-    wakes: Option<Arc<crate::services::fleet::wakes::Wakes>>,
-    workflow_artifacts: Option<Arc<crate::services::fleet::workflow_artifacts::Service>>,
+    /// Fleet, through the port Sessions owns; the optional parts below are
+    /// read from it once at install.
+    fleet: Arc<dyn FleetHooks>,
+    history: Option<Arc<dyn TaskHistory>>,
+    lineage: Option<Arc<dyn ManagerLineage>>,
+    wakes: Option<Arc<dyn WakeObserver>>,
+    workflow_artifacts: Option<Arc<dyn WorkflowRows>>,
+    /// Every context's host metadata for a row (launch, replacement lineage).
+    enrichers: snapshots::SnapshotEnrichers,
     /// Offers for the hub-owned automatic titler (see `titles`).
     titles: Option<tokio::sync::mpsc::Sender<String>>,
     /// Hub-owned outbound message queues (see `queue`).
@@ -59,16 +66,18 @@ struct Sessions {
 }
 
 pub(crate) async fn install(
-    mut options: Options,
-    hub: Handle,
-) -> Result<(Options, Option<tokio::task::JoinHandle<Result<()>>>)> {
+    registrar: &mut Registrar,
+    services: &crate::services::Services,
+) -> Result<Option<tokio::task::JoinHandle<Result<()>>>> {
+    let options = &services.host;
     let Some(engine) = options.engine.clone() else {
-        return Ok((options, None));
+        return Ok(None);
     };
+    let hub = services.handle.clone();
     let updates = engine.subscribe()?;
     let (title_offers, title_worker) = match (
-        options.provider_utilities.clone(),
-        options.launch_lifecycle.is_some(),
+        services.provider_utilities.clone(),
+        services.lifecycle.is_some(),
     ) {
         (Some(utilities), true) => {
             let (tx, rx) = tokio::sync::mpsc::channel(256);
@@ -88,27 +97,25 @@ pub(crate) async fn install(
         announced: Default::default(),
         idle_resumes: Default::default(),
         evicted: Default::default(),
-        pull_requests: options.pull_requests.clone(),
+        pull_requests: services.pull_requests.clone(),
         titles: title_offers,
-        workflow_artifacts: options.workflow_artifacts.clone(),
+        workflow_artifacts: services.fleet_hooks.workflow_artifacts(),
         dismissals: Default::default(),
-        confirmed: options.confirmed_controls.clone(),
+        confirmed: services.confirmed_controls.clone(),
         tokens: options.scoped_tokens.clone(),
         config_dir: options.config_dir.clone(),
         mutations: tokio::sync::Mutex::new(()),
         engine,
-        rows: options.session_snapshots.clone(),
-        remote_proxies: options.remote_proxy_snapshots.clone(),
-        roster: crate::services::sessions::roster::Sources::from_options(&options),
+        rows: services.session_snapshots.clone(),
+        remote_proxies: services.remote_proxy_snapshots.clone(),
+        roster: services.roster.clone(),
         hub,
-        lifecycle: options.launch_lifecycle.clone(),
-        replacements: options.replacements.clone(),
-        message_tracker: options.message_tracker.clone(),
-        wakes: options.wakes.clone(),
-        history: options
-            .workflow_runtime
-            .as_ref()
-            .map(|workflow| workflow.tasks.clone()),
+        lifecycle: services.lifecycle.clone(),
+        fleet: services.fleet_hooks.clone(),
+        lineage: services.fleet_hooks.lineage(),
+        wakes: services.fleet_hooks.wakes(),
+        history: services.fleet_hooks.task_history(),
+        enrichers: services.enrichers.clone(),
     });
     let started = std::time::Instant::now();
     if let Some(lifecycle) = &service.lifecycle {
@@ -164,7 +171,7 @@ pub(crate) async fn install(
         "claude.setFastMode",
     ] {
         let service = service.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let service = service.clone();
             async move { service.call(method, params).await }
         });
@@ -177,14 +184,14 @@ pub(crate) async fn install(
         "agents.rename",
     ] {
         let service = service.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let service = service.clone();
             async move { service.codex_call(method, params).await }
         });
     }
     for method in ["pr.link", "pr.unlink", "pr.session"] {
         let service = service.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let service = service.clone();
             async move { service.pull_request_call(method, params).await }
         });
@@ -199,7 +206,7 @@ pub(crate) async fn install(
         "sessions.queueResume",
     ] {
         let service = service.clone();
-        options = options.handler(method, move |_, params| {
+        registrar.handler(method, move |_, params| {
             let service = service.clone();
             async move { service.queue_call(method, params).await }
         });
@@ -247,7 +254,7 @@ pub(crate) async fn install(
             }
         }
     });
-    Ok((options, Some(task)))
+    Ok(Some(task))
 }
 
 /// Task history rewrites (with fsync) on every metrics tick of a dispatched
@@ -255,12 +262,12 @@ pub(crate) async fn install(
 /// churn waits for the periodic full record, and is flushed if the observer
 /// stops first.
 struct DeferredHistory {
-    history: Option<Arc<crate::services::fleet::task_store::TaskStore>>,
+    history: Option<Arc<dyn TaskHistory>>,
     recorded: BTreeMap<String, Value>,
     pending: BTreeMap<String, Value>,
 }
 impl DeferredHistory {
-    fn new(history: Option<Arc<crate::services::fleet::task_store::TaskStore>>) -> Self {
+    fn new(history: Option<Arc<dyn TaskHistory>>) -> Self {
         Self {
             history,
             recorded: BTreeMap::new(),
@@ -467,11 +474,7 @@ impl Sessions {
     }
     fn enrich(&self, row: Value) -> Value {
         let row = self.confirmed.enrich(row);
-        let row = crate::services::sessions::snapshots::with_host_metadata(
-            row,
-            self.lifecycle.as_deref(),
-            self.replacements.as_deref(),
-        );
+        let row = self.enrichers.apply(row);
         let row = if row.get("label").is_none() {
             let names = self
                 .config_dir
@@ -499,11 +502,7 @@ impl Sessions {
     }
     fn sender_label(&self, id: &str) -> Option<String> {
         // Attribution names the recorded agent, never a cwd display rename.
-        let row = snapshots::with_host_metadata(
-            json!({"sessionId":id}),
-            self.lifecycle.as_deref(),
-            self.replacements.as_deref(),
-        );
+        let row = self.enrichers.apply(json!({"sessionId":id}));
         row["label"]
             .as_str()
             .filter(|label| !label.is_empty())
@@ -534,7 +533,7 @@ impl Sessions {
             }
             // Merge into the current row under the shared write lock, so other
             // observers' controls/status/usage cannot be overwritten by a scan.
-            *row = crate::services::fleet::workflow_artifacts::merge(row.clone(), update);
+            *row = artifacts.merge(row.clone(), update);
             row.clone()
         };
         self.publish(next).await?;
@@ -714,7 +713,7 @@ impl Sessions {
         let id = segment(params["sessionId"].as_str().unwrap_or(""))?;
         let _mutation = self.mutations.lock().await;
         let _lineage = self
-            .replacements
+            .lineage
             .as_ref()
             .map(|s| s.manual_admission(&[id]))
             .transpose()?;
@@ -814,7 +813,7 @@ impl Sessions {
         }
         let _mutation = self.mutations.lock().await;
         let _lineage = self
-            .replacements
+            .lineage
             .as_ref()
             .map(|s| s.manual_admission(&[from, to]))
             .transpose()?;
@@ -876,8 +875,8 @@ impl Sessions {
         }
         // Commit the overlay before awaiting lifecycle persistence: after task
         // adoption, any interrupted metadata write must converge on the new owner.
-        if let Some(state) = &self.replacements {
-            state.note_manual_reparent(from, to, &planned, successor)?;
+        if let Some(lineage) = &self.lineage {
+            lineage.note_manual_reparent(from, to, &planned, successor)?;
         }
         let mut changed = lifecycle.reparent_current_children(from, to, &live).await?;
         let mut moved = Vec::new();
@@ -1294,7 +1293,7 @@ mod deferred_history_tests {
             json!({"sessionId":"worker","status":status,"ambientState":"busy",
                 "statusLine":{"totalInputTokens":input}})
         };
-        let mut deferred = DeferredHistory::new(Some(store.clone()));
+        let mut deferred = DeferredHistory::new(Some(store.clone() as Arc<dyn TaskHistory>));
         assert!(deferred.urgent(&row("active", 1)));
         store.observe_batch(&[row("active", 1)]).unwrap();
         let written = std::fs::read(&path).unwrap();
@@ -1307,7 +1306,7 @@ mod deferred_history_tests {
         );
         drop(deferred);
         assert_eq!(tokens(&store), 3, "final metrics lost on stop");
-        let mut deferred = DeferredHistory::new(Some(store.clone()));
+        let mut deferred = DeferredHistory::new(Some(store.clone() as Arc<dyn TaskHistory>));
         assert!(deferred.urgent(&row("active", 3)));
         assert!(!deferred.urgent(&row("active", 4)));
         assert!(deferred.urgent(&row("ended", 4)), "transition deferred");
@@ -1341,6 +1340,7 @@ mod signal_tests {
 #[cfg(test)]
 mod projection_tests {
     use super::*;
+    use crate::Options;
     struct NoPreparation;
     impl crate::services::launch::agent_lifecycle::LaunchPreparation for NoPreparation {
         fn prepare<'a>(
@@ -1412,12 +1412,17 @@ mod projection_tests {
             remote_proxies: Default::default(),
             roster: Default::default(),
             hub: hub.handle(),
-            lifecycle: Some(lifecycle),
+            lifecycle: Some(lifecycle.clone()),
+            fleet: Arc::new(crate::services::fleet::hooks::SessionHooks::default()),
             history: None,
-            replacements: None,
-            message_tracker: None,
+            lineage: None,
             wakes: None,
             workflow_artifacts: None,
+            enrichers: {
+                let mut enrichers = snapshots::SnapshotEnrichers::default();
+                enrichers.register(lifecycle);
+                enrichers
+            },
             titles: None,
             queue: Default::default(),
             announced: Default::default(),
@@ -1537,11 +1542,12 @@ mod projection_tests {
             roster: Default::default(),
             hub: hub.handle(),
             lifecycle: None,
+            fleet: Arc::new(crate::services::fleet::hooks::SessionHooks::default()),
             history: None,
-            replacements: None,
-            message_tracker: None,
+            lineage: None,
             wakes: None,
             workflow_artifacts: None,
+            enrichers: Default::default(),
             titles: None,
             queue: Default::default(),
             announced: Default::default(),
@@ -1630,11 +1636,12 @@ mod projection_tests {
             },
             hub: hub.handle(),
             lifecycle: None,
+            fleet: Arc::new(crate::services::fleet::hooks::SessionHooks::default()),
             history: None,
-            replacements: None,
-            message_tracker: None,
+            lineage: None,
             wakes: None,
             workflow_artifacts: None,
+            enrichers: Default::default(),
             titles: None,
             queue: Default::default(),
             announced: Default::default(),

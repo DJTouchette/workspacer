@@ -67,14 +67,18 @@ impl Owner {
     }
 }
 /// Keep the node API available for an empty registry without starting polling.
-pub(crate) async fn install(mut options: Options, hub: Handle) -> Result<(Options, Option<Owner>)> {
+pub(crate) async fn install(
+    registrar: &mut crate::Registrar,
+    options: &Options,
+    hub: Handle,
+) -> Result<Option<Owner>> {
     let Some(path) = options.nodes_file.clone().or_else(|| {
         options
             .config_dir
             .as_ref()
             .map(|directory| directory.join("nodes.json"))
     }) else {
-        return Ok((options, None));
+        return Ok(None);
     };
     let nodes = if path.as_os_str().is_empty() {
         Vec::new()
@@ -146,7 +150,7 @@ pub(crate) async fn install(mut options: Options, hub: Handle) -> Result<(Option
     )?;
     for method in ["nodes.list", "nodes.wake", "nodes.sleep"] {
         let service = service.clone();
-        options = options.handler(method, move |caller, params| {
+        registrar.handler(method, move |caller, params| {
             let service = service.clone();
             async move {
                 if method == "nodes.list" {
@@ -169,7 +173,7 @@ pub(crate) async fn install(mut options: Options, hub: Handle) -> Result<(Option
     // The former launcher installed an empty supervisor when startNodes was
     // dormant. Preserve []/unknown-node answers instead of missing providers.
     if empty {
-        return Ok((options, None));
+        return Ok(None);
     }
     let running = service.clone();
     let task = tokio::spawn(async move {
@@ -182,7 +186,7 @@ pub(crate) async fn install(mut options: Options, hub: Handle) -> Result<(Option
         })));
         running.run().await
     });
-    Ok((options, Some(Owner { task, service })))
+    Ok(Some(Owner { task, service }))
 }
 fn trusted(method: &str, caller: &Caller) -> Result<()> {
     if !caller.trusted || !caller.plugin_id.is_empty() {

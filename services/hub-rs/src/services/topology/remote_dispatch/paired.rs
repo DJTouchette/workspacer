@@ -2,7 +2,7 @@
 //! peer. The local proxy is observation only and never a local engine session.
 use super::{Capabilities, Origin, OriginRecord, PROTOCOL, origin::Booking};
 use crate::{
-    Caller, Handle, Options,
+    Caller, Handle,
     federation::{Peer, Routes},
     services::{
         fleet::task_store,
@@ -107,17 +107,19 @@ impl Drop for Active {
 }
 impl Paired {
     pub(crate) fn install(
-        mut options: Options,
+        registrar: &mut crate::Registrar,
+        services: &crate::services::Services,
+        target: Option<Target>,
         origin: Arc<Origin>,
         routes: Routes,
         hub: Handle,
-    ) -> Result<Options> {
+    ) -> Result<Option<Arc<Self>>> {
         let (Some(target), Some(workflow), Some(directory)) = (
-            options.paired_target.clone(),
-            options.workflow_runtime.clone(),
-            options.config_dir.clone(),
+            target,
+            services.workflow_runtime.clone(),
+            services.host.config_dir.clone(),
         ) else {
-            return Ok(options);
+            return Ok(None);
         };
         origin.migrate_paired_peer(&target.peer.name)?;
         let service = Arc::new(Self {
@@ -127,15 +129,15 @@ impl Paired {
             workflow,
             library: Library::new(directory),
             hub,
-            proxies: options.remote_proxy_snapshots.clone(),
-            replacements: options.replacements.clone(),
+            proxies: services.remote_proxy_snapshots.clone(),
+            replacements: services.replacements.clone(),
             closing: AtomicBool::new(false),
             active: AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
         });
         for method in ["fleet.dispatchTargets", "fleet.selectDispatchModel"] {
             let service = service.clone();
-            options = options.handler(method, move |_, params| {
+            registrar.handler(method, move |_, params| {
                 let service = service.clone();
                 async move {
                     if method == "fleet.dispatchTargets" {
@@ -146,8 +148,7 @@ impl Paired {
                 }
             });
         }
-        options.paired_dispatch = Some(service);
-        Ok(options)
+        Ok(Some(service))
     }
     async fn capabilities(&self) -> Result<Capabilities> {
         let caps: Capabilities = serde_json::from_value(

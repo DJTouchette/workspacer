@@ -5,7 +5,7 @@ mod caller;
 mod last_exit;
 mod methods;
 use crate::{
-    Handle, Options,
+    Handle,
     client::{Client, DisconnectReason},
     protocol::{Event, Frame, ProviderCaller},
 };
@@ -93,7 +93,7 @@ pub(crate) struct Relay {
     resume: watch::Sender<u64>,
     status: Mutex<Status>,
     last_exit: Option<crate::services::topology::nodes::ExitRecord>,
-    caller: Option<Arc<UpstreamCaller>>,
+    pub(crate) caller: Option<Arc<UpstreamCaller>>,
 }
 struct LocalCaller {
     client: Client,
@@ -552,19 +552,26 @@ impl Owner {
         self.relay.close();
     }
 }
-pub(crate) fn install(mut options: Options, hub: Handle) -> Result<(Options, Option<Owner>)> {
-    let Some(config) = options.provider_relay.clone() else {
-        return Ok((options, None));
+/// Starts the provider relay a host configured, curating with `layout` (the
+/// central hub's, for a full-scope relay). The owner carries the upstream
+/// caller the MCP facade forwards through.
+pub(crate) fn install(
+    registrar: &mut crate::Registrar,
+    config: Option<Config>,
+    hub: Handle,
+    layout: Option<Arc<std::sync::RwLock<Value>>>,
+) -> Result<Option<Owner>> {
+    let Some(config) = config else {
+        return Ok(None);
     };
-    let relay = Relay::new(config, hub, options.upstream_layout.clone())?;
-    options.upstream_caller = relay.caller.clone();
+    let relay = Relay::new(config, hub, layout)?;
     let caller_task = relay
         .caller
         .clone()
         .map(|caller| tokio::spawn(caller.run()));
     for method in ["providerRelay.status", "providerRelay.resume"] {
         let relay = relay.clone();
-        options = options.handler(method, move |caller, _| {
+        registrar.handler(method, move |caller, _| {
             let relay = relay.clone();
             async move {
                 anyhow::ensure!(
@@ -580,14 +587,11 @@ pub(crate) fn install(mut options: Options, hub: Handle) -> Result<(Options, Opt
     }
     let running = relay.clone();
     let task = tokio::spawn(running.run());
-    Ok((
-        options,
-        Some(Owner {
-            relay,
-            task,
-            caller_task,
-        }),
-    ))
+    Ok(Some(Owner {
+        relay,
+        task,
+        caller_task,
+    }))
 }
 #[cfg(test)]
 mod tests;

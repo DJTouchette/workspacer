@@ -437,14 +437,15 @@ impl UsageSampler {
             .map_err(anyhow::Error::msg)
     }
 }
-pub fn install(
-    mut options: crate::Options,
+pub(crate) fn install(
+    registrar: &mut crate::Registrar,
     routing: Arc<RoutingService>,
     engine: Option<EmbeddedClient>,
+    external: Option<Arc<crate::services::sessions::external_claudemon::ExternalDaemon>>,
     hub: crate::Handle,
-) -> crate::Options {
+) {
     let mut sampler = UsageSampler::new(engine);
-    sampler.external = options.external_claudemon.clone();
+    sampler.external = external;
     sampler.hub = Some(hub.clone());
     let sampler = Arc::new(sampler);
     for method in [
@@ -460,7 +461,7 @@ pub fn install(
         let service = routing.clone();
         let sampler = sampler.clone();
         let publisher = hub.clone();
-        options = options.handler(method, move |caller, params| {
+        registrar.handler(method, move |caller, params| {
             let service = service.clone();
             let sampler = sampler.clone();
             let publisher = publisher.clone();
@@ -544,5 +545,4 @@ pub fn install(
             }
         });
     }
-    options
 }

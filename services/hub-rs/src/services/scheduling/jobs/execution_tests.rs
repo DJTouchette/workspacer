@@ -1,4 +1,5 @@
 use super::*;
+use crate::Options;
 #[derive(Clone, Copy, PartialEq)]
 enum Failure {
     None,

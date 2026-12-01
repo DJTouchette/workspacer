@@ -1,5 +1,5 @@
 use super::{power::PowerConfig, source::EvidenceSource, *};
-use crate::{Caller, Handle, Options};
+use crate::{Caller, Handle};
 use std::{sync::Arc, time::Duration};
 struct Activity {
     last_ask: Option<i64>,
@@ -127,39 +127,41 @@ impl Watcher {
 #[cfg(test)]
 #[path = "sampler_tests.rs"]
 mod tests;
-pub fn install(
-    mut options: Options,
-    hub: Handle,
+/// The evidence quiescence reads, from the shared services.
+pub(crate) fn sources(
+    services: &crate::services::Services,
     routes: crate::federation::Routes,
-) -> (Options, Arc<Watcher>, tokio::task::JoinHandle<Result<()>>) {
+) -> Arc<dyn EvidenceSource> {
+    Arc::new(super::source::NativeSources {
+        engine: services.host.engine.clone(),
+        hub: services.handle.clone(),
+        jobs: services.jobs.as_ref().map(|jobs| jobs.service.clone()),
+        federation: routes,
+        coordinator: services.spawn_coordinator.clone(),
+        lifecycle: services.lifecycle.clone(),
+        workflow: services.workflow_runtime.clone(),
+        replacements: services.replacements.clone(),
+        terminals: services.terminals.clone(),
+    })
+}
+
+pub(crate) fn install(
+    registrar: &mut crate::Registrar,
+    source: Arc<dyn EvidenceSource>,
+    power: Option<Arc<dyn crate::services::topology::machine_power::PowerProvider>>,
+    hub: Handle,
+) -> (Arc<Watcher>, tokio::task::JoinHandle<Result<()>>) {
     let config = PowerConfig::from_environment();
     let tun = Tunables {
         keep_jobs_awake: config.requested_stop,
         ..Tunables::default()
     };
-    let source = Arc::new(super::source::NativeSources {
-        engine: options.engine.clone(),
-        hub: hub.clone(),
-        jobs: options.jobs_service.clone(),
-        federation: routes,
-        coordinator: options.spawn_coordinator.clone(),
-        lifecycle: options.launch_lifecycle.clone(),
-        workflow: options.workflow_runtime.clone(),
-        replacements: options.replacements.clone(),
-        terminals: options.terminals.clone(),
-    });
     let disconnect_hub = hub.clone();
     let disconnect: crate::services::topology::machine_power::Disconnect = Arc::new(move || {
         let hub = disconnect_hub.clone();
         Box::pin(async move { hub.disconnect_for_machine_stop().await })
     });
-    let watcher = Watcher::configured(
-        source,
-        tun,
-        config,
-        options.machine_power_provider.clone(),
-        disconnect,
-    );
+    let watcher = Watcher::configured(source, tun, config, power, disconnect);
     for method in ["fleet.quiescence", "machine.power", "machine.stop"] {
         let watcher = watcher.clone();
         let handler = move |caller: Caller, params: Value| {
@@ -177,15 +179,15 @@ pub fn install(
         };
         // An embedding host (or a test) may answer the read-only reports
         // itself; a manual stop always goes through this machine controller.
-        options = if method == "machine.stop" {
-            options.handler(method, handler)
+        if method == "machine.stop" {
+            registrar.handler(method, handler);
         } else {
-            options.fallback_handler(method, handler)
-        };
+            registrar.fallback_handler(method, handler);
+        }
     }
     let running = watcher.clone();
     let task = tokio::spawn(async move { running.run(hub, Duration::from_secs(30)).await });
-    (options, watcher, task)
+    (watcher, task)
 }
 
 struct IdleSource {
