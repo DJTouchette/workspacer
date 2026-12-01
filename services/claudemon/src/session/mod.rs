@@ -5,6 +5,7 @@ pub mod codex_controls;
 pub mod conversation;
 pub mod handoff;
 pub mod images;
+pub(crate) mod inventory;
 pub mod permission_mode;
 pub mod pricing;
 pub mod prompt_cache;

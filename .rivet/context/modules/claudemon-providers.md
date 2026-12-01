@@ -39,14 +39,18 @@ when publishing state and cleaning up failed or superseded starts.
 
 | Adapter | Machine interface and session shape |
 | --- | --- |
-| `claude_stream.rs` | Headless stream-json with bidirectional control messages |
-| `codex.rs` | Local WebSocket app-server; headless thread or TUI/RPC hybrid |
+| `claude_stream.rs` + `claude_stream/` | Headless stream-json with bidirectional control messages |
+| `codex.rs` + `codex/` | Local WebSocket app-server; headless thread or TUI/RPC hybrid |
 | `codex_rollout.rs` | Observational rollout tail/replay and Workspacer-ID → native-thread sidecar |
 | `opencode.rs` | Local HTTP server and server-wide SSE, with attached TUI |
 | `copilot.rs` | One noninteractive JSONL process per turn, using a stable native session ID |
 | `pi.rs` | Legacy TUI and stdio-RPC paths with different controls |
 
-These live under `services/claudemon/src/providers`. Pure translators convert
+These live under `services/claudemon/src/providers`. The two largest adapters
+are folders whose parent file holds the module docs and re-exports:
+`codex/{translate,requests,models,client,spawn,prompt,tui,rpc,turns}.rs` and
+`claude_stream/{config,translate,control,driver}.rs`. The Claude context
+inventory scanner is not adapter code; it lives in `session/inventory.rs`. Pure translators convert
 provider messages to `AgentUpdate` values; the shared `apply_updates` layer folds
 usage, conversation, plan and mode into the store. Drivers also own native
 process/channel registration and lifecycle handling, so do not assume every

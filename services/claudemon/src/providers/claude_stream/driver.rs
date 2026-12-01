@@ -1,0 +1,1550 @@
+//! The live driver: argv and settings, the `run_session` loop, live
+//! controls and switches, elicitation parking and `handle_line`.
+
+use crate::background_process::BackgroundCommand;
+use crate::child_env::SanitizeChildEnvironment;
+use std::collections::{HashMap, VecDeque};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use anyhow::Context;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::providers::elicitation::{self, FormError};
+use crate::providers::{apply_updates, note_user_send, AgentUpdate, UsageAcc};
+use crate::session::background_tasks;
+use crate::session::conversation::{ConversationItem, TaskFold};
+use crate::session::inventory::enrich_inventory;
+use crate::session::state::{Pending, SessionMode};
+use crate::session::store::{
+    ConfirmedModelSwitch, Delivery, ManagedAnswer, ManagedPermissionSwitch, ManagedPrompt,
+    ManagedSessionControl, ManagedTaskControl, ManagedTaskStop, MessageSender,
+    SessionControlAction,
+};
+use crate::session::{ConversationStore, SessionStore};
+
+/// One caller waiting on a live switch that may take more than one control
+/// request (model AND effort): resolves once every request answered, with
+/// the first refusal if any.
+#[derive(Debug, Clone)]
+pub(super) struct SwitchAck(Arc<std::sync::Mutex<SwitchAckState>>);
+
+#[derive(Debug)]
+pub(super) struct SwitchAckState {
+    pub(super) remaining: usize,
+    pub(super) error: Option<String>,
+    pub(super) reply: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+}
+
+impl SwitchAck {
+    pub(super) fn new(
+        requests: usize,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    ) -> Self {
+        let ack = Self(Arc::new(std::sync::Mutex::new(SwitchAckState {
+            remaining: requests,
+            error: None,
+            reply: Some(reply),
+        })));
+        if requests == 0 {
+            ack.settle(None);
+        }
+        ack
+    }
+
+    pub(super) fn settle(&self, error: Option<String>) {
+        let mut state = self.0.lock().unwrap();
+        state.remaining = state.remaining.saturating_sub(1);
+        if state.error.is_none() {
+            state.error = error;
+        }
+        if state.remaining == 0 {
+            if let Some(reply) = state.reply.take() {
+                let _ = reply.send(state.error.take().map_or(Ok(()), Err));
+            }
+        }
+    }
+}
+
+// ── Live driver ──────────────────────────────────────────────────────────────
+
+/// Spawn and drive a stream-transport Claude session in the background.
+/// Returns immediately; the session id is already registered in `store` (with
+/// `transport: Stream`) by the caller.
+pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnConfig) {
+    let generation = store.claim_generation(&cfg.session_id);
+    tokio::spawn(async move {
+        let session_id = cfg.session_id.clone();
+        let tasks = if cfg.resume.is_some() {
+            seed_resumed_history(&store, &conv, &session_id).await
+        } else {
+            TaskFold::default()
+        };
+        if let Err(err) = run_session(&store, &conv, cfg, tasks).await {
+            tracing::warn!(?err, session = %session_id, "claude stream session ended with error");
+        }
+        // Child gone → a Stopped, resumable row (same lifecycle as PTY spawns).
+        // Both drops belong to this lifetime or to neither. Forgetting the
+        // conversation unconditionally was the hole left beside the guarded
+        // teardown: for a driver-fed provider there is no transcript to rebuild
+        // from, so a superseded exit erased the successor's visible history for
+        // good.
+        if store.deregister_managed(&session_id, generation) {
+            conv.forget(&session_id);
+        }
+    });
+}
+
+/// A resumed session's driver only narrates new turns, so seed the pane with
+/// the prior life's history from its transcript (Codex resume does the same
+/// from its rollout). Only into an empty log, so a resume within one daemon
+/// life never duplicates; the tailer skips stream sessions, so nothing else
+/// replays it.
+///
+/// Returns the prior life's task-tool state for the live fold to continue
+/// (see [`crate::session::conversation::replay_transcript_plan`]) and restores
+/// the row's plan from it. That part runs even when the log is already
+/// populated: each driver life starts its fold empty.
+pub(super) async fn seed_resumed_history(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+) -> TaskFold {
+    let Some(state) = store.get(session_id) else {
+        return TaskFold::default();
+    };
+    let path = match state.transcript_path.clone() {
+        Some(path) => Some(path),
+        None => crate::session::claude_subagents::discover_parent(&state).await,
+    };
+    let Some(path) = path else {
+        return TaskFold::default();
+    };
+    if !conv.has_conversation(session_id) {
+        match crate::session::conversation::replay_transcript(&path).await {
+            Ok(items) if !items.is_empty() && !conv.has_conversation(session_id) => {
+                conv.push(session_id, items)
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::debug!(?err, session = %session_id, "resume history seed skipped")
+            }
+        }
+    }
+    match crate::session::conversation::replay_transcript_plan(&path).await {
+        Ok((tasks, plan)) => {
+            if let Some(plan) = plan {
+                let current = store.get(session_id).and_then(|s| s.plan);
+                if current.as_ref().map(|p| &p.steps) != Some(&plan.steps) {
+                    store.set_plan(conv, session_id, plan);
+                }
+            }
+            tasks
+        }
+        Err(err) => {
+            tracing::debug!(?err, session = %session_id, "resume task seed skipped");
+            TaskFold::default()
+        }
+    }
+}
+
+/// The exact headless argv, per the verified contract. `--verbose` is required
+/// for stream-json output in print mode; `--permission-prompt-tool stdio`
+/// routes approvals to us as `can_use_tool` control requests.
+/// The first CLI known to accept `--thinking-display <summarized|omitted>`
+/// (a hidden option; present in the 2.1.221 bundle, the oldest checked).
+pub(super) const THINKING_DISPLAY_MIN_VERSION: (u32, u32, u32) = (2, 1, 221);
+
+/// `--thinking-display summarized` when the CLI is known to take it and no one
+/// already chose: not the spawn's own extra args (`--thinking-display`, or
+/// `--thinking disabled`), not a `showThinkingSummaries` setting. Current
+/// models default to an OMITTED display, whose thinking blocks carry no text
+/// (observed live on 2.1.299), so without this reasoning items never fill;
+/// with it, the same CLI streams summarized `thinking_delta` text (verified
+/// live, Haiku 5.5). An unknown or older version gets nothing: an unknown
+/// flag would stop the CLI from starting.
+pub(super) fn thinking_display_args(
+    version: Option<(u32, u32, u32)>,
+    extra_args: &[String],
+    settings_choose: bool,
+) -> Vec<String> {
+    let chosen = extra_args.iter().any(|a| {
+        a == "--thinking-display"
+            || a.starts_with("--thinking-display=")
+            || a.starts_with("--thinking=disabled")
+    }) || extra_args
+        .windows(2)
+        .any(|w| w[0] == "--thinking" && w[1] == "disabled");
+    if chosen || settings_choose || version.is_none_or(|v| v < THINKING_DISPLAY_MIN_VERSION) {
+        return Vec::new();
+    }
+    vec!["--thinking-display".into(), "summarized".into()]
+}
+
+/// Where the OS keeps Claude Code's managed (policy) settings.
+pub(super) fn managed_settings_path() -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        "/Library/Application Support/ClaudeCode/managed-settings.json".into()
+    } else if cfg!(windows) {
+        r"C:\Program Files\ClaudeCode\managed-settings.json".into()
+    } else {
+        "/etc/claude-code/managed-settings.json".into()
+    }
+}
+
+/// Whether any settings source the CLI reads for this session sets
+/// `showThinkingSummaries` (either way): the user's config root
+/// (`CLAUDE_CONFIG_DIR` from the spawn env or the daemon's, else
+/// `~/.claude`), the project's `.claude/settings{,.local}.json`, a
+/// `--settings <file | json>` in the spawn's extra args (a profile), and the
+/// OS managed-settings file.
+pub(super) fn settings_choose_thinking_display(
+    cwd: &str,
+    spawn_env: &HashMap<String, String>,
+    extra_args: &[String],
+) -> bool {
+    let names = |v: &Value| v.get("showThinkingSummaries").is_some();
+    let file_names = |path: &std::path::Path| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|v| names(&v))
+    };
+    let inline = extra_args
+        .iter()
+        .enumerate()
+        .filter_map(|(i, arg)| match arg.strip_prefix("--settings=") {
+            Some(value) => Some(value),
+            None => (arg == "--settings")
+                .then(|| extra_args.get(i + 1).map(String::as_str))
+                .flatten(),
+        })
+        .any(|value| match serde_json::from_str::<Value>(value) {
+            Ok(json) => names(&json),
+            Err(_) => file_names(&std::path::Path::new(cwd).join(value)),
+        });
+    let root = spawn_env
+        .get("CLAUDE_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from))
+        .or_else(|| directories::BaseDirs::new().map(|b| b.home_dir().join(".claude")));
+    let project = std::path::Path::new(cwd).join(".claude");
+    inline
+        || root
+            .map(|r| r.join("settings.json"))
+            .into_iter()
+            .chain([
+                project.join("settings.json"),
+                project.join("settings.local.json"),
+                managed_settings_path(),
+            ])
+            .any(|path| file_names(&path))
+}
+
+pub(super) fn build_argv(cfg: &SpawnConfig) -> Vec<String> {
+    let mut argv: Vec<String> = [
+        "--print",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--include-partial-messages",
+        "--verbose",
+        "--permission-prompt-tool",
+        "stdio",
+        // Re-emit our user messages on stdout (`isReplay: true`, carrying the
+        // uuid we stamped). The `user` arm of `translate` only reads tool
+        // results, so a replayed text frame renders nothing twice; what it
+        // buys is the CLI's acknowledgement of each message's uuid, the id
+        // `rewind_files` takes.
+        "--replay-user-messages",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    match &cfg.resume {
+        // A fork resumes the prior conversation into a NEW session, which we
+        // pin to our row id (`--session-id` with `--resume --fork-session`,
+        // CLI ≥ 2.0.x) so hooks and the transcript filename agree with the
+        // row. `--resume-session-at` keeps only the source's chain up to and
+        // including that entry (print mode only, which this is).
+        Some(prior) if cfg.fork_session => {
+            argv.extend([
+                "--resume".into(),
+                prior.clone(),
+                "--fork-session".into(),
+                "--session-id".into(),
+                cfg.session_id.clone(),
+            ]);
+            if let Some(at) = &cfg.resume_at {
+                argv.extend(["--resume-session-at".into(), at.clone()]);
+            }
+        }
+        // Resuming reopens the prior conversation; the CLI keeps its id.
+        Some(prior) => argv.extend(["--resume".into(), prior.clone()]),
+        // Fresh session: pin our row id as claude's own session id, so the
+        // hook ids and the transcript filename all agree with no aliasing.
+        None => argv.extend(["--session-id".into(), cfg.session_id.clone()]),
+    }
+    if let Some(model) = &cfg.model {
+        argv.extend(["--model".into(), model.clone()]);
+    }
+    if let Some(effort) = &cfg.effort {
+        argv.extend(["--effort".into(), effort.clone()]);
+    }
+    if let Some(mode) = &cfg.permission_mode {
+        argv.extend(["--permission-mode".into(), mode.clone()]);
+    }
+    if cfg.yolo {
+        argv.push("--dangerously-skip-permissions".into());
+    }
+    // Register the workspacer MCP facade (supervisors) as an inline config.
+    if let Some(mcp_url) = &cfg.facade.mcp_url {
+        let config = json!({ "mcpServers": { "workspacer": { "type": "http", "url": mcp_url } } });
+        argv.extend(["--mcp-config".into(), config.to_string()]);
+    }
+    argv.extend(cfg.extra_args.iter().cloned());
+    argv
+}
+
+/// Splice version-gated flags in right after `build_argv`'s fixed head (it
+/// ends with `--replay-user-messages`), ahead of `--resume`, the model flags
+/// and the caller's extra args.
+pub(super) fn insert_after_fixed_head(argv: &mut Vec<String>, flags: Vec<String>) {
+    let at = argv
+        .iter()
+        .position(|a| a == "--replay-user-messages")
+        .map_or(argv.len(), |i| i + 1);
+    argv.splice(at..at, flags);
+}
+
+pub(super) async fn run_session(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    cfg: SpawnConfig,
+    seeded_tasks: TaskFold,
+) -> anyhow::Result<()> {
+    let session_id = cfg.session_id.clone();
+    let startup_started = std::time::Instant::now();
+    let mut argv = build_argv(&cfg);
+    // ONE `--version` probe per spawn (`cli_version`: cached per resolved
+    // binary, negative-cached, single-flight) decides every version-gated
+    // flag. Gated flags go right after the fixed head, found by name, so
+    // they never land after a variadic option in the caller's extra args.
+    let version = cli_version(&cfg.bin, &cfg.cwd, &cfg.env).await;
+    // Hooks an earlier version merged into this account's settings would fire
+    // for this session too, a process per hook; the stream needs none of them.
+    let env = cfg.env.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::daemon::init::strip_legacy_for(&env)).await;
+    let settings_choose = settings_choose_thinking_display(&cfg.cwd, &cfg.env, &cfg.extra_args);
+    let mut gated = thinking_display_args(version, &cfg.extra_args, settings_choose);
+    // Hook lifecycle frames feed the row's `active_hooks` (see
+    // `claude_status`); an older CLI would refuse the unknown flag.
+    gated.extend(crate::providers::claude_status::hook_events_args(
+        version, &argv,
+    ));
+    insert_after_fixed_head(&mut argv, gated);
+    // The CLI leads its own process group (see `ProviderGroup`): its MCP
+    // servers and background shells go down with it instead of being
+    // orphaned, and it cannot outlive the app.
+    let mut command = Command::new(&cfg.bin);
+    command.args(&argv).envs(&cfg.env);
+    if let Some((key, value)) = todo_tools_env(&cfg.env, std::env::var_os(TODO_TOOLS_ENV)) {
+        command.env(key, value);
+    }
+    if let Some((key, value)) =
+        file_checkpointing_env(&cfg.env, std::env::var_os(FILE_CHECKPOINTING_ENV))
+    {
+        command.env(key, value);
+    }
+    let mut group = crate::provider_group::ProviderGroup::spawn(
+        command
+            .current_dir(&cfg.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .scrub_host_authority()
+            .no_console_window(),
+    )
+    .with_context(|| format!("spawning `{} {}`", cfg.bin, argv.join(" ")))?;
+    let child = group.child_mut();
+
+    let mut stdin = child.stdin.take().context("claude stream: no stdin")?;
+    let stdout = child.stdout.take().context("claude stream: no stdout")?;
+    let mut lines = BufReader::new(stdout).lines();
+
+    // Surface the CLI's stderr in the daemon log — it's the only place launch
+    // failures (bad flag, auth) explain themselves.
+    if let Some(stderr) = child.stderr.take() {
+        let sid = session_id.clone();
+        tokio::spawn(async move {
+            let mut err_lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = err_lines.next_line().await {
+                tracing::debug!(session = %sid, line = %line, "claude stream stderr");
+            }
+        });
+    }
+
+    // Serialize all stdin writes through one task that owns the pipe, so the
+    // several send sites (prompts, control responses, control requests) never
+    // contend for the writer. Dropping `out_tx` (on return) closes stdin,
+    // which is also how the CLI is told to wind down.
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        while let Some(v) = out_rx.recv().await {
+            let mut line = v.to_string();
+            line.push('\n');
+            if stdin.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+            let _ = stdin.flush().await;
+        }
+        let _ = stdin.shutdown().await;
+    });
+
+    // Store-facing channels: prompts, approvals, answers, model switches,
+    // permission modes, interrupts.
+    let (tx, mut rx) = mpsc::unbounded_channel::<ManagedPrompt>();
+    store.register_managed_prompt(&session_id, tx);
+    let (dtx, mut drx) = mpsc::unbounded_channel::<crate::session::ManagedDecision>();
+    store.register_managed_decision(&session_id, dtx);
+    let (atx, mut arx) = mpsc::unbounded_channel::<ManagedAnswer>();
+    store.register_managed_answer(&session_id, atx);
+    let (mtx, mut mrx) = mpsc::unbounded_channel::<crate::session::ModelSwitch>();
+    store.register_managed_model_switch(&session_id, mtx);
+    // `/model` prefers this one: it answers only once the CLI confirmed.
+    let (cmtx, mut cmrx) = mpsc::unbounded_channel::<ConfirmedModelSwitch>();
+    store.register_managed_confirmed_model_switch(&session_id, cmtx);
+    let (ptx, mut prx) = mpsc::unbounded_channel::<ManagedPermissionSwitch>();
+    store.register_managed_permission_mode(&session_id, ptx);
+    let (itx, mut irx) = mpsc::unbounded_channel::<()>();
+    store.register_managed_interrupt(&session_id, itx);
+    // Background-task control: the claude pid anchors every task-process
+    // proof, and stops ride the CLI's own `stop_task` request — never a signal.
+    let (sttx, mut strx) = mpsc::unbounded_channel::<ManagedTaskStop>();
+    store.register_managed_task_control(
+        &session_id,
+        ManagedTaskControl {
+            provider_pid: Some(group.id()),
+            stop: sttx,
+        },
+    );
+    // Conversation-history controls: `/compact` and `rewind_files`.
+    let (sctx, mut scrx) = mpsc::unbounded_channel::<ManagedSessionControl>();
+    store.register_managed_session_control(&session_id, sctx);
+    // Auto-approve flag, live-switchable via the yolo half of
+    // `/permission-mode`'s managed vocabulary as well as the structural
+    // switch. A yolo *spawn* also bypasses at the source, but flipping this on
+    // later auto-answers whatever `can_use_tool` still arrives.
+    let yolo_live = Arc::new(AtomicBool::new(cfg.yolo));
+    store.register_managed_yolo(&session_id, yolo_live.clone(), cfg.yolo);
+    // Live status: MCP status/reconnect, fast mode, the receipt interrupt.
+    let (status_tx, mut status_rx) =
+        mpsc::unbounded_channel::<crate::session::provider_status::StatusControl>();
+    store.register_managed_status_control(&session_id, status_tx);
+    let mut live_status = crate::providers::claude_status::ClaudeStatus::default();
+    let mut status_open = true;
+    crate::providers::claude_status::reset(store, &session_id);
+
+    // The SDK-parity handshake. The CLI tolerates traffic before the response
+    // lands, so nothing blocks on it.
+    let mut next_ctl: u64 = 0;
+    let mut pending_controls: HashMap<String, PendingControl> = HashMap::new();
+    send_control(
+        &out_tx,
+        &mut next_ctl,
+        &mut pending_controls,
+        json!({ "subtype": "initialize", "hooks": null }),
+        PendingControl::Initialize(startup_started),
+    );
+
+    let mut cur_mode = SessionMode::Input;
+    let mut acc = UsageAcc::new();
+    acc.seed_model(cfg.model.as_deref());
+    let mut totals = StreamTotals {
+        tasks: seeded_tasks,
+        ..StreamTotals::default()
+    };
+    // Control requests awaiting the user — approvals, questions and MCP
+    // elicitations — in ONE FIFO whose head is the card (see ParkedCanUse).
+    let mut parked: VecDeque<ParkedCanUse> = VecDeque::new();
+    // Whether an async Agent/Task SUBAGENT is running in the background. While
+    // true, the parent's dispatch-turn `result` is held busy instead of idling
+    // the session (the subagent is still working). Ambient background tasks
+    // (`local_bash` shells etc.) never set this — they only feed the session's
+    // wire-visible `background_tasks` count.
+    let mut bg_tasks_active = false;
+    // Whether a turn-closing `result`'s Idle was swallowed because a subagent
+    // was still running — the drain frame owes it back (see handle_line).
+    let mut idle_suppressed = false;
+    // A resumed session reuses its row; a previous life's task count must not
+    // survive into this one, and nothing that life launched is still running.
+    store.set_background_tasks(&session_id, 0);
+    store.update_background_task_list(&session_id, |tasks| {
+        background_tasks::end_all(tasks, unix_ms())
+    });
+    // Role instructions to prepend to the first prompt only (supervisors).
+    let mut pending_instructions: Option<String> = cfg.facade.instructions.clone();
+
+    loop {
+        tokio::select! {
+            line = lines.next_line() => match line {
+                Ok(Some(line)) => {
+                    let line = line.trim();
+                    if line.is_empty() { continue; }
+                    let Ok(value) = serde_json::from_str::<Value>(line) else {
+                        tracing::debug!(session = %session_id, line = %line, "claude stream: unparsed stdout line");
+                        continue;
+                    };
+                    if live_status.observe(&value, store, conv, &session_id, &totals.protocol, &out_tx) {
+                        continue;
+                    }
+                    handle_line(
+                        &value, store, conv, &session_id, &out_tx,
+                        &mut cur_mode, &mut acc, &mut totals,
+                        &yolo_live, &mut parked,
+                        &mut pending_controls, &mut bg_tasks_active, &mut idle_suppressed,
+                    );
+                }
+                Ok(None) => break, // stdout EOF — child is exiting
+                Err(err) => return Err(err.into()),
+            },
+            msg = rx.recv() => match msg {
+                Some(ManagedPrompt { text, delivery, sender, uuid, images }) => {
+                    // Echo the user's message, but prepend the role
+                    // instructions (once) to what's actually sent to the agent.
+                    // A message invoking a known slash command echoes as the
+                    // same SlashCommand item the transcript tailer emits for
+                    // the CLI's echo row (clients dedup the pair), so the GUI
+                    // shows a command card immediately instead of a raw
+                    // "/foo" bubble.
+                    // The echo carries the uuid the frame is sent with: the
+                    // id `rewind_files` and a fork point name this message by.
+                    // NOT for a message sent while a turn runs: the CLI folds
+                    // a steer into the running turn under a uuid of its own
+                    // (observed live on 2.1.299: our stamped uuid never
+                    // reached the transcript), so no rewind or fork can name
+                    // it, and an echo without a uuid offers neither.
+                    // The caller's uuid when it named one (so it can match
+                    // this message's receipts), else a fresh one: the frame,
+                    // the echo (when it carries one) and the uuid reported
+                    // back to the hub are always this same value.
+                    let uuid = uuid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                    let steering = matches!(
+                        cur_mode,
+                        SessionMode::Responding | SessionMode::Approval | SessionMode::Question
+                    );
+                    let echo = slash_command_send_item(&text, &acc)
+                        .unwrap_or(ConversationItem::UserMessage { text: text.clone(), uuid: (!steering).then(|| uuid.clone()), timestamp: None });
+                    conv.push(&session_id, vec![echo]);
+                    let sent = match pending_instructions.take() {
+                        Some(instr) => format!("{instr}\n\n{text}"),
+                        None => text,
+                    };
+                    // Busy only decides the older-CLI fallback (interrupt, then
+                    // send). Every send of ours flips the mode to Responding
+                    // (`note_user_send`) until a `result` idles it, and the
+                    // aborted turn of our own fallback interrupt does not idle
+                    // it (`fallback_interrupt_owed`). Known gap: when a turn
+                    // ends while an earlier steer of ours is still queued, the
+                    // gap before that queued turn's first frame reads idle, so
+                    // a `now` there is sent plain — the CLI may already have
+                    // folded the steer into the finished turn, and nothing on
+                    // a pre-2.1.286 wire says which.
+                    let busy = matches!(
+                        cur_mode,
+                        SessionMode::Responding | SessionMode::Approval | SessionMode::Question
+                    );
+                    let (interrupt_first, mut frame) =
+                        user_frame(&sent, &uuid, delivery, sender, &totals.protocol, busy);
+                    // Attached uploads ride ahead of the text as image blocks.
+                    crate::session::images::prepend_claude_blocks(&mut frame, &images);
+                    if interrupt_first {
+                        totals.protocol.fallback_interrupt_owed = true;
+                        // An older CLI can't be told "now": stop the turn, and
+                        // the message (written right after, so the CLI reads it
+                        // second) starts the next one.
+                        send_control(
+                            &out_tx,
+                            &mut next_ctl,
+                            &mut pending_controls,
+                            json!({ "subtype": "interrupt" }),
+                            PendingControl::Interrupt,
+                        );
+                    }
+                    totals.protocol.remember_sent(uuid);
+                    let _ = out_tx.send(frame);
+                    note_user_send(store, &session_id, &mut cur_mode);
+                }
+                None => break, // managed input dropped → terminated
+            },
+            decision = drx.recv() => match decision {
+                Some(decision) => {
+                    resolve_approval(store, &session_id, &out_tx, &mut cur_mode, &mut parked, &decision);
+                }
+                None => break,
+            },
+            answer = arx.recv() => match answer {
+                Some(ans) => {
+                    resolve_question(store, conv, &session_id, &out_tx, &mut cur_mode, &mut acc, &mut parked, &ans);
+                }
+                None => break,
+            },
+            switch = mrx.recv() => match switch {
+                Some(sw) => {
+                    // `set_model` is real on this transport (verified: the next
+                    // turn runs the new model). Effort rides the general
+                    // `apply_flag_settings` control with `effortLevel`, which
+                    // the CLI applies from the next turn (verified on CLI
+                    // 2.1.299: spawned `--effort high`, switched to `low`, and
+                    // the next assistant row recorded `effort: "low"`).
+                    send_switch(&out_tx, &mut next_ctl, &mut pending_controls, sw, None);
+                }
+                None => break,
+            },
+            confirmed = cmrx.recv() => match confirmed {
+                Some(ConfirmedModelSwitch { switch, reply }) => {
+                    let requests =
+                        usize::from(switch.model.is_some()) + usize::from(switch.effort.is_some());
+                    let ack = SwitchAck::new(requests, reply);
+                    send_switch(&out_tx, &mut next_ctl, &mut pending_controls, switch, Some(ack));
+                }
+                None => break,
+            },
+            psw = prx.recv() => match psw {
+                Some(psw) => {
+                    let request = json!({ "subtype": "set_permission_mode", "mode": psw.mode });
+                    send_control(
+                        &out_tx,
+                        &mut next_ctl,
+                        &mut pending_controls,
+                        request,
+                        PendingControl::SetPermissionMode(psw),
+                    );
+                }
+                None => break,
+            },
+            control = status_rx.recv(), if status_open => match control {
+                Some(control) => live_status.request(&out_tx, control),
+                // Deregistered (terminating): the input channel ends the loop.
+                None => status_open = false,
+            },
+            _ = irx.recv() => {
+                send_control(
+                    &out_tx,
+                    &mut next_ctl,
+                    &mut pending_controls,
+                    json!({ "subtype": "interrupt" }),
+                    PendingControl::Interrupt,
+                );
+            },
+            stop = strx.recv() => {
+                if let Some(stop) = stop {
+                    let running = store.get(&session_id).is_some_and(|s| {
+                        s.background_task_list
+                            .iter()
+                            .any(|t| t.id == stop.task_id && t.is_running())
+                    });
+                    if running {
+                        let request = json!({ "subtype": "stop_task", "task_id": stop.task_id });
+                        send_control(
+                            &out_tx,
+                            &mut next_ctl,
+                            &mut pending_controls,
+                            request,
+                            PendingControl::StopTask(stop),
+                        );
+                    } else {
+                        let _ = stop.reply.send(Err("no running background task with that id".into()));
+                    }
+                }
+            },
+            control = scrx.recv() => {
+                if let Some(control) = control {
+                    session_control(
+                        control, store, conv, &session_id, &out_tx, &mut next_ctl,
+                        &mut pending_controls, &mut totals.protocol, &mut cur_mode,
+                    );
+                }
+            },
+            // Observed without reaping: the group teardown below still needs
+            // the unreaped CLI to pin its process-group id.
+            _ = group.exited() => {
+                tracing::info!(session = %session_id, "claude stream child exited");
+                // The unbiased select! can pick this arm while the CLI's final
+                // lines (the `result` carrying the error/usage/Idle) still sit
+                // buffered in the reader — drain them before winding down so
+                // they aren't silently dropped. The child is gone, so its
+                // stdout hits EOF instead of blocking.
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let line = line.trim();
+                    if line.is_empty() { continue; }
+                    let Ok(value) = serde_json::from_str::<Value>(line) else { continue; };
+                    if live_status.observe(&value, store, conv, &session_id, &totals.protocol, &out_tx) {
+                        continue;
+                    }
+                    handle_line(
+                        &value, store, conv, &session_id, &out_tx,
+                        &mut cur_mode, &mut acc, &mut totals,
+                        &yolo_live, &mut parked,
+                        &mut pending_controls, &mut bg_tasks_active, &mut idle_suppressed,
+                    );
+                }
+                break;
+            }
+        }
+    }
+
+    // Closing stdin is the CLI's own wind-down signal: it flushes its
+    // transcript (what a later resume reads) and stops its MCP servers. Then
+    // the group goes, so nothing it started outlives the session.
+    drop(out_tx);
+    let teardown = group.shutdown(STREAM_EXIT_GRACE).await;
+    tracing::info!(session = %session_id, ?teardown, "claude stream provider torn down");
+    Ok(())
+}
+
+/// How long a Claude CLI gets to exit on its own after stdin closes before
+/// its process group is terminated.
+pub(super) const STREAM_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+pub(super) fn unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// The CLI reports its permission mode on `system/init` and on every
+/// `system/status` (including a change the CLI made itself — a
+/// `setMode` session grant, or the user's own Shift+Tab in an attached TUI).
+/// Mirror it onto the session so clients see the mode actually in force.
+pub(super) fn observe_permission_mode(store: &SessionStore, session_id: &str, value: &Value) {
+    if value.get("type").and_then(Value::as_str) != Some("system") {
+        return;
+    }
+    if !matches!(
+        value.get("subtype").and_then(Value::as_str),
+        Some("init" | "status")
+    ) {
+        return;
+    }
+    if let Some(mode) = value
+        .get("permissionMode")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+    {
+        store.set_observed_permission_mode(session_id, mode);
+    }
+}
+
+/// Fold a frame's `task_*` / live-set / launch-result facts into the session's
+/// background-task list, then try to PROVE the process behind any running
+/// shell that has none yet (see [`background_tasks::discover_process`]).
+pub(super) fn observe_background_tasks(store: &SessionStore, session_id: &str, value: &Value) {
+    let events = background_tasks::parse_frame(value);
+    if events.is_empty() {
+        return;
+    }
+    let now = unix_ms();
+    let provider_pid = store
+        .managed_task_control(session_id)
+        .and_then(|c| c.provider_pid);
+    let claude_session = value
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    store.update_background_task_list(session_id, |tasks| {
+        let mut changed = false;
+        for event in events {
+            changed |= background_tasks::apply(tasks, event, now);
+        }
+        background_tasks::stamp_session(tasks, claude_session);
+        if let Some(pid) = provider_pid {
+            changed |= prove_task_processes(pid, tasks);
+        }
+        changed
+    });
+}
+
+/// Attach a verified pid to running shell tasks that lack one.
+pub(crate) fn prove_task_processes(
+    provider_pid: u32,
+    tasks: &mut [background_tasks::BackgroundTask],
+) -> bool {
+    let mut changed = false;
+    for task in tasks
+        .iter_mut()
+        .filter(|t| t.is_running() && t.process.is_none() && t.task_type == "local_bash")
+    {
+        if let Some(vp) = background_tasks::discover_process(provider_pid, task) {
+            task.pid = Some(vp.pid);
+            task.process = Some(vp);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Write the control request(s) a live model/effort switch needs, each
+/// parked with the caller's `ack` (if it waits for the CLI's verdict).
+pub(super) fn send_switch(
+    out_tx: &mpsc::UnboundedSender<Value>,
+    next_ctl: &mut u64,
+    pending_controls: &mut HashMap<String, PendingControl>,
+    switch: crate::session::ModelSwitch,
+    ack: Option<SwitchAck>,
+) {
+    if let Some(model) = switch.model {
+        send_control(
+            out_tx,
+            next_ctl,
+            pending_controls,
+            json!({ "subtype": "set_model", "model": model }),
+            PendingControl::SetModel {
+                model,
+                ack: ack.clone(),
+            },
+        );
+    }
+    if let Some(effort) = switch.effort {
+        send_control(
+            out_tx,
+            next_ctl,
+            pending_controls,
+            effort_request(&effort),
+            PendingControl::SetEffort { effort, ack },
+        );
+    }
+}
+
+/// Carry out one conversation-history control.
+///
+/// * `Compact` sends `/compact [instructions]` as an ordinary user message:
+///   the documented headless path ("Send `/compact` as a prompt string",
+///   Agent SDK agent-loop docs), verified live on CLI 2.1.299 — the CLI
+///   answers with `status: compacting`, `status: null`, a
+///   `compact_boundary {trigger: "manual"}` and a zero-turn `result`. Never
+///   prefixed with the role instructions (the CLI would no longer read it as
+///   a command). Replies once the message is written; the boundary itself
+///   arrives on the conversation.
+/// * `RewindFiles` is the CLI's `rewind_files {user_message_id, dry_run}`
+///   control request; its result object (`canRewind`, `error`,
+///   `filesChanged`, `insertions`, `deletions`, `skippedLinks`) is the reply.
+/// * `Revert` is Codex's; Claude rewinds files, not turns.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn session_control(
+    control: ManagedSessionControl,
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    out_tx: &mpsc::UnboundedSender<Value>,
+    next_ctl: &mut u64,
+    pending_controls: &mut HashMap<String, PendingControl>,
+    protocol: &mut CliProtocol,
+    cur_mode: &mut SessionMode,
+) {
+    let ManagedSessionControl { action, reply } = control;
+    match action {
+        SessionControlAction::Compact { instructions } => {
+            let args = instructions
+                .map(|i| i.trim().to_string())
+                .filter(|i| !i.is_empty());
+            let text = match &args {
+                Some(args) => format!("/compact {args}"),
+                None => "/compact".to_string(),
+            };
+            conv.push(
+                session_id,
+                vec![ConversationItem::SlashCommand {
+                    name: "compact".into(),
+                    args,
+                    timestamp: None,
+                }],
+            );
+            let uuid = uuid::Uuid::new_v4().to_string();
+            let busy = matches!(
+                cur_mode,
+                SessionMode::Responding | SessionMode::Approval | SessionMode::Question
+            );
+            let (_, frame) = user_frame(
+                &text,
+                &uuid,
+                Delivery::Steer,
+                MessageSender::Human,
+                protocol,
+                busy,
+            );
+            protocol.remember_sent(uuid);
+            let sent = out_tx.send(frame).is_ok();
+            note_user_send(store, session_id, cur_mode);
+            let _ = reply.send(if sent {
+                Ok(json!({ "queued": true }))
+            } else {
+                Err("session driver is gone".into())
+            });
+        }
+        SessionControlAction::RewindFiles {
+            user_message_id,
+            dry_run,
+        } => {
+            let mut request =
+                json!({ "subtype": "rewind_files", "user_message_id": user_message_id });
+            if dry_run {
+                request["dry_run"] = json!(true);
+            }
+            send_control(
+                out_tx,
+                next_ctl,
+                pending_controls,
+                request,
+                PendingControl::RewindFiles(reply),
+            );
+        }
+        // A Claude fork point is read from the transcript, not the driver.
+        SessionControlAction::ForkPoint { .. } => {
+            let _ = reply.send(Err(
+                "a Claude fork point is resolved from the session transcript".into(),
+            ));
+        }
+        SessionControlAction::Revert { .. } => {
+            let _ = reply.send(Err(
+                "Claude does not revert conversation turns in place; use claude.rewindFiles to restore files, or agents.fork with atMessageId to continue from an earlier point".into(),
+            ));
+        }
+    }
+}
+
+/// The live effort switch: `apply_flag_settings` merges `effortLevel` into the
+/// session's flag-settings layer, applied from the next turn. The CLI takes a
+/// level name (and `ultracode`), so the value passes through verbatim and a
+/// level it refuses comes back as a control error.
+pub(super) fn effort_request(effort: &str) -> Value {
+    json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": effort } })
+}
+
+/// Queue a control request to the CLI, parking what the eventual
+/// `control_response` should resolve. Request ids are `wks-<n>` so they can't
+/// collide with the CLI's own (UUIDs).
+pub(super) fn send_control(
+    out_tx: &mpsc::UnboundedSender<Value>,
+    next_ctl: &mut u64,
+    pending_controls: &mut HashMap<String, PendingControl>,
+    request: Value,
+    pending: PendingControl,
+) {
+    *next_ctl += 1;
+    let request_id = format!("wks-{next_ctl}");
+    pending_controls.insert(request_id.clone(), pending);
+    let _ = out_tx.send(json!({
+        "type": "control_request", "request_id": request_id, "request": request
+    }));
+}
+
+/// The CLI relays an MCP server's elicitation (`elicitation/create`) as
+/// `control_request {subtype:"elicitation", mcp_server_name, message,
+/// mode?:"form"|"url", url?, elicitation_id?, requested_schema?,
+/// property_order?, title?, display_name?, description?}` and waits for
+/// `{action:"accept"|"decline"|"cancel", content?}` (CLI 2.1.299's own
+/// control schema; with no answer — or an error reply — it cancels).
+///
+/// It queues as a question card (see [`crate::providers::elicitation`]) behind whatever
+/// is already parked — even under yolo, since it asks for the user's data,
+/// not permission. A schema the card cannot express, or a url that is not
+/// http(s), is declined with a visible notice.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn park_elicitation(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    out_tx: &mpsc::UnboundedSender<Value>,
+    cur_mode: &mut SessionMode,
+    acc: &mut UsageAcc,
+    parked: &mut VecDeque<ParkedCanUse>,
+    request_id: Value,
+    request: &Value,
+) {
+    let (server, card) = elicitation::claude_card(request);
+    let message = request.get("message").and_then(Value::as_str).unwrap_or("");
+    let (form, questions) = match card {
+        Ok(card) => card,
+        Err(FormError::Unsupported(why)) => {
+            tracing::warn!(session = %session_id, server = %server, why = %why, "claude stream: MCP elicitation declined — unsupported form");
+            let _ = out_tx.send(control_success(&request_id, json!({ "action": "decline" })));
+            let asked = Some(message.trim())
+                .filter(|m| !m.is_empty())
+                .map(|m| format!(" It asked: “{m}”"))
+                .unwrap_or_default();
+            apply_updates(
+                store,
+                conv,
+                session_id,
+                vec![AgentUpdate::Notice(format!(
+                    "⚠️ The MCP server `{server}` asked for input Workspacer can't show ({why}), so the request was declined.{asked}"
+                ))],
+                cur_mode,
+                acc,
+            );
+            return;
+        }
+    };
+    let mut raw = request.clone();
+    if let Some(obj) = raw.as_object_mut() {
+        obj.insert("pending_id".into(), json!(pending_id(&request_id)));
+    }
+    park(
+        store,
+        session_id,
+        cur_mode,
+        parked,
+        ParkedCanUse {
+            request_id,
+            input: Value::Null,
+            card: Pending::Question { questions, raw },
+            kind: ParkedKind::Elicitation(form),
+        },
+    );
+}
+
+/// Handle one stdout line: our control responses, the CLI's control requests
+/// (approvals / questions), and plain events via [`translate`].
+#[allow(clippy::too_many_arguments)]
+pub(super) fn handle_line(
+    value: &Value,
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    out_tx: &mpsc::UnboundedSender<Value>,
+    cur_mode: &mut SessionMode,
+    acc: &mut UsageAcc,
+    totals: &mut StreamTotals,
+    yolo: &AtomicBool,
+    parked: &mut VecDeque<ParkedCanUse>,
+    pending_controls: &mut HashMap<String, PendingControl>,
+    bg_tasks_active: &mut bool,
+    idle_suppressed: &mut bool,
+) {
+    // Background-task enrichment rides beside, never inside, the state
+    // machine below: it reads the same frames and owns only the task list.
+    observe_background_tasks(store, session_id, value);
+    observe_permission_mode(store, session_id, value);
+    // Subagent rows from the same task frames, so children show without
+    // depending on hook delivery (see claude_subagents::stream_frame).
+    store.observe_claude_stream_subagents(session_id, value);
+    match value.get("type").and_then(Value::as_str).unwrap_or("") {
+        // The CLI answered one of our control requests.
+        "control_response" => {
+            let response = value.get("response").unwrap_or(&Value::Null);
+            let Some(request_id) = response.get("request_id").and_then(Value::as_str) else {
+                return;
+            };
+            let Some(pending) = pending_controls.remove(request_id) else {
+                return;
+            };
+            let error =
+                (response.get("subtype").and_then(Value::as_str) != Some("success")).then(|| {
+                    response
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("control request failed")
+                        .to_string()
+                });
+            match (pending, error) {
+                (PendingControl::Initialize(started), None) => {
+                    tracing::info!(session = %session_id, provider = "claude", stage = "provider_initialized",
+                        elapsed_ms = started.elapsed().as_millis() as u64, outcome = "ok", "spawn-timing");
+                    // The same catalog `commands_changed` carries (see translate).
+                    if let Some(commands) = response
+                        .pointer("/response/commands")
+                        .filter(|c| c.is_array())
+                    {
+                        apply_updates(
+                            store,
+                            conv,
+                            session_id,
+                            vec![AgentUpdate::CommandCatalog(commands.clone())],
+                            cur_mode,
+                            acc,
+                        );
+                    }
+                }
+                (PendingControl::Initialize(started), Some(err)) => {
+                    tracing::info!(session = %session_id, provider = "claude", stage = "provider_initialized",
+                        elapsed_ms = started.elapsed().as_millis() as u64, outcome = "error", "spawn-timing");
+                    tracing::warn!(session = %session_id, error = %err, "claude stream: initialize failed");
+                }
+                (PendingControl::StopTask(stop), err) => {
+                    if let Some(err) = &err {
+                        tracing::warn!(session = %session_id, task = %stop.task_id, error = %err, "claude stream: stop_task refused");
+                    }
+                    let _ = stop.reply.send(err.map_or(Ok(()), Err));
+                }
+                (PendingControl::RewindFiles(reply), err) => {
+                    let result = match err {
+                        Some(err) => Err(err),
+                        None => Ok(response
+                            .get("response")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}))),
+                    };
+                    let _ = reply.send(result);
+                }
+                (PendingControl::Interrupt, Some(err)) => {
+                    tracing::warn!(session = %session_id, error = %err, "claude stream: interrupt failed");
+                }
+                (PendingControl::Interrupt, None) => {
+                    // The receipt (`interrupt_receipt_v1`) names the queued
+                    // user messages by uuid. Ours still queued will run after
+                    // the interrupt — resending them would deliver twice.
+                    let receipt = response.get("response");
+                    let still_queued = totals
+                        .protocol
+                        .ours(receipt.and_then(|r| r.get("still_queued")));
+                    let cancelled = totals
+                        .protocol
+                        .ours(receipt.and_then(|r| r.get("cancelled")));
+                    if !still_queued.is_empty() || !cancelled.is_empty() {
+                        tracing::info!(session = %session_id, ?still_queued, ?cancelled, "claude stream: interrupt receipt");
+                    }
+                }
+                (PendingControl::SetEffort { effort, ack }, None) => {
+                    tracing::info!(session = %session_id, effort = %effort, "claude stream: effort switched (next turn)");
+                    if let Some(ack) = ack {
+                        ack.settle(None);
+                    }
+                }
+                // A refused switch is reported to its caller (the `/model`
+                // answer), never as an `AgentUpdate::Error`: that becomes a
+                // "⚠️ Error:" assistant item, which clients read as the
+                // worker having died and which runs into a streaming reply.
+                (PendingControl::SetEffort { effort, ack }, Some(err)) => {
+                    tracing::warn!(session = %session_id, effort = %effort, error = %err, "claude stream: effort switch rejected");
+                    if let Some(ack) = ack {
+                        ack.settle(Some(format!("effort switch to '{effort}' failed: {err}")));
+                    }
+                }
+                (PendingControl::SetModel { model, ack }, None) => {
+                    if let Some(ack) = ack {
+                        ack.settle(None);
+                    }
+                    tracing::info!(session = %session_id, model = %model, "claude stream: model switched");
+                    apply_updates(
+                        store,
+                        conv,
+                        session_id,
+                        vec![usage_model(&model)],
+                        cur_mode,
+                        acc,
+                    );
+                }
+                (PendingControl::SetModel { model, ack }, Some(err)) => {
+                    // Same reporting rule as a refused effort switch above.
+                    tracing::warn!(session = %session_id, model = %model, error = %err, "claude stream: model switch rejected");
+                    if let Some(ack) = ack {
+                        ack.settle(Some(format!("model switch to '{model}' failed: {err}")));
+                    }
+                }
+                (PendingControl::SetPermissionMode(psw), None) => {
+                    // Success may confirm the mode back (verified: `{"mode":
+                    // "acceptEdits"}`); fall back to what we asked for.
+                    let confirmed = response
+                        .get("response")
+                        .and_then(|r| r.get("mode"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(&psw.mode)
+                        .to_string();
+                    store.set_observed_permission_mode(session_id, &confirmed);
+                    let _ = psw.reply.send(Ok(confirmed));
+                }
+                (PendingControl::SetPermissionMode(psw), Some(err)) => {
+                    let _ = psw.reply.send(Err(err));
+                }
+            }
+        }
+        // The CLI is asking us something. `can_use_tool` is the one request
+        // we answer meaningfully — approvals and AskUserQuestion both arrive
+        // here. Anything else gets an explicit error so the CLI never blocks
+        // on a response we'll never send.
+        "control_request" => {
+            let request_id = value.get("request_id").cloned().unwrap_or(Value::Null);
+            let request = value.get("request").unwrap_or(&Value::Null);
+            let subtype = request.get("subtype").and_then(Value::as_str).unwrap_or("");
+            if subtype == "elicitation" {
+                park_elicitation(
+                    store, conv, session_id, out_tx, cur_mode, acc, parked, request_id, request,
+                );
+                return;
+            }
+            if subtype != "can_use_tool" {
+                tracing::debug!(session = %session_id, subtype = %subtype, "claude stream: unsupported control request — declining");
+                let _ = out_tx.send(control_error(
+                    &request_id,
+                    &format!("workspacer does not support '{subtype}'"),
+                ));
+                return;
+            }
+            let tool = request
+                .get("tool_name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let input = request.get("input").cloned().unwrap_or(Value::Null);
+            if tool == "AskUserQuestion" {
+                // A question for the human — queued as `Question` even under
+                // yolo (auto-approving it without answers would be nonsense).
+                let pid = pending_id(&request_id);
+                let mut raw = input.clone();
+                if let Some(obj) = raw.as_object_mut() {
+                    obj.insert("pending_id".into(), json!(pid));
+                }
+                let questions = questions_from(&input);
+                park(
+                    store,
+                    session_id,
+                    cur_mode,
+                    parked,
+                    ParkedCanUse {
+                        request_id,
+                        input,
+                        card: Pending::Question { questions, raw },
+                        kind: ParkedKind::Question,
+                    },
+                );
+                return;
+            }
+            if yolo.load(Ordering::Relaxed) {
+                let _ = out_tx.send(control_success(
+                    &request_id,
+                    json!({ "behavior": "allow", "updatedInput": input }),
+                ));
+                return;
+            }
+            // Queued behind whatever is parked; shown when it is the head.
+            let pid = pending_id(&request_id);
+            park(
+                store,
+                session_id,
+                cur_mode,
+                parked,
+                ParkedCanUse {
+                    request_id,
+                    input,
+                    card: Pending::Approval {
+                        tool: Some(tool.to_string()),
+                        summary: approval_summary(request),
+                        raw: approval_raw(request, &pid),
+                    },
+                    kind: ParkedKind::Approval,
+                },
+            );
+        }
+        _ => {
+            // The async Agent/Task tool runs as a *background task*: the parent's
+            // dispatch turn ends (emitting a `result`) while the subagent keeps
+            // working, and a fresh turn resumes only once it drains. Track the
+            // live task set so that turn-closing `result` doesn't flip the parent
+            // idle mid-subagent — the real idle rides the trailing `result` after
+            // the task set empties. (Verified against a CLI 2.1.204 capture.)
+            // Only agent tasks hold busy; ambient tasks (background shells, …)
+            // update the wire count and nothing else — see
+            // [`background_tasks_changed`] for why.
+            if let Some((agent_tasks, live_tasks)) = background_tasks_changed(value) {
+                let was_holding = *bg_tasks_active;
+                *bg_tasks_active = agent_tasks;
+                store.set_background_tasks(session_id, live_tasks);
+                if agent_tasks && *cur_mode == SessionMode::Input {
+                    // A subagent is running while the parent looks idle (its own
+                    // turn already closed) — reassert working. Guarded to Input so
+                    // a parked approval/question is never clobbered.
+                    apply_updates(
+                        store,
+                        conv,
+                        session_id,
+                        vec![AgentUpdate::Busy],
+                        cur_mode,
+                        acc,
+                    );
+                } else if was_holding && !agent_tasks && *idle_suppressed {
+                    // The last busy-holding subagent drained and the parent's own
+                    // `result` already had its Idle suppressed — pay the idle debt
+                    // NOW. The trailing `result` usually does this, but when other
+                    // ambient tasks (a background shell) keep the set non-empty
+                    // the CLI never closes the set, and waiting latched the
+                    // session busy. Guarded to Responding so a parked
+                    // approval/question survives.
+                    *idle_suppressed = false;
+                    if *cur_mode == SessionMode::Responding {
+                        apply_updates(
+                            store,
+                            conv,
+                            session_id,
+                            vec![AgentUpdate::Idle],
+                            cur_mode,
+                            acc,
+                        );
+                    }
+                }
+                return;
+            }
+
+            let is_result = value.get("type").and_then(Value::as_str) == Some("result");
+            let abort_or_error = result_is_abort_or_error(value);
+            // The turn our fallback interrupt aborted: our `now` message is
+            // already queued behind it, so this is not the end of work.
+            let owed_interrupt = is_result
+                && std::mem::take(&mut totals.protocol.fallback_interrupt_owed)
+                && value.get("terminal_reason").and_then(Value::as_str)
+                    == Some("aborted_streaming");
+            // Hold the turn-closing `result` busy iff a background SUBAGENT is
+            // still running and this isn't an interrupt/error.
+            let suppress_idle = is_result && *bg_tasks_active && !abort_or_error;
+            if abort_or_error {
+                *bg_tasks_active = false;
+            }
+
+            // A real turn-closing `result` drops any dead parked `can_use_tool`
+            // requests so a later `/approve` or `/answer` can't answer a canceled
+            // one. A mid-subagent dispatch `result` is NOT the end — keep the
+            // parked cards.
+            //
+            // AskUserQuestion and approvals are dropped silently, as before the
+            // queues merged: the CLI has already abandoned them. A parked MCP
+            // elicitation is answered `cancel` — the CLI's own "nobody
+            // answered" (what it returns itself on abort or closed input) — so
+            // the MCP server is never left waiting on a dialog that is gone.
+            if is_result && !suppress_idle {
+                for dead in parked.drain(..) {
+                    if matches!(dead.kind, ParkedKind::Elicitation(_)) {
+                        let _ = out_tx.send(control_success(
+                            &dead.request_id,
+                            json!({ "action": "cancel" }),
+                        ));
+                    }
+                }
+            }
+            let mut updates = translate(value, totals);
+            if owed_interrupt {
+                updates.retain(|u| !matches!(u, AgentUpdate::Idle));
+            } else if suppress_idle {
+                let before = updates.len();
+                updates.retain(|u| !matches!(u, AgentUpdate::Idle));
+                // Remember the swallowed Idle: the drain branch above owes it
+                // back if the subagent finishes without a trailing `result`.
+                if updates.len() < before {
+                    *idle_suppressed = true;
+                }
+            } else if updates
+                .iter()
+                .any(|u| matches!(u, AgentUpdate::Busy | AgentUpdate::Idle))
+            {
+                // Fresh activity (a new turn's Busy) or a delivered Idle settles
+                // the debt — a later subagent drain must not flip a LIVE turn
+                // back to Input.
+                *idle_suppressed = false;
+            }
+            // The init frame's inventory is names-only (translate is pure);
+            // stamp file sizes on it here, where disk access is fine.
+            for update in &mut updates {
+                if let AgentUpdate::Capabilities(caps) = update {
+                    enrich_inventory(caps, value.get("cwd").and_then(Value::as_str));
+                }
+            }
+            if !updates.is_empty() {
+                apply_updates(store, conv, session_id, updates, cur_mode, acc);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use serde_json::json;
+
+    use crate::providers::Facade;
+
+    /// Summarized thinking is requested only from a CLI known to take the
+    /// flag, and never over a choice the user already made.
+    #[test]
+    fn thinking_display_is_summarized_unless_unknown_or_chosen() {
+        let summarized = vec!["--thinking-display".to_string(), "summarized".to_string()];
+        assert_eq!(
+            thinking_display_args(Some((2, 1, 299)), &[], false),
+            summarized
+        );
+        assert_eq!(
+            thinking_display_args(Some((2, 1, 221)), &[], false),
+            summarized
+        );
+        assert!(thinking_display_args(Some((2, 1, 220)), &[], false).is_empty());
+        assert!(
+            thinking_display_args(None, &[], false).is_empty(),
+            "unknown CLI"
+        );
+        assert!(
+            thinking_display_args(Some((2, 1, 299)), &[], true).is_empty(),
+            "settings chose"
+        );
+        for chosen in [
+            vec!["--thinking-display".to_string(), "omitted".to_string()],
+            vec!["--thinking-display=omitted".to_string()],
+            vec!["--thinking".to_string(), "disabled".to_string()],
+            vec!["--thinking=disabled".to_string()],
+        ] {
+            assert!(
+                thinking_display_args(Some((2, 1, 299)), &chosen, false).is_empty(),
+                "{chosen:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_settings_file_naming_show_thinking_summaries_is_a_choice() {
+        let dir = std::env::temp_dir().join(format!("claudemon-thinking-{}", uuid::Uuid::new_v4()));
+        let project = dir.join("project");
+        let root = dir.join("config");
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let env = HashMap::from([(
+            "CLAUDE_CONFIG_DIR".to_string(),
+            root.to_string_lossy().into_owned(),
+        )]);
+        let cwd = project.to_string_lossy().into_owned();
+        assert!(!settings_choose_thinking_display(&cwd, &env, &[]));
+        std::fs::write(root.join("settings.json"), r#"{"model":"opus"}"#).unwrap();
+        assert!(!settings_choose_thinking_display(&cwd, &env, &[]));
+        std::fs::write(
+            project.join(".claude/settings.local.json"),
+            r#"{"showThinkingSummaries":false}"#,
+        )
+        .unwrap();
+        assert!(settings_choose_thinking_display(&cwd, &env, &[]));
+        std::fs::remove_file(project.join(".claude/settings.local.json")).unwrap();
+        std::fs::write(
+            root.join("settings.json"),
+            r#"{"showThinkingSummaries":true}"#,
+        )
+        .unwrap();
+        assert!(settings_choose_thinking_display(&cwd, &env, &[]));
+        std::fs::write(root.join("settings.json"), r#"{"model":"opus"}"#).unwrap();
+        // A profile's `--settings`: inline JSON or a file.
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(settings_choose_thinking_display(
+            &cwd,
+            &env,
+            &args(&["--settings", r#"{"showThinkingSummaries":false}"#])
+        ));
+        assert!(!settings_choose_thinking_display(
+            &cwd,
+            &env,
+            &args(&["--settings", r#"{"model":"opus"}"#])
+        ));
+        let profile = dir.join("profile.json");
+        std::fs::write(&profile, r#"{"showThinkingSummaries":true}"#).unwrap();
+        assert!(settings_choose_thinking_display(
+            &cwd,
+            &env,
+            &args(&[&format!("--settings={}", profile.display())])
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn live_effort_is_an_apply_flag_settings_request() {
+        assert_eq!(
+            effort_request("low"),
+            json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": "low" } })
+        );
+    }
+
+    #[test]
+    fn build_argv_pins_or_resumes() {
+        let cfg = SpawnConfig {
+            session_id: "sid-1".into(),
+            cwd: "/w".into(),
+            bin: "claude".into(),
+            model: Some("haiku".into()),
+            effort: Some("xhigh".into()),
+            permission_mode: Some("plan".into()),
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec!["--fallback-model".into(), "sonnet".into()],
+            env: HashMap::new(),
+            yolo: true,
+            facade: Facade::default(),
+        };
+        let argv = build_argv(&cfg);
+        let joined = argv.join(" ");
+        assert!(joined.contains("--print --input-format stream-json --output-format stream-json"));
+        assert!(joined.contains("--permission-prompt-tool stdio"));
+        assert!(joined.contains("--session-id sid-1"));
+        assert!(joined.contains("--model haiku"));
+        assert!(joined.contains("--effort xhigh"));
+        assert!(joined.contains("--permission-mode plan"));
+        assert!(joined.contains("--dangerously-skip-permissions"));
+        assert!(joined.ends_with("--fallback-model sonnet"));
+
+        let resumed = build_argv(&SpawnConfig {
+            resume: Some("old-id".into()),
+            yolo: false,
+            model: None,
+            permission_mode: None,
+            extra_args: vec![],
+            ..cfg
+        });
+        let joined = resumed.join(" ");
+        assert!(joined.contains("--resume old-id"));
+        assert!(!joined.contains("--session-id"));
+        assert!(!joined.contains("--dangerously-skip-permissions"));
+        assert!(!joined.contains("--fork-session"));
+    }
+
+    /// Every stream session asks the CLI to acknowledge its user messages
+    /// (their uuids are what `rewind_files` takes), and a fork resumes the
+    /// source into a NEW session pinned to the row id.
+    #[test]
+    fn argv_replays_user_messages_and_forks_into_the_row_id() {
+        let cfg = SpawnConfig {
+            session_id: "new-row".into(),
+            cwd: "/w".into(),
+            bin: "claude".into(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        };
+        assert!(build_argv(&cfg).contains(&"--replay-user-messages".to_string()));
+        let joined = build_argv(&SpawnConfig {
+            resume: Some("source".into()),
+            fork_session: true,
+            resume_at: Some("entry-before".into()),
+            ..cfg.clone()
+        })
+        .join(" ");
+        assert!(joined.contains(
+            "--resume source --fork-session --session-id new-row --resume-session-at entry-before"
+        ));
+        // A whole-conversation fork has no cut point.
+        let joined = build_argv(&SpawnConfig {
+            resume: Some("source".into()),
+            fork_session: true,
+            ..cfg
+        })
+        .join(" ");
+        assert!(joined.contains("--resume source --fork-session --session-id new-row"));
+        assert!(!joined.contains("--resume-session-at"));
+    }
+}
