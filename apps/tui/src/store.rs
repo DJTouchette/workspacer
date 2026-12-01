@@ -60,7 +60,7 @@ mod tests {
         let file = cfg.join("tui-names.json");
 
         let mut names = HashMap::new();
-        names.insert("/work/repo".to_string(), "backend".to_string());
+        names.insert("/work/repo".into(), "backend".to_string());
         crate::names::save_at(&file, &names)
             .expect("a machine that has never run the Electron app must still be able to rename");
 
@@ -79,7 +79,7 @@ mod tests {
         assert!(cfg.join("tui-pins.json").is_file());
 
         let mut notes = HashMap::new();
-        notes.insert("/work/a".to_string(), "# scratch".to_string());
+        notes.insert("/work/a".into(), "# scratch".to_string());
         crate::notes::save_at(&cfg.join("tui-notes.json"), &notes).expect("notes");
         assert!(cfg.join("tui-notes.json").is_file());
     }

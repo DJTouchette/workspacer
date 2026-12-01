@@ -72,7 +72,9 @@ dedicated rename PRs listed in §7.
 
 | Canonical term | Meaning | Avoid |
 |---|---|---|
-| **Session status** | `Starting`, `Idle` (engine `Input`), `Responding`, `AwaitingApproval`, `AwaitingAnswer`, `Stopped`, plus the hub overlays `Paused` (stopped and in the open set) and `Archived`. One enum in the kernel. | `state: String`, `mode` (keep `SessionMode` inside the engine only) |
+| **Session mode** | What a Session is doing, as the engine reports it (`mode`): `unknown` (no hook yet), `input` (Idle, at the prompt), `responding`, `approval` (awaiting an Approval), `question` (awaiting an answer), `stopped`. Kernel `SessionMode`. The fine state clients render. | `state: String` |
+| **Session status** | The Hub's coarse lifecycle stamp beside the mode (`status`): `active` or `ended`, derived from the mode (`stopped` is ended, `SessionStatus::for_mode`), plus `starting`/`running` on a paired-hub dispatch's local stand-in. Kernel `SessionStatus`. A row is stopped when its mode is `stopped` *or* its status is `ended`. | `status` meaning the fine state; a string compare against `"ended"` |
+| **Display state** | What a client shows: the Session mode, overlaid with **Paused** (stopped and in the shared open set), **Starting** (the roster's `starting: true`) and **Archived** (`archived: true`). Composed at the call site from separate row facts; none of them is a mode or a status value. | inventing a status value for an overlay |
 | **Spawn** | Create a new Session (`launch.spawn`). | `create`, `start`, `launch` for the act |
 | **Launch** | The UI flow and parameters that assemble a Spawn (provider, model, effort, permission, host). | |
 | **Resume** | Restart a Stopped Session. | `open` for this |
@@ -112,6 +114,7 @@ dedicated rename PRs listed in §7.
 | Canonical term | Meaning | Avoid |
 |---|---|---|
 | **Project** | A folder known to the Hub's project registry. One canonical type: `KnownProject` becomes `Project`. | the 4 other native `Project` types; `repo` when you mean project |
+| **Project path** | The directory that identifies a Project on its Host, as the wire spells it: the project registry key, a Launch's `cwd` and a Session's `cwd` (the directory its Provider CLI runs in, which is what clients file it under; a Worktree session's is the worktree directory). Kernel `ProjectPath`. Never normalized in the kernel: a call site that needs one key per directory normalizes there. | `cwd: String`, `dir`, `project` for the path; `PathBuf` on the wire |
 | **Project group** | A named set of Projects. | `group` alone |
 | **Project link** | The same Project on different Hosts. | `projects.*` for links (rename to `projectLinks.*`) |
 | **Worktree** | A git worktree created for a Session. | |
@@ -184,10 +187,14 @@ engine depend on the control plane, or force a copy.
 Contents:
 
 - **Ids:** `SessionId`, `AgentId` (subagent within a session),
-  `PendingRequestId`, `JobId`, `HostName`, `ProfileId`, `ProjectPath`.
+  `PendingRequestId`, `JobId`, `HostName`, `ProfileId`, and the path
+  `ProjectPath` (a Session's `cwd`, a registry key; no normalization).
   `#[serde(transparent)]` newtypes, so the wire does not change.
 - **Enums:** `Provider` (with `Unknown(String)` so newer hubs still parse),
-  `Transport`, `SessionStatus`.
+  `Transport`, `SessionMode` (the engine's fine state) and `SessionStatus`
+  (the Hub's `active`/`ended` stamp derived from it, plus the paired-dispatch
+  `starting`/`running`). Paused, Archived and the roster's Starting mark are
+  separate row facts, not status values (see the glossary's *Display state*).
 - **Consts:** method and event name consts generated from
   `hub-vocabulary.json`, so a method string is written once.
 
@@ -720,6 +727,12 @@ different phases can run in parallel unless they are marked *after*.
      check test that fails when the two drift.
 3. Adopt it in native (`Session`, `NewSession`, `Action`) and in the TUI
    (`types.rs`), using serde-transparent types so the wire is unchanged.
+   *Status:* the kernel has `SessionStatus` and `ProjectPath` too, and the TUI
+   is done: its app-level maps key on `SessionId`, `ProjectPath` and
+   `HostName`, and its wire reads (spawn replies, status lines, the hub
+   snapshot head, kept sets, provider rows) are serde structs over kernel
+   types. claudemon's `SessionSnapshot.cwd` is a `ProjectPath`. hub-rs and
+   native still hold status and paths as `String`.
 4. Adopt it in hub-rs at the boundaries (`Caller`, snapshot keys) and in
    claudemon (`SessionState.provider`, `transport`).
 

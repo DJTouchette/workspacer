@@ -184,7 +184,10 @@ impl App {
             "rename" => {
                 if arg.is_empty() {
                     self.open_rename();
-                } else if let Some(cwd) = self.target_agent().map(|a| a.cwd_str().to_string()) {
+                } else if let Some(cwd) = self
+                    .target_agent()
+                    .map(|a| a.cwd.clone().unwrap_or_default())
+                {
                     if cwd.is_empty() {
                         self.set_toast("no working directory to name");
                     } else {

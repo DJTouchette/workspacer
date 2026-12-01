@@ -35,7 +35,7 @@ pub(super) fn render_changes(f: &mut Frame, area: Rect, app: &App) {
         )))
         .border_style(Style::default().fg(if focused { t.accent } else { t.dim }));
 
-    let Some(fold) = app.folds.get(&pane.session_id) else {
+    let Some(fold) = app.folds.get(pane.session_id.as_str()) else {
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "open the agent's chat to load its transcript",

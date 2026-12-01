@@ -32,15 +32,15 @@ pub(super) fn render_terminal(f: &mut Frame, area: Rect, app: &mut App) {
     // Keep the open emulator sized to the pane; remember a size change so the
     // main loop can tell claudemon to reflow the real PTY.
     if let Some(s) = sid.as_ref() {
-        if let Some(term) = app.terms.get_mut(s) {
+        if let Some(term) = app.terms.get_mut(s.as_str()) {
             if term.resize(inner.height, inner.width) {
                 app.term_resizes
-                    .insert(s.clone(), (inner.width, inner.height)); // (cols, rows)
+                    .insert(s.as_str().into(), (inner.width, inner.height)); // (cols, rows)
             }
         }
     }
 
-    match sid.as_ref().and_then(|s| app.terms.get(s)) {
+    match sid.as_ref().and_then(|s| app.terms.get(s.as_str())) {
         Some(term) => {
             let pty = PseudoTerminal::new(term.screen()).block(block);
             f.render_widget(pty, area);
@@ -114,7 +114,7 @@ pub(super) fn render_watch_pane(f: &mut Frame, area: Rect, app: &mut App, sid: &
     if let Some(term) = app.terms.get_mut(sid) {
         if term.resize(inner.height, inner.width) {
             app.term_resizes
-                .insert(sid.to_string(), (inner.width, inner.height));
+                .insert(sid.into(), (inner.width, inner.height));
         }
     }
     match app.terms.get(sid) {

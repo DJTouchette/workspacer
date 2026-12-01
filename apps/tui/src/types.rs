@@ -5,9 +5,25 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
-pub use workspacer_kernel::{Provider, SessionId, SessionMode, Transport};
+pub use workspacer_kernel::{
+    HostName, ProfileId, ProjectPath, Provider, SessionId, SessionMode, SessionStatus, Transport,
+};
+
+/// `deserialize_with` for an optional field read leniently: a value of the
+/// wrong type reads as absent instead of failing the whole struct. Pair it
+/// with `#[serde(default)]` so a missing key is absent too. Explicit `null` is
+/// absent as well.
+pub(crate) fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
 
 // TWIN: `DRIFT_TOLERANCE` in desktop modelContextWindows.ts and the
 // numerator/denominator pair in claudemon session/windows.rs.
@@ -307,8 +323,9 @@ pub struct Agent {
     #[serde(default, alias = "executionEngine")]
     pub execution_engine: Option<ExecutionEngineMetadata>,
     pub session_id: SessionId,
+    /// The directory the session runs in: its Project path.
     #[serde(default)]
-    pub cwd: Option<String>,
+    pub cwd: Option<ProjectPath>,
     /// Which agent backend owns this session, straight from claudemon's session
     /// list (`"claude"` | `"codex"` | `"copilot"` | `"opencode"` | `"pi"` | …).
     /// Authoritative over the TUI's local managed-spawn map — see
@@ -381,7 +398,7 @@ pub struct Agent {
     /// seeds (see `crate::federation`), never from claudemon, so this field
     /// deserializes to `None` on every claudemon payload.
     #[serde(default)]
-    pub hub: Option<String>,
+    pub hub: Option<HostName>,
     /// True while this remote session's hub is unreachable: the row is kept as
     /// a tombstone ("hub offline") with actions disabled, rather than silently
     /// vanishing — which would read as "my agent died". Always false for local.
@@ -550,7 +567,7 @@ impl Agent {
     }
 
     pub fn cwd_str(&self) -> &str {
-        self.cwd.as_deref().unwrap_or("")
+        self.cwd.as_ref().map_or("", ProjectPath::as_str)
     }
 
     /// Last path segments of the cwd — what the sidebar shows as a name.
@@ -765,8 +782,8 @@ pub fn search_lines(turns: &[Turn]) -> Vec<String> {
 ///
 /// `transport` is the session's wire transport (see [`Agent::transport`]) — see
 /// [`ConvFold`], which this is a one-shot wrapper around.
-pub fn turns_from_conversation(v: &Value, transport: &str) -> Vec<Turn> {
-    let mut fold = ConvFold::new(transport == "stream");
+pub fn turns_from_conversation(v: &Value, transport: &Transport) -> Vec<Turn> {
+    let mut fold = ConvFold::new(transport.is_stream());
     fold.adopt_snapshot(v);
     fold.into_turns()
 }
@@ -2228,7 +2245,7 @@ mod tests {
             { "kind": "tool_use", "id": "t2", "name": "Edit", "input": {"file_path": "/x.rs"} },
             { "kind": "tool_result", "tool_use_id": "t2", "content": "boom", "is_error": true },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         assert_eq!(
             turns.len(),
             2,
@@ -2264,7 +2281,7 @@ mod tests {
               "timestamp": "2026-07-14T10:00:01Z" },
             { "kind": "command_output", "output": "## Context Usage\n24.5k", "is_error": false },
         ]});
-        let turns = turns_from_conversation(&v, "stream");
+        let turns = turns_from_conversation(&v, &Transport::Stream);
         assert_eq!(turns.len(), 2, "one user turn, one output row");
         assert_eq!(turns[0].role, Role::User);
         assert_eq!(turns[0].parts.len(), 1, "echo pair deduped");
@@ -2281,7 +2298,7 @@ mod tests {
             { "kind": "slash_command", "name": "btw", "args": "ready?" },
             { "kind": "command_output", "output": "nope", "is_error": true },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         assert!(matches!(&turns[0].parts[0], Part::Text(t) if t == "/btw ready?"));
         assert!(matches!(
             &turns[1].parts[0],
@@ -2305,7 +2322,7 @@ mod tests {
               "input": { "command": ["bash", "-c", "ls"] } },
             { "kind": "tool_result", "tool_use_id": "c2", "content": "a.rs", "is_error": false },
         ]});
-        let turns = turns_from_conversation(&v, "stream");
+        let turns = turns_from_conversation(&v, &Transport::Stream);
         assert_eq!(turns.len(), 1, "one coalesced assistant turn");
         let parts = &turns[0].parts;
         assert_eq!(parts.len(), 2);
@@ -2355,7 +2372,7 @@ mod tests {
             { "kind": "user_message", "text": "<system-reminder>noise</system-reminder>" },
             { "kind": "user_message", "text": "real" },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         assert_eq!(turns.len(), 1);
         assert!(matches!(&turns[0].parts[0], Part::Text(t) if t == "real"));
     }
@@ -2388,7 +2405,7 @@ mod tests {
             { "kind": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls"} },
             { "kind": "tool_use", "id": "toolu_2", "name": "Read", "input": {"file_path": "/f"} },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].parts.len(), 2, "the duplicate call is dropped");
         assert!(matches!(&turns[0].parts[0], Part::Tool { name, .. } if name == "Bash"));
@@ -2406,7 +2423,7 @@ mod tests {
             { "kind": "assistant_text", "text": "world" },
             { "kind": "assistant_text", "text": "\n" },
         ]});
-        let turns = turns_from_conversation(&v, "stream");
+        let turns = turns_from_conversation(&v, &Transport::Stream);
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].parts.len(), 1, "fragments coalesce into one part");
         assert!(
@@ -2425,7 +2442,7 @@ mod tests {
             { "kind": "tool_use", "id": "t1", "name": "Bash", "input": {} },
             { "kind": "assistant_text", "text": "second" },
         ]});
-        let turns = turns_from_conversation(&v, "stream");
+        let turns = turns_from_conversation(&v, &Transport::Stream);
         let parts = &turns[0].parts;
         assert_eq!(parts.len(), 3);
         assert!(matches!(&parts[0], Part::Text(t) if t == "first message"));
@@ -2438,7 +2455,7 @@ mod tests {
             { "kind": "assistant_text", "text": "block one\n" },
             { "kind": "assistant_text", "text": "  block two  " },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         assert_eq!(turns[0].parts.len(), 1, "blocks coalesce into one part");
         assert!(
             matches!(&turns[0].parts[0], Part::Text(t) if t == "block one\n\nblock two"),
@@ -2457,7 +2474,7 @@ mod tests {
             { "kind": "usage", "usage": {"input_tokens": 2} },
             { "kind": "assistant_text", "text": "para two" },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         assert_eq!(turns[0].parts.len(), 1, "blocks coalesce across usage");
         assert!(
             matches!(&turns[0].parts[0], Part::Text(t) if t == "para one\n\npara two"),
@@ -2478,7 +2495,7 @@ mod tests {
               ]} },
             { "kind": "tool_use", "id": "e3", "name": "Bash", "input": {"command": "ls"} },
         ]});
-        let turns = turns_from_conversation(&v, "pty");
+        let turns = turns_from_conversation(&v, &Transport::Pty);
         let parts = &turns[0].parts;
         match &parts[0] {
             Part::Tool { edits, .. } => assert_eq!(edits, &[("foo".into(), "bar".into())]),

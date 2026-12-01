@@ -24,6 +24,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use workspacer_kernel::methods;
 
+use crate::types::{HostName, SessionId};
+
 /// A delivered bus event.
 #[derive(Clone, Debug)]
 pub struct BusEvent {
@@ -33,7 +35,7 @@ pub struct BusEvent {
     /// hub's federation link (`hub: "<peerName>"`). `None` means local — the
     /// payload itself is never rewritten, so discriminating on this field is
     /// the only way to tell a remote `sessions.snapshot` from a local one.
-    pub hub: Option<String>,
+    pub hub: Option<HostName>,
 }
 
 /// Synthetic topic delivered once per successful (re)connect, before any real
@@ -238,7 +240,7 @@ fn handle_frame(
                     .get("hub")
                     .and_then(|h| h.as_str())
                     .filter(|h| !h.is_empty())
-                    .map(String::from);
+                    .map(HostName::from);
                 let _ = event_tx.send(BusEvent { topic, data, hub });
             }
         }
@@ -255,6 +257,18 @@ fn handle_frame(
         }
         _ => {} // subscribed / unsubscribed acks
     }
+}
+
+/// The new session's id from a `launch.spawn` reply (`{"sessionId": …}`).
+fn launched_id(reply: Value) -> Result<SessionId> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Launched {
+        session_id: SessionId,
+    }
+    serde_json::from_value::<Launched>(reply)
+        .map(|launched| launched.session_id)
+        .map_err(|_| anyhow!("launch.spawn returned no sessionId"))
 }
 
 /// Routes agent-driving capability calls through the bus when connected, else
@@ -277,7 +291,7 @@ pub struct Driver {
     /// name: capability calls go out hub-qualified (`hub:<peer>/<method>`) and
     /// the claudemon fallback is refused — there is no local daemon that knows
     /// the session. `None` is the local path, unchanged.
-    pub hub: Option<String>,
+    pub hub: Option<HostName>,
 }
 
 impl Driver {
@@ -405,7 +419,7 @@ impl Driver {
         cwd: String,
         profile: &crate::profiles::Profile,
         resume_session_id: Option<String>,
-    ) -> Result<String> {
+    ) -> Result<SessionId> {
         let stream = self.transport == crate::config::Transport::Stream;
         let profile_model = crate::profiles::profile_model(profile);
         match &self.bus {
@@ -430,10 +444,7 @@ impl Driver {
                     }
                 }
                 let res = b.call(methods::LAUNCH_SPAWN, params).await?;
-                res.get("sessionId")
-                    .and_then(|s| s.as_str())
-                    .map(String::from)
-                    .ok_or_else(|| anyhow!("launch.spawn returned no sessionId"))
+                launched_id(res)
             }
             None if stream => {
                 let session_id = resume_session_id
@@ -585,7 +596,7 @@ impl Driver {
         model: Option<&str>,
         effort: Option<&str>,
         yolo: bool,
-    ) -> Result<String> {
+    ) -> Result<SessionId> {
         match &self.bus {
             Some(b) => {
                 let mut params = json!({ "provider": provider, "cwd": cwd });
@@ -604,10 +615,7 @@ impl Driver {
                     params["effort"] = json!(e);
                 }
                 let res = check_ok(b.call(methods::LAUNCH_SPAWN, params).await?)?;
-                res.get("sessionId")
-                    .and_then(|s| s.as_str())
-                    .map(String::from)
-                    .ok_or_else(|| anyhow!("launch.spawn returned no sessionId"))
+                launched_id(res)
             }
             None => {
                 self.claudemon
@@ -783,7 +791,7 @@ mod tests {
     /// A driver whose session lives on peer hub `work`.
     fn remote_driver(addr: std::net::SocketAddr) -> Driver {
         let mut drv = bus_driver(addr);
-        drv.hub = Some("work".to_string());
+        drv.hub = Some("work".into());
         drv
     }
 
@@ -1109,7 +1117,7 @@ mod tests {
 
         assert_eq!(next_event(&mut events).await.topic, TOPIC_BUS_CONNECTED);
         let stamped = next_event(&mut events).await;
-        assert_eq!(stamped.hub.as_deref(), Some("work"));
+        assert_eq!(stamped.hub.as_ref().map(|h| h.as_str()), Some("work"));
         assert_eq!(stamped.data["sessionId"], json!("r1"));
         // An empty or null stamp is not a hub — both are local.
         assert_eq!(next_event(&mut events).await.hub, None);
