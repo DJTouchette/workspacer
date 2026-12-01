@@ -355,3 +355,87 @@ fn unknown_optional_keys_and_none_fallbacks_remain_unresolved_instead_of_becomin
         );
     }
 }
+#[test]
+fn kernel_method_consts_name_registrations() {
+    let report = scan(BTreeMap::from([
+        (
+            "services/hub-rs/src/lib.rs".into(),
+            r#"
+    use workspacer_kernel::methods;
+    struct Request { cwd: String }
+    fn install(registrar:&mut Registrar){
+        registrar.handler(methods::GIT_STATUS,|_,params|async move {
+            let p:Request=serde_json::from_value(params)?; Ok(p)
+        });
+        registrar.handler(workspacer_kernel::methods::GIT_LOG,|_,params|async move {
+            let p:Request=serde_json::from_value(params)?; Ok(p)
+        });
+    }
+    "#
+            .into(),
+        ),
+        (
+            "crates/workspacer-kernel/src/lib.rs".into(),
+            "pub mod vocabulary; pub use vocabulary::{events, methods};".into(),
+        ),
+        (
+            "crates/workspacer-kernel/src/vocabulary.rs".into(),
+            r#"pub mod methods { pub const GIT_STATUS: &str = "git.status"; pub const GIT_LOG: &str = "git.log"; }"#
+                .into(),
+        ),
+    ]))
+    .unwrap();
+    assert!(report.unresolved_registrations.is_empty(), "{report:?}");
+    for method in ["git.status", "git.log"] {
+        assert!(report.methods[method].fields.contains("cwd"), "{report:?}");
+    }
+}
+#[test]
+fn registration_helpers_and_typed_handlers_bind_their_parameter_types() {
+    let report = fixture(
+        r#"
+    const STATUS: &str = "git.status";
+    #[serde(rename_all="camelCase")]
+    struct Status { cwd: String, #[serde(deserialize_with="lenient")] session_id: Option<String>, extra: Value }
+    struct Commit { message: String }
+    struct Stage { path: String }
+    struct Library;
+    impl Library { fn save(&self, input: Stage) -> Result<Value> { Ok(input.path.into()) } }
+    fn status(p: Status) -> Result<Value> { Ok(p.extra.as_str().into()) }
+    fn route<P, F>(registrar: &mut Registrar, method: &'static str, handler: F) {
+        registrar.handler(method, move |_, params: Value| {
+            let call = parse::<P>(params).map(&handler);
+            async move { call }
+        });
+    }
+    fn blocking<P, F>(registrar: &mut Registrar, method: &'static str, run: F) {
+        route(registrar, method, move |params: P| run(params));
+    }
+    fn library(registrar: &mut Registrar, method: &'static str, service: Library, handler: fn(&Library, Stage) -> Result<Value>) {
+        registrar.typed(method, move |_, params| handler(&service, params));
+    }
+    fn install(registrar: &mut Registrar) {
+        route(registrar, STATUS, status);
+        blocking(registrar, "git.commit", |p: Commit| Ok(p.message));
+        registrar.typed("git.stage", |_, p: Stage| async move { Ok(p.path) });
+        library(registrar, "library.save", Library, Library::save);
+    }
+    mod runtime { pub mod params {
+        pub fn parse<P: DeserializeOwned>(params: Value) -> Result<P> { Ok(serde_json::from_value(params)?) }
+    } }
+    use runtime::params::parse;
+    "#,
+    );
+    assert!(report.unresolved_registrations.is_empty(), "{report:?}");
+    let status = &report.methods["git.status"];
+    for field in ["cwd", "sessionId", "extra"] {
+        assert!(status.fields.contains(field), "missing {field}: {status:?}");
+    }
+    assert!(status.unresolved.is_empty(), "{status:?}");
+    assert!(report.methods["git.commit"].fields.contains("message"));
+    assert!(report.methods["git.stage"].fields.contains("path"));
+    assert!(
+        report.methods["library.save"].fields.contains("path"),
+        "{report:?}"
+    );
+}
