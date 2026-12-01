@@ -1439,6 +1439,19 @@ fn slash_menu_draws_only_the_rows_near_its_scroll(cx: &mut TestAppContext) {
 /// row comes out of the readable strip of transcript under them).
 #[gpui::test]
 fn slash_menu_beside_a_tall_question_card_keeps_the_title_reserve(cx: &mut TestAppContext) {
+    slash_menu_beside_a_tall_question_card(cx);
+}
+
+/// The same under the custom caption Windows draws, whose nudge of the
+/// title capsule once fed its own measured width back in by half a pixel a
+/// frame, so the window never settled.
+#[gpui::test]
+fn slash_menu_beside_a_tall_question_card_settles_under_the_caption(cx: &mut TestAppContext) {
+    let _caption = CaptionPreview::new();
+    slash_menu_beside_a_tall_question_card(cx);
+}
+
+fn slash_menu_beside_a_tall_question_card(cx: &mut TestAppContext) {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
