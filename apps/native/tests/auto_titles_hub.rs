@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use std::{path::Path, sync::Arc, time::Duration};
 use wks_native::{
     controller::{Command, Controller, NewSession, View},
+    embedded::{EmbeddedBackend, Mode, RustOptions},
     features::Request,
-    host::{Mode, NativeHost, RustOptions},
 };
 
 async fn until(
@@ -75,7 +75,7 @@ async fn unnamed_native_launch_is_titled_by_the_hub_with_the_configured_model() 
     // First start initializes the isolated hub state (and its token); the
     // fixture config is written while it is stopped. (JSON is valid YAML.)
     let config_file = options.config_dir.join("config.yaml");
-    let first = NativeHost::start(Mode::Rust(options.clone())).unwrap();
+    let first = EmbeddedBackend::start(Mode::Rust(options.clone())).unwrap();
     tokio::time::timeout(Duration::from_secs(30), first.ready())
         .await
         .unwrap()
@@ -91,7 +91,7 @@ async fn unnamed_native_launch_is_titled_by_the_hub_with_the_configured_model() 
         .unwrap(),
     )
     .unwrap();
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()

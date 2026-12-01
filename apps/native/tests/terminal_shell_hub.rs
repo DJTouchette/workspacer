@@ -6,8 +6,8 @@
 use std::{sync::Arc, time::Duration};
 use wks_native::{
     controller::{Command, Controller, View},
+    embedded::{EmbeddedBackend, Mode, RustOptions},
     features::Request,
-    host::{Mode, NativeHost, RustOptions},
     terminal::{self, Status},
 };
 
@@ -68,7 +68,7 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         .to_string_lossy()
         .into_owned();
 
-    let host = NativeHost::start(Mode::Rust(options.clone())).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options.clone())).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()
@@ -184,7 +184,7 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
     .await;
     assert_eq!(kept.requests["terminal-shell"].value["shell"], "/bin/sh");
     host.shutdown().await.unwrap();
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()
@@ -223,7 +223,7 @@ async fn bench_terminal_echo_latency() {
     options.usage_poll_on_boot = Some(false);
     let project = root.join("project");
     std::fs::create_dir(&project).unwrap();
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()

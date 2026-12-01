@@ -112,7 +112,7 @@ async fn main() -> Result<()> {
     match Args::parse().command {
         Command::UiIntentProbe => println!(
             "{}",
-            serde_json::to_string_pretty(&wks_native::harness::ui_intent_probe().await?)?
+            serde_json::to_string_pretty(&wks_native::dev::fixture_hub::ui_intent_probe().await?)?
         ),
         #[cfg(feature = "rust-hub")]
         Command::RustProbe { directory } => rust_probe(directory).await?,
@@ -125,7 +125,7 @@ async fn main() -> Result<()> {
         } => {
             let token = std::fs::read_to_string(token_file)?.trim().to_owned();
             let config = wks_native::bus::Config::new(bus, Some(token))?;
-            let report = wks_native::live::run(config, provider, cwd, keep_open).await?;
+            let report = wks_native::dev::live::run(config, provider, cwd, keep_open).await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::Probe { bus, token_file } => {
@@ -192,9 +192,9 @@ async fn main() -> Result<()> {
         } => {
             let listener = tokio::net::TcpListener::bind(&bind).await?;
             println!("Fixture hub: ws://{}/bus", listener.local_addr()?);
-            wks_native::harness::serve_feedback_fixture(
+            wks_native::dev::fixture_hub::serve_feedback_fixture(
                 listener,
-                wks_native::harness::Options {
+                wks_native::dev::fixture_hub::Options {
                     sessions: sessions.min(10000),
                     turns: turns.min(5000),
                     rich: rich_transcript,
@@ -280,7 +280,8 @@ async fn main() -> Result<()> {
                 "cycles/items outside bounded benchmark range"
             );
             let report =
-                wks_native::harness::bench_switch(cycles, parent_items, child_items).await?;
+                wks_native::dev::fixture_hub::bench_switch(cycles, parent_items, child_items)
+                    .await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::Bench { events } => {
@@ -355,14 +356,14 @@ async fn rust_probe(directory: std::path::PathBuf) -> Result<()> {
     use std::time::Duration;
     use wks_native::{
         controller::Command as BackendCommand,
-        host::{Mode, NativeHost, RustOptions},
+        embedded::{EmbeddedBackend, Mode, RustOptions},
         launch::CatalogKey,
     };
     let mut options = RustOptions::isolated(directory)?;
     options.home_dir = options.config_dir.parent().unwrap().join("probe-home");
     std::fs::create_dir_all(&options.home_dir)?;
     options.usage_poll_on_boot = Some(false);
-    let host = NativeHost::start(Mode::Rust(options))?;
+    let host = EmbeddedBackend::start(Mode::Rust(options))?;
     let controller = host.controller();
     let mut views = controller.views.clone();
     let mut owned_listeners = Vec::new();
@@ -389,7 +390,7 @@ async fn rust_probe(directory: std::path::PathBuf) -> Result<()> {
     host.shutdown()
         .await
         .context("Rust owned backend failed to join shutdown")?;
-    wks_native::host::verify_owned_listeners_released(&owned_listeners).await?;
+    wks_native::embedded::verify_owned_listeners_released(&owned_listeners).await?;
     let mut report = probe?;
     report["ports_released"] = true.into();
     report["checked_ports"] = owned_listeners.len().into();

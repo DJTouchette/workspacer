@@ -91,7 +91,7 @@ fn switching_paints_the_new_transcript_in_its_first_frame(cx: &mut TestAppContex
 
 fn dense(count: usize, tag: &str) -> Transcript {
     let mut transcript = Transcript::default();
-    let items = wks_native::harness::dense_items(count, tag)
+    let items = wks_native::dev::fixture_hub::dense_items(count, tag)
         .into_iter()
         .map(|item| serde_json::from_value::<Item>(item).unwrap())
         .collect::<Vec<_>>();

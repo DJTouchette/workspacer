@@ -215,7 +215,7 @@ impl Workspace {
         }
         if screen == Screen::Settings {
             self.load_terminal_shell(cx);
-            self.load_harness_binaries(cx);
+            self.load_provider_clis(cx);
             self.fonts.fill(&self.settings, window, cx);
         }
         if screen == Screen::Settings {
@@ -325,7 +325,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Start another agent in a project, whatever is already running there:
+    /// Start another session in a project, whatever is already running there:
     /// the project filter keeps its sessions one click away in the sidebar,
     /// and the New Agent form opens on that folder. Nothing launches until
     /// the user confirms the form.
@@ -559,7 +559,7 @@ impl Workspace {
                 this.show_screen(Screen::Conversation, window, cx)
             }))
             .on_action(cx.listener(|this, _: &CreateSession, window, cx| {
-                // On Projects, `n` starts an agent in the highlighted
+                // On Projects, `n` starts a session in the highlighted
                 // project rather than wherever the chat last was.
                 if this.screen == Screen::Projects && !this.new_session {
                     let rows = this.project_rows(cx);
@@ -667,14 +667,14 @@ impl Workspace {
         {
             "Loading folders…"
         } else if self.search.read(cx).value().trim().is_empty() {
-            "No folders yet. Add one, or start an agent in a folder and it shows here."
+            "No folders yet. Add one, or start a session in a folder and it shows here."
         } else {
             "No folders match the sidebar search."
         };
         let hint = if self.settings.vim_navigation {
-            "j / k navigate · Enter open · n new agent · / filter · i add folder · Ctrl Enter pin"
+            "j / k navigate · Enter open · n new session · / filter · i add folder · Ctrl Enter pin"
         } else {
-            "Click a folder to see its sessions · New agent starts another there"
+            "Click a folder to see its sessions · New session starts another there"
         };
         let list = uniform_list(
             "project-list",
@@ -897,7 +897,7 @@ impl Workspace {
                         .text_size(px(chrome::scale::CAPTION))
                         .text_color(rgb(p.muted))
                         .child(
-                            "An absolute path on the hub's machine. Pinning lists the folder here; it does not create it or start an agent.",
+                            "An absolute path on the hub's machine. Pinning lists the folder here; it does not create it or start a session.",
                         ),
                 )
             })
@@ -1067,14 +1067,14 @@ impl Workspace {
         let new_agent = if compact {
             self.icon_button(
                 SharedString::from(format!("new-agent-in-project-{ix}")),
-                "New agent in this folder",
+                "New session in this folder",
                 IconName::Plus,
                 can_spawn,
             )
         } else {
             self.quiet_button(
                 SharedString::from(format!("new-agent-in-project-{ix}")),
-                "New agent",
+                "New session",
                 IconName::Plus,
                 can_spawn,
             )

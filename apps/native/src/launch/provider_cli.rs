@@ -1,4 +1,4 @@
-//! Where each harness CLI lives, which version it is, and how to update it.
+//! Where each provider CLI lives, which version it is, and how to update it.
 //!
 //! The location override is the hub's shared `agents.binaries.<provider>`
 //! (the same key `config.yaml` and the desktop app's Settings write). The hub
@@ -11,12 +11,12 @@
 //! It also validates a path before it is saved, using the shared rule's `~/`
 //! expansion, which a test cross-checks.
 //!
-//! An update only ever runs the harness's own mechanism for the way it was
+//! An update only ever runs the provider CLI's own mechanism for the way it was
 //! installed (detected from the resolved file's real location): `claude
 //! update`, `npm install -g <package>@latest` with the npm that owns that
 //! global prefix, or `brew upgrade`. Anything else is shown as text to copy,
 //! never guessed. Nothing here elevates privileges, and one update runs at a
-//! time, across every harness, until its process tree is gone.
+//! time, across every provider CLI, until its process tree is gone.
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -24,8 +24,8 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// The harnesses Settings has a tab for.
-pub const HARNESSES: [&str; 3] = ["claude", "codex", "antigravity"];
+/// The providers whose CLI Settings has a tab for.
+pub const PROVIDERS: [&str; 3] = ["claude", "codex", "antigravity"];
 
 /// How long `--version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -154,7 +154,7 @@ pub fn validate(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Where a harness's binary came from.
+/// Where a provider CLI's binary came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// `agents.binaries.<provider>` names it.
@@ -222,7 +222,7 @@ fn hub_path(row: Option<&Value>) -> Option<&str> {
         .filter(|path| !path.trim().is_empty())
 }
 
-/// The binary a harness runs, from the hub's own resolution (`row`, its
+/// The binary a provider CLI runs, from the hub's own resolution (`row`, its
 /// `providers.checkAll` entry): the same rule its spawns follow, including
 /// `WKS_<PROVIDER>_BIN`. The reported path is validated here before anything
 /// shows its version or updates it; nothing is re-resolved against this
@@ -315,7 +315,7 @@ fn lone(word: &str) -> Option<String> {
     (rest.trim_end_matches(['.', '-', '+']) == suffix).then(|| format!("{core}{suffix}"))
 }
 
-/// How a harness binary was installed, from where its file really lives.
+/// How a provider CLI binary was installed, from where its file really lives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallMethod {
     /// A global npm package (`<prefix>/lib/node_modules/<package>/…`, or
@@ -393,7 +393,7 @@ pub fn detect_install(provider: &str, resolved: &Path, canonical: &Path) -> Inst
         // A global install is `<prefix>/…/node_modules/<package>`. A package
         // nested inside another (`…/node_modules/wrapper/node_modules/…`) is
         // that package's dependency: `npm install -g` would install a second
-        // copy, not update this one. Only a known package for this harness,
+        // copy, not update this one. Only a known package for this provider,
         // installed at the top level, is updated by npm.
         return match package_at(last) {
             Some(package) if modules.len() == 1 && known.contains(&package.as_str()) => {
@@ -429,7 +429,7 @@ fn npm_packages(binary: &str) -> &'static [&'static str] {
     }
 }
 
-/// What Update does for one harness.
+/// What Update does for one provider CLI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdatePlan {
     /// The argv to run, when it is known to be this install's own updater.
@@ -754,7 +754,7 @@ fn elevated() -> bool {
     }
 }
 
-/// Set while an update's process is running, across every harness.
+/// Set while an update's process is running, across every provider CLI.
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
 /// The one running update's claim on a slot; released when dropped.
@@ -805,7 +805,7 @@ async fn run_update_with(
         .into());
     }
     let claim = Claim::take(slot).ok_or_else(|| {
-        "Another harness update is still running. Try again when it finishes.".to_owned()
+        "Another provider CLI update is still running. Try again when it finishes.".to_owned()
     })?;
     let mut child = command(program);
     // A window closing mid-update must not kill npm half way through: the
@@ -850,14 +850,14 @@ fn minutes(limit: Duration) -> String {
     }
 }
 
-/// One Settings row per harness. `checks` is the hub's `providers.checkAll`
+/// One Settings row per provider CLI. `checks` is the hub's `providers.checkAll`
 /// (its host's view, by its spawn rule); `local` says that host is this
 /// machine, so the binary it reports is validated, versioned and given an
 /// update plan here.
 pub async fn report(checks: &Value, local: bool) -> Value {
     use serde_json::json;
     let home = home_dir();
-    let rows = HARNESSES.iter().map(|provider| {
+    let rows = PROVIDERS.iter().map(|provider| {
         let home = home.clone();
         async move {
             let row = hub_row(checks, provider);
@@ -932,8 +932,8 @@ fn manual_json(provider: &str) -> Value {
 /// hub reports it runs (`checks`, its `providers.checkAll`), once that path
 /// validates here, and reads the version again. `Err` is the sentence to show.
 pub async fn update(provider: &str, checks: &Value) -> Result<Value, String> {
-    if !HARNESSES.contains(&provider) {
-        return Err("Unknown harness.".into());
+    if !PROVIDERS.contains(&provider) {
+        return Err("Unknown provider.".into());
     }
     let resolution = resolve(provider, hub_row(checks, provider), home_dir().as_deref());
     let path = match (resolution.path, resolution.error) {
@@ -976,7 +976,7 @@ mod tests {
             use std::sync::atomic::AtomicUsize;
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let dir = std::env::temp_dir().join(format!(
-                "wks-harness-bin-{}-{}",
+                "wks-provider-cli-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -1170,7 +1170,7 @@ mod tests {
         script(second.path(), "claude.exe", "");
         let search = std::env::join_paths([Path::new(""), first.path(), second.path()]).unwrap();
         let override_path = script(second.path(), "custom-cli", "");
-        for provider in HARNESSES {
+        for provider in PROVIDERS {
             assert_eq!(binary_name(provider), harness_bin::binary_name(provider));
             assert_eq!(env_var(provider), harness_bin::env_var(provider));
             for windows in [false, true] {
@@ -1205,7 +1205,7 @@ mod tests {
     }
 
     #[test]
-    fn versions_parse_from_each_harness_banner() {
+    fn versions_parse_from_each_provider_cli_banner() {
         for (text, version) in [
             ("2.1.3 (Claude Code)\n", "2.1.3"),
             ("codex-cli 0.46.0", "0.46.0"),
@@ -1286,7 +1286,7 @@ mod tests {
         assert_eq!(elsewhere.display, "npm install -g @openai/codex@latest");
 
         // A copy nested inside another package is that package's dependency,
-        // and an unknown package is not this harness's: never `npm -g` them.
+        // and an unknown package is not this provider's: never `npm -g` them.
         for canonical in [
             "/usr/lib/node_modules/wrapper/node_modules/@openai/codex/bin/codex.js",
             "/usr/lib/node_modules/.pnpm/x/node_modules/@openai/codex/bin/codex.js",
@@ -1450,7 +1450,7 @@ mod tests {
 
     /// A hung update is stopped with everything it started (npm's own
     /// children, a shim's node), and only then is the next update allowed;
-    /// while one runs, a second, for any harness, is refused.
+    /// while one runs, a second, for any provider CLI, is refused.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_hung_update_is_stopped_with_its_children_and_holds_the_only_turn() {
@@ -1485,7 +1485,7 @@ mod tests {
             .unwrap();
         let second = run_update_with(&argv, false, &SLOT, Duration::from_secs(1)).await;
         assert!(
-            second.unwrap_err().contains("Another harness update"),
+            second.unwrap_err().contains("Another provider CLI update"),
             "one update at a time"
         );
         let stopped = first.await.unwrap().unwrap_err();

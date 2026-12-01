@@ -328,19 +328,19 @@ pub enum Request {
     TerminalShell {
         set: Option<String>,
     },
-    /// Each harness's binary for Settings → Agents: the hub's shared
+    /// Each provider CLI's binary for Settings → Providers: the hub's shared
     /// `agents.binaries.<provider>` override, what it resolves to on the hub's
     /// host and, when that host is this machine, the version and how it
-    /// updates (see [`crate::harness_binaries`]). `set` saves one override
+    /// updates (see [`crate::launch::provider_cli`]). `set` saves one override
     /// first (`""` returns to auto-detection) through the owner-only
     /// `desktop.saveConfig` (`config.save` drops the key), validated before
     /// it is sent and verified on readback.
-    HarnessBinaries {
+    ProviderClis {
         set: Option<(String, String)>,
     },
-    /// Settings' Update for one harness: runs that install's own updater on
+    /// Settings' Update for one provider CLI: runs that install's own updater on
     /// this machine and reads the version again. Only ever sent by a click.
-    HarnessUpdate {
+    ProviderCliUpdate {
         provider: String,
     },
     /// Downloaded project icons (`iconFile`) from the hub's
@@ -628,14 +628,14 @@ impl HubChange {
     }
 }
 
-/// The request key of one harness's Update: one per harness, so updating
+/// The request key of one provider CLI's Update: one per provider, so updating
 /// Codex never supersedes a Claude update still running.
-pub fn harness_update_key(provider: &str) -> &'static str {
+pub fn provider_cli_update_key(provider: &str) -> &'static str {
     match provider {
-        "claude" => "harness-update-claude",
-        "codex" => "harness-update-codex",
-        "antigravity" => "harness-update-antigravity",
-        _ => "harness-update-other",
+        "claude" => "provider-cli-update-claude",
+        "codex" => "provider-cli-update-codex",
+        "antigravity" => "provider-cli-update-antigravity",
+        _ => "provider-cli-update-other",
     }
 }
 
@@ -760,8 +760,8 @@ impl Request {
             Self::HubSettings { .. } => "hub-settings",
             Self::Titles { .. } => "titles",
             Self::TerminalShell { .. } => "terminal-shell",
-            Self::HarnessBinaries { .. } => "harness-binaries",
-            Self::HarnessUpdate { provider } => harness_update_key(provider),
+            Self::ProviderClis { .. } => "provider-clis",
+            Self::ProviderCliUpdate { provider } => provider_cli_update_key(provider),
             Self::Jobs => "jobs",
             Self::JobHistory { .. } => "job-history",
             Self::JobRuns => "job-runs",
@@ -1296,13 +1296,13 @@ impl Request {
                 let listed = backend.call("terminals.shells", json!({})).await;
                 Ok(crate::terminal::shell_settings(&config, listed))
             }
-            Self::HarnessBinaries { set } => {
-                use crate::harness_binaries as bins;
+            Self::ProviderClis { set } => {
+                use crate::launch::provider_cli as bins;
                 let local = backend.on_this_machine().await;
                 if let Some((provider, raw)) = set {
                     ensure!(
-                        bins::HARNESSES.contains(&provider.as_str()),
-                        "Unknown harness"
+                        bins::PROVIDERS.contains(&provider.as_str()),
+                        "Unknown provider"
                     );
                     let value = match raw.trim() {
                         "" => String::new(),
@@ -1331,13 +1331,13 @@ impl Request {
                 let checks = backend.call("providers.checkAll", json!({})).await?;
                 Ok(bins::report(&checks, local).await)
             }
-            Self::HarnessUpdate { provider } => {
+            Self::ProviderCliUpdate { provider } => {
                 ensure!(
                     backend.on_this_machine().await,
                     "Updates run only when the hub is on this machine; run the command on the hub's machine."
                 );
                 let checks = backend.call("providers.checkAll", json!({})).await?;
-                crate::harness_binaries::update(provider, &checks)
+                crate::launch::provider_cli::update(provider, &checks)
                     .await
                     .map_err(|e| anyhow::anyhow!(e))
             }

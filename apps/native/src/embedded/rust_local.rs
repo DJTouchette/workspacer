@@ -68,7 +68,7 @@ impl RustOptions {
 }
 
 /// A notice-only view while the backend starts. It keeps the channel's
-/// terminal feed: the window waits on that feed and the worker adopts it.
+/// terminal feed: the window waits on that feed and the controller loop adopts it.
 fn placeholder(views: &watch::Sender<Arc<View>>, notice: String) -> View {
     View {
         notice,
@@ -259,7 +259,7 @@ fn listen_address(saved: Option<u16>, name: &str) -> std::net::SocketAddr {
         .unwrap_or(0);
     if saved.is_some_and(|saved| saved != port) {
         eprintln!(
-            "{name} port {} is busy; clients that expect it (Tailscale sharing, running agents) will not reach this session",
+            "{name} port {} is busy; clients that expect it (Tailscale sharing, running sessions) will not reach this session",
             saved.unwrap()
         );
     }
@@ -271,7 +271,7 @@ mod tests {
     use super::*;
 
     /// The window waits on the feed it saw when it opened; the startup
-    /// notices published before the worker must not swap in another.
+    /// notices published before the controller loop must not swap in another.
     #[test]
     fn startup_notices_keep_the_terminal_feed() {
         let (controller, _commands, views) = crate::controller::Controller::channels();

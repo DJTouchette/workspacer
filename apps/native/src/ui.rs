@@ -16,7 +16,6 @@ mod file_viewer;
 mod fleet_card;
 mod gauge;
 mod handoff;
-mod harness_binaries;
 mod hosts;
 mod hub_settings;
 mod island;
@@ -33,6 +32,7 @@ mod portrait;
 mod project_groups;
 mod project_links;
 mod projects;
+mod provider_cli;
 mod pull_request;
 mod questions;
 mod queue;
@@ -1550,7 +1550,7 @@ impl Workspace {
             if reconnected {
                 self.load_titles(cx);
                 self.load_terminal_shell(cx);
-                self.load_harness_binaries(cx);
+                self.load_provider_clis(cx);
             }
         }
         // Project names and icons appear beside every session, so the shared

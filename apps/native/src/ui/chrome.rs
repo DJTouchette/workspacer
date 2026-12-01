@@ -1165,7 +1165,7 @@ impl Workspace {
                     if self.terminal.open {
                         "Hide terminal (Ctrl+`)"
                     } else {
-                        "Terminal in this agent’s folder (Ctrl+`)"
+                        "Terminal in this session’s folder (Ctrl+`)"
                     },
                     IconName::SquareTerminal,
                     selected,
@@ -1238,7 +1238,7 @@ impl Workspace {
         let label = match self.selected_session().map(|s| s.provider.as_str()) {
             Some("codex" | "antigravity") => "Continue with Claude…",
             Some("claude" | "") => "Continue with Codex…",
-            _ => "Continue with another agent…",
+            _ => "Continue with another provider…",
         };
         let enabled = self.supported_session() && self.view.connected && !self.demo;
         self.icon_button("open-handoff", label, IconName::ArrowRight, enabled)

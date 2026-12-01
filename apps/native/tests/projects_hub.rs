@@ -6,8 +6,8 @@ use serde_json::Value;
 use std::{path::Path, sync::Arc, time::Duration};
 use wks_native::{
     controller::{Command, Controller, View},
+    embedded::{EmbeddedBackend, Mode, RustOptions},
     features::{HubChange, Request, RequestState},
-    host::{Mode, NativeHost, RustOptions},
     projects::{self, Inspection, Patch},
 };
 
@@ -90,7 +90,7 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     );
     std::fs::write(repo.join("new.txt"), "untracked").unwrap();
 
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()
@@ -426,7 +426,7 @@ async fn project_identity_and_icon_round_trip_through_the_hub() {
         }
     });
 
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()
@@ -544,7 +544,7 @@ async fn project_identity_and_icon_round_trip_through_the_hub() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Settings → Agents → Child agents start with full access reads and writes
+/// Settings → Providers → Child sessions start with full access reads and writes
 /// the hub's shared `agents.childFullAccess` (deep-merged, verified on
 /// readback) and leaves the rest of `agents` alone.
 #[tokio::test]
@@ -562,7 +562,7 @@ async fn child_access_setting_round_trips_through_the_hub() {
     std::fs::create_dir(&options.home_dir).unwrap();
     options.usage_poll_on_boot = Some(false);
     let config_file = options.config_dir.join("config.yaml");
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()
@@ -657,7 +657,7 @@ async fn child_access_setting_round_trips_through_the_hub() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Settings → Agents → Name sessions automatically / Title model read and
+/// Settings → Providers → Name sessions automatically / Title model read and
 /// write the hub's shared `agents.autoTitle` one field at a time (deep-merged,
 /// verified on readback), so a harness's model survives switching the
 /// provider, and the legacy single `model` stays in step the way desktop
@@ -678,7 +678,7 @@ async fn title_settings_round_trip_through_the_hub() {
     std::fs::create_dir(&options.home_dir).unwrap();
     options.usage_poll_on_boot = Some(false);
     let config_file = options.config_dir.join("config.yaml");
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()

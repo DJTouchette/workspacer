@@ -589,7 +589,7 @@ impl Workspace {
                 .pb(self.composer_dock_bounds.size.height + px(12.))
                 .child(
                     chrome::chat_column()
-                        .child("Child agents")
+                        .child("Child sessions")
                         .child(self.render_children(&owner, "unanchored", &children, window, cx)),
                 ),
         )

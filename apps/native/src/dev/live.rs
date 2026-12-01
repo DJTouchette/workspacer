@@ -1,4 +1,4 @@
-//! Explicit live-provider exercise for the harness CLI. Never used by demo or tests.
+//! Explicit live-provider exercise for the `native-harness` CLI. Never used by demo or tests.
 use crate::{
     bus::{Client, Config, Event},
     controller::{Action, Command, Controller, View},

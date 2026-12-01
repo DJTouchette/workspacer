@@ -3,8 +3,8 @@ title: Architecture Overview — Clients, Daemons, and Capability Providers
 tags: [architecture, processes, ipc, daemon, native, embedded, tokio]
 related_paths:
   - "apps/native/src/main.rs"
-  - "apps/native/src/host.rs"
-  - "apps/native/src/host/rust_local.rs"
+  - "apps/native/src/embedded/mod.rs"
+  - "apps/native/src/embedded/rust_local.rs"
   - "services/hub-rs/src/backend.rs"
   - "services/hub-rs/src/runtime.rs"
   - "services/hub-rs/src/server.rs"
@@ -72,7 +72,7 @@ connected hub's own sessions; a federated peer's sessions are not shown there.
 ## Key modules
 
 - `apps/native/src/main.rs` — argument parsing, mode selection (`--local`, `--bus`, `--demo`), single-instance claim, data-folder selection, window creation.
-- `apps/native/src/host/rust_local.rs` — owns the embedded backend: listen ports, config directory, Electron import, readiness and joined shutdown.
+- `apps/native/src/embedded/rust_local.rs` — owns the embedded backend: listen ports, config directory, Electron import, readiness and joined shutdown.
 - `services/hub-rs/src/backend.rs` — `Backend`: starts the embedded engine, the hub and the MCP facade; starts host chores after readiness; ordered shutdown.
 - `services/hub-rs/src/runtime.rs` — the hub core: connections, authentication, capability routing and events.
 - `services/hub-rs/src/server.rs`, `server/policy.rs`, `server/web.rs` — the bus WebSocket, Host/Origin policy, and the web clients.

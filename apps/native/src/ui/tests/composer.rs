@@ -24,7 +24,7 @@ fn keyboard_send_preserves_unicode_and_failed_drafts(cx: &mut TestAppContext) {
     assert_eq!(session, "a");
     assert_eq!(text, "résumé 🦀");
     let mut failed = state("a");
-    failed.receipt = Some(Receipt {
+    failed.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::Send(text.clone()),
@@ -257,7 +257,7 @@ fn late_send_completion_does_not_clear_another_sessions_draft(cx: &mut TestAppCo
             this.composer
                 .update(cx, |input, cx| input.set_value("Beta draft", window, cx));
             let mut acknowledged = state("b");
-            acknowledged.receipt = Some(Receipt {
+            acknowledged.receipt = Some(ActionReceipt {
                 number: 1,
                 session: "a".into(),
                 action: Action::Send("Alpha draft".into()),
@@ -755,7 +755,7 @@ fn attachment_receipts_preserve_new_drafts_and_other_sessions(cx: &mut TestAppCo
             this.composer
                 .update(cx, |input, cx| input.set_value("other draft", window, cx));
             let mut next = state("b");
-            next.receipt = Some(Receipt {
+            next.receipt = Some(ActionReceipt {
                 number: 1,
                 session: "a".into(),
                 action: Action::Send("[Image: /remote/screen.png]\ninspect this".into()),
@@ -786,7 +786,7 @@ fn failed_attachment_send_keeps_original_draft_and_file(cx: &mut TestAppContext)
                 .update(cx, |input, cx| input.set_value("inspect this", window, cx));
             this.send(&SendMessage, window, cx);
             let mut next = state("a");
-            next.receipt = Some(Receipt {
+            next.receipt = Some(ActionReceipt {
                 number: 1,
                 session: "a".into(),
                 action: Action::Send("[Image: /remote/screen.png]\ninspect this".into()),

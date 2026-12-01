@@ -339,9 +339,10 @@ impl Default for Timeouts {
     }
 }
 
-/// Everything the helper needs to replace the running app and start it again.
+/// What the installer helper is handed (was `Handoff`): everything it needs
+/// to replace the running app and start it again.
 #[derive(Clone, Debug)]
-pub struct Handoff {
+pub struct InstallerHelper {
     /// The process the helper waits for.
     pub pid: u32,
     pub installer: PathBuf,
@@ -357,7 +358,7 @@ pub struct Handoff {
     pub timeouts: Timeouts,
 }
 
-impl Handoff {
+impl InstallerHelper {
     /// Replace this process: its executable, arguments and working directory.
     pub fn current(installer: PathBuf, expected_version: &str) -> Result<Self> {
         let args = std::env::args_os()
@@ -529,7 +530,7 @@ impl Drop for StartingHelper {
 /// Start the hidden helper and wait until it holds a handle to this process.
 /// Only then may the caller quit; any error means the helper is not running
 /// and the app must stay open.
-pub fn hand_off(handoff: &Handoff) -> Result<ReadyHelper> {
+pub fn hand_off(handoff: &InstallerHelper) -> Result<ReadyHelper> {
     start_helper(handoff).inspect_err(|error| {
         #[cfg(windows)]
         {
@@ -552,7 +553,7 @@ pub fn hand_off(handoff: &Handoff) -> Result<ReadyHelper> {
     })
 }
 
-fn start_helper(handoff: &Handoff) -> Result<ReadyHelper> {
+fn start_helper(handoff: &InstallerHelper) -> Result<ReadyHelper> {
     #[cfg(target_os = "windows")]
     {
         use std::io::Write;
@@ -952,7 +953,7 @@ mod tests {
 
     #[test]
     fn helper_plan_carries_every_value_and_the_script_carries_none() {
-        let handoff = Handoff {
+        let handoff = InstallerHelper {
             pid: 42,
             installer: r"C:\Users\o’neil\Temp\Workspacer-Native-Rust-Preview-Setup-1.2.3-x64.exe".into(),
             expected_version: "1.2.3".into(),
@@ -982,7 +983,7 @@ mod tests {
         assert!(!HELPER_SCRIPT.contains('"'));
         assert!(HELPER_SCRIPT.contains("$env:WKS_UPDATE_PLAN"));
         assert!(HELPER_SCRIPT.contains("'/S /D=' + $plan.installDir"));
-        let bad = Handoff {
+        let bad = InstallerHelper {
             expected_version: "latest".into(),
             ..handoff
         };
@@ -1037,7 +1038,7 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn other_platforms_never_start_a_helper() {
-        let handoff = Handoff {
+        let handoff = InstallerHelper {
             pid: 1,
             installer: "/nonexistent/setup.exe".into(),
             expected_version: "1.2.3".into(),

@@ -113,7 +113,7 @@ the same order:
 | Place | Holds | Controls |
 |---|---|---|
 | Header | Window chrome only | Collapse |
-| Search row | The sidebar's one action, tonal so it stands apart | New agent |
+| Search row | The sidebar's one action, tonal so it stands apart | New session |
 | Status line | Shown only when there is something to say | Connection label · Update |
 | Footer | The Workspace menu and Settings | Workspace · Settings |
 

@@ -1,7 +1,7 @@
 //! Settings pages, hub settings, remote sharing, updates and alerts.
 use super::*;
 
-/// Settings → Agents shows the hub's child-agent access setting as read
+/// Settings → Providers shows the hub's child-agent access setting as read
 /// (never assumed), and the switch asks the hub to change it.
 #[gpui::test]
 fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext) {
@@ -12,7 +12,7 @@ fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestApp
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     let read = std::iter::from_fn(|| commands.try_recv().ok())
@@ -74,7 +74,7 @@ fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestApp
     });
 }
 
-/// Settings → Agents shows the hub's job access setting as read and the
+/// Settings → Providers shows the hub's job access setting as read and the
 /// switch asks the hub to change it; a refused save keeps the last value.
 #[gpui::test]
 fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext) {
@@ -85,7 +85,7 @@ fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext)
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     let read = std::iter::from_fn(|| commands.try_recv().ok())
@@ -142,7 +142,7 @@ fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext)
     });
 }
 
-/// Settings → Agents: skipping external MCP servers is the hub's shared
+/// Settings → Providers: skipping external MCP servers is the hub's shared
 /// `agents.ignoreExternalMcp`, read on open and kept on a refused save.
 #[gpui::test]
 fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext) {
@@ -153,7 +153,7 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     let read = std::iter::from_fn(|| commands.try_recv().ok())
@@ -313,7 +313,7 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
     assert!(visual.debug_bounds("terminal-shell-status").is_some());
 }
 
-/// Settings → Agents shows the hub's automatic-title settings as read,
+/// Settings → Providers shows the hub's automatic-title settings as read,
 /// changes one field per action, offers the edited harness's live
 /// catalog (plus a configured ID it does not list, never substituted), and
 /// keeps the last confirmed state when the hub refuses a change.
@@ -327,7 +327,7 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
             this.settings.default_provider = wks_native::navigation::Provider::Codex;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     let opened: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
@@ -699,7 +699,8 @@ fn available_update_shows_a_pill_and_installs_from_about(cx: &mut TestAppContext
 fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext) {
     use wks_native::features::Request;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
-    let started: Arc<std::sync::Mutex<Vec<wks_native::updates::Handoff>>> = Default::default();
+    let started: Arc<std::sync::Mutex<Vec<wks_native::updates::InstallerHelper>>> =
+        Default::default();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let helper_alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
     workspace.update(&mut visual, |this, _| {
@@ -1118,7 +1119,7 @@ fn settings_written_before_match_system_load_with_it_off() {
     assert_eq!(saved["system_light"], "light");
 }
 
-/// Settings → Agents splits general/hub policy from per-harness tabs (Claude,
+/// Settings → Providers splits general/hub policy from per-harness tabs (Claude,
 /// Codex, Antigravity), syncs each harness tab's title catalog even when
 /// titles are pinned elsewhere, lets a harness be set as default from its tab,
 /// and keeps Settings search finding entries from every tab.
@@ -1151,7 +1152,7 @@ fn agents_settings_tabs_group_per_harness_options_and_keep_search_working(cx: &m
             );
             this.update_view(Arc::new(next), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     visual.run_until_parked();
@@ -1270,16 +1271,16 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     let read = std::iter::from_fn(|| commands.try_recv().ok())
-        .any(|c| matches!(c, Command::Request(Request::HarnessBinaries { set: None })));
-    assert!(read, "opening Settings reads the harness binaries");
+        .any(|c| matches!(c, Command::Request(Request::ProviderClis { set: None })));
+    assert!(read, "opening Settings reads the provider CLIs");
     let reply = |number, request, value: serde_json::Value, error: Option<&str>| {
         let mut next = state("a");
         next.requests.insert(
-            "harness-binaries",
+            "provider-clis",
             RequestState {
                 number,
                 request,
@@ -1304,12 +1305,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(
-                reply(
-                    1,
-                    Request::HarnessBinaries { set: None },
-                    rows.clone(),
-                    None,
-                ),
+                reply(1, Request::ProviderClis { set: None }, rows.clone(), None),
                 window,
                 cx,
             )
@@ -1334,7 +1330,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     click(&mut visual, "binary-path-clear-codex");
     visual.run_until_parked();
     let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::HarnessBinaries { set: Some(set) }) => Some(set),
+        Command::Request(Request::ProviderClis { set: Some(set) }) => Some(set),
         _ => None,
     });
     assert_eq!(set, Some(("codex".to_owned(), String::new())));
@@ -1343,7 +1339,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     visual.run_until_parked();
     assert!(
         !std::iter::from_fn(|| commands.try_recv().ok())
-            .any(|c| matches!(c, Command::Request(Request::HarnessUpdate { .. })))
+            .any(|c| matches!(c, Command::Request(Request::ProviderCliUpdate { .. })))
     );
 
     // Claude: a path that doesn't exist is refused here, before any save.
@@ -1360,10 +1356,8 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     click(&mut visual, "binary-path-save-claude");
     visual.run_until_parked();
     assert!(
-        !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
-            c,
-            Command::Request(Request::HarnessBinaries { set: Some(_) })
-        ))
+        !std::iter::from_fn(|| commands.try_recv().ok())
+            .any(|c| matches!(c, Command::Request(Request::ProviderClis { set: Some(_) })))
     );
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
@@ -1375,7 +1369,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     click(&mut visual, "harness-update-claude");
     visual.run_until_parked();
     let update = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::HarnessUpdate { provider }) => Some(provider),
+        Command::Request(Request::ProviderCliUpdate { provider }) => Some(provider),
         _ => None,
     });
     assert_eq!(update.as_deref(), Some("claude"));
@@ -1386,7 +1380,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
             this.update_view(
                 reply(
                     2,
-                    Request::HarnessBinaries {
+                    Request::ProviderClis {
                         set: Some(("claude".into(), "/opt/claude".into())),
                     },
                     serde_json::Value::Null,
@@ -1395,7 +1389,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
                 window,
                 cx,
             );
-            assert_eq!(this.extras.harness_binaries.as_ref(), Some(&rows));
+            assert_eq!(this.extras.provider_clis.as_ref(), Some(&rows));
             assert_eq!(
                 this.extras.binary_error.as_ref().map(|(p, _)| p.as_str()),
                 Some("claude")
@@ -1416,7 +1410,7 @@ fn binary_path_field_fills_its_row_and_wraps_when_narrow(cx: &mut TestAppContext
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     visual.run_until_parked();

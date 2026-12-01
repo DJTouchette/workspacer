@@ -9,7 +9,7 @@
 use super::*;
 use wks_native::features::{HostAction, Request};
 use wks_native::hosts::{
-    self, Card, HostChoice, Item, Limits, Resources, Snapshot, State, Support,
+    self, Card, HostChoice, Item, QueueLimits, Resources, Snapshot, State, Support,
 };
 use wks_native::timing::now_ms;
 
@@ -250,7 +250,7 @@ impl Workspace {
         &self,
         ix: usize,
         card: &Card,
-        limits: Option<&Limits>,
+        limits: Option<&QueueLimits>,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
@@ -595,7 +595,7 @@ impl Workspace {
 
     /// This hub's six `queue.*` limits; only the owner may change them, and
     /// the hub's refusal shows here.
-    fn render_limits(&self, limits: Option<&Limits>, cx: &mut Context<Self>) -> Div {
+    fn render_limits(&self, limits: Option<&QueueLimits>, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let busy = self.extras.limits_sent;
         let mut grid = div().flex().flex_wrap().gap_3();

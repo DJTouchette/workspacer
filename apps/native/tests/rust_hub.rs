@@ -5,8 +5,8 @@ use wks_native::{backend::Backend, bus::Event};
 
 #[tokio::test]
 async fn owned_rust_host_survives_viewer_drop_and_joins_every_reported_listener() {
-    use wks_native::host::{
-        Mode, NativeHost, RustOptions, Status, verify_owned_listeners_released,
+    use wks_native::embedded::{
+        EmbeddedBackend, Mode, RustOptions, Status, verify_owned_listeners_released,
     };
     let root = std::env::temp_dir().join(format!(
         "wks-native-owned-{}-{}",
@@ -20,7 +20,7 @@ async fn owned_rust_host_survives_viewer_drop_and_joins_every_reported_listener(
     options.home_dir = root.join("home");
     std::fs::create_dir(&options.home_dir).unwrap();
     options.usage_poll_on_boot = Some(false);
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     let status = host.status();
     let ready = tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
@@ -57,7 +57,7 @@ async fn owned_rust_host_survives_viewer_drop_and_joins_every_reported_listener(
 /// restart on the same data directory must bind the same MCP port.
 #[tokio::test]
 async fn owned_rust_host_keeps_its_mcp_port_across_restarts() {
-    use wks_native::host::{Mode, NativeHost, RustOptions};
+    use wks_native::embedded::{EmbeddedBackend, Mode, RustOptions};
     let root = std::env::temp_dir().join(format!(
         "wks-native-mcp-port-{}-{}",
         std::process::id(),
@@ -72,7 +72,7 @@ async fn owned_rust_host_keeps_its_mcp_port_across_restarts() {
         std::fs::create_dir_all(&options.home_dir).unwrap();
         options.usage_poll_on_boot = Some(false);
         options.claude_hooks = false;
-        let host = NativeHost::start(Mode::Rust(options)).unwrap();
+        let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
         let ready = tokio::time::timeout(Duration::from_secs(30), host.ready())
             .await
             .unwrap()
@@ -196,8 +196,8 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     use std::sync::Arc;
     use wks_native::{
         controller::{Command, View},
+        embedded::{EmbeddedBackend, Mode, RustOptions},
         features::Request,
-        host::{Mode, NativeHost, RustOptions},
         terminal::{self, Status},
     };
     let root = std::env::temp_dir().join(format!(
@@ -232,7 +232,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     let project_path = std::fs::canonicalize(&project).unwrap();
     let project_str = project_path.to_string_lossy().into_owned();
 
-    let host = NativeHost::start(Mode::Rust(options)).unwrap();
+    let host = EmbeddedBackend::start(Mode::Rust(options)).unwrap();
     tokio::time::timeout(Duration::from_secs(30), host.ready())
         .await
         .unwrap()

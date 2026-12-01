@@ -1153,7 +1153,7 @@ fn title_model_chip_switches_model_and_effort_without_substitution(cx: &mut Test
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             // Accepted: the baseline moves, so Apply does not resend it.
-            this.note_model_receipt(&Receipt {
+            this.note_model_receipt(&ActionReceipt {
                 number: 1,
                 session: "a".into(),
                 action: Action::SetEffort("high".into()),

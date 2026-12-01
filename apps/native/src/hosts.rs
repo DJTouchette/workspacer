@@ -195,9 +195,12 @@ impl Resources {
         format!("{} free", megabytes(self.disk_free_mb))
     }
 
-    /// `"1/4 agents"`.
+    /// `"1/4 sessions"`.
     pub fn agent_line(&self) -> String {
-        format!("{} agents", fraction(self.agents_running, self.agent_slots))
+        format!(
+            "{} sessions",
+            fraction(self.agents_running, self.agent_slots)
+        )
     }
 
     /// `"0/2 shell"`.
@@ -370,7 +373,10 @@ impl Item {
                 .map(|c| format!("$ {c}"))
                 .unwrap_or_else(|| "shell".into())
         } else {
-            first(&self.prompt).unwrap_or_else(|| format!("{} agent", self.provider_name()))
+            first(&self.prompt).unwrap_or_else(|| match self.provider.as_str() {
+                "" => "Session".into(),
+                _ => format!("{} session", self.provider_name()),
+            })
         }
     }
 
@@ -657,7 +663,7 @@ pub fn parse_targets(value: &Value) -> Option<Targets> {
 
 /// The six `queue.*` limits, wire key → (label, unit, whole number).
 pub const LIMITS: [(&str, &str, &str); 6] = [
-    ("maxAgents", "Agent slots", ""),
+    ("maxAgents", "Session slots", ""),
     ("maxShell", "Shell slots", ""),
     ("maxCpuPressure", "Max CPU pressure", "%"),
     ("maxMemoryPressure", "Max memory pressure", "%"),
@@ -667,11 +673,11 @@ pub const LIMITS: [(&str, &str, &str); 6] = [
 
 /// `queue.config`: the effective limit for each key, `None` when unsent.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Limits {
+pub struct QueueLimits {
     pub values: BTreeMap<&'static str, Option<f64>>,
 }
 
-impl Limits {
+impl QueueLimits {
     pub fn parse(value: &Value) -> Option<Self> {
         value.is_object().then(|| Self {
             values: LIMITS
@@ -703,7 +709,7 @@ fn format_limit(value: f64) -> String {
 /// each must be a non-negative number, slots and MB whole. Empty fields are
 /// left alone. `None` when nothing changed.
 pub fn config_patch(
-    current: &Limits,
+    current: &QueueLimits,
     fields: &[(&'static str, String)],
 ) -> Result<Option<Value>, String> {
     let mut patch = serde_json::Map::new();
@@ -749,7 +755,7 @@ pub struct Snapshot {
     pub resources: Result<Resources, String>,
     pub list: Result<QueueList, String>,
     pub targets: Result<Targets, String>,
-    pub limits: Result<Limits, String>,
+    pub limits: Result<QueueLimits, String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -776,7 +782,7 @@ impl Snapshot {
             resources: part(&value["resources"], Resources::parse),
             list: part(&value["list"], |v| v.is_object().then(|| parse_list(v))),
             targets: part(&value["targets"], parse_targets),
-            limits: part(&value["config"], Limits::parse),
+            limits: part(&value["config"], QueueLimits::parse),
         }
     }
 
@@ -1117,7 +1123,7 @@ impl SpawnSubmit {
             return Err("Choose a project folder on that host.".into());
         }
         if self.prompt.trim().is_empty() {
-            return Err("A queued agent needs a task: write what it should do.".into());
+            return Err("A queued session needs a task: write what it should do.".into());
         }
         if self.prompt.len() > 65536 {
             return Err("The task must be at most 64 KiB.".into());
@@ -1216,7 +1222,7 @@ mod tests {
         assert_eq!(r.io_line(), "IO PSI 0.4");
         assert_eq!(r.memory_free(), "12.0 GB free of 31.1 GB");
         assert_eq!(r.disk_free(), "78.1 GB free");
-        assert_eq!(r.agent_line(), "1/4 agents");
+        assert_eq!(r.agent_line(), "1/4 sessions");
         assert_eq!(r.shell_line(), "0/2 shell");
         assert_eq!(r.queued_line(), "3 queued");
         assert_eq!(r.free_agents(), Some(3));
@@ -1234,7 +1240,7 @@ mod tests {
         assert_eq!(r.memory_line(), "Memory PSI —");
         assert_eq!(r.io_line(), "IO PSI —");
         assert_eq!(r.memory_free(), "— free");
-        assert_eq!(r.agent_line(), "—/— agents");
+        assert_eq!(r.agent_line(), "—/— sessions");
         assert_eq!(r.queued_line(), "— queued");
         assert_eq!(r.free_agents(), None);
         assert_eq!(r.gate_label(), "Gate unknown");
@@ -1341,7 +1347,7 @@ mod tests {
             labels,
             ["This machine", "gpu-box", "laptop", "nas", "Best fit"]
         );
-        assert_eq!(options[0].detail, "1/4 agents · gate closed");
+        assert_eq!(options[0].detail, "1/4 sessions · gate closed");
         assert!(options[1].enabled);
         assert!(!options[2].enabled);
         assert_eq!(options[2].reasons, ["not connected"]);
@@ -1391,9 +1397,10 @@ mod tests {
 
     #[test]
     fn limits_parse_and_patch() {
-        let limits = Limits::parse(&json!({"maxAgents": 4, "maxShell": 2, "maxCpuPressure": 60,
+        let limits =
+            QueueLimits::parse(&json!({"maxAgents": 4, "maxShell": 2, "maxCpuPressure": 60,
             "maxMemoryPressure": 25.5, "minAvailableMemoryMb": 1024}))
-        .unwrap();
+            .unwrap();
         assert_eq!(limits.text("maxAgents"), "4");
         assert_eq!(limits.text("maxMemoryPressure"), "25.5");
         assert_eq!(limits.text("minFreeDiskMb"), "", "unsent is blank, not 0");
@@ -1421,7 +1428,7 @@ mod tests {
         );
         assert!(config_patch(&limits, &[field("maxShell", "-1")]).is_err());
         assert!(config_patch(&limits, &[field("maxCpuPressure", "150")]).is_err());
-        assert!(Limits::parse(&Value::Null).is_none());
+        assert!(QueueLimits::parse(&Value::Null).is_none());
     }
 
     fn snapshot_value() -> Value {

@@ -667,7 +667,7 @@ impl Workspace {
                     .child(if self.extras.resume.is_some() {
                         "Continue"
                     } else {
-                        "New agent"
+                        "New session"
                     }),
             )
     }
@@ -871,7 +871,7 @@ impl Workspace {
             )
             .child(
                 div().ml(px(-8.)).flex().child(
-                    self.quiet_button("launch-setup", "Agent setup", IconName::Settings2, !busy)
+                    self.quiet_button("launch-setup", "Provider setup", IconName::Settings2, !busy)
                         .when(!busy, |d| {
                             d.on_click(cx.listener(|this, _, window, cx| {
                                 this.open_feature(Screen::Setup, window, cx)
@@ -1039,7 +1039,7 @@ impl Workspace {
                 } else if busy {
                     "Starting…"
                 } else if queued {
-                    "Queue agent"
+                    "Queue session"
                 } else if uncertain {
                     // Still allowed: the hub keeps no retry block, and
                     // the user may have checked. The label says so.
@@ -1047,7 +1047,7 @@ impl Workspace {
                 } else if self.extras.resume.is_some() {
                     "Continue"
                 } else {
-                    "Start agent"
+                    "Start session"
                 },
                 IconName::ArrowUp,
                 can_create,
@@ -1238,11 +1238,11 @@ impl Workspace {
         // else the hub's own wording is the explanation, unembellished.
         let (headline, guidance) = if uncertain {
             (
-                "The agent may already be running",
+                "The session may already be running",
                 Some("Check the session list before starting again, or it may run twice."),
             )
         } else {
-            ("Couldn't start the agent", None)
+            ("Couldn't start the session", None)
         };
         div()
             .debug_selector(|| "launch-error".into())

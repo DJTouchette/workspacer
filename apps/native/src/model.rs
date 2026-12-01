@@ -61,7 +61,7 @@ pub struct Session {
     /// request, or for a provider whose caching it cannot describe.
     pub prompt_cache: Option<PromptCache>,
     /// The account's usage windows as the session's status line reports them.
-    pub limits: Limits,
+    pub limits: UsageWindows,
     /// Messages the hub holds for this session until its turn ends; see
     /// [`crate::queue`].
     pub queue: crate::queue::Queue,
@@ -300,7 +300,7 @@ impl SlashCommand {
 /// One account's usage windows from a session's status line: what decides
 /// whether the session can go on, and when it can again.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Limits {
+pub struct UsageWindows {
     pub five_hour_pct: Option<f64>,
     /// Unix seconds.
     pub five_hour_resets_at: Option<i64>,
@@ -310,7 +310,7 @@ pub struct Limits {
     pub warning: Option<String>,
 }
 
-impl Limits {
+impl UsageWindows {
     /// The window that stops work, if one is spent: 5-hour before weekly,
     /// with its reset. 99.5 rather than 100: the endpoint rounds, and a capped
     /// account can report either (TWIN: desktop `windowExhausted`).

@@ -353,7 +353,7 @@ impl Workspace {
             child.description.clone()
         };
         let title = if title.is_empty() {
-            "Native agent".into()
+            "Subagent".into()
         } else {
             title
         };
@@ -430,7 +430,7 @@ impl Workspace {
                 .gap_1()
                 .overflow_hidden()
                 .tooltip(|window, cx| {
-                    Tooltip::new("Provider-native agent · open conversation preview")
+                    Tooltip::new("Provider-native subagent · open conversation preview")
                         .build(window, cx)
                 })
                 // Same type and badge as session cards: title on top, brand
@@ -1188,7 +1188,7 @@ impl Workspace {
                         .child(
                             self.icon_button(
                                 "new-agent-in-filter",
-                                "New agent in this project",
+                                "New session in this project",
                                 IconName::Plus,
                                 can_spawn,
                             )
@@ -1236,7 +1236,7 @@ impl Workspace {
                             } else if filtered {
                                 "Try another search or clear the filters."
                             } else {
-                                "Start a new agent to begin."
+                                "Start a new session to begin."
                             },
                         ))
                         .when(filtered, |d| {
@@ -1902,7 +1902,7 @@ impl Workspace {
     fn new_agent_button(&self, id: &'static str) -> Stateful<Div> {
         let p = self.palette();
         let enabled = !self.demo;
-        self.icon_button(id, "New agent", IconName::Plus, enabled)
+        self.icon_button(id, "New session", IconName::Plus, enabled)
             .bg(chrome::tonal(p, alpha::REST))
             .when(enabled, |d| d.text_color(rgb(p.text)))
     }

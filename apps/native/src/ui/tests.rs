@@ -4,7 +4,7 @@ use super::*;
 use gpui::{TestAppContext, VisualTestContext, size};
 use gpui_component::Root;
 use wks_native::{
-    controller::Receipt,
+    controller::ActionReceipt,
     features::Request,
     model::{ConversationSnapshot, Item, Session, Transcript},
 };

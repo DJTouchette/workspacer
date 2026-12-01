@@ -136,7 +136,7 @@ impl Workspace {
             (
                 "state-requested-session",
                 "Requested session unavailable",
-                "Refresh the session list to check for this session, or start a new agent.",
+                "Refresh the session list to check for this session, or start a new session.",
                 false,
             )
         } else if !self.view.connected {
@@ -199,14 +199,14 @@ impl Workspace {
             (
                 "state-no-sessions",
                 "Your next idea starts here",
-                "Start an agent in one of your projects, or set one up first.",
+                "Start a session in one of your projects, or set up a provider first.",
                 false,
             )
         } else {
             (
                 "state-select-session",
                 "Choose a conversation",
-                "Select a session in the sidebar, or start a new agent for your next task.",
+                "Select a session in the sidebar, or start a new session for your next task.",
                 false,
             )
         };
@@ -297,7 +297,7 @@ impl Workspace {
                                     .justify_center()
                                     .gap_2()
                                     .child(
-                                        self.button("welcome-new", "Start an agent", !self.demo)
+                                        self.button("welcome-new", "Start a session", !self.demo)
                                             .debug_selector(|| "welcome-new".into())
                                             .when(!self.demo, |d| {
                                                 d.on_click(cx.listener(|this, _, window, cx| {
@@ -306,7 +306,7 @@ impl Workspace {
                                             }),
                                     )
                                     .child(
-                                        self.button("welcome-setup", "Set up an agent", true)
+                                        self.button("welcome-setup", "Set up a provider", true)
                                             .debug_selector(|| "welcome-setup".into())
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.open_feature(Screen::Setup, window, cx)

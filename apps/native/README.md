@@ -160,7 +160,7 @@ make test-native    # native UI/protocol and embedded-engine lifecycle tests
 Use **New session** (`Ctrl/Cmd+N`). It opens a conversation that has not
 started yet, laid out like a live one rather than as a form:
 
-- **Title capsule** (top): the project, then "New agent". The project reopens
+- **Title capsule** (top): the project, then "New session". The project reopens
   the chooser.
 - **The page**: where the agent will work — the project's mark and name, its
   pin, and one line with what the hub reports about the folder (branch and
@@ -185,7 +185,7 @@ started yet, laid out like a live one rather than as a form:
 
 The page answers one question at a time. **More options** swaps it for the
 agent's other settings: **effort** (with the model list's reload), context
-window, an optional session name and Agent setup;
+window, an optional session name and Provider setup;
 choosing **Custom model…** opens them on the exact-ID field. The project in
 the capsule swaps the page for the chooser, which is also what a draft with no
 project opens on, search focused. It lists the hub's pinned and recent
@@ -206,8 +206,8 @@ the hub's own filesystem for a remote one (or when the dialog is unavailable).
 The captures with hosts use `native-harness serve --catalog`, then
 `smoke.py --bus … --new-session`.
 
-Custom model accepts an exact ID or alias. **Start agent** opens the real agent
-conversation. **Settings → Agents** saves separate default access modes for
+Custom model accepts an exact ID or alias. **Start session** opens the real agent
+conversation. **Settings → Providers** saves separate default access modes for
 Claude and Codex, initially Ask to approve. Claude also offers Accept
 edits, Plan mode, and Full access; Codex offers Ask to approve and Full access.
 The provider CLI must be installed and signed in on the hub. Failed launches retain the form. If the connection drops
@@ -228,7 +228,7 @@ providers clears incompatible model/context choices and applies that provider's
 saved default access mode.
 These are provider-native permissions, separate from Workspacer plugin access.
 
-**Settings → Agents → Name sessions automatically** and **Title model** are
+**Settings → Providers → Name sessions automatically** and **Title model** are
 the hub's shared `agents.autoTitle` (the same fields desktop Settings → Session
 edits), read when Settings opens and changed one field at a time with a
 readback check. A session you start without a name asks its hub for one
@@ -239,7 +239,7 @@ the launch, and the sidebar, title pill and History show it. A name you type at
 launch or save under Session details always wins. A model the CLI rejects is
 not swapped: the session keeps the first line of your request.
 
-**Settings → Agents → Child agents start with full access** is different: it
+**Settings → Providers → Child sessions start with full access** is different: it
 is the hub's shared `agents.childFullAccess` (off unless you turn it on),
 read each time Settings opens and changed with a readback check. Children are
 launched by the hub, so the choice applies to every client of that hub. When
@@ -411,7 +411,7 @@ a current build renames that folder (`src/data_dir.rs`):
 Nothing is merged and nothing is deleted. Device-local settings (session
 names, archives, bookmarks) are filed under a scope key that still contains
 the preview path, on purpose, so they stay attached to the same install after
-the rename (`RustOptions::settings_scope` in `src/host/rust_local.rs`).
+the rename (`RustOptions::settings_scope` in `src/embedded/rust_local.rs`).
 
 ### One running copy
 
@@ -800,10 +800,10 @@ of the directory is updated together, colour/workflow/pins are kept, and
 read on every connection so names and icons appear without opening Projects.
 
 Opening a project filters the session sidebar to that project's sessions and
-opens one of them (or the New Agent form when it has none); **All** clears the
+opens one of them (or the New Session form when it has none); **All** clears the
 project filter. A project can run any number of agents: every project row has
-**New agent**, the sidebar's project filter has **+**, and `n` on a highlighted
-Projects row does the same. Each opens the New Agent form on that folder even
+**New session**, the sidebar's project filter has **+**, and `n` on a highlighted
+Projects row does the same. Each opens the New Session form on that folder even
 when agents already run there; nothing launches until you confirm the form.
 The sidebar search matches session names/paths and project paths. Keyboard
 navigation follows the filtered list and keeps the highlighted row in view.
@@ -984,7 +984,7 @@ be expanded, and attachment controls share the composer action row.
   every `terminals.create` and sends it as `shell`; the hub still refuses
   anything that is not one of the host's login shells. Shells already running
   keep theirs; Restart starts the new one.
-- **Agent setup** is available in Settings, the welcome state and the launch form.
+- **Provider setup** is available in Settings, the welcome state and the launch form.
   It reports installed CLIs and allows an explicit connection check (which may use
   provider allowance). Sign-in stays with each CLI. A setup detour preserves a
   pending resume. Local mode offers a native project-folder picker; remote paths
@@ -1217,8 +1217,8 @@ windows compact the header, approval details, and composer to preserve transcrip
 space. Without a selected session, the welcome state takes the full content area.
 New-session fields and long approval details remain scrollable.
 
-Every non-chat screen (Settings, Projects, New Agent, Changes, Session details,
-Agent setup, Change model, Session history, Jobs) is built from the same pieces in
+Every non-chat screen (Settings, Projects, New Session, Changes, Session details,
+Provider setup, Change model, Session history, Jobs) is built from the same pieces in
 `src/ui/chrome.rs`: `page_view` (scrolling body, caption-safe top inset and a
 window drag strip where the app draws its own caption), `page_header` (back
 action, overline, title and description, trailing actions on the title row),
@@ -1428,8 +1428,8 @@ composer's Enter binding taking precedence over the send shortcut.
 | `src/navigation.rs` | Project grouping and persistent native preferences |
 | `src/usage.rs` | Account usage windows from `usage.report` |
 | `src/ui/usage.rs` | Sidebar usage strip, hover card and detail modal |
-| `src/harness.rs` | Isolated protocol fixture |
-| `src/live.rs` | Explicit disposable live-provider exercise |
+| `src/dev/fixture_hub.rs`, `src/dev/fixture_hub/catalog.rs` | Isolated protocol fixture hub (also `--demo`) and its feature-page catalog |
+| `src/dev/live.rs` | Explicit disposable live-provider exercise |
 | `src/bin/native-harness.rs` | Repeatable fixture and benchmark commands |
 | `tests/protocol.rs` | Wire-level and controller regressions |
 
@@ -1522,7 +1522,7 @@ for Workspacer and a terminal icon for provider-native work. Cards show reported
 status, model, tools, tokens, estimated cost, activity and elapsed time; missing
 measurements remain blank. Dispatch acknowledgement stays separate from child
 completion. Children without a reliable dispatch anchor remain in a small
-**Child agents** section rather than being attached to an unrelated call.
+**Child sessions** section rather than being attached to an unrelated call.
 
 Select a Workspacer child to open its session. Select a provider-native child to
 open a bounded, read-only transcript beneath its card; **Refresh** reads its latest

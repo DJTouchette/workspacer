@@ -4,7 +4,7 @@ use gpui::AnyElement;
 use serde_json::Value;
 use wks_native::features::{Request, attention_transition};
 
-const HANDOFF_DESCRIPTION: &str = "Start a new agent in this session’s folder with a brief of its work. The handoff message waits in the new agent’s composer for you to review and send.";
+const HANDOFF_DESCRIPTION: &str = "Start a new session in this session’s folder with a brief of its work. The handoff message waits in the new session’s composer for you to review and send.";
 const MODEL_DESCRIPTION: &str = "Choose the model, reasoning effort and access for this session.";
 const MODEL_APPLY_NOTE: &str =
     "Applies to the session’s next work. A busy agent may queue the change.";
@@ -12,18 +12,22 @@ const HISTORY_DESCRIPTION: &str =
     "A snapshot of retained conversation history. Live messages continue in chat.";
 const NAME_DESCRIPTION: &str = "Shown on this device. Leave empty to use the agent’s own title.";
 const END_CONFIRMATION: &str =
-    "End this agent? Its current work stops. You can resume its conversation later.";
+    "End this session? Its current work stops. You can resume its conversation later.";
 const HISTORY_TRIMMED: &str =
     "The server has trimmed earlier events; this starts at its oldest retained event.";
 const SETUP_INFO: &str = "Checking a connection sends a small test request and may use your provider allowance. Git is required for reviewing changes.";
 
 /// Starts the installer helper; returns once it is waiting for the app.
 pub(super) trait UpdateStarter:
-    Fn(&wks_native::updates::Handoff) -> anyhow::Result<wks_native::updates::ReadyHelper> + Send + Sync
+    Fn(&wks_native::updates::InstallerHelper) -> anyhow::Result<wks_native::updates::ReadyHelper>
+    + Send
+    + Sync
 {
 }
 impl<
-    F: Fn(&wks_native::updates::Handoff) -> anyhow::Result<wks_native::updates::ReadyHelper>
+    F: Fn(
+            &wks_native::updates::InstallerHelper,
+        ) -> anyhow::Result<wks_native::updates::ReadyHelper>
         + Send
         + Sync,
 > UpdateStarter for F
@@ -203,18 +207,18 @@ pub(super) struct Extras {
     /// or saved (see `terminal::shell_settings`); `None` until read.
     pub terminal_shell: Option<Value>,
     pub terminal_shell_receipt: u64,
-    /// Each harness's binary, version and update plan as last read (see
-    /// `wks_native::harness_binaries::report`); `None` until read.
-    pub harness_binaries: Option<Value>,
-    pub harness_binaries_receipt: u64,
-    /// One path field per `harness_binaries::HARNESSES` entry, in order, and
+    /// Each provider CLI's binary, version and update plan as last read (see
+    /// `wks_native::launch::provider_cli::report`); `None` until read.
+    pub provider_clis: Option<Value>,
+    pub provider_clis_receipt: u64,
+    /// One path field per `provider_cli::PROVIDERS` entry, in order, and
     /// the saved value last copied into each.
     pub binary_inputs: Vec<Entity<InputState>>,
     pub binary_applied: Vec<Option<String>>,
     /// A path refused before or by its save: (provider, why).
     pub binary_error: Option<(String, String)>,
     /// The newest finished Update per request key, so each re-reads once.
-    pub harness_update_seen: HashMap<&'static str, u64>,
+    pub provider_cli_update_seen: HashMap<&'static str, u64>,
     /// Harness whose title model is edited while titles follow each agent;
     /// seeded from the default agent on the first Settings visit.
     pub title_harness: &'static str,
@@ -385,15 +389,15 @@ impl Extras {
             titles_receipt: 0,
             terminal_shell: None,
             terminal_shell_receipt: 0,
-            harness_binaries: None,
-            harness_binaries_receipt: 0,
-            binary_inputs: wks_native::harness_binaries::HARNESSES
+            provider_clis: None,
+            provider_clis_receipt: 0,
+            binary_inputs: wks_native::launch::provider_cli::PROVIDERS
                 .iter()
                 .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder("Auto-detect")))
                 .collect(),
-            binary_applied: vec![None; wks_native::harness_binaries::HARNESSES.len()],
+            binary_applied: vec![None; wks_native::launch::provider_cli::PROVIDERS.len()],
             binary_error: None,
-            harness_update_seen: HashMap::new(),
+            provider_cli_update_seen: HashMap::new(),
             title_harness: "claude",
             title_harness_seeded: false,
             title_picker,
@@ -778,7 +782,7 @@ impl Workspace {
                 self.extras.terminal_shell = Some((*state.value).clone());
             }
         }
-        self.sync_harness_binaries(next, window, cx);
+        self.sync_provider_clis(next, window, cx);
         self.sync_attachments(next, window, cx);
         self.sync_questions(next, window, cx);
         self.sync_queue(next, window, cx);
@@ -869,8 +873,8 @@ impl Workspace {
             // The session itself is the hero; its facts follow underneath.
             Screen::Session => (session_name.as_deref().unwrap_or("Session details"), None),
             Screen::Setup => (
-                "Agent setup",
-                Some("Connect your agents on the machine running this workspace.".into()),
+                "Provider setup",
+                Some("Connect your providers on the machine running this workspace.".into()),
             ),
             Screen::Handoff => (handoff_title.as_str(), Some(HANDOFF_DESCRIPTION.into())),
             Screen::PullRequest => (
@@ -963,7 +967,7 @@ impl Workspace {
             .quiet_button(
                 "feature-back",
                 if self.extras.return_launch {
-                    "Back to new agent"
+                    "Back to new session"
                 } else {
                     "Back to chat"
                 },
@@ -1278,7 +1282,7 @@ impl Workspace {
             .child(card_heading("Details", None, p).pb_2())
             .child(name)
             .child(fact(
-                "Agent",
+                "Provider",
                 div()
                     .flex()
                     .items_center()
@@ -1409,9 +1413,9 @@ impl Workspace {
             );
         }
         let carry_note = if s.stopped() {
-            "Resume picks this conversation up again; a handoff starts a new agent with a brief of it."
+            "Resume picks this conversation up again; a handoff starts a new session with a brief of it."
         } else {
-            "A handoff starts a new agent with a brief of this work; this one keeps running."
+            "A handoff starts a new session with a brief of this work; this one keeps running."
         };
         // Managing the row itself: archive (reversible) and end (destructive),
         // each explained on its own line rather than in one footnote.
@@ -1726,7 +1730,7 @@ impl Workspace {
             _ => p.warning,
         };
         let description = if checking {
-            "Checking this agent…"
+            "Checking this provider…"
         } else {
             match status {
                 "responding" => "Ready · the agent responded",
@@ -2210,7 +2214,7 @@ impl Workspace {
     }
     /// Move the Change model baseline to what the hub accepted, so a repeated
     /// Apply does not resend it; a refused change leaves it as it was.
-    pub(super) fn note_model_receipt(&mut self, receipt: &wks_native::controller::Receipt) {
+    pub(super) fn note_model_receipt(&mut self, receipt: &wks_native::controller::ActionReceipt) {
         if matches!(receipt.action, Action::SetPermission { .. }) {
             self.extras.access_switching = false;
         }

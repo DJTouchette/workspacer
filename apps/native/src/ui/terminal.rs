@@ -1046,9 +1046,9 @@ impl Workspace {
                 .text_size(px(scale::META))
                 .text_color(rgb(p.muted))
                 .child(if state.as_ref().is_some_and(|t| t.status == Status::Exited) {
-                    "The shell exited. Start a new one in this agent’s folder."
+                    "The shell exited. Start a new one in this session’s folder."
                 } else {
-                    "This agent has no terminal yet. Start a shell in its folder on the hub’s machine."
+                    "This session has no terminal yet. Start a shell in its folder on the hub’s machine."
                 })
                 .child(
                     self.primary_button("terminal-start", "Start terminal", can_start)

@@ -47,7 +47,7 @@ pub(super) fn card(
         preview.target = tool.target();
     }
     if tool.category() == "Subagent" && preview.description.is_empty() {
-        preview.title = "Spawn agent".into();
+        preview.title = "Spawn session".into();
     }
     let expanded = expansion.unwrap_or(tool.is_error);
     let key = row.key;
