@@ -291,7 +291,7 @@ impl Workspace {
         let links::Link::File(target) = links::tool_file("", path, None) else {
             return;
         };
-        let owner = self.view.selected.clone().unwrap_or_default();
+        let owner = self.view.sessions.selected.clone().unwrap_or_default();
         if let Err(message) = self.request_preview(owner.as_str(), target, cx) {
             self.extras.notice = message;
             cx.notify();
@@ -353,14 +353,15 @@ impl Workspace {
             return;
         }
         let Some(id) = next
+            .sessions
             .selected
             .as_ref()
-            .filter(|id| self.view.selected.as_ref() == Some(*id))
+            .filter(|id| self.view.sessions.selected.as_ref() == Some(*id))
         else {
             return;
         };
-        let was = self.view.sessions.iter().find(|s| &s.id == id);
-        let now = next.sessions.iter().find(|s| &s.id == id);
+        let was = self.view.sessions.roster.iter().find(|s| &s.id == id);
+        let now = next.sessions.roster.iter().find(|s| &s.id == id);
         if !was.is_some_and(|s| s.working()) || now.is_none_or(|s| s.working()) {
             return;
         }
@@ -455,7 +456,7 @@ impl Workspace {
             .unwrap_or_else(|| "Repository".into());
         let panel_open = self.settings.review_panel;
         let trailing = paths.clone().map(|(cwd, root)| {
-            let session = self.view.selected.clone().unwrap_or_default();
+            let session = self.view.sessions.selected.clone().unwrap_or_default();
             div()
                 .flex()
                 .items_center()
@@ -494,9 +495,9 @@ impl Workspace {
                         "changes-refresh",
                         "Refresh",
                         IconName::Redo,
-                        self.view.connected,
+                        self.view.shell.connected,
                     )
-                    .when(self.view.connected, |d| {
+                    .when(self.view.shell.connected, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
                             this.request(Request::Changes { cwd: cwd.clone() }, cx);
                             if this.review.mode == Mode::Commits {
@@ -881,7 +882,7 @@ impl Workspace {
         }
         // Discard asks twice: the first click arms it for this file only.
         if let Some(change) = change.clone().filter(Change::has_unstaged) {
-            let busy = self.git_busy() || !self.view.connected;
+            let busy = self.git_busy() || !self.view.shell.connected;
             let cwd = self.review_paths().map(|(cwd, _)| cwd).unwrap_or_default();
             if self.review.confirm_discard.as_ref() == Some(&change.path) {
                 let path = change.path.clone();
@@ -1262,7 +1263,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let busy = self.git_busy() || !self.view.connected;
+        let busy = self.git_busy() || !self.view.shell.connected;
         let staged = changes.iter().filter(|c| c.has_staged()).count();
         let unstaged = changes.iter().filter(|c| c.has_unstaged()).count();
         let status = self.review_status();

@@ -35,12 +35,13 @@ impl Workspace {
     /// cleanup and none of its actions is on its way. A hub without the
     /// prompt (no `cleanup` block) shows nothing.
     pub(in crate::ui) fn cleanup_prompt(&self) -> Option<u64> {
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             return None;
         }
         let ended = self
             .view
-            .session_open
+            .sessions
+            .open
             .as_deref()
             .and_then(wks_native::features::cleanup_suggested)?;
         let busy = ["session-cleanup", "session-snooze"]

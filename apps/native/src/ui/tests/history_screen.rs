@@ -67,7 +67,7 @@ fn history_fixture(
                 "worktreeRoot": "/trees",
             })));
             let mut view = state("a");
-            let sessions = Arc::make_mut(&mut view.sessions);
+            let sessions = Arc::make_mut(&mut view.sessions.roster);
             sessions.push(Session {
                 id: "manager".into(),
                 label: "Manager".into(),

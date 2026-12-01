@@ -11,7 +11,7 @@ impl Workspace {
     /// Read the hub's setting and its host's shells for Settings.
     pub(in crate::ui) fn load_terminal_shell(&mut self, cx: &mut Context<Self>) {
         if self.demo
-            || !self.view.connected
+            || !self.view.shell.connected
             || self
                 .view
                 .requests
@@ -24,7 +24,7 @@ impl Workspace {
     }
 
     fn terminal_shell_writable(&self) -> bool {
-        self.view.connected
+        self.view.shell.connected
             && !self.demo
             && self.extras.terminal_shell.is_some()
             && !self
@@ -62,7 +62,7 @@ impl Workspace {
                 format!("Couldn't reach the hub's setting: {error}"),
                 chrome::Tone::Error,
             ),
-            (None, None) if self.view.connected && !self.demo => {
+            (None, None) if self.view.shell.connected && !self.demo => {
                 ("Reading the hub's shells…".into(), chrome::Tone::Loading)
             }
             (None, None) => (

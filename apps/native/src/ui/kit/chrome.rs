@@ -446,7 +446,9 @@ impl Workspace {
     ) -> AnyElement {
         let p = self.palette();
         let compact = unzoom(window.viewport_size().height) < 300.;
-        let omitted = if self.view.transcript.omitted && !self.view.transcript.has_older {
+        let omitted = if self.view.conversation.transcript.omitted
+            && !self.view.conversation.transcript.has_older
+        {
             OMITTED_NOTICE
         } else {
             ""
@@ -468,6 +470,7 @@ impl Workspace {
         let bands: Vec<String> = self
             .view
             .sessions
+            .roster
             .iter()
             .filter_map(|s| context_notice(s).map(|n| n.key))
             .collect();
@@ -491,9 +494,13 @@ impl Workspace {
                     .any(|(s, t)| *s == slot && t == text)
         };
         // The retry belongs to its error: that row stays until it is used.
-        let retry = self.view.connected
-            && !self.view.loading
-            && self.view.notice.starts_with("Conversation unavailable:");
+        let retry = self.view.shell.connected
+            && !self.view.conversation.loading
+            && self
+                .view
+                .shell
+                .notice
+                .starts_with("Conversation unavailable:");
         let (show_status, show_feature, show_omitted) = (
             shown("status", &status) || (retry && !status.is_empty()),
             shown("feature", &feature),
@@ -503,7 +510,7 @@ impl Workspace {
         // Each row with what it says, so the island can move it and, once
         // it goes, fade its words out in place.
         let mut rows: Vec<(Notice, AnyElement)> = Vec::new();
-        if !self.view.connected && !self.view.transcript.rows.is_empty() {
+        if !self.view.shell.connected && !self.view.conversation.transcript.rows.is_empty() {
             let text: String = self.connection_copy().title.into();
             let notice = Notice {
                 slot: "connection",
@@ -563,8 +570,8 @@ impl Workspace {
         // row is named (and dismissed) by its band, so a token tick neither
         // greets again nor undoes a dismissal.
         if let Some(context) = context {
-            let can_compact = self.view.connected
-                && !self.view.busy
+            let can_compact = self.view.shell.connected
+                && !self.view.shell.busy
                 && self.view.may_call(methods::CLAUDE_COMPACT)
                 && self
                     .selected_session()
@@ -599,12 +606,12 @@ impl Workspace {
         // Codex on Windows without its sandbox: say so, with the fix.
         if let Some(sandbox) = self
             .selected_session()
-            .filter(|_| self.view.child.is_none() && self.view.connected)
+            .filter(|_| self.view.sessions.child.is_none() && self.view.shell.connected)
             .and_then(|s| s.windows_sandbox.clone())
             && let Some(text) = sandbox.notice()
         {
             let can = !sandbox.setting_up()
-                && !self.view.busy
+                && !self.view.shell.busy
                 && self.view.may_call(methods::AGENTS_WINDOWS_SANDBOX_SETUP);
             let action = can.then(|| {
                 self.quiet_button(
@@ -635,7 +642,7 @@ impl Workspace {
                 row,
             ));
         }
-        if self.view.loading && !self.view.transcript.rows.is_empty() {
+        if self.view.conversation.loading && !self.view.conversation.transcript.rows.is_empty() {
             let text = "Refreshing conversation…";
             let row = self.island_notice(
                 "refresh",
@@ -692,8 +699,8 @@ impl Workspace {
         let chat = {
             use std::hash::{Hash, Hasher};
             let mut hash = std::collections::hash_map::DefaultHasher::new();
-            self.view.selected.hash(&mut hash);
-            if let Some(child) = &self.view.child {
+            self.view.sessions.selected.hash(&mut hash);
+            if let Some(child) = &self.view.sessions.child {
                 (&child.parent, &child.agent).hash(&mut hash);
             }
             hash.finish()
@@ -775,7 +782,7 @@ impl Workspace {
             let mut hash = std::collections::hash_map::DefaultHasher::new();
             (show_status, show_feature, show_omitted, notices.len()).hash(&mut hash);
             self.extras.notice.hash(&mut hash);
-            self.view.notice.hash(&mut hash);
+            self.view.shell.notice.hash(&mut hash);
             self.local_notice.hash(&mut hash);
             hash.finish() as usize
         };
@@ -988,7 +995,7 @@ impl Workspace {
             .border_color(rgb(p.border))
             .shadow(floating_shadow(p))
             .when_some(session, |d, session| {
-                let (label, color) = if self.view.connected {
+                let (label, color) = if self.view.shell.connected {
                     self.status_of(session, p)
                 } else {
                     ("Offline", p.muted)
@@ -1124,7 +1131,7 @@ impl Workspace {
         floating: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let selected = self.view.selected.is_some();
+        let selected = self.view.sessions.selected.is_some();
         let model_enabled = enabled && self.supported_session();
         div()
             .flex()
@@ -1241,7 +1248,7 @@ impl Workspace {
             Some(Provider::Claude) => "Continue with Codex…",
             _ => "Continue with another provider…",
         };
-        let enabled = self.supported_session() && self.view.connected && !self.demo;
+        let enabled = self.supported_session() && self.view.shell.connected && !self.demo;
         self.icon_button("open-handoff", label, IconName::ArrowRight, enabled)
             .debug_selector(|| "open-handoff".into())
             .when(enabled, |d| {

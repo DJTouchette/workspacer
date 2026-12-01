@@ -58,8 +58,8 @@ impl Workspace {
         view: &View,
     ) -> std::collections::BTreeMap<usize, Vec<ChildAgent>> {
         let mut groups = std::collections::BTreeMap::<usize, Vec<ChildAgent>>::new();
-        let rows = &view.transcript.rows;
-        if view.child.is_some() || rows.is_empty() {
+        let rows = &view.conversation.transcript.rows;
+        if view.sessions.child.is_some() || rows.is_empty() {
             return groups;
         }
         for child in &agents.unanchored {
@@ -90,13 +90,14 @@ impl Workspace {
     pub(in crate::ui) fn sync_children(&mut self, view: &View, cx: &mut Context<Self>) -> bool {
         let agents = view
             .sessions
+            .roster
             .iter()
-            .find(|s| Some(&s.id) == view.selected.as_ref())
+            .find(|s| Some(&s.id) == view.sessions.selected.as_ref())
             .map(|parent| {
                 wks_native::sessions::child_agents::project(
                     parent,
-                    &view.sessions,
-                    view.transcript.rows.iter().map(AsRef::as_ref),
+                    &view.sessions.roster,
+                    view.conversation.transcript.rows.iter().map(AsRef::as_ref),
                 )
             })
             .unwrap_or_default();
@@ -109,7 +110,9 @@ impl Workspace {
                 .requests
                 .get("subagent-history")
                 .map(|s| (s.number, s.loading));
-        if self.view.selected != view.selected || self.view.child != view.child {
+        if self.view.sessions.selected != view.sessions.selected
+            || self.view.sessions.child != view.sessions.child
+        {
             self.child_ui.pinned.clear();
         }
         let overview = self.overview_groups(&agents, view);
@@ -117,11 +120,11 @@ impl Workspace {
             self.child_ui.agents != agents || details_changed || self.child_ui.overview != overview;
         self.child_ui.agents = agents;
         self.child_ui.overview = overview;
-        if self.view.selected != view.selected {
+        if self.view.sessions.selected != view.sessions.selected {
             self.child_ui.page = 0;
             self.child_ui.closed = None;
         }
-        let ticking = view.connected
+        let ticking = view.shell.connected
             && self
                 .child_ui
                 .agents
@@ -189,7 +192,7 @@ impl Workspace {
                 .session_id
                 .as_ref()
                 .map(|id| {
-                    self.view.sessions.iter().any(|s| {
+                    self.view.sessions.roster.iter().any(|s| {
                         &s.id == id
                             && (s.parent_session_id.is_empty() || s.parent_session_id == parent)
                     })
@@ -199,24 +202,25 @@ impl Workspace {
                         .and_then(|s| s.subagents.as_array())
                         .is_some_and(|items| items.iter().any(|s| s["id"] == child.id))
                 });
-            let enabled = self.view.connected && known;
-            let color =
-                if !self.view.connected || matches!(child.status.as_str(), "stopped" | "ended") {
-                    p.muted
-                } else if child.failed() {
-                    p.error
-                } else if matches!(
-                    child.status.as_str(),
-                    "waiting_approval" | "approval" | "waiting_input" | "question"
-                ) {
-                    p.warning
-                } else if child.running() {
-                    p.busy
-                } else if child.complete() {
-                    p.success
-                } else {
-                    p.muted
-                };
+            let enabled = self.view.shell.connected && known;
+            let color = if !self.view.shell.connected
+                || matches!(child.status.as_str(), "stopped" | "ended")
+            {
+                p.muted
+            } else if child.failed() {
+                p.error
+            } else if matches!(
+                child.status.as_str(),
+                "waiting_approval" | "approval" | "waiting_input" | "question"
+            ) {
+                p.warning
+            } else if child.running() {
+                p.busy
+            } else if child.complete() {
+                p.success
+            } else {
+                p.muted
+            };
             let label = if child.description.is_empty() || child.description == child.label {
                 child.label.clone()
             } else {
@@ -237,7 +241,7 @@ impl Workspace {
             }
             // Offline clocks freeze at their last observation rather than
             // inventing ongoing work after losing the source connection.
-            let at = if self.view.connected {
+            let at = if self.view.shell.connected {
                 Some(timing::now_ms())
             } else {
                 child
@@ -292,11 +296,12 @@ impl Workspace {
                     d.cursor_pointer()
                         .hover(|s| s.bg(rgb(p.selected)))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.view.selected_id() != Some(&owner) || !this.view.connected {
+                            if this.view.selected_id() != Some(&owner) || !this.view.shell.connected
+                            {
                                 return;
                             }
                             if let Some(id) = &target {
-                                if this.view.sessions.iter().any(|s| {
+                                if this.view.sessions.roster.iter().any(|s| {
                                     &s.id == id
                                         && (s.parent_session_id.is_empty()
                                             || s.parent_session_id == owner)
@@ -344,7 +349,7 @@ impl Workspace {
                                     .text_color(rgb(p.accent)),
                                 ),
                         )
-                        .child(if self.view.connected && child.running() {
+                        .child(if self.view.shell.connected && child.running() {
                             brand_spinner(12., p)
                         } else {
                             status_dot(color)
@@ -362,7 +367,7 @@ impl Workspace {
                             div()
                                 .text_size(px(scale::CAPTION))
                                 .text_color(rgb(color))
-                                .child(status(child, self.view.connected)),
+                                .child(status(child, self.view.shell.connected)),
                         )
                         .child(
                             Icon::new(IconName::ArrowRight)
@@ -455,10 +460,10 @@ impl Workspace {
                             SharedString::from(format!("{key}-open")),
                             "Open as chat",
                             IconName::Maximize,
-                            self.view.connected,
+                            self.view.shell.connected,
                         )
                         .debug_selector(|| "open-child-chat".into())
-                        .when(self.view.connected, |d| {
+                        .when(self.view.shell.connected, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_sidebar_child(&owner, &target, cx)
                             }))
@@ -469,19 +474,22 @@ impl Workspace {
                             SharedString::from(format!("{key}-refresh")),
                             "Refresh",
                             IconName::Redo2,
-                            self.view.connected && !state.loading,
+                            self.view.shell.connected && !state.loading,
                         )
-                        .when(self.view.connected && !state.loading, |d| {
-                            d.on_click(cx.listener(move |this, _, _, cx| {
-                                this.request(
-                                    Request::SubagentHistory {
-                                        session: owner.as_str().into(),
-                                        agent: target.as_str().into(),
-                                    },
-                                    cx,
-                                )
-                            }))
-                        }),
+                        .when(
+                            self.view.shell.connected && !state.loading,
+                            |d| {
+                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.request(
+                                        Request::SubagentHistory {
+                                            session: owner.as_str().into(),
+                                            agent: target.as_str().into(),
+                                        },
+                                        cx,
+                                    )
+                                }))
+                            },
+                        ),
                     )
                     .child(
                         self.icon_button(
@@ -570,8 +578,8 @@ impl Workspace {
     fn invalidate_child_layout(&self, cx: &mut Context<Self>) {
         let anchor = self.scroll_anchor();
         self.list.splice(
-            0..self.view.transcript.rows.len(),
-            self.view.transcript.rows.len(),
+            0..self.view.conversation.transcript.rows.len(),
+            self.view.conversation.transcript.rows.len(),
         );
         self.list.scroll_to(anchor);
         cx.notify();
@@ -582,7 +590,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let owner = self.view.selected.clone().unwrap_or_default();
+        let owner = self.view.sessions.selected.clone().unwrap_or_default();
         let children = self.child_ui.agents.unanchored.clone();
         div().flex_1().min_h_0().w_full().child(
             div()
@@ -612,10 +620,11 @@ impl Workspace {
     /// The provider-native subagent shown as the chat, with its parent and
     /// projected details (title, model, status) when the fleet still has them.
     pub(in crate::ui) fn viewed_child(&self) -> Option<(Session, Option<ChildAgent>)> {
-        let target = self.view.child.as_ref()?;
+        let target = self.view.sessions.child.as_ref()?;
         let parent = self
             .view
             .sessions
+            .roster
             .iter()
             .find(|s| s.id == target.parent)?
             .clone();
@@ -657,7 +666,7 @@ impl Workspace {
         let title = Self::child_title(child.as_ref());
         let status = child
             .as_ref()
-            .map(|c| super::children::status(c, self.view.connected))
+            .map(|c| super::children::status(c, self.view.shell.connected))
             .unwrap_or("Subagent");
         let running = child.as_ref().is_some_and(ChildAgent::running);
         let model = child.as_ref().map(|c| c.model.clone()).unwrap_or_default();
@@ -741,11 +750,16 @@ impl Workspace {
                         "refresh",
                         "Refresh subagent",
                         IconName::Redo,
-                        self.view.connected && !self.view.loading,
+                        self.view.shell.connected && !self.view.conversation.loading,
                     )
-                    .when(self.view.connected && !self.view.loading, |d| {
-                        d.on_click(cx.listener(|this, _, _, cx| this.command(Command::Refresh, cx)))
-                    }),
+                    .when(
+                        self.view.shell.connected && !self.view.conversation.loading,
+                        |d| {
+                            d.on_click(
+                                cx.listener(|this, _, _, cx| this.command(Command::Refresh, cx)),
+                            )
+                        },
+                    ),
                 ),
         )
     }

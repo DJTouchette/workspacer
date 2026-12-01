@@ -98,7 +98,7 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     let controller = host.controller();
     let mut views = controller.views.clone();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !views.borrow_and_update().connected {
+        while !views.borrow_and_update().shell.connected {
             views.changed().await.unwrap();
         }
     })
@@ -274,7 +274,7 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
         .unwrap(),
     )
     .unwrap();
-    let before = controller.views.borrow().project_touch_receipts.len();
+    let before = controller.views.borrow().workspace.touch_receipts.len();
     for (path, at) in [
         ("/protected", 900),
         ("/queued-other", 800),
@@ -289,13 +289,13 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     }
     tokio::time::timeout(Duration::from_secs(20), async {
         let mut views = controller.views.clone();
-        while views.borrow_and_update().project_touch_receipts.len() < before + 3 {
+        while views.borrow_and_update().workspace.touch_receipts.len() < before + 3 {
             views.changed().await.unwrap();
         }
     })
     .await
     .unwrap();
-    let receipts = controller.views.borrow().project_touch_receipts.clone();
+    let receipts = controller.views.borrow().workspace.touch_receipts.clone();
     assert!(receipts.iter().skip(before).all(|r| r.error.is_none()));
     let protected = run(
         &controller,
@@ -434,7 +434,7 @@ async fn project_identity_and_icon_round_trip_through_the_hub() {
     let controller = host.controller();
     let mut views = controller.views.clone();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !views.borrow_and_update().connected {
+        while !views.borrow_and_update().shell.connected {
             views.changed().await.unwrap();
         }
     })
@@ -570,7 +570,7 @@ async fn child_access_setting_round_trips_through_the_hub() {
     let controller = host.controller();
     let mut views = controller.views.clone();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !views.borrow_and_update().connected {
+        while !views.borrow_and_update().shell.connected {
             views.changed().await.unwrap();
         }
     })
@@ -686,7 +686,7 @@ async fn title_settings_round_trip_through_the_hub() {
     let controller = host.controller();
     let mut views = controller.views.clone();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !views.borrow_and_update().connected {
+        while !views.borrow_and_update().shell.connected {
             views.changed().await.unwrap();
         }
     })

@@ -38,12 +38,12 @@ impl Workspace {
                     .push((name.into(), path.into()));
             }
         }
-        if let Some(receipt) = &next.receipt
+        if let Some(receipt) = &next.sessions.receipt
             && receipt.number > self.last_receipt
         {
             if receipt.error.is_none() && receipt.action.draft_text().is_some() {
                 if let Some(sent) = self.extras.sent_drafts.remove(receipt.session.as_str()) {
-                    if self.view.selected.as_ref() == Some(&receipt.session) {
+                    if self.view.sessions.selected.as_ref() == Some(&receipt.session) {
                         if self.composer.read(cx).value().as_ref() == sent {
                             self.composer
                                 .update(cx, |i, cx| i.set_value("", window, cx));
@@ -76,7 +76,7 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn pick_attachment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.view.selected.clone() else {
+        let Some(session) = self.view.sessions.selected.clone() else {
             return;
         };
         if self.uploading() {
@@ -113,7 +113,7 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn paste_image(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(session) = self.view.selected.clone() else {
+        let Some(session) = self.view.sessions.selected.clone() else {
             return false;
         };
         if self.uploading() {
@@ -188,7 +188,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let busy = self.view.busy;
+        let busy = self.view.shell.busy;
         let remove = |this: &Self, ix: usize, cx: &mut Context<Self>| {
             this.icon_button(
                 "remove-attachment",
@@ -199,7 +199,7 @@ impl Workspace {
             .size(px(24.))
             .when(!busy, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(id) = &this.view.selected
+                    if let Some(id) = &this.view.sessions.selected
                         && let Some(files) = this.extras.attachments.get_mut(id.as_str())
                         && ix < files.len()
                     {
@@ -228,7 +228,7 @@ impl Workspace {
                             Some(Some(image)) => {
                                 let link =
                                     wks_native::conversation::links::tool_file(cwd, &path, None);
-                                let owner = self.view.selected.clone().unwrap_or_default();
+                                let owner = self.view.sessions.selected.clone().unwrap_or_default();
                                 div()
                                     .id(("attachment", ix))
                                     .debug_selector(move || format!("draft-thumbnail-{ix}"))
@@ -338,6 +338,7 @@ impl Workspace {
         let takes = self
             .view
             .sessions
+            .roster
             .iter()
             .find(|s| s.id == id)
             .is_some_and(|s| s.takes_images());

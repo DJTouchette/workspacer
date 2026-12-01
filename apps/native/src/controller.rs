@@ -1,6 +1,6 @@
 //! A single background reducer owns network state. The UI receives coalesced,
 //! immutable views; it never parses JSON or waits for I/O during rendering.
-use crate::kernel::{AgentId, PendingRequestId, Provider, SessionId, events, methods};
+use crate::kernel::{PendingRequestId, Provider, SessionId, events, methods};
 use anyhow::{Result, anyhow};
 use futures_util::{
     StreamExt,
@@ -14,6 +14,10 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
+
+pub use crate::launch::state::SpawnReceipt;
+pub use crate::sessions::state::{ActionReceipt, ArchiveReceipt, ChildTarget, PendingMessage};
+pub use crate::workspace::state::ProjectTouchReceipt;
 
 use crate::{
     conversation::transcript::ConversationSnapshot,
@@ -354,14 +358,6 @@ impl NewSession {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct SpawnReceipt {
-    pub number: u64,
-    pub session: Option<SessionId>,
-    pub error: Option<String>,
-    pub unsent_message: Option<String>,
-}
-
 pub enum Command {
     /// Consume a rendered UI intent; this does not acknowledge a remote tool.
     ConsumeUiRequest(u64),
@@ -392,140 +388,30 @@ pub enum Command {
     /// An agent's interactive shell; see [`crate::sessions::terminal`].
     Terminal(crate::sessions::terminal::Command),
     /// The Hosts view opened (`true`) or closed: while open, `host.*` and
-    /// `queue.*` events are watched and folded into `View::hosts_live`, and
+    /// `queue.*` events are watched and folded into `TopologyState::hosts_live`, and
     /// a reconnect re-reads the snapshot. The view reads it itself.
     WatchHosts(bool),
 }
 
-/// A provider-native subagent of a session (Claude's Task/Agent children).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChildTarget {
-    pub parent: SessionId,
-    pub agent: AgentId,
-}
-
-#[derive(Clone, Debug)]
-pub struct ActionReceipt {
-    pub number: u64,
-    pub session: SessionId,
-    pub action: Action,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct PendingMessage {
-    pub number: u64,
-    pub session: SessionId,
-    pub text: String,
-    /// Sent while the agent was busy: read inside the running turn, not
-    /// held for its end.
-    pub steered: bool,
-    /// Sent with `delivery: "now"`.
-    pub now: bool,
-    /// The daemon itself reported holding it until the turn ends (a
-    /// provider that cannot steer).
-    pub queued: bool,
-    pub accepted: bool,
-    /// The uuid the hub stamped on it (`messageUuid`, Claude stream).
-    pub uuid: Option<String>,
-    pub before: Option<crate::conversation::reading::Anchor>,
-}
-
-/// A completed archive/restore, including failures, so the UI can settle the
-/// exact change it optimistically showed (not a later one for the session).
-#[derive(Clone, Debug)]
-pub struct ArchiveReceipt {
-    pub number: u64,
-    pub session: String,
-    pub archived: bool,
-    pub error: Option<String>,
-}
-
-/// Recent completed recency updates, including failures, attributed to the
-/// accepted launch's project and timestamp (not a later request in the slot).
-#[derive(Clone, Debug)]
-pub struct ProjectTouchReceipt {
-    pub number: u64,
-    pub path: String,
-    pub at: i64,
-    pub error: Option<String>,
-}
-
+/// What the UI renders: one slice per bounded context, each owned by its
+/// context module (`docs/architecture/domain-model.md` §6).
 #[derive(Clone, Debug, Default)]
 pub struct View {
-    pub ui_requests: Vec<crate::shell::ui_requests::Request>,
-    pub ui_request_warning: String,
-    pub catalog: Catalog,
+    pub sessions: crate::sessions::state::SessionsState,
+    pub conversation: crate::conversation::state::ConversationState,
+    pub launch: crate::launch::state::LaunchState,
+    pub fleet: crate::fleet::state::FleetState,
+    pub usage: crate::usage::state::UsageState,
+    pub workspace: crate::workspace::state::WorkspaceState,
+    pub topology: crate::topology::state::TopologyState,
+    pub shell: crate::shell::state::ShellState,
     pub requests: BTreeMap<&'static str, crate::features::RequestState>,
-    /// Latest successful snapshot survives replacement/loading of request slots.
-    pub project_registry: Option<Arc<Value>>,
-    /// Last 128 completed touches; pending touches are never evicted or coalesced.
-    pub project_touch_receipts: VecDeque<ProjectTouchReceipt>,
-    /// The hub's shared archived-session document (newest version seen), or
-    /// `None` while unknown or when this hub predates shared archives.
-    pub session_archive: Option<Arc<Value>>,
-    /// Last 128 completed archive/restore requests.
-    pub archive_receipts: VecDeque<ArchiveReceipt>,
-    /// The hub's shared open-session document (`sessionOpen.get`, newest
-    /// version seen): `{version, open: {sessionId: sinceMs}}`. A stopped
-    /// session listed here is Paused. `None` until a read succeeds, and for
-    /// hubs that predate the shared open set (then nothing reads as Paused).
-    pub session_open: Option<Arc<Value>>,
-    /// The hub's shared finished-turn document (`sessionSeen.get`, newest
-    /// version seen): `{version, unseen: {sessionId: finishedAtMs}}`. `None`
-    /// until a read succeeds, and for hubs that predate it (then no session
-    /// reads as finished-unseen).
-    pub session_unseen: Option<Arc<Value>>,
-    pub connected: bool,
-    pub power_paused: bool,
-    pub power_pause_generation: u64,
-    pub can_resume_power_pause: bool,
-    pub sessions: Arc<Vec<Session>>,
-    pub selected: Option<SessionId>,
-    pub transcript: Transcript,
-    pub pending_messages: Vec<PendingMessage>,
-    pub loading: bool,
-    /// An "earlier messages" page is in flight.
-    pub loading_older: bool,
-    /// The last `usage.report` read; kept across failed refreshes.
-    pub usage: Option<Arc<Value>>,
-    /// Why the latest `usage.report` read failed; cleared by the next success.
-    pub usage_error: Option<String>,
-    /// Whether each provider's CLI is installed on the hub's host, from
-    /// `providers.checkAll`. A provider missing here is unknown.
-    pub installed: BTreeMap<String, bool>,
-    /// When set, `transcript` is this subagent's conversation, not the
-    /// selected session's; the parent stays `selected`.
-    pub child: Option<ChildTarget>,
-    pub sessions_loading: bool,
-    pub busy: bool,
-    pub notice: String,
-    pub receipt: Option<ActionReceipt>,
-    pub creating: bool,
-    pub spawn_receipt: Option<SpawnReceipt>,
-    /// The handoff in flight (at most one per connection).
-    pub handoff: Option<crate::launch::handoff::Progress>,
-    /// The latest finished handoff, including refusals and failures.
-    pub handoff_receipt: Option<crate::launch::handoff::HandoffReceipt>,
-    /// Each agent's shell, by agent session id. Shell sessions themselves
-    /// never appear in `sessions`.
-    pub terminals: BTreeMap<SessionId, crate::sessions::terminal::Terminal>,
-    /// Shell output waiting for the window (shared, not snapshotted).
-    pub terminal_feed: Arc<crate::sessions::terminal::Feed>,
-    /// The bus methods this connection may call, as the hub's hello listed
-    /// them (`*` = all, the owner). `None` when the hub did not say (an
-    /// in-process backend, older hubs): everything is offered and the hub
-    /// still refuses what the caller may not do.
-    pub methods: Option<Arc<Vec<String>>>,
-    /// `host.resources` and `queue.changed` events since the last Hosts
-    /// snapshot, local and forwarded from peers; see [`crate::topology::hosts::Live`].
-    pub hosts_live: crate::topology::hosts::Live,
 }
 
 impl View {
     /// The selected session's id as text.
     pub fn selected_id(&self) -> Option<&str> {
-        self.selected.as_ref().map(SessionId::as_str)
+        self.sessions.selected.as_ref().map(SessionId::as_str)
     }
 
     /// Whether `id` is the selected session.
@@ -536,9 +422,7 @@ impl View {
     /// Whether this connection's access tier includes `method`: controls it
     /// cannot use are hidden rather than refused after a click.
     pub fn may_call(&self, method: &str) -> bool {
-        self.methods
-            .as_ref()
-            .is_none_or(|methods| methods.iter().any(|m| method_matches(m, method)))
+        self.shell.may_call(method)
     }
 }
 
@@ -613,7 +497,7 @@ mod republish_tests {
     #[tokio::test]
     async fn loop_queues_output_into_the_feed_the_window_waits_on() {
         let (controller, commands, updates) = Controller::channels();
-        let waited_on = controller.views.borrow().terminal_feed.clone();
+        let waited_on = controller.views.borrow().sessions.terminal_feed.clone();
         let config = crate::wire::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
         let (sender, events) = async_channel::unbounded();
         drop(sender);
@@ -622,7 +506,7 @@ mod republish_tests {
             .run(events, commands, updates)
             .await;
         assert!(Arc::ptr_eq(
-            &controller.views.borrow().terminal_feed,
+            &controller.views.borrow().sessions.terminal_feed,
             &waited_on
         ));
     }
@@ -669,7 +553,7 @@ mod republish_tests {
         .await;
         assert!(ctl.dirty, "a failed delivery is shown");
         assert!(
-            ctl.view.terminals["a"]
+            ctl.view.sessions.terminals["a"]
                 .error
                 .as_deref()
                 .is_some_and(|e| e.starts_with("Input was not delivered"))
@@ -683,7 +567,7 @@ mod republish_tests {
             ShellStep::Input(Ok(json!({"ok":true}))),
         ))
         .await;
-        assert!(ctl.dirty && ctl.view.terminals["a"].error.is_none());
+        assert!(ctl.dirty && ctl.view.sessions.terminals["a"].error.is_none());
     }
 
     /// A hub's alias-version guess lasts as long as that hub's connection:
@@ -725,7 +609,10 @@ mod access_tests {
         );
         assert_eq!(hello_methods(&json!({"op":"hello"})), None);
         let view = |methods: Option<Vec<&str>>| View {
-            methods: methods.map(|m| Arc::new(m.into_iter().map(str::to_owned).collect())),
+            shell: crate::shell::state::ShellState {
+                methods: methods.map(|m| Arc::new(m.into_iter().map(str::to_owned).collect())),
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(
@@ -799,8 +686,8 @@ impl Controller {
         let command = match command {
             Command::Refresh => {
                 let view = self.views.borrow();
-                if view.power_paused {
-                    Command::ResumePowerPause(view.power_pause_generation)
+                if view.shell.power_paused {
+                    Command::ResumePowerPause(view.shell.power_pause_generation)
                 } else {
                     Command::Refresh
                 }
@@ -847,7 +734,7 @@ enum ShellStep {
 }
 
 /// Loop-side bookkeeping for one agent's shell; the window's projection is
-/// `View::terminals`.
+/// `SessionsState::terminals`.
 struct Shell {
     id: Option<String>,
     cwd: String,
@@ -959,7 +846,10 @@ impl ControllerLoop {
         Self {
             backend,
             view: View {
-                can_resume_power_pause,
+                shell: crate::shell::state::ShellState {
+                    can_resume_power_pause,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             sessions: BTreeMap::new(),
@@ -1034,7 +924,7 @@ impl ControllerLoop {
         // starts after the window opens). Queue output into that same feed,
         // or the window only drains a terminal when something else
         // republishes the view.
-        self.view.terminal_feed = updates.borrow().terminal_feed.clone();
+        self.view.sessions.terminal_feed = updates.borrow().sessions.terminal_feed.clone();
         let mut frame = tokio::time::interval(FRAME_INTERVAL);
         frame.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut maintenance = tokio::time::interval(Duration::from_secs(1));
@@ -1053,11 +943,11 @@ impl ControllerLoop {
                         self.event(event).await
                     }
                     Err(_) => {
-                        if self.view.connected {
+                        if self.view.shell.connected {
                             self.disconnected("Backend event stream closed".into(), false);
                         }
                         if self.fleet_dirty {
-                            self.view.sessions = self.session_list();
+                            self.view.sessions.roster = self.session_list();
                         }
                         updates.send_replace(Arc::new(self.view.clone()));
                         break;
@@ -1090,7 +980,7 @@ impl ControllerLoop {
                 self.select(Some(id)).await;
             }
             Command::ConsumeUiRequest(number) => {
-                self.view.ui_requests.retain(|r| r.number != number);
+                self.view.shell.ui_requests.retain(|r| r.number != number);
                 self.dirty = true;
             }
             Command::Request(request) => {
@@ -1111,13 +1001,15 @@ impl ControllerLoop {
             Command::Handoff(request) => self.handoff(request),
             Command::LoadModels { key, refresh } => self.load_models(key, refresh),
             Command::ResumePowerPause(generation) => {
-                if self.view.power_paused && self.view.power_pause_generation == generation {
+                if self.view.shell.power_paused
+                    && self.view.shell.power_pause_generation == generation
+                {
                     match self.backend.resume_power_pause() {
                         Ok(()) => {
-                            self.view.power_paused = false;
-                            self.view.notice = "Reconnecting at your request…".into();
+                            self.view.shell.power_paused = false;
+                            self.view.shell.notice = "Reconnecting at your request…".into();
                         }
-                        Err(error) => self.view.notice = error.to_string(),
+                        Err(error) => self.view.shell.notice = error.to_string(),
                     }
                     self.dirty = true;
                 }
@@ -1127,7 +1019,7 @@ impl ControllerLoop {
                 if watch != self.hosts_watch {
                     self.hosts_watch = watch;
                     if !watch {
-                        self.view.hosts_live = Default::default();
+                        self.view.topology.hosts_live = Default::default();
                         self.dirty = true;
                     }
                     self.subscribe().await;
@@ -1136,16 +1028,17 @@ impl ControllerLoop {
             Command::Terminal(command) => self.terminal(command).await,
             Command::ViewChild(target) => self.view_child(target).await,
             Command::LoadOlder => {
-                if self.view.transcript.has_older
+                if self.view.conversation.transcript.has_older
                     && !self.conversation_pending
                     && !self.older_pending()
                 {
-                    self.view.loading_older = true;
+                    self.view.conversation.loading_older = true;
                     // Ask for the page before the window held; without a
                     // cursor (an older hub, or a window no longer held whole)
                     // re-read a larger window instead.
                     match self
                         .view
+                        .conversation
                         .transcript
                         .page_cursor()
                         .filter(|_| self.cursor_paging)
@@ -1160,9 +1053,10 @@ impl ControllerLoop {
                 }
             }
             Command::Refresh => {
-                self.view.loading = self.view.connected && self.view.selected.is_some();
+                self.view.conversation.loading =
+                    self.view.shell.connected && self.view.sessions.selected.is_some();
                 self.fetch_fleet();
-                if self.view.child.is_some() {
+                if self.view.sessions.child.is_some() {
                     self.fetch_child();
                 } else {
                     self.fetch_conversation();
@@ -1201,7 +1095,7 @@ impl ControllerLoop {
     /// Sends the latest view, replacing it even when no window is open.
     fn publish(&mut self, updates: &tokio::sync::watch::Sender<Arc<View>>) {
         if self.fleet_dirty {
-            self.view.sessions = self.session_list();
+            self.view.sessions.roster = self.session_list();
             self.fleet_dirty = false;
         }
         self.reconcile_messages();
@@ -1223,8 +1117,8 @@ impl ControllerLoop {
         for catalog in self.catalogs.values_mut().filter(claude) {
             crate::launch::relabel_claude_models(&mut catalog.models);
         }
-        if self.view.catalog.key.provider.is_claude() {
-            crate::launch::relabel_claude_models(&mut self.view.catalog.models);
+        if self.view.launch.catalog.key.provider.is_claude() {
+            crate::launch::relabel_claude_models(&mut self.view.launch.catalog.models);
         }
     }
 
@@ -1250,7 +1144,7 @@ impl ControllerLoop {
     /// Once a second: slow fleet and usage reads, terminal keepalives, and
     /// conversation polling where there is no push feed.
     fn maintain(&mut self) {
-        if !self.view.connected {
+        if !self.view.shell.connected {
             return;
         }
         if self.last_fleet.elapsed() >= Duration::from_secs(30) {
@@ -1273,7 +1167,7 @@ impl ControllerLoop {
         } else {
             Duration::from_secs(1)
         };
-        if self.view.child.is_some() {
+        if self.view.sessions.child.is_some() {
             // Subagent transcripts have no push feed: poll while it runs.
             if self.child_running() && self.last_child.elapsed() >= Duration::from_secs(2) {
                 self.fetch_child();
@@ -1284,13 +1178,13 @@ impl ControllerLoop {
     }
 
     fn reconcile_messages(&mut self) {
-        if self.view.loading {
+        if self.view.conversation.loading {
             return;
         }
-        let rows = &self.view.transcript.rows;
+        let rows = &self.view.conversation.transcript.rows;
         let mut consumed_through: Option<usize> = None;
-        self.view.pending_messages.retain_mut(|pending| {
-            if self.view.selected.as_ref() != Some(&pending.session) {
+        self.view.sessions.pending_messages.retain_mut(|pending| {
+            if self.view.sessions.selected.as_ref() != Some(&pending.session) {
                 return true;
             }
             let start = match &pending.before {
@@ -1322,7 +1216,7 @@ impl ControllerLoop {
 
     fn request(&mut self, request: crate::features::Request) {
         if let crate::features::Request::SubagentHistory { session, agent } = &request
-            && (self.view.selected.as_ref() != Some(session)
+            && (self.view.sessions.selected.as_ref() != Some(session)
                 || !self.sessions.get(session).is_some_and(|parent| {
                     parent.subagents.as_array().is_some_and(|children| {
                         children
@@ -1334,7 +1228,7 @@ impl ControllerLoop {
             return;
         }
         if request.method().is_some_and(|m| !self.view.may_call(m))
-            || !self.view.connected && request.method().is_some()
+            || !self.view.shell.connected && request.method().is_some()
         {
             return;
         }
@@ -1450,12 +1344,12 @@ impl ControllerLoop {
         if !key.provider.launchable() {
             return;
         }
-        if self.view.catalog.key != key {
+        if self.view.launch.catalog.key != key {
             if let Some(abort) = self.catalog_abort.take() {
                 abort.abort();
             }
             self.catalog_number += 1;
-            self.view.catalog = match self.catalogs.get(&key.provider) {
+            self.view.launch.catalog = match self.catalogs.get(&key.provider) {
                 Some(known) => Catalog {
                     key: key.clone(),
                     loading: false,
@@ -1471,16 +1365,16 @@ impl ControllerLoop {
         // A reused list must not hide an unusable folder: the form still has
         // to say it is wrong instead of offering models for it.
         if !key.provider.is_claude() && !key.cwd.is_empty() && !absolute_directory(&key.cwd) {
-            self.view.catalog.error =
+            self.view.launch.catalog.error =
                 Some("Enter an absolute project directory to load models.".into());
-            self.view.catalog.loading = false;
+            self.view.launch.catalog.loading = false;
             self.dirty = true;
             return;
         }
-        if self.view.catalog.loading
+        if self.view.launch.catalog.loading
             || (!refresh
-                && self.view.catalog.error.is_none()
-                && !self.view.catalog.models.is_empty())
+                && self.view.launch.catalog.error.is_none()
+                && !self.view.launch.catalog.models.is_empty())
         {
             return;
         }
@@ -1488,14 +1382,14 @@ impl ControllerLoop {
         if let Some(abort) = self.catalog_abort.take() {
             abort.abort();
         }
-        self.view.catalog.error = None;
+        self.view.launch.catalog.error = None;
         self.dirty = true;
-        if !self.view.connected
+        if !self.view.shell.connected
             || (!key.provider.is_claude() && !key.cwd.is_empty() && !absolute_directory(&key.cwd))
         {
-            self.view.catalog.loading = false;
-            self.view.catalog.error = Some(
-                if !self.view.connected {
+            self.view.launch.catalog.loading = false;
+            self.view.launch.catalog.error = Some(
+                if !self.view.shell.connected {
                     "Connect to the hub to load models."
                 } else {
                     "Enter an absolute project directory to load models."
@@ -1504,7 +1398,7 @@ impl ControllerLoop {
             );
             return;
         }
-        self.view.catalog.loading = true;
+        self.view.launch.catalog.loading = true;
         let backend = self.backend.clone();
         let epoch = self.epoch;
         let number = self.catalog_number;
@@ -1520,11 +1414,11 @@ impl ControllerLoop {
     }
 
     fn fetch_fleet(&mut self) {
-        if !self.view.connected || self.fleet_pending {
+        if !self.view.shell.connected || self.fleet_pending {
             return;
         }
         self.fleet_pending = true;
-        self.view.sessions_loading = true;
+        self.view.sessions.loading = true;
         self.dirty = true;
         self.fleet_overlay.clear();
         self.last_fleet = Instant::now();
@@ -1541,7 +1435,7 @@ impl ControllerLoop {
     /// re-reads every account instead of serving its cached report, and the
     /// request goes out even while a routine poll is in flight.
     fn fetch_usage(&mut self, refresh: bool) {
-        if !self.view.connected || (self.usage_pending && !refresh) {
+        if !self.view.shell.connected || (self.usage_pending && !refresh) {
             return;
         }
         self.usage_pending = true;
@@ -1559,7 +1453,7 @@ impl ControllerLoop {
     }
 
     fn fetch_installed(&mut self) {
-        if !self.view.connected || self.installed_pending {
+        if !self.view.shell.connected || self.installed_pending {
             return;
         }
         self.installed_pending = true;
@@ -1575,7 +1469,7 @@ impl ControllerLoop {
     }
 
     fn child_running(&self) -> bool {
-        let Some(target) = &self.view.child else {
+        let Some(target) = &self.view.sessions.child else {
             return false;
         };
         self.sessions
@@ -1600,10 +1494,10 @@ impl ControllerLoop {
     }
 
     fn fetch_child(&mut self) {
-        let Some(target) = self.view.child.clone() else {
+        let Some(target) = self.view.sessions.child.clone() else {
             return;
         };
-        if !self.view.connected || self.child_pending {
+        if !self.view.shell.connected || self.child_pending {
             return;
         }
         self.child_pending = true;
@@ -1627,32 +1521,32 @@ impl ControllerLoop {
     /// from an earlier switch shows at once; the read still runs and folds
     /// into it with the same identity-stable keys as a reseed.
     async fn view_child(&mut self, target: Option<ChildTarget>) {
-        if target == self.view.child {
+        if target == self.view.sessions.child {
             return;
         }
         let other_parent = target
             .as_ref()
-            .filter(|t| self.view.selected.as_ref() != Some(&t.parent));
+            .filter(|t| self.view.sessions.selected.as_ref() != Some(&t.parent));
         if other_parent.is_some_and(|t| !self.sessions.contains_key(&t.parent)) {
             return;
         }
         self.hold_transcript();
         if let Some(target) = &target
-            && self.view.selected.as_ref() != Some(&target.parent)
+            && self.view.sessions.selected.as_ref() != Some(&target.parent)
         {
             self.select(Some(target.parent.clone())).await;
         }
         let entering = target.is_some();
         let held = self.take_held(target.as_ref());
         self.selection += 1;
-        self.view.child = target;
+        self.view.sessions.child = target;
         self.child_seen = None;
-        self.view.loading = held.is_none();
-        self.view.loading_older = false;
+        self.view.conversation.loading = held.is_none();
+        self.view.conversation.loading_older = false;
         if !entering {
             self.conversation_limit = held.as_ref().map_or(CONVERSATION_PAGE, |h| h.limit);
         }
-        self.view.transcript = held.map(|h| h.transcript).unwrap_or_default();
+        self.view.conversation.transcript = held.map(|h| h.transcript).unwrap_or_default();
         self.conversation_pending = false;
         self.child_pending = false;
         self.buffered.clear();
@@ -1667,17 +1561,17 @@ impl ControllerLoop {
 
     /// Keep the settled transcript being left by a parent/child switch.
     fn hold_transcript(&mut self) {
-        if self.view.loading || self.view.transcript.seq.is_none() {
+        if self.view.conversation.loading || self.view.conversation.transcript.seq.is_none() {
             return;
         }
         let held = Held {
             epoch: self.epoch,
-            transcript: self.view.transcript.clone(),
+            transcript: self.view.conversation.transcript.clone(),
             limit: self.conversation_limit,
         };
-        match self.view.child.clone() {
+        match self.view.sessions.child.clone() {
             None => {
-                if let Some(id) = self.view.selected.clone() {
+                if let Some(id) = self.view.sessions.selected.clone() {
                     self.held_parent = Some((id, held));
                 }
             }
@@ -1711,7 +1605,7 @@ impl ControllerLoop {
             None => self
                 .held_parent
                 .take()
-                .filter(|(id, _)| self.view.selected.as_ref() == Some(id))
+                .filter(|(id, _)| self.view.sessions.selected.as_ref() == Some(id))
                 .map(|(_, h)| h),
         };
         held.filter(|h| h.epoch == epoch)
@@ -1724,12 +1618,12 @@ impl ControllerLoop {
     /// Read the page just older than the window held. Live deltas keep
     /// applying meanwhile: the page lands in front and moves no cursor.
     fn fetch_older(&mut self, before: u64) {
-        if !self.view.connected || self.view.child.is_some() {
-            self.view.loading_older = false;
+        if !self.view.shell.connected || self.view.sessions.child.is_some() {
+            self.view.conversation.loading_older = false;
             return;
         }
-        let Some(id) = self.view.selected.clone() else {
-            self.view.loading_older = false;
+        let Some(id) = self.view.sessions.selected.clone() else {
+            self.view.conversation.loading_older = false;
             return;
         };
         let backend = self.backend.clone();
@@ -1749,10 +1643,13 @@ impl ControllerLoop {
     }
 
     fn fetch_conversation(&mut self) {
-        if !self.view.connected || self.conversation_pending || self.view.child.is_some() {
+        if !self.view.shell.connected
+            || self.conversation_pending
+            || self.view.sessions.child.is_some()
+        {
             return;
         }
-        let Some(id) = self.view.selected.clone() else {
+        let Some(id) = self.view.sessions.selected.clone() else {
             return;
         };
         self.conversation_pending = true;
@@ -1780,10 +1677,11 @@ impl ControllerLoop {
         // Re-selecting the shown conversation (a reconnect, or an event-stream
         // lag reconciliation) re-reads it behind the rows already on screen
         // instead of blanking a reply mid-stream.
-        let keep = id.is_some() && self.view.selected == id && self.view.child.is_none();
+        let keep =
+            id.is_some() && self.view.sessions.selected == id && self.view.sessions.child.is_none();
         self.selection += 1;
-        self.view.selected = id;
-        self.view.child = None;
+        self.view.sessions.selected = id;
+        self.view.sessions.child = None;
         self.child_pending = false;
         self.child_seen = None;
         for key in [
@@ -1800,11 +1698,12 @@ impl ControllerLoop {
             }
         }
         if !keep {
-            self.view.transcript = Transcript::default();
+            self.view.conversation.transcript = Transcript::default();
             self.conversation_limit = CONVERSATION_PAGE;
         }
-        self.view.loading = self.view.selected.is_some() && self.view.transcript.rows.is_empty();
-        self.view.loading_older = false;
+        self.view.conversation.loading = self.view.sessions.selected.is_some()
+            && self.view.conversation.transcript.rows.is_empty();
+        self.view.conversation.loading_older = false;
         self.conversation_pending = false;
         self.push_ready = false;
         self.buffered.clear();
@@ -1823,14 +1722,15 @@ impl ControllerLoop {
         if !self.archive_resync
             && self
                 .view
-                .session_archive
+                .sessions
+                .archive
                 .as_ref()
                 .is_some_and(|held| held["version"].as_i64().unwrap_or(0) >= version)
         {
             return;
         }
         self.archive_resync = false;
-        self.view.session_archive = Some(Arc::new(document));
+        self.view.sessions.archive = Some(Arc::new(document));
         self.dirty = true;
     }
 
@@ -1844,14 +1744,15 @@ impl ControllerLoop {
         if !self.unseen_resync
             && self
                 .view
-                .session_unseen
+                .sessions
+                .unseen
                 .as_ref()
                 .is_some_and(|held| held["version"].as_i64().unwrap_or(0) >= version)
         {
             return;
         }
         self.unseen_resync = false;
-        self.view.session_unseen = Some(Arc::new(document));
+        self.view.sessions.unseen = Some(Arc::new(document));
         self.dirty = true;
     }
 
@@ -1866,14 +1767,15 @@ impl ControllerLoop {
         if !self.open_resync
             && self
                 .view
-                .session_open
+                .sessions
+                .open
                 .as_ref()
                 .is_some_and(|held| held["version"].as_i64().unwrap_or(0) >= version)
         {
             return;
         }
         self.open_resync = false;
-        self.view.session_open = Some(Arc::new(document));
+        self.view.sessions.open = Some(Arc::new(document));
         self.dirty = true;
     }
 
@@ -1962,32 +1864,32 @@ impl ControllerLoop {
         self.epoch += 1;
         // The hub that guessed the alias versions is gone; its guesses go too.
         crate::launch::model_catalog::forget_alias_guesses();
-        self.view.connected = false;
-        self.view.ui_requests.clear();
+        self.view.shell.connected = false;
+        self.view.shell.ui_requests.clear();
         for state in self.view.requests.values_mut() {
             if state.loading {
                 state.loading = false;
                 state.error = Some("Connection lost. Check the result before retrying.".into());
             }
         }
-        self.view.catalog.loading = false;
-        self.view.catalog.error = Some("Hub disconnected. Reconnect to load models.".into());
+        self.view.launch.catalog.loading = false;
+        self.view.launch.catalog.error = Some("Hub disconnected. Reconnect to load models.".into());
         self.terminals_disconnected();
-        self.view.loading = false;
-        self.view.sessions_loading = false;
-        self.view.power_paused = power_paused;
+        self.view.conversation.loading = false;
+        self.view.sessions.loading = false;
+        self.view.shell.power_paused = power_paused;
         if power_paused {
-            self.view.power_pause_generation = self.epoch;
+            self.view.shell.power_pause_generation = self.epoch;
         }
-        self.view.notice = if power_paused {
-            if self.view.can_resume_power_pause {
+        self.view.shell.notice = if power_paused {
+            if self.view.shell.can_resume_power_pause {
                 "Server requested a reconnect pause. Reconnect when you want to inspect or wake it."
                     .into()
             } else {
                 "Local hub connection is paused. Restart it through its owning host when ready."
                     .into()
             }
-        } else if self.view.can_resume_power_pause {
+        } else if self.view.shell.can_resume_power_pause {
             format!("{reason}. Reconnecting…")
         } else {
             reason
@@ -2006,10 +1908,10 @@ impl ControllerLoop {
                 self.archive_resync = true;
                 self.open_resync = true;
                 self.unseen_resync = true;
-                self.view.connected = true;
-                self.view.methods = self.backend.methods().map(Arc::new);
-                self.view.power_paused = false;
-                self.view.notice.clear();
+                self.view.shell.connected = true;
+                self.view.shell.methods = self.backend.methods().map(Arc::new);
+                self.view.shell.power_paused = false;
+                self.view.shell.notice.clear();
                 self.fleet_pending = false;
                 self.conversation_pending = false;
                 self.usage_pending = false;
@@ -2035,8 +1937,8 @@ impl ControllerLoop {
                     self.request(crate::features::Request::Hosts);
                     self.request(crate::features::Request::ProjectLinks);
                 }
-                let child = self.view.child.clone();
-                self.select(self.view.selected.clone()).await;
+                let child = self.view.sessions.child.clone();
+                self.select(self.view.sessions.selected.clone()).await;
                 if child.is_some() {
                     self.view_child(child).await;
                 }
@@ -2048,7 +1950,12 @@ impl ControllerLoop {
                 // Host and queue events, this hub's and forwarded peers', only
                 // feed the Hosts view; they own nothing locally.
                 if topic.starts_with("host.") || topic.starts_with("queue.") {
-                    if self.hosts_watch && self.view.hosts_live.apply(&topic, hub.as_deref(), &data)
+                    if self.hosts_watch
+                        && self
+                            .view
+                            .topology
+                            .hosts_live
+                            .apply(&topic, hub.as_deref(), &data)
                     {
                         self.dirty = true;
                     }
@@ -2100,8 +2007,8 @@ impl ControllerLoop {
                     self.apply_open(&data);
                 } else if topic == events::SESSION_SEEN_CHANGED {
                     self.apply_unseen(&data);
-                } else if self.view.child.is_none()
-                    && self.view.selected.as_ref().is_some_and(|id| {
+                } else if self.view.sessions.child.is_none()
+                    && self.view.sessions.selected.as_ref().is_some_and(|id| {
                         topic == format!("{}{id}", events::AGENT_CONVERSATION_PREFIX)
                     })
                 {
@@ -2117,10 +2024,11 @@ impl ControllerLoop {
     fn queue_ui_request(&mut self, topic: &str, data: &Value) {
         match crate::shell::ui_requests::parse(topic, data) {
             Ok(Some((intent, payload)))
-                if self.view.ui_requests.len() < crate::shell::ui_requests::MAX_PENDING =>
+                if self.view.shell.ui_requests.len() < crate::shell::ui_requests::MAX_PENDING =>
             {
                 self.action_number += 1;
                 self.view
+                    .shell
                     .ui_requests
                     .push(crate::shell::ui_requests::Request {
                         number: self.action_number,
@@ -2129,10 +2037,10 @@ impl ControllerLoop {
                     });
             }
             Ok(Some(_)) => {
-                self.view.ui_request_warning =
+                self.view.shell.ui_request_warning =
                     "UI request queue is full; the new request was not applied.".into()
             }
-            Err(error) => self.view.ui_request_warning = error.to_string(),
+            Err(error) => self.view.shell.ui_request_warning = error.to_string(),
             Ok(None) => (),
         }
     }
@@ -2230,9 +2138,12 @@ impl ControllerLoop {
                     // Keep a streaming reply moving while the read is in
                     // flight. The read's snapshot replaces this, then the
                     // held deltas are folded onto it again.
-                    if !self.view.loading {
+                    if !self.view.conversation.loading {
                         let streaming = self.streaming();
-                        self.view.transcript.delta(delta.clone(), streaming);
+                        self.view
+                            .conversation
+                            .transcript
+                            .delta(delta.clone(), streaming);
                     }
                     if !self.resync_after_read {
                         self.buffered_bytes += size;
@@ -2255,9 +2166,15 @@ impl ControllerLoop {
                 // may be processed after it here. Always read after
                 // resets, including when no read appears pending.
                 if delta.reset {
-                    self.view.loading = true;
+                    self.view.conversation.loading = true;
                     self.fetch_conversation();
-                } else if self.view.transcript.delta(delta, self.streaming()) == Fold::Gap {
+                } else if self
+                    .view
+                    .conversation
+                    .transcript
+                    .delta(delta, self.streaming())
+                    == Fold::Gap
+                {
                     self.fetch_conversation();
                 }
             }
@@ -2266,6 +2183,7 @@ impl ControllerLoop {
 
     fn streaming(&self) -> bool {
         self.view
+            .sessions
             .selected
             .as_ref()
             .and_then(|id| self.sessions.get(id))
@@ -2273,13 +2191,13 @@ impl ControllerLoop {
     }
 
     fn act(&mut self, session: SessionId, action: Action) {
-        if self.view.busy {
+        if self.view.shell.busy {
             return;
         }
         self.action_number += 1;
         let number = self.action_number;
-        let valid = self.view.connected
-            && self.view.selected.as_ref() == Some(&session)
+        let valid = self.view.shell.connected
+            && self.view.sessions.selected.as_ref() == Some(&session)
             && self.view.may_call(action.method())
             && self.sessions.get(&session).is_some_and(|s| {
                 (!s.stopped()
@@ -2330,10 +2248,12 @@ impl ControllerLoop {
                             s.questions.is_some() && !text.trim().is_empty() && text.len() <= 65536
                         }
                         Action::Send(text) | Action::SendNow(text) => {
-                            !self.view.loading && !text.trim().is_empty() && text.len() <= 65536
+                            !self.view.conversation.loading
+                                && !text.trim().is_empty()
+                                && text.len() <= 65536
                         }
                         Action::SendImages { text, images, .. } => {
-                            !self.view.loading
+                            !self.view.conversation.loading
                                 && !text.trim().is_empty()
                                 && text.len() <= 65536
                                 && !images.is_empty()
@@ -2369,7 +2289,7 @@ impl ControllerLoop {
                     }
             });
         if !valid {
-            self.view.receipt = Some(ActionReceipt {
+            self.view.sessions.receipt = Some(ActionReceipt {
                 number,
                 session,
                 action,
@@ -2379,12 +2299,12 @@ impl ControllerLoop {
             });
         } else {
             if let Some(text) = action.sent_text() {
-                if self.view.pending_messages.len() >= 32 {
-                    self.view.receipt = Some(ActionReceipt { number, session, action, error: Some("Too many unacknowledged messages; wait for delivery before sending more".into()) });
+                if self.view.sessions.pending_messages.len() >= 32 {
+                    self.view.sessions.receipt = Some(ActionReceipt { number, session, action, error: Some("Too many unacknowledged messages; wait for delivery before sending more".into()) });
                     self.dirty = true;
                     return;
                 }
-                let rows = &self.view.transcript.rows;
+                let rows = &self.view.conversation.transcript.rows;
                 let before = rows
                     .iter()
                     .rposition(|r| r.role == "You")
@@ -2392,10 +2312,11 @@ impl ControllerLoop {
                 let steered = self.sessions.get(&session).is_some_and(Session::busy)
                     || self
                         .view
+                        .sessions
                         .pending_messages
                         .iter()
                         .any(|p| p.session == session);
-                self.view.pending_messages.push(PendingMessage {
+                self.view.sessions.pending_messages.push(PendingMessage {
                     number,
                     session: session.clone(),
                     text: text.to_owned(),
@@ -2410,7 +2331,7 @@ impl ControllerLoop {
                     before,
                 });
             }
-            self.view.busy = true;
+            self.view.shell.busy = true;
             let backend = self.backend.clone();
             let stream = self
                 .sessions
@@ -2425,25 +2346,25 @@ impl ControllerLoop {
     }
 
     fn create(&mut self, request: NewSession) {
-        if self.view.creating {
+        if self.view.launch.creating {
             return;
         }
         self.action_number += 1;
         let number = self.action_number;
         let params = request.params().and_then(|params| {
             anyhow::ensure!(
-                self.view.connected,
+                self.view.shell.connected,
                 "Hub disconnected; session was not created"
             );
             anyhow::ensure!(
-                self.view.handoff.is_none(),
+                self.view.launch.handoff.is_none(),
                 "A handoff is preparing a new session; start this one when it finishes"
             );
             Ok(params)
         });
         match params {
             Err(error) => {
-                self.view.spawn_receipt = Some(SpawnReceipt {
+                self.view.launch.spawn_receipt = Some(SpawnReceipt {
                     number,
                     session: None,
                     error: Some(error.to_string()),
@@ -2451,7 +2372,7 @@ impl ControllerLoop {
                 });
             }
             Ok(params) => {
-                self.view.creating = true;
+                self.view.launch.creating = true;
                 let backend = self.backend.clone();
                 self.push_in_flight(Box::pin(async move {
                     let result = backend.spawn(params).await;
@@ -2471,11 +2392,11 @@ impl ControllerLoop {
         // Refused with a receipt rather than dropped, so the asking window
         // never waits on a handoff that will not happen. The running one
         // keeps its progress (`finish_handoff` matches by number).
-        let checked = if self.view.handoff.is_some() || self.view.creating {
+        let checked = if self.view.launch.handoff.is_some() || self.view.launch.creating {
             Err(anyhow!(
                 "Another handoff or launch is already in progress; nothing new was started"
             ))
-        } else if !self.view.connected {
+        } else if !self.view.shell.connected {
             Err(anyhow!("Hub disconnected; nothing was started"))
         } else {
             match self.sessions.get(&request.source) {
@@ -2495,7 +2416,7 @@ impl ControllerLoop {
             );
             return;
         }
-        self.view.handoff = Some(crate::launch::handoff::Progress {
+        self.view.launch.handoff = Some(crate::launch::handoff::Progress {
             number,
             source: request.source.clone(),
             provider: request.successor.provider.clone(),
@@ -2521,11 +2442,12 @@ impl ControllerLoop {
     ) {
         if self
             .view
+            .launch
             .handoff
             .as_ref()
             .is_some_and(|p| p.number == number)
         {
-            self.view.handoff = None;
+            self.view.launch.handoff = None;
         }
         let receipt = crate::launch::handoff::HandoffReceipt {
             number,
@@ -2535,8 +2457,8 @@ impl ControllerLoop {
             brief,
             error,
         };
-        self.view.notice = receipt.summary();
-        self.view.handoff_receipt = Some(receipt);
+        self.view.shell.notice = receipt.summary();
+        self.view.launch.handoff_receipt = Some(receipt);
         self.dirty = true;
     }
 
@@ -2564,12 +2486,13 @@ impl ControllerLoop {
                     && value["revision"].as_u64().unwrap_or(0)
                         > self
                             .view
-                            .project_registry
+                            .workspace
+                            .registry
                             .as_ref()
                             .and_then(|v| v["revision"].as_u64())
                             .unwrap_or(0)
                 {
-                    self.view.project_registry = Some(value.clone());
+                    self.view.workspace.registry = Some(value.clone());
                 }
                 if matches!(key, "archive" | "archive-set") && error.is_none() {
                     self.apply_archive(&value);
@@ -2588,7 +2511,7 @@ impl ControllerLoop {
                 // A fresh Hosts snapshot already shows what events reported.
                 if matches!(key, "hosts" | "host-action") && error.is_none() {
                     let snapshot = crate::topology::hosts::Snapshot::parse(&value);
-                    self.view.hosts_live.settle(&snapshot);
+                    self.view.topology.hosts_live.settle(&snapshot);
                 }
                 // A saved or removed link changes what the matrix resolves.
                 if key == "link-action" && error.is_none() && self.hosts_watch {
@@ -2630,32 +2553,36 @@ impl ControllerLoop {
                     // Like a spawn: a fleet read served before the hub lists
                     // the fork must not drop it.
                     self.created_row = Some(row);
-                    self.view.notice = format!("Forked from {}", source.title());
+                    self.view.shell.notice = format!("Forked from {}", source.title());
                     self.select(Some(id)).await;
                     self.fetch_fleet();
                 }
                 if let crate::features::Request::SetArchive { session, archived } = &request {
-                    self.view.archive_receipts.push_back(ArchiveReceipt {
-                        number,
-                        session: session.clone(),
-                        archived: *archived,
-                        error: error.clone(),
-                    });
-                    if self.view.archive_receipts.len() > 128 {
-                        self.view.archive_receipts.pop_front();
+                    self.view
+                        .sessions
+                        .archive_receipts
+                        .push_back(ArchiveReceipt {
+                            number,
+                            session: session.clone(),
+                            archived: *archived,
+                            error: error.clone(),
+                        });
+                    if self.view.sessions.archive_receipts.len() > 128 {
+                        self.view.sessions.archive_receipts.pop_front();
                     }
                 }
                 if let crate::features::Request::TouchProject { path, at } = &request {
                     self.view
-                        .project_touch_receipts
+                        .workspace
+                        .touch_receipts
                         .push_back(ProjectTouchReceipt {
                             number,
                             path: path.clone(),
                             at: *at,
                             error: error.clone(),
                         });
-                    if self.view.project_touch_receipts.len() > 128 {
-                        self.view.project_touch_receipts.pop_front();
+                    if self.view.workspace.touch_receipts.len() > 128 {
+                        self.view.workspace.touch_receipts.pop_front();
                     }
                 }
                 self.view.requests.insert(
@@ -2673,18 +2600,18 @@ impl ControllerLoop {
                 if epoch != self.epoch || number != self.catalog_number {
                     return;
                 }
-                self.view.catalog.loading = false;
+                self.view.launch.catalog.loading = false;
                 match result {
                     Ok(models) if !models.is_empty() => {
-                        self.view.catalog.models = models;
-                        self.view.catalog.error = None;
+                        self.view.launch.catalog.models = models;
+                        self.view.launch.catalog.error = None;
                         self.catalogs.insert(
-                            self.view.catalog.key.provider.clone(),
-                            self.view.catalog.clone(),
+                            self.view.launch.catalog.key.provider.clone(),
+                            self.view.launch.catalog.clone(),
                         );
                     }
-                    Ok(_) => self.view.catalog.error = Some("No models returned. Use the provider default, enter a custom model, or retry.".into()),
-                    Err(error) => self.view.catalog.error = Some(format!("Could not load models: {error}")),
+                    Ok(_) => self.view.launch.catalog.error = Some("No models returned. Use the provider default, enter a custom model, or retry.".into()),
+                    Err(error) => self.view.launch.catalog.error = Some(format!("Could not load models: {error}")),
                 }
             }
             // Only the hub still connected seeds the alias versions; a late
@@ -2702,6 +2629,7 @@ impl ControllerLoop {
             Completion::HandoffBrief(number, request, result) => {
                 if self
                     .view
+                    .launch
                     .handoff
                     .as_ref()
                     .is_none_or(|p| p.number != number)
@@ -2726,8 +2654,8 @@ impl ControllerLoop {
                 // Launch checks again: the connection may have dropped while
                 // the source agent was writing.
                 let params = request.successor.params().and_then(|params| {
-                    anyhow::ensure!(self.view.connected, "the hub disconnected");
-                    anyhow::ensure!(!self.view.creating, "another launch is in progress");
+                    anyhow::ensure!(self.view.shell.connected, "the hub disconnected");
+                    anyhow::ensure!(!self.view.launch.creating, "another launch is in progress");
                     Ok(params)
                 });
                 match params {
@@ -2741,10 +2669,10 @@ impl ControllerLoop {
                         );
                     }
                     Ok(params) => {
-                        if let Some(progress) = &mut self.view.handoff {
+                        if let Some(progress) = &mut self.view.launch.handoff {
                             progress.stage = crate::launch::handoff::Stage::Starting;
                         }
-                        self.view.creating = true;
+                        self.view.launch.creating = true;
                         let backend = self.backend.clone();
                         let spawn = HandoffSpawn {
                             source: request.source.clone(),
@@ -2758,7 +2686,7 @@ impl ControllerLoop {
                 }
             }
             Completion::Spawn(number, request, handoff, result) => {
-                self.view.creating = false;
+                self.view.launch.creating = false;
                 let result = result.and_then(|value| {
                     anyhow::ensure!(value["sessionId"].as_str().is_some_and(|id| !id.is_empty()),
                         "Spawn returned no session ID; outcome unknown. Refresh sessions before retrying");
@@ -2789,12 +2717,12 @@ impl ControllerLoop {
                         }
                         self.created_row = Some(row);
                         self.select(Some(id.clone())).await;
-                        self.view.notice = if unsent_message.is_some() {
+                        self.view.shell.notice = if unsent_message.is_some() {
                             "Session created. Initial message delivery was not confirmed; check the conversation before sending the retained draft.".into()
                         } else {
                             "Session created".into()
                         };
-                        self.view.spawn_receipt = Some(SpawnReceipt {
+                        self.view.launch.spawn_receipt = Some(SpawnReceipt {
                             number,
                             session: Some(id.clone()),
                             error: None,
@@ -2822,7 +2750,7 @@ impl ControllerLoop {
                             Some(error.to_string()),
                         ),
                         None => {
-                            self.view.spawn_receipt = Some(SpawnReceipt {
+                            self.view.launch.spawn_receipt = Some(SpawnReceipt {
                                 number,
                                 session: None,
                                 error: Some(error.to_string()),
@@ -2836,8 +2764,8 @@ impl ControllerLoop {
                 if epoch == self.epoch && selection == self.selection =>
             {
                 self.child_pending = false;
-                let was_loading = std::mem::replace(&mut self.view.loading, false);
-                let Some(target) = self.view.child.clone() else {
+                let was_loading = std::mem::replace(&mut self.view.conversation.loading, false);
+                let Some(target) = self.view.sessions.child.clone() else {
                     return;
                 };
                 let snapshot = result.and_then(|value| {
@@ -2858,19 +2786,31 @@ impl ControllerLoop {
                         let seen = Some((snapshot.seq, snapshot.items.len()));
                         if seen == self.child_seen
                             && !was_loading
-                            && !self.view.notice.starts_with("Conversation unavailable:")
+                            && !self
+                                .view
+                                .shell
+                                .notice
+                                .starts_with("Conversation unavailable:")
                         {
                             return;
                         }
                         self.child_seen = seen;
                         // Same fold and identity-stable keys as a parent reseed,
                         // so polling keeps the reader's place.
-                        self.view.transcript.snapshot_for_transport(snapshot, false);
-                        if self.view.notice.starts_with("Conversation unavailable:") {
-                            self.view.notice.clear();
+                        self.view
+                            .conversation
+                            .transcript
+                            .snapshot_for_transport(snapshot, false);
+                        if self
+                            .view
+                            .shell
+                            .notice
+                            .starts_with("Conversation unavailable:")
+                        {
+                            self.view.shell.notice.clear();
                         }
                     }
-                    Err(e) => self.view.notice = format!("Conversation unavailable: {e}"),
+                    Err(e) => self.view.shell.notice = format!("Conversation unavailable: {e}"),
                 }
                 self.dirty = true;
             }
@@ -2884,18 +2824,18 @@ impl ControllerLoop {
                 let (usage, usage_error) = match result {
                     Ok(report) => (Some(report), None),
                     Err(error) => (
-                        self.view.usage.as_deref().cloned(),
+                        self.view.usage.report.as_deref().cloned(),
                         Some(crate::conversation::presentation::head(
                             &error.to_string(),
                             200,
                         )),
                     ),
                 };
-                if usage.as_ref() != self.view.usage.as_deref()
-                    || usage_error != self.view.usage_error
+                if usage.as_ref() != self.view.usage.report.as_deref()
+                    || usage_error != self.view.usage.error
                 {
-                    self.view.usage = usage.map(Arc::new);
-                    self.view.usage_error = usage_error;
+                    self.view.usage.report = usage.map(Arc::new);
+                    self.view.usage.error = usage_error;
                     self.dirty = true;
                 }
             }
@@ -2903,7 +2843,7 @@ impl ControllerLoop {
                 self.installed_pending = false;
                 // A failed check keeps the last answer; unknown never nags.
                 if let Ok(Value::Array(rows)) = result {
-                    self.view.installed = rows
+                    self.view.launch.installed = rows
                         .iter()
                         .filter_map(|row| {
                             Some((
@@ -2918,11 +2858,11 @@ impl ControllerLoop {
             Completion::Fleet(epoch, result) if epoch == self.epoch => {
                 self.fleet_pending = false;
                 self.log_first_reply("fleet", self.last_fleet);
-                self.view.sessions_loading = false;
+                self.view.sessions.loading = false;
                 match result {
                     Ok(Value::Array(rows)) => {
-                        if self.view.notice.starts_with("Sessions unavailable:") {
-                            self.view.notice.clear();
+                        if self.view.shell.notice.starts_with("Sessions unavailable:") {
+                            self.view.shell.notice.clear();
                         }
                         // The open session stays whatever its state: a read
                         // that omits it (a launch the hub has not listed yet,
@@ -2930,6 +2870,7 @@ impl ControllerLoop {
                         // must not pull the conversation out from under you.
                         let retained = self
                             .view
+                            .sessions
                             .selected
                             .as_ref()
                             .and_then(|id| self.sessions.get(id))
@@ -2963,6 +2904,7 @@ impl ControllerLoop {
                         // was retained above, so this never moves away from it.
                         if self
                             .view
+                            .sessions
                             .selected
                             .as_ref()
                             .is_none_or(|id| !self.sessions.contains_key(id))
@@ -2971,10 +2913,10 @@ impl ControllerLoop {
                         }
                     }
                     Ok(_) => {
-                        self.view.notice =
+                        self.view.shell.notice =
                             "Sessions unavailable: hub returned an invalid session list".into()
                     }
-                    Err(e) => self.view.notice = format!("Sessions unavailable: {e}"),
+                    Err(e) => self.view.shell.notice = format!("Sessions unavailable: {e}"),
                 }
             }
             Completion::Older(epoch, selection, before, result)
@@ -2987,7 +2929,7 @@ impl ControllerLoop {
                 if self.conversation_pending {
                     return;
                 }
-                self.view.loading_older = false;
+                self.view.conversation.loading_older = false;
                 let Ok(value) = result else {
                     return;
                 };
@@ -2996,18 +2938,19 @@ impl ControllerLoop {
                     // newest page. Page the old way from here on.
                     self.cursor_paging = false;
                     self.conversation_limit += CONVERSATION_PAGE;
-                    self.view.loading_older = true;
+                    self.view.conversation.loading_older = true;
                     self.fetch_conversation();
                     return;
                 }
                 let window_first_seq = value["window_first_seq"].as_u64();
                 if let Ok(page) = serde_json::from_value::<ConversationSnapshot>(value) {
                     let streaming = self.streaming();
-                    if self
-                        .view
-                        .transcript
-                        .prepend_page(page, before, window_first_seq, streaming)
-                    {
+                    if self.view.conversation.transcript.prepend_page(
+                        page,
+                        before,
+                        window_first_seq,
+                        streaming,
+                    ) {
                         // Reconciling reads re-read the window by size.
                         self.conversation_limit += CONVERSATION_PAGE;
                     }
@@ -3018,8 +2961,8 @@ impl ControllerLoop {
             {
                 self.conversation_pending = false;
                 self.log_first_reply("conversation", self.last_conversation);
-                self.view.loading = false;
-                self.view.loading_older = false;
+                self.view.conversation.loading = false;
+                self.view.conversation.loading_older = false;
                 let window_first_seq = result
                     .as_ref()
                     .ok()
@@ -3036,21 +2979,30 @@ impl ControllerLoop {
                         if self.resync_after_read {
                             // Only a reset hides the live transcript; an
                             // overflowed buffer re-reads behind the stream.
-                            self.view.loading |= self.reset_pending;
+                            self.view.conversation.loading |= self.reset_pending;
                             self.fetch_conversation();
                             self.dirty = true;
                             return;
                         }
                         let streaming = self.streaming();
-                        self.view
-                            .transcript
-                            .snapshot_page(snapshot, window_first_seq, streaming);
-                        if self.view.notice.starts_with("Conversation unavailable:") {
-                            self.view.notice.clear();
+                        self.view.conversation.transcript.snapshot_page(
+                            snapshot,
+                            window_first_seq,
+                            streaming,
+                        );
+                        if self
+                            .view
+                            .shell
+                            .notice
+                            .starts_with("Conversation unavailable:")
+                        {
+                            self.view.shell.notice.clear();
                         }
                         let mut gap = false;
                         for delta in self.buffered.drain(..) {
-                            if self.view.transcript.delta(delta, streaming) == Fold::Gap {
+                            if self.view.conversation.transcript.delta(delta, streaming)
+                                == Fold::Gap
+                            {
                                 gap = true;
                                 break;
                             }
@@ -3061,7 +3013,7 @@ impl ControllerLoop {
                     }
                     Err(e) => {
                         self.push_ready = false;
-                        self.view.notice = format!("Conversation unavailable: {e}");
+                        self.view.shell.notice = format!("Conversation unavailable: {e}");
                     }
                 }
             }
@@ -3082,7 +3034,7 @@ impl ControllerLoop {
                 }
             }
             Completion::Action(number, session, action, result) => {
-                self.view.busy = false;
+                self.view.shell.busy = false;
                 let queued = result
                     .as_ref()
                     .is_ok_and(|v| v["queued"] == true || v["disposition"] == "queued");
@@ -3092,7 +3044,7 @@ impl ControllerLoop {
                         .map(|interrupt| {
                             interrupt.notice(|uuid| {
                                 self.view
-                                    .transcript
+                                    .conversation.transcript
                                     .rows
                                     .iter()
                                     .rev()
@@ -3100,7 +3052,7 @@ impl ControllerLoop {
                                     .map(|r| r.text.clone())
                                     .or_else(|| {
                                         self.view
-                                            .pending_messages
+                                            .sessions.pending_messages
                                             .iter()
                                             .find(|p| p.uuid.as_deref() == Some(uuid))
                                             .map(|p| p.text.clone())
@@ -3140,9 +3092,13 @@ impl ControllerLoop {
                     .err()
                     .map(|e| e.to_string());
                 if error.is_some() {
-                    self.view.pending_messages.retain(|p| p.number != number);
+                    self.view
+                        .sessions
+                        .pending_messages
+                        .retain(|p| p.number != number);
                 } else if let Some(pending) = self
                     .view
+                    .sessions
                     .pending_messages
                     .iter_mut()
                     .find(|p| p.number == number)
@@ -3182,7 +3138,7 @@ impl ControllerLoop {
                     Action::Queue(op) => op.failure(&error),
                     _ => error,
                 });
-                self.view.notice = error.clone().unwrap_or_else(|| {
+                self.view.shell.notice = error.clone().unwrap_or_else(|| {
                     if queued && action.sent_text().is_none() {
                         "Change queued; the provider will apply it when ready".into()
                     } else {
@@ -3227,7 +3183,7 @@ impl ControllerLoop {
                         }
                     }
                 });
-                self.view.receipt = Some(ActionReceipt {
+                self.view.sessions.receipt = Some(ActionReceipt {
                     number,
                     session,
                     action,
@@ -3280,7 +3236,7 @@ impl ControllerLoop {
             topics.insert("queue.*".into());
             topics.insert("projects.*".into());
         }
-        if let Some(id) = &self.view.selected {
+        if let Some(id) = &self.view.sessions.selected {
             topics.insert(format!("{}{id}", events::AGENT_CONVERSATION_PREFIX));
         }
         let mut streaming = false;
@@ -3302,12 +3258,15 @@ impl ControllerLoop {
         agent: &str,
         f: impl FnOnce(&mut crate::sessions::terminal::Terminal),
     ) {
-        let entry = self.view.terminals.entry(agent.into()).or_insert_with(|| {
-            crate::sessions::terminal::Terminal {
+        let entry = self
+            .view
+            .sessions
+            .terminals
+            .entry(agent.into())
+            .or_insert_with(|| crate::sessions::terminal::Terminal {
                 agent: agent.to_owned(),
                 ..Default::default()
-            }
-        });
+            });
         f(entry);
         self.dirty = true;
     }
@@ -3380,7 +3339,7 @@ impl ControllerLoop {
                     shell.size = (cols, rows);
                     shell.resize_pending = shell.id.is_some();
                 }
-                if !self.view.connected {
+                if !self.view.shell.connected {
                     self.set_terminal(&agent, |t| {
                         t.status = Status::Failed;
                         t.error = Some("Reconnect to the hub to open a terminal.".into());
@@ -3452,7 +3411,7 @@ impl ControllerLoop {
             } => {
                 if let Some(shell) = self.shells.get_mut(&agent) {
                     if let Some(id) = shell.id.take() {
-                        self.view.terminal_feed.forget(&id);
+                        self.view.sessions.terminal_feed.forget(&id);
                         self.retired_shells.insert(id.clone());
                         let backend = self.backend.clone();
                         tokio::spawn(async move {
@@ -3478,7 +3437,7 @@ impl ControllerLoop {
                     }))
                     .await;
                 }
-                if self.view.connected {
+                if self.view.shell.connected {
                     self.create_shell(&agent);
                 }
                 self.subscribe().await;
@@ -3537,7 +3496,7 @@ impl ControllerLoop {
         shell.last_keepalive = Instant::now();
         let generation = shell.generation;
         // Whatever arrives next is the attach's replay of the whole screen.
-        self.view.terminal_feed.reset(&id);
+        self.view.sessions.terminal_feed.reset(&id);
         self.set_terminal(agent, |t| {
             t.status = Status::Attaching;
             t.error = None;
@@ -3563,7 +3522,7 @@ impl ControllerLoop {
         let Some(id) = shell.id.clone() else {
             return;
         };
-        if shell.input_busy || shell.input.is_empty() || !self.view.connected {
+        if shell.input_busy || shell.input.is_empty() || !self.view.shell.connected {
             return;
         }
         shell.input_busy = true;
@@ -3591,7 +3550,7 @@ impl ControllerLoop {
         let Some(id) = shell.id.clone() else {
             return;
         };
-        if shell.resize_busy || !shell.resize_pending || !self.view.connected {
+        if shell.resize_busy || !shell.resize_pending || !self.view.shell.connected {
             return;
         }
         shell.resize_busy = true;
@@ -3660,10 +3619,16 @@ impl ControllerLoop {
         else {
             return;
         };
-        if self.view.terminal_feed.push(id, &bytes) {
+        if self.view.sessions.terminal_feed.push(id, &bytes) {
             // Only a status change republishes; the bytes wake the window
             // through the feed.
-            match self.view.terminals.get(agent.as_str()).map(|t| t.status) {
+            match self
+                .view
+                .sessions
+                .terminals
+                .get(agent.as_str())
+                .map(|t| t.status)
+            {
                 Some(crate::sessions::terminal::Status::Attaching) => self
                     .set_terminal(&agent, |t| {
                         t.status = crate::sessions::terminal::Status::Live
@@ -3755,7 +3720,7 @@ impl ControllerLoop {
                 if message.contains("no PTY") || message.contains("not found") {
                     // A remembered shell that no longer exists: start over.
                     self.retired_shells.insert(id.clone());
-                    self.view.terminal_feed.forget(&id);
+                    self.view.sessions.terminal_feed.forget(&id);
                     if self.shells[&agent].wanted {
                         self.create_shell(&agent);
                     } else {
@@ -3775,11 +3740,17 @@ impl ControllerLoop {
                     self.set_terminal(&agent, |t| {
                         t.error = Some(format!("Input was not delivered: {error}"))
                     });
-                } else if self.view.terminals.get(agent.as_str()).is_some_and(|t| {
-                    t.error
-                        .as_deref()
-                        .is_some_and(|e| e.starts_with("Input was not delivered"))
-                }) {
+                } else if self
+                    .view
+                    .sessions
+                    .terminals
+                    .get(agent.as_str())
+                    .is_some_and(|t| {
+                        t.error
+                            .as_deref()
+                            .is_some_and(|e| e.starts_with("Input was not delivered"))
+                    })
+                {
                     self.set_terminal(&agent, |t| t.error = None);
                 }
                 self.flush_input(&agent);
@@ -3811,6 +3782,7 @@ impl ControllerLoop {
                 self.attach_shell(&agent).await;
             } else if self
                 .view
+                .sessions
                 .terminals
                 .get(agent.as_str())
                 .is_none_or(|t| t.status != crate::sessions::terminal::Status::Exited)

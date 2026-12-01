@@ -74,7 +74,7 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         .unwrap()
         .unwrap();
     let controller = host.controller();
-    until(&controller, "connected", |v| v.connected).await;
+    until(&controller, "connected", |v| v.shell.connected).await;
 
     // Read: nothing configured yet, and the host's own shells are offered.
     let read = settle(&controller, Request::TerminalShell { set: None }).await;
@@ -114,15 +114,16 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         }))
         .unwrap();
     let view = until(&controller, "live terminal", |v| {
-        v.terminals
+        v.sessions
+            .terminals
             .get(agent.as_str())
             .is_some_and(|t| matches!(t.status, Status::Live | Status::Failed))
     })
     .await;
-    let state = view.terminals[agent.as_str()].clone();
+    let state = view.sessions.terminals[agent.as_str()].clone();
     assert_eq!(state.status, Status::Live, "{:?}", state.error);
     let shell = state.shell.clone().unwrap();
-    let feed = view.terminal_feed.clone();
+    let feed = view.sessions.terminal_feed.clone();
     controller
         .command(Command::Terminal(terminal::Command::Input {
             agent: agent.clone(),
@@ -168,10 +169,10 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         }))
         .unwrap();
     let refused = until(&controller, "refused restart", |v| {
-        v.terminals[agent.as_str()].status == Status::Failed
+        v.sessions.terminals[agent.as_str()].status == Status::Failed
     })
     .await;
-    let error = refused.terminals[agent.as_str()]
+    let error = refused.sessions.terminals[agent.as_str()]
         .error
         .clone()
         .unwrap_or_default();
@@ -193,7 +194,7 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         .unwrap()
         .unwrap();
     let controller = host.controller();
-    until(&controller, "reconnected", |v| v.connected).await;
+    until(&controller, "reconnected", |v| v.shell.connected).await;
     let reread = settle(&controller, Request::TerminalShell { set: None }).await;
     assert_eq!(reread.requests["terminal-shell"].value["shell"], "/bin/sh");
     host.shutdown().await.unwrap();
@@ -232,7 +233,7 @@ async fn bench_terminal_echo_latency() {
         .unwrap()
         .unwrap();
     let controller = host.controller();
-    until(&controller, "connected", |v| v.connected).await;
+    until(&controller, "connected", |v| v.shell.connected).await;
     let agent = "echo-agent".to_owned();
     controller
         .command(Command::Terminal(terminal::Command::Open {
@@ -243,14 +244,18 @@ async fn bench_terminal_echo_latency() {
         }))
         .unwrap();
     let view = until(&controller, "live terminal", |v| {
-        v.terminals
+        v.sessions
+            .terminals
             .get(agent.as_str())
             .is_some_and(|t| matches!(t.status, Status::Live | Status::Failed))
     })
     .await;
-    assert_eq!(view.terminals[agent.as_str()].status, Status::Live);
-    let shell = view.terminals[agent.as_str()].shell.clone().unwrap();
-    let feed = view.terminal_feed.clone();
+    assert_eq!(view.sessions.terminals[agent.as_str()].status, Status::Live);
+    let shell = view.sessions.terminals[agent.as_str()]
+        .shell
+        .clone()
+        .unwrap();
+    let feed = view.sessions.terminal_feed.clone();
     // Let the prompt settle, then discard it.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let _ = feed.take(&shell);

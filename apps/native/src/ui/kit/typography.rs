@@ -225,7 +225,7 @@ fn items(available: &[String], selected: &str) -> Vec<FontChoice> {
 
 impl Workspace {
     pub(in crate::ui) fn apply_typography(&mut self, cx: &mut Context<Self>) {
-        let count = self.view.transcript.rows.len();
+        let count = self.view.conversation.transcript.rows.len();
         let anchor = if self.follow {
             ListOffset {
                 item_ix: count,

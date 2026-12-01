@@ -19,16 +19,17 @@ fn sessions() -> View {
         mode: Some("input".into()),
         ..Default::default()
     };
-    View {
-        connected: true,
-        selected: Some("api".into()),
-        sessions: Arc::new(vec![
+    {
+        let mut view = View::default();
+        view.shell.connected = true;
+        view.sessions.selected = Some("api".into());
+        view.sessions.roster = Arc::new(vec![
             session("api", "/w/acme-api", ""),
             session("web", "/w/acme-web/src", ""),
             session("worker", "/h/.workspacer/worktrees/acme-api/fix", "api"),
             session("other", "/w/other", ""),
-        ]),
-        ..Default::default()
+        ]);
+        view
     }
 }
 
@@ -68,7 +69,7 @@ fn projects_page_shows_projects_with_sessions_and_tags_their_folders(cx: &mut Te
         let root = this.worktree_root().to_owned();
         let of = |ix| {
             groups
-                .of_session(&this.view.sessions, ix, &root)
+                .of_session(&this.view.sessions.roster, ix, &root)
                 .map(|g| g.name.clone())
         };
         assert_eq!(of(1).as_deref(), Some("Acme"));
@@ -205,7 +206,7 @@ fn filtering_the_sidebar_to_a_project_shows_every_folder_and_its_workers(cx: &mu
         let visible: Vec<_> = this
             .visible_sessions(cx)
             .into_iter()
-            .map(|ix| this.view.sessions[ix].id.to_string())
+            .map(|ix| this.view.sessions.roster[ix].id.to_string())
             .collect();
         assert!(visible.contains(&"api".to_owned()));
         assert!(visible.contains(&"web".to_owned()));

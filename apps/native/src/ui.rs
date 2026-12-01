@@ -265,12 +265,15 @@ type SidebarChildren = (
 
 fn rows_signature(view: &View) -> RowsSignature {
     (
-        view.selected.clone(),
-        view.child.as_ref().map(|child| child.agent.clone()),
-        view.loading,
-        view.transcript.revision,
-        view.transcript.rows.len(),
-        view.transcript.rows.back().map(|row| row.key),
+        view.sessions.selected.clone(),
+        view.sessions
+            .child
+            .as_ref()
+            .map(|child| child.agent.clone()),
+        view.conversation.loading,
+        view.conversation.transcript.revision,
+        view.conversation.transcript.rows.len(),
+        view.conversation.transcript.rows.back().map(|row| row.key),
     )
 }
 
@@ -915,7 +918,7 @@ impl Workspace {
         let mut feeds = controller.views.clone();
         let terminal_wake = cx.spawn(async move |this, cx| {
             loop {
-                let feed = feeds.borrow_and_update().terminal_feed.clone();
+                let feed = feeds.borrow_and_update().sessions.terminal_feed.clone();
                 let ready = std::pin::pin!(feed.ready());
                 let changed = std::pin::pin!(feeds.changed());
                 if let futures_util::future::Either::Right((Err(_), _)) =
@@ -1189,7 +1192,7 @@ impl Workspace {
     }
 
     fn update_view(&mut self, view: Arc<View>, window: &mut Window, cx: &mut Context<Self>) {
-        self.has_connected |= view.connected;
+        self.has_connected |= view.shell.connected;
         let children_changed = self.sync_children(&view, cx);
         self.receive_chat_requests(&view, cx);
         self.sync_features(&view, window, cx);
@@ -1198,7 +1201,7 @@ impl Workspace {
         self.sync_explorer(&view, cx);
         self.arm_cache_clock(&view, cx);
         self.sync_cleanup(&view, cx);
-        if let Some(receipt) = &view.spawn_receipt
+        if let Some(receipt) = &view.launch.spawn_receipt
             && receipt.number > self.last_spawn_receipt
         {
             self.last_spawn_receipt = receipt.number;
@@ -1260,7 +1263,7 @@ impl Workspace {
             if view.is_selected(id) {
                 self.selection_requested = false;
             } else {
-                let available = view.sessions.iter().any(|session| &session.id == id);
+                let available = view.sessions.roster.iter().any(|session| &session.id == id);
                 if !available {
                     self.selection_requested = false;
                 }
@@ -1272,20 +1275,21 @@ impl Workspace {
                 }
                 // A requested target must never silently turn into a different
                 // session, especially when an external harness drives input.
-                self.local_notice = if view.connected {
+                self.local_notice = if view.shell.connected {
                     if available {
                         format!("Opening requested session {id}…")
                     } else {
                         format!("Requested session {id} is unavailable; controls are disabled.")
                     }
                 } else {
-                    view.notice.clone()
+                    view.shell.notice.clone()
                 };
-                self.view = Arc::new(View {
-                    connected: false,
-                    ui_requests: view.ui_requests.clone(),
-                    ui_request_warning: view.ui_request_warning.clone(),
-                    ..(*self.view).clone()
+                self.view = Arc::new({
+                    let mut next = (*self.view).clone();
+                    next.shell.connected = false;
+                    next.shell.ui_requests = view.shell.ui_requests.clone();
+                    next.shell.ui_request_warning = view.shell.ui_request_warning.clone();
+                    next
                 });
                 self.apply_ui_requests(window, cx);
                 self.hold_viewer_focus(window, cx);
@@ -1294,14 +1298,17 @@ impl Workspace {
             }
         }
         self.local_notice.clear();
-        if self.view.selected != view.selected || self.view.child != view.child {
+        if self.view.sessions.selected != view.sessions.selected
+            || self.view.sessions.child != view.sessions.child
+        {
             self.tool_expansion.clear();
             self.links = Default::default();
-            if let Some(id) = &self.view.selected {
+            if let Some(id) = &self.view.sessions.selected {
                 self.drafts
                     .insert(id.to_string(), self.composer.read(cx).value().to_string());
             }
             let draft = view
+                .sessions
                 .selected
                 .as_ref()
                 .and_then(|id| self.drafts.get(id.as_str()))
@@ -1309,14 +1316,14 @@ impl Workspace {
                 .unwrap_or_default();
             self.composer
                 .update(cx, |input, cx| input.set_value(draft, window, cx));
-            self.list.reset(view.transcript.rows.len());
+            self.list.reset(view.conversation.transcript.rows.len());
             self.chat.restored = false;
             self.chat.wanted.clear();
             self.follow = true;
         } else {
             let anchor = (!self.follow).then(|| self.scroll_anchor());
-            let old = &self.view.transcript.rows;
-            let new = &view.transcript.rows;
+            let old = &self.view.conversation.transcript.rows;
+            let new = &view.conversation.transcript.rows;
             let first = old
                 .iter()
                 .zip(new)
@@ -1346,7 +1353,7 @@ impl Workspace {
                 });
             }
         }
-        if let Some(receipt) = &view.receipt
+        if let Some(receipt) = &view.sessions.receipt
             && receipt.number > self.last_receipt
         {
             self.last_receipt = receipt.number;
@@ -1374,7 +1381,7 @@ impl Workspace {
                     self.extras.answer_error =
                         same_question.then(|| receipt.error.clone()).flatten();
                     self.extras.answer_submission = None;
-                } else if !view.busy {
+                } else if !view.shell.busy {
                     // Another control won admission before our queued command;
                     // the controller is idle, so permit an explicit retry.
                     self.extras.answer_submission = None;
@@ -1412,21 +1419,22 @@ impl Workspace {
                 }
             }
         }
-        if self.navigation_selected.as_ref() == view.selected.as_ref()
+        if self.navigation_selected.as_ref() == view.sessions.selected.as_ref()
             || self
                 .navigation_selected
                 .as_ref()
-                .is_some_and(|id| !view.sessions.iter().any(|s| &s.id == id))
+                .is_some_and(|id| !view.sessions.roster.iter().any(|s| &s.id == id))
         {
             self.navigation_selected = None;
         }
-        let reconnected = !self.view.connected && view.connected;
+        let reconnected = !self.view.shell.connected && view.shell.connected;
         // Derived from the rows: rebuilt only when they changed. Revisions
         // restart on reselection and reconnects, so the count and last row
         // key take part too.
         let rows_changed = rows_signature(&self.view) != rows_signature(&view);
-        if !view.loading && rows_changed && !self.tool_expansion.is_empty() {
+        if !view.conversation.loading && rows_changed && !self.tool_expansion.is_empty() {
             let identities = view
+                .conversation
                 .transcript
                 .rows
                 .iter()
@@ -1437,12 +1445,12 @@ impl Workspace {
                 .retain(|key, _| identities.contains(key));
         }
         let now = timing::now_ms();
-        if !view.connected {
+        if !view.shell.connected {
             for clock in self.turn_clocks.values_mut() {
                 clock.update(&Session::default(), None, false, now);
             }
         }
-        if let Some(id) = &view.selected
+        if let Some(id) = &view.sessions.selected
             && !self.turn_clocks.contains_key(id.as_str())
         {
             if self.turn_clocks.len() >= 128
@@ -1468,15 +1476,15 @@ impl Workspace {
                 .unwrap_or_default();
             self.turn_clocks.insert(id.to_string(), clock);
         }
-        for session in view.sessions.iter() {
+        for session in view.sessions.roster.iter() {
             if let Some(clock) = self.turn_clocks.get_mut(session.id.as_str()) {
                 let previous_end = clock.completed.back().map(|turn| turn.ended_ms);
                 // A viewed child's rows are not the parent's turns.
-                let transcript = (!view.loading
-                    && view.child.is_none()
+                let transcript = (!view.conversation.loading
+                    && view.sessions.child.is_none()
                     && view.is_selected(session.id.as_str()))
-                .then_some(&view.transcript);
-                clock.update(session, transcript, view.connected, now);
+                .then_some(&view.conversation.transcript);
+                clock.update(session, transcript, view.shell.connected, now);
                 if previous_end != clock.completed.back().map(|turn| turn.ended_ms)
                     && let Some(path) = &self.settings_path
                     && let Err(error) = clock.save(&timing::history_path(
@@ -1490,6 +1498,7 @@ impl Workspace {
             }
         }
         let turns = view
+            .sessions
             .selected
             .as_ref()
             .and_then(|id| self.turn_clocks.get(id.as_str()))
@@ -1503,11 +1512,12 @@ impl Workspace {
         if self.duration_labels_key.as_ref() != Some(&labels_key) {
             self.duration_labels_key = Some(labels_key);
             self.duration_labels = view
+                .sessions
                 .selected
                 .as_ref()
-                .filter(|_| view.child.is_none())
+                .filter(|_| view.sessions.child.is_none())
                 .and_then(|id| self.turn_clocks.get(id.as_str()))
-                .map(|clock| clock.message_labels(&view.transcript))
+                .map(|clock| clock.message_labels(&view.conversation.transcript))
                 .unwrap_or_default();
         }
         self.sync_projects(&view);
@@ -1554,12 +1564,13 @@ impl Workspace {
         if !window.is_window_active() || self.new_session || self.screen != Screen::Conversation {
             return;
         }
-        let Some(id) = self.view.selected.clone() else {
+        let Some(id) = self.view.sessions.selected.clone() else {
             return;
         };
         let Some(at) = self
             .view
-            .session_unseen
+            .sessions
+            .unseen
             .as_ref()
             .and_then(|doc| wks_native::features::unseen_since(doc, id.as_str()))
         else {
@@ -1578,8 +1589,8 @@ impl Workspace {
     }
 
     fn command(&mut self, command: Command, cx: &mut Context<Self>) {
-        let command = if matches!(command, Command::Refresh) && self.view.power_paused {
-            Command::ResumePowerPause(self.view.power_pause_generation)
+        let command = if matches!(command, Command::Refresh) && self.view.shell.power_paused {
+            Command::ResumePowerPause(self.view.shell.power_pause_generation)
         } else {
             command
         };
@@ -1641,9 +1652,15 @@ impl Workspace {
     /// The selected agent is mid-turn, waiting on a decision, or about to
     /// start a turn for a message still in flight: a message now steers it.
     pub(super) fn composer_busy(&self) -> bool {
-        self.view.connected
+        self.view.shell.connected
             && self.selected_session().is_some_and(|s| {
-                s.busy() || self.view.pending_messages.iter().any(|p| p.session == s.id)
+                s.busy()
+                    || self
+                        .view
+                        .sessions
+                        .pending_messages
+                        .iter()
+                        .any(|p| p.session == s.id)
             })
     }
 
@@ -1674,16 +1691,20 @@ impl Workspace {
             || self
                 .navigation_selected
                 .as_ref()
-                .is_some_and(|id| Some(id) != self.view.selected.as_ref())
+                .is_some_and(|id| Some(id) != self.view.sessions.selected.as_ref())
         {
             return;
         }
         let draft = self.composer.read(cx).value().to_string();
-        let Some(id) = self.view.selected.clone() else {
+        let Some(id) = self.view.sessions.selected.clone() else {
             return;
         };
         let text = self.attachment_text(id.as_str(), &draft);
-        if text.trim().is_empty() || self.view.busy || !self.view.connected || self.uploading() {
+        if text.trim().is_empty()
+            || self.view.shell.busy
+            || !self.view.shell.connected
+            || self.uploading()
+        {
             return;
         }
         // A session the app's closing paused picks back up from here: the
@@ -1693,7 +1714,7 @@ impl Workspace {
             .filter(|s| self.resumable(s))
             .cloned()
         {
-            if kind != Submit::Queue && self.resuming.is_none() && !self.view.creating {
+            if kind != Submit::Queue && self.resuming.is_none() && !self.view.launch.creating {
                 // A resume carries text alone: images go as path markers.
                 let text = self.attachment_text_with(id.as_str(), &draft, &[]);
                 self.drafts.insert(id.to_string(), draft);
@@ -1758,7 +1779,7 @@ impl Workspace {
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
-        if let Some(session) = self.view.selected.clone() {
+        if let Some(session) = self.view.sessions.selected.clone() {
             self.command(Command::Act { session, action }, cx);
         }
     }
@@ -1807,8 +1828,9 @@ impl Workspace {
             let here = self.filter_folder().or_else(|| {
                 self.view
                     .sessions
+                    .roster
                     .iter()
-                    .find(|s| Some(&s.id) == self.view.selected.as_ref())
+                    .find(|s| Some(&s.id) == self.view.sessions.selected.as_ref())
                     .map(|s| s.cwd.clone())
                     .filter(|cwd| !cwd.is_empty())
             });
@@ -1837,9 +1859,9 @@ impl Workspace {
         if self.demo
             || self.requested_session.is_some()
             || self.spawn_pending
-            || self.view.creating
+            || self.view.launch.creating
             || self.extras.queue_sent
-            || !self.view.connected
+            || !self.view.shell.connected
         {
             return;
         }
@@ -1921,16 +1943,16 @@ impl Workspace {
         let selected = self
             .navigation_selected
             .as_ref()
-            .or(self.view.selected.as_ref());
+            .or(self.view.sessions.selected.as_ref());
         let current = rows
             .iter()
-            .position(|&ix| Some(&self.view.sessions[ix].id) == selected);
+            .position(|&ix| Some(&self.view.sessions.roster[ix].id) == selected);
         let index = current
             .map(|ix| (ix as isize + step).rem_euclid(rows.len() as isize) as usize)
             .unwrap_or(if step < 0 { rows.len() - 1 } else { 0 });
         self.reveal_sidebar_session(index, cx);
         self.command(
-            Command::Select(self.view.sessions[rows[index]].id.clone()),
+            Command::Select(self.view.sessions.roster[rows[index]].id.clone()),
             cx,
         );
     }

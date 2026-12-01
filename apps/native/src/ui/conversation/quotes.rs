@@ -60,8 +60,8 @@ impl Workspace {
     fn can_quote(&self) -> bool {
         self.screen == Screen::Conversation
             && !self.new_session
-            && self.view.selected.is_some()
-            && self.view.child.is_none()
+            && self.view.sessions.selected.is_some()
+            && self.view.sessions.child.is_none()
     }
 
     /// The selection reporter for a chat text view: a finished drag offers
@@ -106,7 +106,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.extras.quote_pick = None;
-        let Some(id) = self.view.selected.clone().filter(|_| self.can_quote()) else {
+        let Some(id) = self
+            .view
+            .sessions
+            .selected
+            .clone()
+            .filter(|_| self.can_quote())
+        else {
             return;
         };
         let quotes = self.extras.quotes.entry(id.to_string()).or_default();
@@ -211,6 +217,7 @@ impl Workspace {
     /// The selected session's draft quotes, for the composer.
     pub(in crate::ui) fn draft_quotes(&self) -> &[String] {
         self.view
+            .sessions
             .selected
             .as_ref()
             .and_then(|id| self.extras.quotes.get(id.as_str()))
@@ -220,7 +227,7 @@ impl Workspace {
     /// The draft's quotes above its text: each a card that can be removed.
     pub(in crate::ui) fn render_draft_quotes(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let busy = self.view.busy;
+        let busy = self.view.shell.busy;
         div()
             .flex()
             .flex_col()
@@ -249,7 +256,7 @@ impl Workspace {
                         .size(px(24.))
                         .when(!busy, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(id) = &this.view.selected
+                                if let Some(id) = &this.view.sessions.selected
                                     && let Some(quotes) = this.extras.quotes.get_mut(id.as_str())
                                     && ix < quotes.len()
                                 {

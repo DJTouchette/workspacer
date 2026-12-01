@@ -10,10 +10,11 @@ fn loading_and_empty_states_follow_the_real_request_state(cx: &mut TestAppContex
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(
-                Arc::new(View {
-                    connected: true,
-                    sessions_loading: true,
-                    ..Default::default()
+                Arc::new({
+                    let mut view = View::default();
+                    view.shell.connected = true;
+                    view.sessions.loading = true;
+                    view
                 }),
                 window,
                 cx,
@@ -26,9 +27,10 @@ fn loading_and_empty_states_follow_the_real_request_state(cx: &mut TestAppContex
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(
-                Arc::new(View {
-                    connected: true,
-                    ..Default::default()
+                Arc::new({
+                    let mut view = View::default();
+                    view.shell.connected = true;
+                    view
                 }),
                 window,
                 cx,
@@ -45,7 +47,7 @@ fn loading_and_empty_states_follow_the_real_request_state(cx: &mut TestAppContex
 fn connection_pause_banner_requires_a_click_and_keeps_scrollback(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut next = state("a");
-    next.transcript.snapshot(ConversationSnapshot {
+    next.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 1,
         first_seq: 1,
         items: vec![Item {
@@ -59,7 +61,7 @@ fn connection_pause_banner_requires_a_click_and_keeps_scrollback(cx: &mut TestAp
             this.update_view(Arc::new(next.clone()), window, cx)
         })
     });
-    next.connected = false;
+    next.shell.connected = false;
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(next.clone()), window, cx)
@@ -72,9 +74,9 @@ fn connection_pause_banner_requires_a_click_and_keeps_scrollback(cx: &mut TestAp
     });
     assert!(visual.debug_bounds("last-transcript-row").is_some());
     assert!(visual.debug_bounds("wake-workspace").is_none());
-    next.power_paused = true;
-    next.can_resume_power_pause = true;
-    next.power_pause_generation = 42;
+    next.shell.power_paused = true;
+    next.shell.can_resume_power_pause = true;
+    next.shell.power_pause_generation = 42;
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(next), window, cx);
@@ -105,13 +107,13 @@ fn power_pause_waits_for_an_explicit_connection_control(cx: &mut TestAppContext)
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.connected = false;
-            next.power_paused = true;
-            next.power_pause_generation = 42;
-            next.can_resume_power_pause = true;
-            next.notice = "Server requested a reconnect pause.".into();
+            next.shell.connected = false;
+            next.shell.power_paused = true;
+            next.shell.power_pause_generation = 42;
+            next.shell.can_resume_power_pause = true;
+            next.shell.notice = "Server requested a reconnect pause.".into();
             this.update_view(Arc::new(next), window, cx);
-            assert!(this.view.power_paused);
+            assert!(this.view.shell.power_paused);
         })
     });
     assert!(commands.try_recv().is_err());
@@ -135,7 +137,7 @@ fn sidebar_footer_omits_a_healthy_connection_and_flags_a_lost_one(cx: &mut TestA
             this.update_view(Arc::new(state("a")), window, cx);
             assert_eq!(this.footer_connection_label(), None);
             let mut next = state("a");
-            next.connected = false;
+            next.shell.connected = false;
             this.update_view(Arc::new(next), window, cx);
             assert!(this.footer_connection_label().is_some());
             this.demo = true;

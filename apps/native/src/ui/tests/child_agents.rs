@@ -7,7 +7,7 @@ fn sidebar_nests_sessions_and_opens_native_child_from_another_parent(cx: &mut Te
     let (workspace, mut visual, mut commands, _) = fixture(cx);
     visual.update(|window, cx| workspace.update(cx, |this, cx| {
         let mut next = state("b");
-        let sessions = Arc::make_mut(&mut next.sessions);
+        let sessions = Arc::make_mut(&mut next.sessions.roster);
         sessions[0].subagents = Arc::new(serde_json::json!([{
             "id": "codex-child", "description": "Native research", "status": "running", "model": "gpt-5"
         }]));
@@ -64,14 +64,14 @@ fn viewed_subagent_reads_as_its_own_chat_without_a_composer(cx: &mut TestAppCont
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            Arc::make_mut(&mut next.sessions)[0].subagents = Arc::new(serde_json::json!([{
+            Arc::make_mut(&mut next.sessions.roster)[0].subagents = Arc::new(serde_json::json!([{
                 "id": "task-1", "description": "Audit the parser", "status": "running", "model": "claude-sonnet-4-6"
             }]));
-            next.child = Some(wks_native::controller::ChildTarget {
+            next.sessions.child = Some(wks_native::controller::ChildTarget {
                 parent: "a".into(),
                 agent: "task-1".into(),
             });
-            next.transcript.snapshot(ConversationSnapshot {
+            next.conversation.transcript.snapshot(ConversationSnapshot {
                 seq: 1,
                 first_seq: 1,
                 items: vec![Item {
@@ -118,11 +118,11 @@ fn subagent_overview_holds_its_place_and_collapses_when_all_finish(cx: &mut Test
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut next = state("a");
-                Arc::make_mut(&mut next.sessions)[0].subagents = Arc::new(serde_json::json!([
+                Arc::make_mut(&mut next.sessions.roster)[0].subagents = Arc::new(serde_json::json!([
                     {"id":"t1","description":"Audit the parser","status":status,"startedAt":"2026-10-02T10:00:15Z"},
                     {"id":"t2","description":"Check the tests","status":status,"startedAt":"2026-10-02T10:00:16Z"}
                 ]));
-                next.transcript.snapshot(ConversationSnapshot {
+                next.conversation.transcript.snapshot(ConversationSnapshot {
                     seq: items.len() as u64,
                     first_seq: 1,
                     items,
@@ -208,7 +208,7 @@ fn native_child_state(
     completed_at: i64,
 ) -> View {
     let mut next = state(selected);
-    let parent = &mut Arc::make_mut(&mut next.sessions)[0];
+    let parent = &mut Arc::make_mut(&mut next.sessions.roster)[0];
     parent.mode = Some(parent_state.into());
     parent.merge(&serde_json::json!({"subagents":[{
         "id":"t1","description":"Audit","status":child_status,
@@ -280,7 +280,7 @@ fn finished_native_subagents_stay_under_their_parent_across_focus_and_turns(
     }
     // Open the child, then go back to the parent: it stays both times.
     let mut viewing = native_child_state("a", "input", "complete", 2000);
-    viewing.child = Some(wks_native::controller::ChildTarget {
+    viewing.sessions.child = Some(wks_native::controller::ChildTarget {
         parent: "a".into(),
         agent: "t1".into(),
     });
@@ -355,7 +355,7 @@ fn clearing_a_finished_native_child_is_stable_until_it_works_again(cx: &mut Test
     }
     // Opening it from the chat still shows it while it is open.
     let mut viewing = native_child_state("a", "input", "complete", 2000);
-    viewing.child = Some(wks_native::controller::ChildTarget {
+    viewing.sessions.child = Some(wks_native::controller::ChildTarget {
         parent: "a".into(),
         agent: "t1".into(),
     });
@@ -400,7 +400,7 @@ fn a_finished_native_child_with_a_later_finish_returns_after_a_restart(cx: &mut 
                 window,
                 cx,
             );
-            let marks = this.clearable_children(&this.view.sessions[0].clone());
+            let marks = this.clearable_children(&this.view.sessions.roster[0].clone());
             assert_eq!(marks.len(), 1);
             this.clear_children(marks, cx);
             let cleared = provider_rows(this, cx);
@@ -420,7 +420,7 @@ fn finished_workspacer_children_offer_clear_in_place_of_archive(cx: &mut TestApp
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let with_child = |child_state: &str, selected: &str| {
         let mut next = state(selected);
-        Arc::make_mut(&mut next.sessions).push(Session {
+        Arc::make_mut(&mut next.sessions.roster).push(Session {
             id: "c".into(),
             label: "Worker".into(),
             parent_session_id: "a".into(),
@@ -432,7 +432,7 @@ fn finished_workspacer_children_offer_clear_in_place_of_archive(cx: &mut TestApp
     let ids = |this: &Workspace, cx: &App| -> Vec<String> {
         this.visible_sessions(cx)
             .into_iter()
-            .map(|ix| this.view.sessions[ix].id.to_string())
+            .map(|ix| this.view.sessions.roster[ix].id.to_string())
             .collect()
     };
     // Debug bounds outlive their frame, so absence is checked on a
@@ -489,7 +489,7 @@ fn finished_workspacer_children_offer_clear_in_place_of_archive(cx: &mut TestApp
     // History's Show in sidebar undoes a clear.
     visual.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            let marks = this.clearable_children(&this.view.sessions[0].clone());
+            let marks = this.clearable_children(&this.view.sessions.roster[0].clone());
             this.clear_children(marks, cx);
             assert_eq!(ids(this, cx), ["a", "b"]);
             this.unclear_session("c", cx);
@@ -515,7 +515,7 @@ fn provider_row_cells_stay_contained_across_rendered_focus_changes(cx: &mut Test
             visual.update(|window, cx| workspace.update(cx, |this, cx| {
                 this.apply_typography(cx);
                 let mut next = native_child_state(selected, "input", "complete", 2000);
-                Arc::make_mut(&mut next.sessions)[0].merge(&serde_json::json!({"subagents":[{
+                Arc::make_mut(&mut next.sessions.roster)[0].merge(&serde_json::json!({"subagents":[{
                     "id":"t1", "status":"complete", "description":"Long provider child title ".repeat(30), "model":"unknown-model-".repeat(30)
                 }]}));
                 this.update_view(Arc::new(next), window, cx);
@@ -538,17 +538,17 @@ fn stale_clear_clicks_and_replayed_finishes_do_not_hide_new_work(cx: &mut TestAp
     visual.update(|window, cx| workspace.update(cx, |this, cx| {
         this.settings_path = None;
         this.update_view(Arc::new(native_child_state("b", "input", "complete", 2000)), window, cx);
-        let painted = this.clearable_children(&this.view.sessions[0]);
+        let painted = this.clearable_children(&this.view.sessions.roster[0]);
         this.update_view(Arc::new(native_child_state("b", "input", "waiting_approval", 0)), window, cx);
         this.clear_children(painted, cx);
         assert!(this.settings.cleared_children.is_empty(), "stale Clear cannot clear a child now awaiting approval");
         this.update_view(Arc::new(native_child_state("b", "input", "complete", 3000)), window, cx);
-        let marks = this.clearable_children(&this.view.sessions[0]);
+        let marks = this.clearable_children(&this.view.sessions.roster[0]);
         this.clear_children(marks, cx);
         assert_eq!(provider_rows(this, cx), 0);
         // Backfilled calls and activity are not another provider run.
         let mut backfill = native_child_state("b", "input", "complete", 3000);
-        Arc::make_mut(&mut backfill.sessions)[0].merge(&serde_json::json!({"subagents":[{"id":"t1","status":"complete","startedAt":1000,"completedAt":3000,"lastActivity":9000,"toolCalls":99}]}));
+        Arc::make_mut(&mut backfill.sessions.roster)[0].merge(&serde_json::json!({"subagents":[{"id":"t1","status":"complete","startedAt":1000,"completedAt":3000,"lastActivity":9000,"toolCalls":99}]}));
         this.update_view(Arc::new(backfill), window, cx);
         assert_eq!(provider_rows(this, cx), 0);
         // A newer finish is proof of work even if running was not observed.
@@ -567,7 +567,7 @@ fn active_workspacer_children_keep_archive_and_offer_no_clear(cx: &mut TestAppCo
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("b");
-            Arc::make_mut(&mut next.sessions).push(Session {
+            Arc::make_mut(&mut next.sessions.roster).push(Session {
                 id: "c".into(),
                 parent_session_id: "a".into(),
                 mode: Some("responding".into()),
@@ -588,7 +588,7 @@ fn clear_finished_on_the_parent_leaves_running_children(cx: &mut TestAppContext)
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("b");
-            let sessions = Arc::make_mut(&mut next.sessions);
+            let sessions = Arc::make_mut(&mut next.sessions.roster);
             sessions[0].merge(&serde_json::json!({"subagents":[
                 {"id":"done","status":"complete","startedAt":1000,"completedAt":2000},
                 {"id":"busy","status":"running","startedAt":1500},
@@ -628,14 +628,17 @@ fn clear_finished_on_the_parent_leaves_running_children(cx: &mut TestAppContext)
             .filter_map(|row| match row {
                 sidebar::SidebarRow::Header { .. } => None,
                 sidebar::SidebarRow::Session { index, .. } => {
-                    Some(this.view.sessions[*index].id.to_string())
+                    Some(this.view.sessions.roster[*index].id.to_string())
                 }
                 sidebar::SidebarRow::Provider { child, .. } => Some(format!("native:{}", child.id)),
             })
             .collect();
         // w1 was cleared but its working child g keeps it as context.
         assert_eq!(rows, ["a", "native:busy", "w1", "g", "w2", "b"]);
-        assert!(this.clearable_children(&this.view.sessions[0]).is_empty());
+        assert!(
+            this.clearable_children(&this.view.sessions.roster[0])
+                .is_empty()
+        );
     });
 }
 
@@ -643,7 +646,7 @@ fn clear_finished_on_the_parent_leaves_running_children(cx: &mut TestAppContext)
 fn workspacer_spawn_receipt_opens_only_an_available_child(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = state("a");
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 2,
         first_seq: 1,
         items: vec![
@@ -680,7 +683,7 @@ fn workspacer_spawn_receipt_opens_only_an_available_child(cx: &mut TestAppContex
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            Arc::make_mut(&mut view.sessions).retain(|s| s.id != "b");
+            Arc::make_mut(&mut view.sessions.roster).retain(|s| s.id != "b");
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -696,11 +699,11 @@ fn inline_children_update_and_open_parent_scoped_transcripts_without_losing_draf
 ) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = state("a");
-    Arc::make_mut(&mut view.sessions)[0].merge(&serde_json::json!({"provider":"codex","subagents":[
+    Arc::make_mut(&mut view.sessions.roster)[0].merge(&serde_json::json!({"provider":"codex","subagents":[
         {"id":"native-one","toolUseId":"dispatch","type":"Explore","description":"Inspect parsing","status":"running","model":"runtime-model","tokens":0,"costUSD":0,"toolCalls":2,"startedAt":1000,"lastToolName":"Read"},
         {"id":"native-two","toolUseId":"dispatch","type":"Test","description":"Check aliases","status":"complete","startedAt":1000,"completedAt":4000}
     ]}));
-    view.transcript.snapshot(ConversationSnapshot {
+    view.conversation.transcript.snapshot(ConversationSnapshot {
         seq: 1,
         first_seq: 1,
         items: vec![Item {
@@ -741,7 +744,7 @@ fn inline_children_update_and_open_parent_scoped_transcripts_without_losing_draf
     assert!(commands.try_recv().is_err());
     visual.update(|window,cx|workspace.update(cx,|this,cx|{
         let mut view=(*this.view).clone();
-        Arc::make_mut(&mut view.sessions)[0].merge(&serde_json::json!({"subagents":[
+        Arc::make_mut(&mut view.sessions.roster)[0].merge(&serde_json::json!({"subagents":[
             {"id":"native-one","status":"complete","completedAt":5000,"tokens":2000},
             {"id":"native-two"}
         ]}));
@@ -780,7 +783,7 @@ fn inline_children_update_and_open_parent_scoped_transcripts_without_losing_draf
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut other = state("b");
-            Arc::make_mut(&mut other.sessions)[1]
+            Arc::make_mut(&mut other.sessions.roster)[1]
                 .merge(&serde_json::json!({"subagents":[{"id":"native-one","status":"running"}]}));
             other.requests = this.view.requests.clone();
             this.update_view(Arc::new(other), window, cx);
@@ -807,7 +810,7 @@ fn worktree_workers_stay_nested_under_their_manager_when_its_project_is_open(
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("manager");
-            next.sessions = Arc::new(fleet_sessions());
+            next.sessions.roster = Arc::new(fleet_sessions());
             this.update_view(Arc::new(next), window, cx);
             // No filter: every session, workers under their manager. Its
             // workers are mid-turn, so the fleet sits in Working above the
@@ -845,7 +848,7 @@ fn worktree_workers_stay_nested_under_their_manager_when_its_project_is_open(
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("worker-3");
-            next.sessions = Arc::new(fleet_sessions());
+            next.sessions.roster = Arc::new(fleet_sessions());
             this.update_view(Arc::new(next), window, cx);
             this.show_screen(Screen::Conversation, window, cx);
             assert_eq!(

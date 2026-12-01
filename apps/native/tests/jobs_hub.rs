@@ -68,7 +68,7 @@ async fn jobs_view_reads_and_owner_writes_round_trip_through_the_hub() {
     let controller = host.controller();
     let mut views = controller.views.clone();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !views.borrow_and_update().connected {
+        while !views.borrow_and_update().shell.connected {
             views.changed().await.unwrap();
         }
     })

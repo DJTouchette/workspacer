@@ -107,13 +107,13 @@ impl Workspace {
             return Vec::new();
         }
         let query = self.search.read(cx).value().to_lowercase();
-        let sessions = &self.view.sessions;
+        let sessions = &self.view.sessions.roster;
         // Finished children the user cleared leave this device's list, except
         // the one open now; a live descendant keeps its cleared parent.
         let open = self
             .navigation_selected
             .as_ref()
-            .or(self.view.selected.as_ref());
+            .or(self.view.sessions.selected.as_ref());
         let cleared = wks_native::shell::navigation::cleared_hidden(
             sessions,
             |ix| !self.archived(sessions[ix].id.as_str()),
@@ -137,11 +137,15 @@ impl Workspace {
             },
         );
         // A turn that only handed work to agents is not waiting on you yet.
-        wks_native::shell::navigation::session_sections(&self.view.sessions, &visible, |ix| {
-            self.finished_unseen(&sessions[ix])
-                && self.delegated(&sessions[ix])
-                    != Some(wks_native::sessions::child_agents::Delegated::Agents)
-        })
+        wks_native::shell::navigation::session_sections(
+            &self.view.sessions.roster,
+            &visible,
+            |ix| {
+                self.finished_unseen(&sessions[ix])
+                    && self.delegated(&sessions[ix])
+                        != Some(wks_native::sessions::child_agents::Delegated::Agents)
+            },
+        )
     }
 
     pub(in crate::ui) fn show_screen(
@@ -150,16 +154,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.spawn_pending || self.view.creating {
+        if self.spawn_pending || self.view.launch.creating {
             return;
         }
         if screen == Screen::Conversation && self.project_filter.is_some() && {
             // A worker belongs to its manager's project for this check.
-            let sessions = &self.view.sessions;
+            let sessions = &self.view.sessions.roster;
             let groups = self.project_groups();
             !sessions
                 .iter()
-                .position(|s| Some(&s.id) == self.view.selected.as_ref())
+                .position(|s| Some(&s.id) == self.view.sessions.selected.as_ref())
                 .is_some_and(|ix| {
                     std::iter::once(ix)
                         .chain(wks_native::shell::navigation::ancestors(sessions, ix))
@@ -176,7 +180,7 @@ impl Workspace {
         // The hub's child-agent access setting is shown fresh each visit.
         if screen == Screen::Settings
             && !self.demo
-            && self.view.connected
+            && self.view.shell.connected
             && !self
                 .view
                 .requests
@@ -187,7 +191,7 @@ impl Workspace {
         }
         if screen == Screen::Settings
             && !self.demo
-            && self.view.connected
+            && self.view.shell.connected
             && !self
                 .view
                 .requests
@@ -199,7 +203,7 @@ impl Workspace {
         // Settings and the Session page's MCP card both show this switch.
         if matches!(screen, Screen::Settings | Screen::Session)
             && !self.demo
-            && self.view.connected
+            && self.view.shell.connected
             && !self
                 .view
                 .requests
@@ -210,7 +214,7 @@ impl Workspace {
         }
         if screen == Screen::Settings
             && !self.demo
-            && self.view.connected
+            && self.view.shell.connected
             && !self
                 .view
                 .requests
@@ -274,7 +278,9 @@ impl Workspace {
             return;
         }
         if self.focus.is_focused(window) {
-            if self.view.child.is_some() && self.screen == Screen::Conversation && !self.new_session
+            if self.view.sessions.child.is_some()
+                && self.screen == Screen::Conversation
+                && !self.new_session
             {
                 self.command(Command::ViewChild(None), cx);
                 return;
@@ -297,7 +303,7 @@ impl Workspace {
         } else if self.screen == Screen::Projects {
             self.project_path
                 .update(cx, |input, cx| input.focus(window, cx));
-        } else if self.screen == Screen::Conversation && self.view.selected.is_some() {
+        } else if self.screen == Screen::Conversation && self.view.sessions.selected.is_some() {
             self.composer
                 .update(cx, |input, cx| input.focus(window, cx));
         }
@@ -318,6 +324,7 @@ impl Workspace {
         if let Some(session) = self
             .view
             .sessions
+            .roster
             .iter()
             .find(|s| wks_native::workspace::projects::same_dir(&s.cwd, &path))
         {
@@ -341,7 +348,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.demo || self.spawn_pending || self.view.creating {
+        if self.demo || self.spawn_pending || self.view.launch.creating {
             return;
         }
         self.project_filter = Some(path.clone());
@@ -417,7 +424,10 @@ impl Workspace {
             };
             if let Some(&ix) = rows.get(index) {
                 self.reveal_sidebar_session(index, cx);
-                self.command(Command::Select(self.view.sessions[ix].id.clone()), cx);
+                self.command(
+                    Command::Select(self.view.sessions.roster[ix].id.clone()),
+                    cx,
+                );
             }
         }
         cx.notify();
@@ -458,8 +468,8 @@ impl Workspace {
                     if this.screen == Screen::Conversation
                         && !this.new_session
                         && this.composer.read(cx).focus_handle(cx).is_focused(window)
-                        && this.view.connected
-                        && !this.view.busy
+                        && this.view.shell.connected
+                        && !this.view.shell.busy
                         && this.paste_image(cx)
                     {
                         cx.stop_propagation();
@@ -796,7 +806,7 @@ impl Workspace {
             .requests
             .get("project-save")
             .is_some_and(|s| s.loading);
-        self.view.connected && !self.demo && !saving
+        self.view.shell.connected && !self.demo && !saving
     }
 
     /// FOLDERS and its Add folder action. Pinning a path is rare, so the
@@ -979,7 +989,7 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let can_write = self.can_write_projects();
-        let can_spawn = self.view.connected && !self.demo;
+        let can_spawn = self.view.shell.connected && !self.demo;
         let pinned = project.favourite;
         let on_device = project.source == wks_native::workspace::projects::Source::Device;
         let live = project.live_sessions;

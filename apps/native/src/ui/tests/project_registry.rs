@@ -4,7 +4,7 @@ use super::*;
 /// `state("a")` with both sessions working in `cwd`.
 fn state_at(cwd: &str) -> View {
     let mut view = state("a");
-    for session in Arc::make_mut(&mut view.sessions) {
+    for session in Arc::make_mut(&mut view.sessions.roster) {
         session.cwd = cwd.into();
     }
     view
@@ -16,7 +16,7 @@ fn project_navigation_filters_and_seeds_new_sessions(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            let rows = Arc::make_mut(&mut view.sessions);
+            let rows = Arc::make_mut(&mut view.sessions.roster);
             rows[0].cwd = "/one/app".into();
             rows[1].cwd = "/two/app".into();
             this.demo = false;
@@ -56,7 +56,7 @@ fn projects_with_running_agents_can_start_another(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            let rows = Arc::make_mut(&mut view.sessions);
+            let rows = Arc::make_mut(&mut view.sessions.roster);
             rows[0].cwd = "/one/app".into();
             rows[0].mode = Some("responding".into());
             rows[1].cwd = "/one/app".into();
@@ -470,7 +470,7 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
     });
     // A later touch includes the unpin and must outlive an older save.
     let touched = snapshot(4, false);
-    next.project_registry = Some(touched);
+    next.workspace.registry = Some(touched);
     next.requests.insert(
         "project-save",
         save(10, Patch::Pin(false), snapshot(3, false)),

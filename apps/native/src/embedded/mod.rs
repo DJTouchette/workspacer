@@ -128,10 +128,10 @@ impl EmbeddedBackend {
                     Err(error) => {
                         let message = format!("Backend failed: {error:#}");
                         let mut view = (**views.borrow()).clone();
-                        view.connected = false;
-                        view.busy = false;
-                        view.creating = false;
-                        view.notice = message.clone();
+                        view.shell.connected = false;
+                        view.shell.busy = false;
+                        view.launch.creating = false;
+                        view.shell.notice = message.clone();
                         views.send_replace(Arc::new(view));
                         status_tx.send_replace(Status::Failed(message));
                     }
@@ -322,9 +322,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let view = controller.views.borrow().clone();
-        assert!(!view.connected);
-        assert!(!view.busy && !view.creating);
-        assert!(view.notice.contains("Backend failed"));
+        assert!(!view.shell.connected);
+        assert!(!view.shell.busy && !view.launch.creating);
+        assert!(view.shell.notice.contains("Backend failed"));
         assert!(host.shutdown_blocking().is_err());
         assert!(
             !database.exists(),
@@ -338,7 +338,7 @@ mod tests {
         let host = EmbeddedBackend::start(Mode::Demo).unwrap();
         let controller = host.controller();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !controller.views.borrow().connected {
+        while !controller.views.borrow().shell.connected {
             assert!(
                 std::time::Instant::now() < deadline,
                 "backend did not connect"

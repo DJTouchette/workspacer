@@ -573,8 +573,9 @@ impl Workspace {
     pub(in crate::ui) fn selected_session(&self) -> Option<&Session> {
         self.view
             .sessions
+            .roster
             .iter()
-            .find(|s| Some(&s.id) == self.view.selected.as_ref())
+            .find(|s| Some(&s.id) == self.view.sessions.selected.as_ref())
     }
     pub(in crate::ui) fn session_title(&self, session: &Session) -> String {
         self.settings
@@ -594,7 +595,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.spawn_pending || self.view.creating {
+        if self.spawn_pending || self.view.launch.creating {
             return;
         }
         if self.new_session && screen == Screen::Setup {
@@ -710,8 +711,8 @@ impl Workspace {
         self.sync_project_groups(next);
         self.sync_hosts(next, window, cx);
         if self.settings.notifications
-            && self.view.connected
-            && next.connected
+            && self.view.shell.connected
+            && next.shell.connected
             && !window.is_window_active()
         {
             self.alert_attention(next, cx);
@@ -719,9 +720,10 @@ impl Workspace {
         self.refresh_review_after_turn(next, cx);
         // The deny note belongs to one approval; a new or resolved one closes it.
         let approval_of = |view: &View| {
-            view.selected
+            view.sessions
+                .selected
                 .as_ref()
-                .and_then(|id| view.sessions.iter().find(|s| &s.id == id))
+                .and_then(|id| view.sessions.roster.iter().find(|s| &s.id == id))
                 .map(|s| (s.approval.clone(), s.card()))
                 .filter(|(approval, _)| approval.is_some())
         };
@@ -792,7 +794,7 @@ impl Workspace {
         self.sync_questions(next, window, cx);
         self.sync_queue(next, window, cx);
         self.sync_async_questions(next);
-        if self.view.selected != next.selected {
+        if self.view.sessions.selected != next.sessions.selected {
             self.extras.confirm_end = None;
             if matches!(
                 self.screen,
@@ -812,9 +814,15 @@ impl Workspace {
     fn alert_attention(&self, next: &View, cx: &mut Context<Self>) {
         let alerts: Vec<_> = next
             .sessions
+            .roster
             .iter()
             .filter_map(|s| {
-                let old = self.view.sessions.iter().find(|old| old.id == s.id)?;
+                let old = self
+                    .view
+                    .sessions
+                    .roster
+                    .iter()
+                    .find(|old| old.id == s.id)?;
                 let title = attention_transition(old, s)?;
                 Some(Alert {
                     title: title.to_owned(),
@@ -841,7 +849,7 @@ impl Workspace {
             .requested_session
             .as_ref()
             .is_some_and(|pinned| pinned != &id)
-            || !self.view.sessions.iter().any(|s| s.id == id)
+            || !self.view.sessions.roster.iter().any(|s| s.id == id)
         {
             return;
         }
@@ -896,9 +904,9 @@ impl Workspace {
                     "history-refresh",
                     "Refresh",
                     IconName::Redo,
-                    self.view.connected,
+                    self.view.shell.connected,
                 )
-                .when(self.view.connected, |d| {
+                .when(self.view.shell.connected, |d| {
                     d.on_click(cx.listener(|this, _, _, cx| this.request(Request::Recent, cx)))
                 })
                 .into_any_element(),
@@ -908,9 +916,9 @@ impl Workspace {
                     "jobs-refresh",
                     "Refresh",
                     IconName::Redo,
-                    self.view.connected,
+                    self.view.shell.connected,
                 )
-                .when(self.view.connected, |d| {
+                .when(self.view.shell.connected, |d| {
                     d.on_click(cx.listener(|this, _, _, cx| {
                         this.request(Request::Jobs, cx);
                         this.request(Request::JobRuns, cx);
@@ -923,16 +931,16 @@ impl Workspace {
                     "hosts-refresh",
                     "Refresh",
                     IconName::Redo,
-                    self.view.connected,
+                    self.view.shell.connected,
                 )
                 .debug_selector(|| "hosts-refresh".into())
-                .when(self.view.connected, |d| {
+                .when(self.view.shell.connected, |d| {
                     d.on_click(cx.listener(|this, _, _, cx| this.request(Request::Hosts, cx)))
                 })
                 .into_any_element(),
             ),
             Screen::Setup => {
-                let can_check = self.view.connected
+                let can_check = self.view.shell.connected
                     && !self.view.requests.get("setup").is_some_and(|s| s.loading);
                 Some(
                     self.quiet_button("setup-refresh", "Recheck", IconName::Redo, can_check)
@@ -1070,7 +1078,7 @@ impl Workspace {
     /// Save the Session details name for this device; empty restores the
     /// agent's own title.
     pub(in crate::ui) fn save_session_name(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.view.selected.clone() else {
+        let Some(id) = self.view.sessions.selected.clone() else {
             return;
         };
         let name = self.extras.name.read(cx).value().trim().to_owned();
@@ -1092,7 +1100,7 @@ impl Workspace {
             // The hub's own name too (every client, and a Codex thread),
             // where the hub offers it; the device name above stays either way.
             if !name.is_empty()
-                && self.view.connected
+                && self.view.shell.connected
                 && self.view.may_call(methods::AGENTS_RENAME)
                 && self.selected_session().is_some_and(|s| s.label != name)
             {
@@ -1105,7 +1113,7 @@ impl Workspace {
     /// The session's status as a tinted pill, beside its name in the header.
     fn session_status_pill(&self, s: &Session) -> Div {
         let p = self.palette();
-        let (status, color) = if self.view.connected {
+        let (status, color) = if self.view.shell.connected {
             self.status_of(s, p)
         } else {
             ("Offline", p.muted)
@@ -1173,7 +1181,7 @@ impl Workspace {
         let archive = id.clone();
         let end = id.clone();
         let resume = s.clone();
-        let busy = self.view.busy || !self.view.connected;
+        let busy = self.view.shell.busy || !self.view.shell.connected;
         let archived = self.archived(s.id.as_str());
         let confirming = self.extras.confirm_end.as_ref() == Some(&s.id);
         // One rhythm for every fact: a fixed label column, the value, and an
@@ -1256,7 +1264,7 @@ impl Workspace {
         .border_t_0()
         .items_start()
         .when(!narrow, |d| d.pt_2());
-        let model_enabled = self.supported_session() && self.view.connected;
+        let model_enabled = self.supported_session() && self.view.shell.connected;
         let agent_detail = [
             (!s.effort.is_empty())
                 .then(|| format!("{} effort", wks_native::launch::effort_label(&s.effort))),
@@ -1372,7 +1380,7 @@ impl Workspace {
         }
         if let Some(target) = wks_native::launch::handoff::target(s)
             .ok()
-            .filter(|_| self.view.connected)
+            .filter(|_| self.view.shell.connected)
         {
             carry_on.push(
                 self.button(
@@ -1391,7 +1399,7 @@ impl Workspace {
         }
         // A same-provider successor from a cheap summary: for a session too
         // long or too cold to resume cheaply.
-        if wks_native::launch::handoff::targets(s).is_ok() && self.view.connected {
+        if wks_native::launch::handoff::targets(s).is_ok() && self.view.shell.connected {
             let fresh = s.clone();
             carry_on.push(
                 self.button("fresh-session", "Start fresh from a summary…", !busy)
@@ -1528,7 +1536,7 @@ impl Workspace {
                         ),
                 )
             });
-        let notice = self.view.notice.clone();
+        let notice = self.view.shell.notice.clone();
         let context = self.render_context_card(s, cx);
         let mcp = self.render_mcp_card(s, cx);
         let codex = self.render_codex_card(s, cx);
@@ -1682,7 +1690,7 @@ impl Workspace {
         let p = self.palette();
         let state = self.view.requests.get("setup");
         let busy = state.is_some_and(|s| s.loading);
-        let can_check = !busy && self.view.connected;
+        let can_check = !busy && self.view.shell.connected;
         let value = state.map(|s| s.value.as_ref()).unwrap_or(&Value::Null);
         let (title, subtitle, install, command) = match provider {
             Provider::Claude => (
@@ -1901,8 +1909,8 @@ impl Workspace {
                 p,
             );
         }
-        let busy = self.view.busy || !self.view.connected;
-        let notice = self.view.notice.clone();
+        let busy = self.view.shell.busy || !self.view.shell.connected;
+        let notice = self.view.shell.notice.clone();
         // Same label treatment as the context window's, so the second row's
         // controls line up.
         let label = |text: &'static str| projects::section_label(text, p);
@@ -2029,7 +2037,7 @@ impl Workspace {
         };
         let provider = session.provider.clone();
         let current = Permission::from_wire(&provider, session.access_mode());
-        let switching = self.view.busy && self.extras.access_switching;
+        let switching = self.view.shell.busy && self.extras.access_switching;
         // One segmented control, the current mode chosen. The chosen mode is
         // not clickable, so it is never sent again.
         let choices = div()
@@ -2217,7 +2225,7 @@ impl Workspace {
         if matches!(receipt.action, Action::SetPermission { .. }) {
             self.extras.access_switching = false;
         }
-        if self.view.selected.as_ref() != Some(&receipt.session) {
+        if self.view.sessions.selected.as_ref() != Some(&receipt.session) {
             return;
         }
         let Some(base) = &mut self.extras.model_base else {

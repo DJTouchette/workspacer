@@ -51,6 +51,7 @@ impl Workspace {
     pub(in crate::ui) fn sync_async_questions(&mut self, next: &View) {
         let ui = &mut self.async_questions;
         let Some(receipt) = next
+            .sessions
             .receipt
             .as_ref()
             .filter(|r| r.number > self.last_receipt)
@@ -75,7 +76,7 @@ impl Workspace {
                     ui.errors.insert(key, error.clone());
                 }
             }
-        } else if !next.busy {
+        } else if !next.shell.busy {
             // Another control won admission first; allow an explicit retry.
             ui.submitting = None;
         }
@@ -85,7 +86,7 @@ impl Workspace {
     /// transcript revision rather than on every frame.
     fn transcript_replies(&self) -> Replies {
         let owner = self.chat_owner();
-        let revision = transcript::transcript_stamp(&self.view.transcript);
+        let revision = transcript::transcript_stamp(&self.view.conversation.transcript);
         if let Some((cached_owner, cached, replies)) = &*self.async_questions.replies.borrow()
             && *cached_owner == owner
             && *cached == revision
@@ -95,6 +96,7 @@ impl Workspace {
         let mut found: HashMap<String, Answers> = HashMap::new();
         for reply in self
             .view
+            .conversation
             .transcript
             .rows
             .iter()
@@ -229,6 +231,7 @@ impl Workspace {
     fn async_row(&self, key: &str) -> Option<Arc<wks_native::conversation::transcript::Row>> {
         let session = self.view.selected_id()?;
         self.view
+            .conversation
             .transcript
             .rows
             .iter()
@@ -238,9 +241,9 @@ impl Workspace {
     }
 
     fn async_enabled(&self) -> bool {
-        self.view.connected
-            && !self.view.busy
-            && self.view.child.is_none()
+        self.view.shell.connected
+            && !self.view.shell.busy
+            && self.view.sessions.child.is_none()
             && self.async_questions.submitting.is_none()
             && self.selected_session().is_some_and(|s| !s.stopped())
     }
@@ -273,9 +276,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let session = self.view.selected.clone().unwrap_or_default();
+        let session = self.view.sessions.selected.clone().unwrap_or_default();
         let key = card_key(session.as_str(), &row.item_id);
-        let live = live && !row.item_id.is_empty() && self.view.child.is_none();
+        let live = live && !row.item_id.is_empty() && self.view.sessions.child.is_none();
         let answered = live
             .then(|| self.async_answers(&key, &row.item_id))
             .flatten();

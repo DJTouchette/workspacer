@@ -178,9 +178,9 @@ fn runs_tab_lists_every_jobs_runs_and_opens_one_to_its_output(cx: &mut TestAppCo
 fn job_sessions_are_marked_and_open_from_their_run(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = state("b");
-    let mut sessions = (*view.sessions).clone();
+    let mut sessions = (*view.sessions.roster).clone();
     sessions[0].job_id = Some("job".into());
-    view.sessions = Arc::new(sessions);
+    view.sessions.roster = Arc::new(sessions);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.demo = false;

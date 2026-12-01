@@ -36,7 +36,7 @@ async fn start(root: &std::path::Path) -> (EmbeddedBackend, Controller) {
         .unwrap();
     let controller = host.controller();
     until(&controller, "the shared archive read", |v| {
-        v.connected && v.session_archive.is_some()
+        v.shell.connected && v.sessions.archive.is_some()
     })
     .await;
     (host, controller)
@@ -60,16 +60,16 @@ async fn native_archive_is_the_hubs_shared_document_and_survives_restart() {
         }))
         .unwrap();
     let view = until(&controller, "the archive receipt", |v| {
-        !v.archive_receipts.is_empty()
+        !v.sessions.archive_receipts.is_empty()
     })
     .await;
     assert!(
-        view.archive_receipts[0].error.is_none(),
+        view.sessions.archive_receipts[0].error.is_none(),
         "{:?}",
-        view.archive_receipts[0].error
+        view.sessions.archive_receipts[0].error
     );
     assert!(archive_contains(
-        view.session_archive.as_ref().unwrap(),
+        view.sessions.archive.as_ref().unwrap(),
         "native-archived"
     ));
     // Persisted where every client of this hub (the web included) reads it.
@@ -82,7 +82,7 @@ async fn native_archive_is_the_hubs_shared_document_and_survives_restart() {
     let (host, controller) = start(&root).await;
     let view = controller.views.borrow().clone();
     assert!(archive_contains(
-        view.session_archive.as_ref().unwrap(),
+        view.sessions.archive.as_ref().unwrap(),
         "native-archived"
     ));
     controller
@@ -92,12 +92,18 @@ async fn native_archive_is_the_hubs_shared_document_and_survives_restart() {
         }))
         .unwrap();
     let view = until(&controller, "the restore", |v| {
-        v.session_archive
+        v.sessions
+            .archive
             .as_ref()
             .is_some_and(|d| !archive_contains(d, "native-archived"))
     })
     .await;
-    assert!(view.archive_receipts.iter().all(|r| r.error.is_none()));
+    assert!(
+        view.sessions
+            .archive_receipts
+            .iter()
+            .all(|r| r.error.is_none())
+    );
     drop(controller);
     host.shutdown().await.unwrap();
     std::fs::remove_dir_all(root).unwrap();

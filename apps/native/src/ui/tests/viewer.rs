@@ -238,7 +238,7 @@ fn markdown_files_render_with_a_source_toggle_and_document_links(cx: &mut TestAp
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
             // Document links must ignore the session's working folder.
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/work/elsewhere".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/work/elsewhere".into();
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -642,7 +642,7 @@ fn viewer_ignores_stale_states_and_reports_interrupted_loads(cx: &mut TestAppCon
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
             view.requests.remove("file-preview");
-            view.selected = Some("b".into());
+            view.sessions.selected = Some("b".into());
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -740,7 +740,7 @@ fn docked_viewer_keeps_the_chat_usable_and_routes_keys_by_focus(cx: &mut TestApp
         workspace.update(cx, |this, cx| {
             // The send is acknowledged; the docked viewer stays open.
             let mut view = (*this.view).clone();
-            view.busy = false;
+            view.shell.busy = false;
             this.update_view(Arc::new(view), window, cx);
             this.composer
                 .update(cx, |input, cx| input.set_value("SECOND_DRAFT", window, cx))
@@ -1019,7 +1019,7 @@ fn viewer_pops_out_into_its_own_window_and_docks_back(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
             view.requests.remove("file-preview");
-            view.selected = Some("b".into());
+            view.sessions.selected = Some("b".into());
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -1429,7 +1429,7 @@ fn editor_explorer_lists_the_session_folder_and_opens_files(cx: &mut TestAppCont
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/work/proj".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/work/proj".into();
             this.update_view(Arc::new(view), window, cx)
         })
     });
@@ -1508,7 +1508,7 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/repo/sub".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/repo/sub".into();
             this.update_view(Arc::new(view), window, cx);
             this.open_feature(Screen::Changes, window, cx);
         })
@@ -1630,7 +1630,7 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/repo/sub".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/repo/sub".into();
             this.update_view(Arc::new(view), window, cx);
             this.open_feature(Screen::Changes, window, cx);
         })
@@ -1801,7 +1801,7 @@ fn review_rereads_changes_when_the_reviewed_agent_finishes_a_turn(cx: &mut TestA
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut view = (*this.view).clone();
-                let sessions = Arc::make_mut(&mut view.sessions);
+                let sessions = Arc::make_mut(&mut view.sessions.roster);
                 sessions.iter_mut().find(|s| s.id == id).unwrap().mode = Some(value.into());
                 this.update_view(Arc::new(view), window, cx);
             })
@@ -1811,8 +1811,8 @@ fn review_rereads_changes_when_the_reviewed_agent_finishes_a_turn(cx: &mut TestA
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/repo".into();
-            Arc::make_mut(&mut view.sessions)[0].mode = Some("responding".into());
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/repo".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].mode = Some("responding".into());
             this.update_view(Arc::new(view), window, cx);
             this.open_feature(Screen::Changes, window, cx);
         })
@@ -1850,7 +1850,7 @@ fn review_pulls_when_behind_and_discards_only_after_a_second_click(cx: &mut Test
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/repo".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/repo".into();
             this.update_view(Arc::new(view), window, cx);
             this.open_feature(Screen::Changes, window, cx);
         })
@@ -1930,8 +1930,8 @@ fn agent_terminal_takes_keys_and_follows_the_selected_agent(cx: &mut TestAppCont
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[0].cwd = "/work/a".into();
-            Arc::make_mut(&mut view.sessions)[1].cwd = "/work/b".into();
+            Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/work/a".into();
+            Arc::make_mut(&mut view.sessions.roster)[1].cwd = "/work/b".into();
             this.update_view(Arc::new(view), window, cx)
         })
     });
@@ -1948,7 +1948,7 @@ fn agent_terminal_takes_keys_and_follows_the_selected_agent(cx: &mut TestAppCont
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut view = (*this.view).clone();
-                view.terminals.insert(
+                view.sessions.terminals.insert(
                     agent.as_str().into(),
                     Terminal {
                         agent: agent.clone(),
@@ -1959,7 +1959,7 @@ fn agent_terminal_takes_keys_and_follows_the_selected_agent(cx: &mut TestAppCont
                         attach: 1,
                     },
                 );
-                view.terminal_feed.push(&shell, &bytes);
+                view.sessions.terminal_feed.push(&shell, &bytes);
                 this.update_view(Arc::new(view), window, cx)
             })
         });
@@ -1995,7 +1995,7 @@ fn agent_terminal_takes_keys_and_follows_the_selected_agent(cx: &mut TestAppCont
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.selected = Some("b".into());
+            view.sessions.selected = Some("b".into());
             this.update_view(Arc::new(view), window, cx)
         })
     });
@@ -2009,7 +2009,7 @@ fn agent_terminal_takes_keys_and_follows_the_selected_agent(cx: &mut TestAppCont
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.selected = Some("a".into());
+            view.sessions.selected = Some("a".into());
             this.update_view(Arc::new(view), window, cx)
         })
     });

@@ -70,11 +70,10 @@ impl RustOptions {
 /// A notice-only view while the backend starts. It keeps the channel's
 /// terminal feed: the window waits on that feed and the controller loop adopts it.
 fn placeholder(views: &watch::Sender<Arc<View>>, notice: String) -> View {
-    View {
-        notice,
-        terminal_feed: views.borrow().terminal_feed.clone(),
-        ..Default::default()
-    }
+    let mut view = View::default();
+    view.shell.notice = notice;
+    view.sessions.terminal_feed = views.borrow().sessions.terminal_feed.clone();
+    view
 }
 
 pub(super) async fn run(
@@ -275,12 +274,12 @@ mod tests {
     #[test]
     fn startup_notices_keep_the_terminal_feed() {
         let (controller, _commands, views) = crate::controller::Controller::channels();
-        let waited_on = controller.views.borrow().terminal_feed.clone();
+        let waited_on = controller.views.borrow().sessions.terminal_feed.clone();
         views.send_replace(Arc::new(placeholder(&views, "Importing…".into())));
         views.send_replace(Arc::new(placeholder(&views, "Starting…".into())));
         let view = controller.views.borrow();
-        assert_eq!(view.notice, "Starting…");
-        assert!(Arc::ptr_eq(&view.terminal_feed, &waited_on));
+        assert_eq!(view.shell.notice, "Starting…");
+        assert!(Arc::ptr_eq(&view.sessions.terminal_feed, &waited_on));
     }
 
     #[test]

@@ -147,7 +147,7 @@ impl Workspace {
     }
 
     fn link_pull_request(&mut self, url: String, cx: &mut Context<Self>) {
-        let Some(session) = self.view.selected.clone() else {
+        let Some(session) = self.view.sessions.selected.clone() else {
             return;
         };
         self.pr.relinking = false;
@@ -165,7 +165,7 @@ impl Workspace {
     /// Link the URL typed in the linker, from its button or Enter.
     fn link_typed_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.pr.url.read(cx).value().trim().to_owned();
-        if url.is_empty() || !self.view.connected {
+        if url.is_empty() || !self.view.shell.connected {
             return;
         }
         self.pr
@@ -220,7 +220,7 @@ impl Workspace {
 
     fn render_pr_header(&self, link: &Link, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let connected = self.view.connected;
+        let connected = self.view.shell.connected;
         let open = link.url.clone();
         let refresh = link.url.clone();
         let source = match link.source {
@@ -342,7 +342,7 @@ impl Workspace {
                         .debug_selector(|| "pr-unlink".into())
                         .when(connected, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(session) = this.view.selected.clone() {
+                                if let Some(session) = this.view.sessions.selected.clone() {
                                     this.request(
                                         Request::PrLink {
                                             session: session.to_string(),
@@ -361,7 +361,7 @@ impl Workspace {
     /// pasted URL.
     fn render_pr_linker(&self, session: &Session, relinking: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let connected = self.view.connected;
+        let connected = self.view.shell.connected;
         let branch =
             self.view.requests.get("pr-branch").filter(
                 |s| matches!(&s.request, Request::PrForBranch { cwd } if *cwd == session.cwd),
@@ -535,7 +535,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let connected = self.view.connected;
+        let connected = self.view.shell.connected;
         let (threads, loading, error) = self.pr_threads(&link.url);
         let mut column = div().flex().flex_col().gap_3();
         if let Some(error) = error {

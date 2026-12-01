@@ -57,7 +57,7 @@ impl Workspace {
     /// Projects, read with the folder registry on every (re)connection and
     /// visit to Projects.
     pub(in crate::ui) fn load_project_groups(&mut self, cx: &mut Context<Self>) {
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             return;
         }
         if !self
@@ -98,7 +98,7 @@ impl Workspace {
     /// filter matches the folder exactly (workers stay visible through their
     /// lineage); a project matches any of its folders, worktrees included.
     pub(in crate::ui) fn filter_holds(&self, groups: &Groups, ix: usize) -> bool {
-        let sessions = &self.view.sessions;
+        let sessions = &self.view.sessions.roster;
         match self.project_filter.as_deref() {
             None => true,
             Some(f) if f.starts_with(GROUP_FILTER) => {
@@ -127,13 +127,13 @@ impl Workspace {
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         let root = self.worktree_root();
-        let session = (0..self.view.sessions.len())
+        let session = (0..self.view.sessions.roster.len())
             .find(|ix| {
                 groups
-                    .of_session(&self.view.sessions, *ix, root)
+                    .of_session(&self.view.sessions.roster, *ix, root)
                     .is_some_and(|g| g.id == id)
             })
-            .map(|ix| self.view.sessions[ix].id.clone());
+            .map(|ix| self.view.sessions.roster[ix].id.clone());
         match session {
             Some(session) => {
                 self.show_screen(Screen::Conversation, window, cx);
@@ -294,11 +294,11 @@ impl Workspace {
     fn group_sessions(&self, groups: &Groups) -> HashMap<String, (usize, usize)> {
         let root = self.worktree_root();
         let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
-        for ix in 0..self.view.sessions.len() {
-            if let Some(group) = groups.of_session(&self.view.sessions, ix, root) {
+        for ix in 0..self.view.sessions.roster.len() {
+            if let Some(group) = groups.of_session(&self.view.sessions.roster, ix, root) {
                 let entry = counts.entry(group.id.clone()).or_default();
                 entry.0 += 1;
-                if !self.view.sessions[ix].stopped() {
+                if !self.view.sessions.roster[ix].stopped() {
                     entry.1 += 1;
                 }
             }
@@ -315,7 +315,7 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let groups = self.project_groups();
-        let can_write = self.view.connected
+        let can_write = self.view.shell.connected
             && !self.demo
             && self.view.may_call(methods::PROJECT_GROUPS_SAVE)
             && !self.extras.group_save_sent;
@@ -431,7 +431,7 @@ impl Workspace {
         let open = group.id.clone();
         let spawn = group.folders.first().cloned();
         let edit = group.clone();
-        let can_spawn = self.view.connected && !self.demo && spawn.is_some();
+        let can_spawn = self.view.shell.connected && !self.demo && spawn.is_some();
         // A fill like the folder cards below, not another bordered box.
         div()
             .rounded(px(p.panel_radius))
@@ -601,7 +601,7 @@ impl Workspace {
             return div();
         };
         let busy = self.extras.group_save_sent;
-        let enabled = self.view.connected && !self.demo && !busy;
+        let enabled = self.view.shell.connected && !self.demo && !busy;
         let groups = self.project_groups();
         let other_group = |path: &str| {
             groups

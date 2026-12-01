@@ -111,6 +111,7 @@ impl Workspace {
     fn task_session(&self) -> Option<&Session> {
         self.view
             .sessions
+            .roster
             .iter()
             .find(|s| s.id == self.tasks.session)
     }
@@ -121,7 +122,7 @@ impl Workspace {
             self.close_tasks(cx);
             return;
         }
-        let Some(id) = self.view.selected.clone() else {
+        let Some(id) = self.view.sessions.selected.clone() else {
             return;
         };
         // One panel at a time: the editor gives up the slot first (it asks
@@ -192,7 +193,7 @@ impl Workspace {
         let Some(log) = &self.tasks.log else {
             return;
         };
-        if log.done || self.tasks.failed.is_some() || !self.view.connected {
+        if log.done || self.tasks.failed.is_some() || !self.view.shell.connected {
             return;
         }
         let request = Request::TaskOutput {
@@ -242,7 +243,7 @@ impl Workspace {
         if !self.tasks.open {
             return;
         }
-        match &view.selected {
+        match &view.sessions.selected {
             None => {
                 self.close_tasks(cx);
                 return;

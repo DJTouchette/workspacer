@@ -14,10 +14,11 @@ impl Workspace {
         // newly measured end. Keyboard scrolls don't call it at all. Use the
         // painted last row, and reject deferred observations from stale views.
         if self.follow
-            || self.view.loading
+            || self.view.conversation.loading
             || self.view.selected_id() != Some(session)
             || !self
                 .view
+                .conversation
                 .transcript
                 .rows
                 .back()
@@ -41,7 +42,7 @@ impl Workspace {
         let offset = self.list.logical_scroll_top();
         if self.list.item_count() > 0 && offset.item_ix >= self.list.item_count() {
             let top = self.header_bounds.size.height + px(16.);
-            let bottom = if self.view.selected.is_some() {
+            let bottom = if self.view.sessions.selected.is_some() {
                 self.composer_dock_bounds.size.height + px(12.)
             } else {
                 px(0.)

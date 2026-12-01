@@ -14,7 +14,7 @@ impl Workspace {
     /// Read each provider CLI's binary (and, on this machine, its version).
     pub(in crate::ui) fn load_provider_clis(&mut self, cx: &mut Context<Self>) {
         if self.demo
-            || !self.view.connected
+            || !self.view.shell.connected
             || self
                 .view
                 .requests
@@ -36,7 +36,7 @@ impl Workspace {
     }
 
     fn provider_clis_writable(&self) -> bool {
-        self.view.connected
+        self.view.shell.connected
             && !self.demo
             && self.extras.provider_clis.is_some()
             && !self
@@ -182,7 +182,7 @@ impl Workspace {
         }
         match self.extras.provider_clis {
             Some(_) => None,
-            None if self.view.connected && !self.demo => {
+            None if self.view.shell.connected && !self.demo => {
                 Some(("Looking for the binary…".into(), chrome::Tone::Loading))
             }
             None => Some((
@@ -324,7 +324,11 @@ impl Workspace {
         let runnable = self
             .provider_cli_row(provider)
             .is_some_and(|r| r["local"] == true && r["update"]["runnable"] == true);
-        if !runnable || self.provider_cli_updating(provider) || self.demo || !self.view.connected {
+        if !runnable
+            || self.provider_cli_updating(provider)
+            || self.demo
+            || !self.view.shell.connected
+        {
             return;
         }
         self.request(
@@ -344,7 +348,7 @@ impl Workspace {
         let row = self.provider_cli_row(provider);
         let updating = self.provider_cli_updating(provider);
         let enabled = !updating
-            && self.view.connected
+            && self.view.shell.connected
             && !self.demo
             && row.is_some_and(|r| r["local"] == true && r["update"]["runnable"] == true);
         self.button(

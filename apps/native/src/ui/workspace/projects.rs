@@ -166,7 +166,7 @@ impl Workspace {
         let bookmarks = self.settings.bookmarks(&self.project_scope);
         let key = KnownKey {
             registry: self.projects.registry.clone(),
-            sessions: self.view.sessions.clone(),
+            sessions: self.view.sessions.roster.clone(),
             bookmarks: bookmarks.to_vec(),
         };
         let mut known = self.projects.known.borrow_mut();
@@ -177,7 +177,7 @@ impl Workspace {
         }
         let rows = Arc::new(projects::list(
             self.projects.registry.as_deref(),
-            &self.view.sessions,
+            &self.view.sessions.roster,
             bookmarks,
         ));
         *known = Some((key, rows.clone()));
@@ -233,7 +233,7 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn load_projects(&mut self, cx: &mut Context<Self>) {
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             return;
         }
         if self
@@ -251,7 +251,7 @@ impl Workspace {
     /// Ask the hub about the chosen folder again (fresh form, reconnect).
     pub(in crate::ui) fn refresh_project_inspection(&mut self, cx: &mut Context<Self>) {
         if self.demo
-            || !self.view.connected
+            || !self.view.shell.connected
             || !wks_native::launch::absolute_directory(&self.projects.cwd)
         {
             return;
@@ -292,7 +292,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.spawn_pending || self.view.creating {
+        if self.spawn_pending || self.view.launch.creating {
             return;
         }
         let path = projects::project_key(path);
@@ -338,7 +338,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.spawn_pending || self.view.creating {
+        if self.spawn_pending || self.view.launch.creating {
             return;
         }
         self.projects.picker_open = true;
@@ -422,7 +422,7 @@ impl Workspace {
         pinned: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             self.projects.notice = "Connect to the hub to change its projects.".into();
             cx.notify();
             return;
@@ -513,7 +513,7 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn browse_to(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             return;
         }
         self.projects.picker_open = true;
@@ -546,7 +546,7 @@ impl Workspace {
         // Request numbers describe start order, not snapshot freshness. Reads
         // and writes carry revisions assigned inside the same per-hub barrier.
         // The controller's retained snapshot also survives queued touch slots.
-        let snapshots = next.project_registry.iter().chain(
+        let snapshots = next.workspace.registry.iter().chain(
             ["projects", "project-save", "project-touch"]
                 .into_iter()
                 .filter_map(|key| next.requests.get(key))
@@ -696,7 +696,7 @@ impl Workspace {
     /// not read yet (bounded batches; a failure is cached as unavailable).
     pub(in crate::ui) fn ensure_project_icons(&mut self, cx: &mut Context<Self>) {
         if self.demo
-            || !self.view.connected
+            || !self.view.shell.connected
             || self
                 .view
                 .requests
@@ -766,7 +766,7 @@ impl Workspace {
             .unwrap_or_default();
         let remote = input(&git_base.remote, "origin", window, cx);
         // What the hub sees in the folder, and whether its CLIs are signed in.
-        if self.view.connected && !self.demo {
+        if self.view.shell.connected && !self.demo {
             self.request(Request::PrDetect { cwd: path.clone() }, cx);
             self.request(Request::PrProviders, cx);
         }
@@ -790,7 +790,7 @@ impl Workspace {
         let Some(editor) = &self.projects.editor else {
             return;
         };
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             self.projects.notice = "Connect to the hub to change its projects.".into();
             cx.notify();
             return;
@@ -874,7 +874,7 @@ impl Workspace {
             .requests
             .get("project-save")
             .is_some_and(|s| s.loading);
-        let can_write = self.view.connected && !self.demo && !saving;
+        let can_write = self.view.shell.connected && !self.demo && !saving;
         // The preview follows the form as typed.
         let mut preview = self.known_project(&editor.path).unwrap_or(KnownProject {
             path: editor.path.clone(),
@@ -1144,7 +1144,7 @@ impl Workspace {
             .requests
             .get("project-save")
             .is_some_and(|s| s.loading);
-        let can_pin = !busy && !saving && self.view.connected && !self.demo;
+        let can_pin = !busy && !saving && self.view.shell.connected && !self.demo;
         Some(
             self.icon_button(
                 "launch-project-pin",
@@ -1256,7 +1256,7 @@ impl Workspace {
                     "launch-project-browse",
                     browse_label,
                     IconName::FolderOpen,
-                    !busy && (self.extras.local_paths || self.view.connected),
+                    !busy && (self.extras.local_paths || self.view.shell.connected),
                 )
                 .debug_selector(|| "launch-project-browse".into())
                 .when(!busy, |d| {
@@ -1385,9 +1385,9 @@ impl Workspace {
                                 "launch-project-retry",
                                 "Retry",
                                 IconName::Redo,
-                                self.view.connected,
+                                self.view.shell.connected,
                             )
-                            .when(self.view.connected, |d| {
+                            .when(self.view.shell.connected, |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| this.load_projects(cx)))
                             }),
                         ),
@@ -1484,7 +1484,7 @@ impl Workspace {
             PickRow::Project(project) => {
                 let pinned = project.favourite;
                 let pin_path = project.path.clone();
-                let can_pin = enabled && !saving && self.view.connected && !self.demo;
+                let can_pin = enabled && !saving && self.view.shell.connected && !self.demo;
                 let detail = match (project.live_sessions, project.sessions) {
                     (0, 0) => None,
                     (0, n) => Some(format!("{n} ended")),

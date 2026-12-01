@@ -99,25 +99,24 @@ fn next_effect(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Option<Co
 }
 
 fn state(id: &str) -> View {
-    View {
-        connected: true,
-        selected: Some(id.into()),
-        sessions: Arc::new(vec![
-            Session {
-                id: "a".into(),
-                label: "Alpha".into(),
-                mode: Some("input".into()),
-                ..Default::default()
-            },
-            Session {
-                id: "b".into(),
-                label: "Beta".into(),
-                mode: Some("input".into()),
-                ..Default::default()
-            },
-        ]),
-        ..Default::default()
-    }
+    let mut view = View::default();
+    view.shell.connected = true;
+    view.sessions.selected = Some(id.into());
+    view.sessions.roster = Arc::new(vec![
+        Session {
+            id: "a".into(),
+            label: "Alpha".into(),
+            mode: Some("input".into()),
+            ..Default::default()
+        },
+        Session {
+            id: "b".into(),
+            label: "Beta".into(),
+            mode: Some("input".into()),
+            ..Default::default()
+        },
+    ]);
+    view
 }
 
 /// The viewer slides in over ~240ms of real time; wait it out before
@@ -239,7 +238,7 @@ fn archive_effects(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<C
 /// multiple choice, and free text.
 fn question_state() -> View {
     let mut next = state("a");
-    let session = &mut Arc::make_mut(&mut next.sessions)[0];
+    let session = &mut Arc::make_mut(&mut next.sessions.roster)[0];
     session.mode = Some("question".into());
     session.questions = Some(serde_json::json!([
         {"header":"Approach","question":"Which migration strategy?","multiSelect":false,"options":[

@@ -118,6 +118,7 @@ impl Workspace {
         let now = now();
         let next = view
             .sessions
+            .roster
             .iter()
             .filter_map(|s| s.prompt_cache.as_ref())
             .map(|cache| cache.expires_at)
@@ -146,7 +147,7 @@ impl Workspace {
     /// The selected session's cold cache, when it is large enough to be
     /// worth a note and that note has not been closed.
     fn cold_note_cache(&self, now: i64) -> Option<(&Session, &PromptCache)> {
-        if self.view.child.is_some() {
+        if self.view.sessions.child.is_some() {
             return None;
         }
         let session = self.selected_session()?;

@@ -28,8 +28,8 @@ impl UiState {
 }
 impl Workspace {
     pub(in crate::ui) fn apply_ui_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ui_bus.warning != self.view.ui_request_warning {
-            self.ui_bus.warning = self.view.ui_request_warning.clone();
+        if self.ui_bus.warning != self.view.shell.ui_request_warning {
+            self.ui_bus.warning = self.view.shell.ui_request_warning.clone();
             if !self.ui_bus.warning.is_empty() {
                 self.ui_bus.notice = self.ui_bus.warning.clone();
                 self.ui_bus.payload = None;
@@ -38,10 +38,10 @@ impl Workspace {
             }
         }
         self.run_pending_command(window, cx);
-        if self.spawn_pending || self.view.creating {
+        if self.spawn_pending || self.view.launch.creating {
             return;
         }
-        let requests = self.view.ui_requests.clone();
+        let requests = self.view.shell.ui_requests.clone();
         for request in requests {
             if request.number <= self.ui_bus.seen {
                 continue;
@@ -127,7 +127,7 @@ impl Workspace {
                     cx.notify();
                 }
                 Effect::FocusAgent(id) => {
-                    if self.view.sessions.iter().any(|s| s.id == id) {
+                    if self.view.sessions.roster.iter().any(|s| s.id == id) {
                         self.project_filter = None;
                         self.show_screen(Screen::Conversation, window, cx);
                         self.command(Command::Select(id.into()), cx);
@@ -195,11 +195,11 @@ impl Workspace {
                     let ids: Vec<_> = self
                         .visible_sessions(cx)
                         .into_iter()
-                        .map(|i| &self.view.sessions[i])
+                        .map(|i| &self.view.sessions.roster[i])
                         .collect();
                     let start = ids
                         .iter()
-                        .position(|s| Some(&s.id) == self.view.selected.as_ref())
+                        .position(|s| Some(&s.id) == self.view.sessions.selected.as_ref())
                         .map(|n| n + 1)
                         .unwrap_or(0);
                     let next = (0..ids.len())
@@ -235,11 +235,15 @@ impl Workspace {
     ) {
         self.ui_bus.offer = None;
         self.ui_bus.payload = None;
-        let known = |id: &str| self.view.sessions.iter().any(|s| s.id == id);
+        let known = |id: &str| self.view.sessions.roster.iter().any(|s| s.id == id);
         let target = if known(&request.parent_session_id) {
             Some(request.parent_session_id.as_str().into())
         } else {
-            self.view.selected.clone().filter(|id| known(id.as_str()))
+            self.view
+                .sessions
+                .selected
+                .clone()
+                .filter(|id| known(id.as_str()))
         };
         let Some(target) = target else {
             self.ui_bus.notice =
@@ -273,7 +277,7 @@ impl Workspace {
         let Some((target, _)) = &self.ui_bus.pending_run else {
             return;
         };
-        if !self.view.sessions.iter().any(|s| s.id == *target) {
+        if !self.view.sessions.roster.iter().any(|s| s.id == *target) {
             self.ui_bus.pending_run = None;
             self.ui_bus.notice = "The session the command was for is gone; nothing was run.".into();
             return;
@@ -372,11 +376,11 @@ impl Workspace {
                                             "Run in terminal"
                                         },
                                         IconName::SquareTerminal,
-                                        self.view.connected,
+                                        self.view.shell.connected,
                                     )
                                     .debug_selector(|| "run-ui-request".into())
                                     .py_1()
-                                    .when(self.view.connected, |d| {
+                                    .when(self.view.shell.connected, |d| {
                                         d.on_click(cx.listener(move |this, _, window, cx| {
                                             this.accept_command(request.clone(), window, cx)
                                         }))

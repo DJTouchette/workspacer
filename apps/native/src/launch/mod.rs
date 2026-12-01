@@ -3,6 +3,7 @@
 pub mod handoff;
 pub mod model_catalog;
 pub mod provider_cli;
+pub mod state;
 
 use anyhow::{Result, ensure};
 use serde_json::Value;

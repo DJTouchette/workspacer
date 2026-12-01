@@ -143,7 +143,7 @@ impl Workspace {
     /// and a way to ask again, instead of opening on a bare error.
     fn jobs_unavailable(&self, error: String, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let connected = self.view.connected;
+        let connected = self.view.shell.connected;
         jobs_state(
             IconName::TriangleAlert,
             UNAVAILABLE_TITLE,
@@ -391,7 +391,7 @@ impl Workspace {
         // straight to it; the bare id stays in the opened detail.
         let session = run
             .spawned()
-            .and_then(|id| self.view.sessions.iter().find(|s| s.id == id));
+            .and_then(|id| self.view.sessions.roster.iter().find(|s| s.id == id));
         let summary = match session {
             Some(session) => format!("→ {}", self.session_title(session)),
             None => run.summary().to_owned(),
@@ -527,7 +527,7 @@ impl Workspace {
         }
         let session = run
             .spawned()
-            .filter(|id| self.view.sessions.iter().any(|s| s.id == *id))
+            .filter(|id| self.view.sessions.roster.iter().any(|s| s.id == *id))
             .map(str::to_owned);
         let job_id = job.map(|j| j.id.clone());
         div()
@@ -817,7 +817,7 @@ impl Workspace {
         target: Option<&Job>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let enabled = self.view.connected && !self.demo && !self.job_busy();
+        let enabled = self.view.shell.connected && !self.demo && !self.job_busy();
         let id = job.id.clone();
         let proposal = job.proposal();
         let confirming = self.extras.job_confirm_remove.as_deref() == Some(id.as_str());

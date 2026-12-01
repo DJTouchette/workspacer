@@ -1,0 +1,34 @@
+//! The App shell slice of the published view: the connection, machine
+//! power pauses, the notice line, UI requests and the caller's access tier.
+use std::sync::Arc;
+
+use crate::shell::ui_requests;
+
+#[derive(Clone, Debug, Default)]
+pub struct ShellState {
+    pub connected: bool,
+    pub power_paused: bool,
+    pub power_pause_generation: u64,
+    pub can_resume_power_pause: bool,
+    pub busy: bool,
+    pub notice: String,
+    pub ui_requests: Vec<ui_requests::Request>,
+    pub ui_request_warning: String,
+    /// The bus methods this connection may call, as the hub's hello listed
+    /// them (`*` = all, the owner). `None` when the hub did not say (an
+    /// in-process backend, older hubs): everything is offered and the hub
+    /// still refuses what the caller may not do.
+    pub methods: Option<Arc<Vec<String>>>,
+}
+
+impl ShellState {
+    /// Whether this connection's access tier includes `method`: controls it
+    /// cannot use are hidden rather than refused after a click.
+    pub fn may_call(&self, method: &str) -> bool {
+        self.methods.as_ref().is_none_or(|methods| {
+            methods
+                .iter()
+                .any(|m| crate::controller::method_matches(m, method))
+        })
+    }
+}

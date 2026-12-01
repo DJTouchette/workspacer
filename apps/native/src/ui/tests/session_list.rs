@@ -50,7 +50,7 @@ fn sidebar_model_metadata_stays_inside_clickable_session_rows(cx: &mut TestAppCo
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
-            let session = &mut Arc::make_mut(&mut view.sessions)[0];
+            let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
             session.provider = "codex".into();
             session.model = "a-model-with-a-long-name-that-needs-to-fit-in-the-sidebar".into();
             session.cwd = "/work/project".into();
@@ -286,7 +286,7 @@ fn sidebar_shows_measured_usage_windows_per_account(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.usage = Some(Arc::new(
+            next.usage.report = Some(Arc::new(
                 serde_json::json!({"providers":[{"provider":"claude","accounts":[
                     {"label":"default","is_default":true,"windows":{"five_hour":{
                         "used_percent":{"state":"ok","value":42.0},"resets_at":now + 3600}}}
@@ -371,7 +371,7 @@ fn a_saved_name_outranks_a_late_hub_title(cx: &mut TestAppContext) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut untitled = state("a");
-            Arc::make_mut(&mut untitled.sessions)[0].label = String::new();
+            Arc::make_mut(&mut untitled.sessions.roster)[0].label = String::new();
             this.update_view(Arc::new(untitled), window, cx);
             this.settings
                 .names
@@ -380,7 +380,7 @@ fn a_saved_name_outranks_a_late_hub_title(cx: &mut TestAppContext) {
                 .insert("a".into(), "Release prep".into());
             // The hub's title arrives after the rename.
             let mut titled = state("a");
-            Arc::make_mut(&mut titled.sessions)[0].label = "Fix login redirect".into();
+            Arc::make_mut(&mut titled.sessions.roster)[0].label = "Fix login redirect".into();
             this.update_view(Arc::new(titled), window, cx);
             let session = this.selected_session().unwrap().clone();
             assert_eq!(session.label, "Fix login redirect");
@@ -465,7 +465,7 @@ fn reselecting_the_same_session_updates_list_even_when_revisions_collide(cx: &mu
         workspace.update(cx, |this, cx| {
             for count in [1, 4, 2] {
                 let mut view = state("a");
-                view.transcript.snapshot(ConversationSnapshot {
+                view.conversation.transcript.snapshot(ConversationSnapshot {
                     seq: count,
                     first_seq: 1,
                     items: (0..count)
@@ -476,7 +476,7 @@ fn reselecting_the_same_session_updates_list_even_when_revisions_collide(cx: &mu
                         })
                         .collect(),
                 });
-                assert_eq!(view.transcript.revision, 1);
+                assert_eq!(view.conversation.transcript.revision, 1);
                 this.update_view(Arc::new(view), window, cx);
                 assert_eq!(this.list.item_count(), count as usize);
             }
@@ -491,7 +491,7 @@ fn sidebar_usage_leaves_unmeasured_logins_to_the_modal(cx: &mut TestAppContext) 
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.usage = Some(Arc::new(serde_json::json!({"providers":[
+            next.usage.report = Some(Arc::new(serde_json::json!({"providers":[
                 {"provider":"claude","accounts":[{"label":"default","is_default":true,"source":"oauth_poll",
                     "failure":{"kind":"needs_reauth","detail":"oauth token expired"},
                     "windows":{"five_hour":{"used_percent":{"state":"unknown","reason":"NeedsReauth"}}}}]},
@@ -521,7 +521,7 @@ fn sidebar_usage_leaves_unmeasured_logins_to_the_modal(cx: &mut TestAppContext) 
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = (*this.view).clone();
-            next.installed = [("claude".into(), false), ("codex".into(), true)].into();
+            next.launch.installed = [("claude".into(), false), ("codex".into(), true)].into();
             this.update_view(Arc::new(next), window, cx)
         })
     });
@@ -547,7 +547,7 @@ fn sidebar_usage_leaves_unmeasured_logins_to_the_modal(cx: &mut TestAppContext) 
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
-            next.usage_error = Some("usage report did not arrive".into());
+            next.usage.error = Some("usage report did not arrive".into());
             this.update_view(Arc::new(next), window, cx)
         })
     });

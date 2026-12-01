@@ -49,7 +49,7 @@ impl Workspace {
                         if !open {
                             this.extras.hosts_poll = None;
                             this.command(Command::WatchHosts(false), cx);
-                        } else if this.view.connected
+                        } else if this.view.shell.connected
                             && !this.view.requests.get("hosts").is_some_and(|s| s.loading)
                         {
                             // Not `request`: that clears the page's notice
@@ -227,7 +227,7 @@ impl Workspace {
             .filter(|s| !s.loading)
             .and_then(|s| s.error.clone());
         let limits = snapshot.limits.as_ref().ok().cloned();
-        let cards = hosts::cards(&snapshot, &self.view.hosts_live);
+        let cards = hosts::cards(&snapshot, &self.view.topology.hosts_live);
         let mut page = page
             .when_some(read_error, |d, e| {
                 d.child(chrome::notice_line(e, chrome::Tone::Error, p))
@@ -317,10 +317,10 @@ impl Workspace {
                         "host-limits",
                         "Limits",
                         IconName::Settings2,
-                        self.view.connected && limits.is_some(),
+                        self.view.shell.connected && limits.is_some(),
                     )
                     .debug_selector(|| "host-limits".into())
-                    .when(self.view.connected && limits.is_some(), |d| {
+                    .when(self.view.shell.connected && limits.is_some(), |d| {
                         d.on_click(
                             cx.listener(|this, _, window, cx| this.toggle_limits(window, cx)),
                         )
@@ -469,7 +469,7 @@ impl Workspace {
             .requests
             .get("host-action")
             .is_some_and(|s| s.loading);
-        let can_cancel = item.cancellable() && self.view.connected && !busy;
+        let can_cancel = item.cancellable() && self.view.shell.connected && !busy;
         let note = item.note();
         let (id, host) = (item.id.clone(), host.to_owned());
         div()
@@ -664,10 +664,10 @@ impl Workspace {
                         self.primary_button(
                             "host-limits-save",
                             if busy { "Saving…" } else { "Save limits" },
-                            !busy && self.view.connected,
+                            !busy && self.view.shell.connected,
                         )
                         .debug_selector(|| "host-limits-save".into())
-                        .when(!busy && self.view.connected, |d| {
+                        .when(!busy && self.view.shell.connected, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| this.save_limits(cx)))
                         }),
                     )

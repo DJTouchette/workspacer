@@ -340,7 +340,7 @@ impl Workspace {
         (
             self.navigation_selected
                 .clone()
-                .or_else(|| self.view.selected.clone()),
+                .or_else(|| self.view.sessions.selected.clone()),
             self.screen,
             self.new_session,
         )
@@ -379,12 +379,12 @@ impl Workspace {
         let open = self
             .navigation_selected
             .as_ref()
-            .or(self.view.selected.as_ref());
+            .or(self.view.sessions.selected.as_ref());
         let chosen = rows
             .iter()
-            .find(|&&ix| Some(&self.view.sessions[ix].id) == open)
+            .find(|&&ix| Some(&self.view.sessions.roster[ix].id) == open)
             .or(rows.first())
-            .map(|&ix| self.view.sessions[ix].id.clone());
+            .map(|&ix| self.view.sessions.roster[ix].id.clone());
         let Some(id) = chosen else {
             return;
         };

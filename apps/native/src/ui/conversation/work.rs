@@ -36,6 +36,7 @@ impl Workspace {
     fn toggle_tool(&mut self, identity: String, expanded: bool, cx: &mut Context<Self>) {
         if !self
             .view
+            .conversation
             .transcript
             .rows
             .iter()
@@ -46,7 +47,7 @@ impl Workspace {
         self.pause_follow();
         let anchor = self.scroll_anchor();
         self.tool_expansion.insert(identity, !expanded);
-        let count = self.view.transcript.rows.len();
+        let count = self.view.conversation.transcript.rows.len();
         self.list.splice(0..count, count);
         self.list.scroll_to(anchor);
         cx.notify();
@@ -65,7 +66,7 @@ impl Workspace {
         let anchor = self.scroll_anchor();
         let value = self.chat.open.entry(key).or_insert(default);
         *value = !*value;
-        let count = self.view.transcript.rows.len();
+        let count = self.view.conversation.transcript.rows.len();
         self.list.splice(0..count, count);
         self.list.scroll_to(anchor);
         cx.notify();
@@ -281,7 +282,7 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let view = self.view.clone();
-        let rows = &view.transcript.rows;
+        let rows = &view.conversation.transcript.rows;
         let session = self.chat_owner();
         let card_key = format!("work:{session}:{}", tools::identity(&rows[span.start]));
         let summary = self

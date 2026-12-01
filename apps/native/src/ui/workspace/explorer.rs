@@ -212,7 +212,7 @@ impl Workspace {
     }
 
     fn pump_explorer(&mut self, cx: &mut Context<Self>) {
-        if self.explorer.inflight.is_some() || !self.view.connected {
+        if self.explorer.inflight.is_some() || !self.view.shell.connected {
             return;
         }
         if let Some(path) = self.explorer.queue.pop_front() {
@@ -278,12 +278,12 @@ impl Workspace {
             }
         }
         // A listing lost to a disconnect is retried after reconnecting.
-        if !next.connected
+        if !next.shell.connected
             && let Some(path) = self.explorer.inflight.take()
         {
             self.explorer.queue.push_front(path);
         }
-        if next.connected && !self.view.connected {
+        if next.shell.connected && !self.view.shell.connected {
             self.explorer.inflight = None;
         }
     }

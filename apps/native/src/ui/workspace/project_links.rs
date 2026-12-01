@@ -31,10 +31,10 @@ impl Workspace {
                     "projects-refresh",
                     "Refresh",
                     IconName::Redo,
-                    self.view.connected && !loading,
+                    self.view.shell.connected && !loading,
                 )
                 .debug_selector(|| "projects-refresh".into())
-                .when(self.view.connected && !loading, |d| {
+                .when(self.view.shell.connected && !loading, |d| {
                     d.on_click(cx.listener(|this, _, _, cx| {
                         this.command(Command::Request(Request::ProjectLinks), cx)
                     }))
@@ -160,7 +160,7 @@ impl Workspace {
         let p = self.palette();
         let action = self.view.requests.get("link-action");
         let busy = action.is_some_and(|s| s.loading);
-        let enabled = self.view.connected && !busy;
+        let enabled = self.view.shell.connected && !busy;
         let pair = (project.path.clone(), cell.peer.clone());
         let error = action
             .filter(|s| !s.loading)

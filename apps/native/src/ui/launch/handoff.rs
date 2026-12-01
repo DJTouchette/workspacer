@@ -20,6 +20,7 @@ impl Workspace {
     pub(in crate::ui) fn open_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.extras.handoff_seen = self
             .view
+            .launch
             .handoff_receipt
             .as_ref()
             .map_or(0, |receipt| receipt.number);
@@ -42,7 +43,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.spawn_pending || self.view.creating {
+        if self.spawn_pending || self.view.launch.creating {
             return;
         }
         if !self.view.is_selected(session.id.as_str()) {
@@ -59,6 +60,7 @@ impl Workspace {
         self.extras.confirm_end = None;
         self.extras.handoff_seen = self
             .view
+            .launch
             .handoff_receipt
             .as_ref()
             .map_or(0, |receipt| receipt.number);
@@ -78,7 +80,7 @@ impl Workspace {
             return;
         };
         if !self.view.is_selected(&id) {
-            if !self.view.sessions.iter().any(|s| s.id == id) {
+            if !self.view.sessions.roster.iter().any(|s| s.id == id) {
                 self.extras.summary_pending = None;
             }
             return;
@@ -143,11 +145,12 @@ impl Workspace {
     /// A handoff is in flight on this connection, or this window just asked
     /// for one and has not yet seen its outcome.
     pub(in crate::ui) fn handoff_busy(&self) -> bool {
-        self.view.handoff.is_some()
-            || self.view.creating
+        self.view.launch.handoff.is_some()
+            || self.view.launch.creating
             || (self.extras.handoff_sent
                 && self
                     .view
+                    .launch
                     .handoff_receipt
                     .as_ref()
                     .is_none_or(|receipt| receipt.number <= self.extras.handoff_seen))
@@ -162,7 +165,7 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn continue_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.handoff_busy() || !self.view.connected || self.demo {
+        if self.handoff_busy() || !self.view.shell.connected || self.demo {
             return;
         }
         let Some(source) = self.selected_session().cloned() else {
@@ -205,6 +208,7 @@ impl Workspace {
         self.extras.notice.clear();
         self.extras.handoff_seen = self
             .view
+            .launch
             .handoff_receipt
             .as_ref()
             .map_or(0, |receipt| receipt.number);
@@ -236,7 +240,7 @@ impl Workspace {
     pub(in crate::ui) fn handoff_continue(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let target = self.handoff_target(self.selected_session()?)?;
         let enabled = !self.handoff_busy()
-            && self.view.connected
+            && self.view.shell.connected
             && !self.demo
             && self.handoff_detection(&target).1 != Some(false);
         let label = SharedString::from(if self.extras.handoff_fresh {
@@ -274,7 +278,7 @@ impl Workspace {
         let name = target.label();
         let source_name = source.provider.label();
         let fresh = self.extras.handoff_fresh;
-        let busy = self.handoff_busy() || !self.view.connected;
+        let busy = self.handoff_busy() || !self.view.shell.connected;
         let (checking, found) = self.handoff_detection(&target);
         let missing = found == Some(false);
 
@@ -584,10 +588,11 @@ impl Workspace {
 
         let progress = self
             .view
+            .launch
             .handoff
             .as_ref()
             .filter(|progress| progress.source == source.id);
-        let receipt = self.view.handoff_receipt.as_ref().filter(|receipt| {
+        let receipt = self.view.launch.handoff_receipt.as_ref().filter(|receipt| {
             receipt.number > self.extras.handoff_seen
                 && receipt.source == source.id
                 && receipt.successor.is_none()
@@ -610,7 +615,7 @@ impl Workspace {
                 chrome::Tone::Error,
                 p,
             )),
-            (None, None) if self.view.handoff.is_some() => Some(chrome::notice_line(
+            (None, None) if self.view.launch.handoff.is_some() => Some(chrome::notice_line(
                 "Another session’s handoff is in progress.",
                 chrome::Tone::Info,
                 p,
@@ -672,12 +677,11 @@ mod tests {
     }
 
     fn view(sessions: Vec<Session>) -> View {
-        View {
-            connected: true,
-            selected: Some("a".into()),
-            sessions: Arc::new(sessions),
-            ..Default::default()
-        }
+        let mut view = View::default();
+        view.shell.connected = true;
+        view.sessions.selected = Some("a".into());
+        view.sessions.roster = Arc::new(sessions);
+        view
     }
 
     /// The next command that is not a read (project registry, catalog,
@@ -817,14 +821,14 @@ mod tests {
                         ..Default::default()
                     },
                 ]);
-                next.selected = Some("c".into());
-                next.spawn_receipt = Some(SpawnReceipt {
+                next.sessions.selected = Some("c".into());
+                next.launch.spawn_receipt = Some(SpawnReceipt {
                     number: 7,
                     session: Some("c".into()),
                     error: None,
                     unsent_message: Some(prompt.clone()),
                 });
-                next.handoff_receipt = Some(HandoffReceipt {
+                next.launch.handoff_receipt = Some(HandoffReceipt {
                     number: 7,
                     source: "a".into(),
                     provider: "codex".into(),
@@ -893,7 +897,7 @@ mod tests {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut next = (*this.view).clone();
-                next.handoff_receipt = Some(HandoffReceipt {
+                next.launch.handoff_receipt = Some(HandoffReceipt {
                     number: 9,
                     source: "a".into(),
                     provider: "claude".into(),
@@ -1024,7 +1028,7 @@ mod tests {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut next = (*this.view).clone();
-                next.handoff = Some(wks_native::launch::handoff::Progress {
+                next.launch.handoff = Some(wks_native::launch::handoff::Progress {
                     number: 3,
                     source: "a".into(),
                     provider: "claude".into(),
@@ -1068,7 +1072,7 @@ mod tests {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut next = view(vec![source("claude"), paused.clone()]);
-                next.selected = Some("b".into());
+                next.sessions.selected = Some("b".into());
                 this.update_view(Arc::new(next), window, cx);
             })
         });

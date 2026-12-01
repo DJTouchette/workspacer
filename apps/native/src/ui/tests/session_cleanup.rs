@@ -18,19 +18,18 @@ fn open_doc(cleanup: Option<Value>) -> Arc<Value> {
 }
 
 fn base(cleanup: Option<Value>) -> View {
-    View {
-        connected: true,
-        sessions: Arc::new(vec![Session {
-            id: "a".into(),
-            label: "A".into(),
-            mode: Some("stopped".into()),
-            provider: "claude".into(),
-            ..Default::default()
-        }]),
-        selected: Some("a".into()),
-        session_open: Some(open_doc(cleanup)),
+    let mut view = View::default();
+    view.shell.connected = true;
+    view.sessions.roster = Arc::new(vec![Session {
+        id: "a".into(),
+        label: "A".into(),
+        mode: Some("stopped".into()),
+        provider: "claude".into(),
         ..Default::default()
-    }
+    }]);
+    view.sessions.selected = Some("a".into());
+    view.sessions.open = Some(open_doc(cleanup));
+    view
 }
 
 fn suggested(ended: u64) -> Option<Value> {
@@ -101,7 +100,7 @@ fn the_banner_follows_the_hub_document(cx: &mut TestAppContext) {
     }
     // A hub without the open set at all.
     let mut view = base(None);
-    view.session_open = None;
+    view.sessions.open = None;
     show(&workspace, &mut visual, view);
     assert_eq!(prompt(&workspace, &visual), None);
     assert!(visual.debug_bounds("cleanup-banner").is_none());
@@ -112,7 +111,7 @@ fn the_banner_follows_the_hub_document(cx: &mut TestAppContext) {
 
     // Offline, nothing to act on; back online, it returns.
     let mut offline = base(suggested(23));
-    offline.connected = false;
+    offline.shell.connected = false;
     show(&workspace, &mut visual, offline);
     assert_eq!(prompt(&workspace, &visual), None);
     show(&workspace, &mut visual, base(suggested(24)));

@@ -97,7 +97,7 @@ impl Workspace {
 
     /// Read the hub's settings and the edited harness's catalog for Settings.
     pub(in crate::ui) fn load_titles(&mut self, cx: &mut Context<Self>) {
-        if self.demo || !self.view.connected {
+        if self.demo || !self.view.shell.connected {
             return;
         }
         if !self.view.requests.get("titles").is_some_and(|s| s.loading) {
@@ -108,7 +108,7 @@ impl Workspace {
 
     pub(in crate::ui) fn load_title_models(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let key = self.title_catalog_key();
-        if self.demo || !self.view.connected || !HARNESSES.contains(&key.provider) {
+        if self.demo || !self.view.shell.connected || !HARNESSES.contains(&key.provider) {
             return;
         }
         self.command(Command::LoadModels { key, refresh }, cx);
@@ -137,7 +137,7 @@ impl Workspace {
     /// Rebuilt only when either changes, so an open menu is not reset.
     pub(in crate::ui) fn sync_title_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.title_catalog_key();
-        let catalog = &self.view.catalog;
+        let catalog = &self.view.launch.catalog;
         let models: &[ModelChoice] = if catalog.key == key {
             &catalog.models
         } else {
@@ -188,7 +188,7 @@ impl Workspace {
     }
 
     fn titles_writable(&self) -> bool {
-        self.view.connected
+        self.view.shell.connected
             && !self.demo
             && self.extras.titles.is_some()
             && !self.view.requests.get("titles").is_some_and(|s| s.loading)
@@ -202,7 +202,7 @@ impl Workspace {
                 format!("Couldn't reach the hub's setting: {error}"),
                 chrome::Tone::Error,
             ),
-            (None, None) if self.view.connected && !self.demo => {
+            (None, None) if self.view.shell.connected && !self.demo => {
                 ("Reading the hub's setting…".into(), chrome::Tone::Loading)
             }
             (None, None) => (
@@ -230,7 +230,7 @@ impl Workspace {
     }
 
     fn title_catalog_note(&self) -> Option<(String, chrome::Tone)> {
-        let catalog = &self.view.catalog;
+        let catalog = &self.view.launch.catalog;
         let current = catalog.key == self.title_catalog_key();
         if current && catalog.loading {
             Some(("Loading models…".to_owned(), chrome::Tone::Loading))

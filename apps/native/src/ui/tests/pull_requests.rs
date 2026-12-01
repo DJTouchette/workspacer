@@ -10,7 +10,7 @@ const URL: &str = "https://github.com/o/r/pull/12";
 /// Session "a", linked to `URL` when `linked`.
 fn session_view(linked: bool) -> View {
     let mut view = state("a");
-    let session = &mut Arc::make_mut(&mut view.sessions)[0];
+    let session = &mut Arc::make_mut(&mut view.sessions.roster)[0];
     session.cwd = "/repo".into();
     if linked {
         session.merge(&json!({"compacting": false, "pullRequest": {

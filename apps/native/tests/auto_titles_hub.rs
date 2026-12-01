@@ -97,7 +97,7 @@ async fn unnamed_native_launch_is_titled_by_the_hub_with_the_configured_model() 
         .unwrap()
         .unwrap();
     let controller = host.controller();
-    until(&controller, "connected", |v| v.connected).await;
+    until(&controller, "connected", |v| v.shell.connected).await;
 
     controller
         .command(Command::Create(NewSession {
@@ -107,12 +107,16 @@ async fn unnamed_native_launch_is_titled_by_the_hub_with_the_configured_model() 
             ..Default::default()
         }))
         .unwrap();
-    let created = until(&controller, "spawn receipt", |v| v.spawn_receipt.is_some()).await;
-    let receipt = created.spawn_receipt.clone().unwrap();
+    let created = until(&controller, "spawn receipt", |v| {
+        v.launch.spawn_receipt.is_some()
+    })
+    .await;
+    let receipt = created.launch.spawn_receipt.clone().unwrap();
     assert!(receipt.error.is_none(), "{:?}", receipt.error);
     let id = receipt.session.unwrap();
     let titled = until(&controller, "title in the native session list", |v| {
         v.sessions
+            .roster
             .iter()
             .any(|s| s.id == id && s.label == "Fix the login redirect loop")
     })
