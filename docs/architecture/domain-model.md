@@ -271,6 +271,18 @@ Session rows move from `BTreeMap<String, Value>` to a typed `SessionSnapshot`.
 Do this incrementally: start with a typed view over the `Value`, holding
 `id`, `status`, `provider`, `parent` and `cwd`, before replacing the storage.
 
+Done (step 20, first half): the projection and the paired-worker proxies are
+`sessions::row::Rows`, keyed by the kernel `SessionId`, and readers go
+through `sessions::row::SessionRow`, a borrowed view with `id`, `provider`
+(`provider_wire` when an absent provider must stay distinguishable),
+`mode`, `transport`, `status`, `ended`, `parent`, `cwd`, `job_id`,
+`is_wake_target`, `hub` and `is_remote`. Storage is still `Value`: a row is
+the engine's `SessionSnapshot` after `snapshots::compat` plus the camelCase
+fields the Hub adds. `row::tests::every_engine_snapshot_case_reads_through_session_row`
+reads every golden case in `contracts/schemas/session-snapshot-cases.json`
+through `compat` and `SessionRow`, so an engine snapshot change the Hub
+cannot read fails hub-rs CI as well as the engine's.
+
 ### Engine (`services/claudemon`)
 
 - **Provider port.** Add a `ProviderAdapter` trait: `spawn`, `send`,
@@ -474,6 +486,27 @@ small PRs that keep tests green.
   handler per method, with `serde` params structs. This is where most of
   the ~171 `["sessionId"]` index sites disappear.
 
+  *Status (step 19):* `Registrar::typed` registers a handler whose
+  parameters parse into a `#[derive(Deserialize)]` struct through
+  `runtime::params`, which keeps the bus's old leniency so nothing a caller
+  sees changes: non-object parameters read as `{}`, a field marked
+  `lenient` reads a wrongly typed value as absent (exactly
+  `params["x"].as_str()`), unknown fields are ignored, and validation with a
+  caller-visible message stays in the handler. The session service's 22
+  methods (`sessions/service/handlers.rs`, after the unchanged
+  `params::validate`), saved layouts and sessions (`shell/stores`), the work
+  queue, jobs, terminals and remote admin now register one handler per
+  method under a kernel `methods::` const. Stores, jobs, terminals and
+  remote pairing keep a thin `call(method, params)` as an in-process router
+  for tests; nothing on the bus goes through it. Work-queue handlers still
+  take their `Value` where a domain parser already validates it
+  (`queue.submit`, `queue.setConfig`, `projects.setLink`, `queue.targets`).
+  Still string-dispatched: the session service's Codex extras, message
+  queue and pull-request link families (`service/codex.rs`, `queue.rs`,
+  `pull_requests.rs`), `live_controls`, `accounts::profiles`,
+  `shell::ui_assets`, `workspace::{git, files, pull_requests}` and
+  `fleet::briefs`.
+
 ### Engine
 
 - **`SessionStore`** (about 35 `DashMap`s) splits into:
@@ -548,8 +581,11 @@ different phases can run in parallel unless they are marked *after*.
 18. Split `Options` into `Registrar` and `Services`; add `FleetHooks` and
     `SnapshotEnricher`. Done.
 19. Convert the string-`match` services to typed per-method handlers.
+    Done for sessions, stores, work queue, jobs, terminals and remote admin
+    (see §6 for what remains).
 20. Add a typed `SessionSnapshot` view over the session-row map, then
-    replace the storage.
+    replace the storage. The view (`SessionRow`, rows keyed by `SessionId`)
+    and its contract test are done; the storage is still `Value`.
 
 **Phase 6: engine**
 21. Separate the `SessionSnapshot` DTO from `SessionState`, and add

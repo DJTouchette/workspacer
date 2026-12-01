@@ -39,7 +39,7 @@ dedicated rename PRs listed in §7 of the plan.
 | **Backend** | Hub plus Session Engine in one process (`workspacer_hub::backend::Backend`). In native, the **Embedded Backend** when `--local`. | `host` for this (native `host.rs`) |
 | **Capability** | A bus method (`namespace.verb`) owned by exactly one Bounded Context. | |
 | **Event** | A published fact (`namespace.pastTense`, e.g. `sessions.changed`). | snake_case `agent.state_changed`; singular/plural mismatch with methods |
-| **Snapshot** | The Hub's published, client-facing projection of a Session. A wire type, not the engine's internal state. | |
+| **Snapshot** | The Hub's published, client-facing projection of a Session. A wire type, not the engine's internal state. In hub-rs a stored row is read through `sessions::row::SessionRow`, never `row["…"]`. | |
 
 ### Session lifecycle and interaction
 
