@@ -2399,7 +2399,7 @@ impl ControllerLoop {
             );
             anyhow::ensure!(
                 self.view.handoff.is_none(),
-                "A handoff is preparing a new agent; start this one when it finishes"
+                "A handoff is preparing a new session; start this one when it finishes"
             );
             Ok(params)
         });

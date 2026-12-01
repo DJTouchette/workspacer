@@ -1,7 +1,7 @@
 //! Settings pages, hub settings, remote sharing, updates and alerts.
 use super::*;
 
-/// Settings → Agents shows the hub's child-agent access setting as read
+/// Settings → Providers shows the hub's child-agent access setting as read
 /// (never assumed), and the switch asks the hub to change it.
 #[gpui::test]
 fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext) {
@@ -12,7 +12,7 @@ fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestApp
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     let read = std::iter::from_fn(|| commands.try_recv().ok())
@@ -74,7 +74,7 @@ fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestApp
     });
 }
 
-/// Settings → Agents shows the hub's job access setting as read and the
+/// Settings → Providers shows the hub's job access setting as read and the
 /// switch asks the hub to change it; a refused save keeps the last value.
 #[gpui::test]
 fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext) {
@@ -85,7 +85,7 @@ fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext)
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     let read = std::iter::from_fn(|| commands.try_recv().ok())
@@ -142,7 +142,7 @@ fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext)
     });
 }
 
-/// Settings → Agents: skipping external MCP servers is the hub's shared
+/// Settings → Providers: skipping external MCP servers is the hub's shared
 /// `agents.ignoreExternalMcp`, read on open and kept on a refused save.
 #[gpui::test]
 fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext) {
@@ -153,7 +153,7 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     let read = std::iter::from_fn(|| commands.try_recv().ok())
@@ -313,7 +313,7 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
     assert!(visual.debug_bounds("terminal-shell-status").is_some());
 }
 
-/// Settings → Agents shows the hub's automatic-title settings as read,
+/// Settings → Providers shows the hub's automatic-title settings as read,
 /// changes one field per action, offers the edited harness's live
 /// catalog (plus a configured ID it does not list, never substituted), and
 /// keeps the last confirmed state when the hub refuses a change.
@@ -327,7 +327,7 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
             this.settings.default_provider = wks_native::navigation::Provider::Codex;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     let opened: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
@@ -1119,7 +1119,7 @@ fn settings_written_before_match_system_load_with_it_off() {
     assert_eq!(saved["system_light"], "light");
 }
 
-/// Settings → Agents splits general/hub policy from per-harness tabs (Claude,
+/// Settings → Providers splits general/hub policy from per-harness tabs (Claude,
 /// Codex, Antigravity), syncs each harness tab's title catalog even when
 /// titles are pinned elsewhere, lets a harness be set as default from its tab,
 /// and keeps Settings search finding entries from every tab.
@@ -1152,7 +1152,7 @@ fn agents_settings_tabs_group_per_harness_options_and_keep_search_working(cx: &m
             );
             this.update_view(Arc::new(next), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     visual.run_until_parked();
@@ -1271,7 +1271,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     let read = std::iter::from_fn(|| commands.try_recv().ok())
@@ -1410,7 +1410,7 @@ fn binary_path_field_fills_its_row_and_wraps_when_narrow(cx: &mut TestAppContext
             this.demo = false;
             this.update_view(Arc::new(state("a")), window, cx);
             this.show_screen(Screen::Settings, window, cx);
-            this.settings_section = settings::SettingsSection::Agents;
+            this.settings_section = settings::SettingsSection::Providers;
         })
     });
     visual.run_until_parked();

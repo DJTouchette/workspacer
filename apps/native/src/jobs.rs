@@ -188,7 +188,7 @@ impl Job {
         match action["kind"].as_str().unwrap_or("") {
             "spawn" => {
                 let spawn = &action["spawn"];
-                rows.push(("Agent in".into(), text(spawn, "cwd")));
+                rows.push(("Session in".into(), text(spawn, "cwd")));
                 let using: Vec<String> = ["provider", "model", "effort", "permissionMode"]
                     .iter()
                     .map(|key| match *key {
@@ -306,7 +306,7 @@ pub fn action_summary(action: &Value) -> String {
                 1 => "1 step → ".into(),
                 n => format!("{n} steps → "),
             };
-            format!("{pre}agent in {}", text(&action["spawn"], "cwd"))
+            format!("{pre}session in {}", text(&action["spawn"], "cwd"))
         }
         "call" => format!("call {}", text(&action["call"], "method")),
         "shell" => format!("$ {}", text(&action["shell"], "command")),
@@ -482,7 +482,7 @@ mod tests {
         let jobs = parse_list(&listed());
         let job = &jobs[1];
         assert_eq!(job.trigger_summary(), "daily 07:00 · Mon Tue Wed Thu Fri");
-        assert_eq!(job.action_summary(), "1 step → agent in /work/api");
+        assert_eq!(job.action_summary(), "1 step → session in /work/api");
         assert_eq!(jobs[0].trigger_summary(), "every 2h");
         assert_eq!(jobs[0].action_summary(), "$ make test");
         let details = job.details();
@@ -492,7 +492,7 @@ mod tests {
                 .find(|(l, _)| l == label)
                 .map(|(_, v)| v.as_str())
         };
-        assert_eq!(get("Agent in"), Some("/work/api"));
+        assert_eq!(get("Session in"), Some("/work/api"));
         assert_eq!(get("Using"), Some("claude"));
         assert_eq!(
             get("Step 1"),

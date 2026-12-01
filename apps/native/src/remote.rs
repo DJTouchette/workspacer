@@ -20,17 +20,17 @@ pub const SCOPES: [(&str, &str, &str); 3] = [
     (
         "view",
         "Read-only",
-        "Can watch sessions and transcripts, but cannot control agents.",
+        "Can watch sessions and transcripts, but cannot control them.",
     ),
     (
         "triage",
         "Triage",
-        "Can approve, answer, chat and interrupt. Cannot start agents, open terminals or change Git.",
+        "Can approve, answer, chat and interrupt. Cannot start sessions, open terminals or change Git.",
     ),
     (
         "operator",
         "Full control",
-        "Full agent control, including starting agents and terminals. Anyone with this link controls this machine.",
+        "Full session control, including starting sessions and terminals. Anyone with this link controls this machine.",
     ),
 ];
 

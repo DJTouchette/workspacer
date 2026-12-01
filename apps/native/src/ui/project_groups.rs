@@ -501,14 +501,14 @@ impl Workspace {
                                 if compact {
                                     self.icon_button(
                                         format!("project-group-new-agent-{ix}"),
-                                        "New agent in this project",
+                                        "New session in this project",
                                         IconName::Plus,
                                         can_spawn,
                                     )
                                 } else {
                                     self.quiet_button(
                                         format!("project-group-new-agent-{ix}"),
-                                        "New agent",
+                                        "New session",
                                         IconName::Plus,
                                         can_spawn,
                                     )

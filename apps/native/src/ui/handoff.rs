@@ -151,7 +151,7 @@ impl Workspace {
         match self.selected_session().and_then(|s| self.handoff_target(s)) {
             Some(_) if self.extras.handoff_fresh => "Start fresh from a summary".into(),
             Some(target) => format!("Continue with {}", handoff::provider_name(target)),
-            None => "Continue with another agent".into(),
+            None => "Continue with another provider".into(),
         }
     }
 
@@ -302,7 +302,7 @@ impl Workspace {
             .gap_3()
             .child(projects::section_label("This session", p))
             .child(fact(
-                "Agent",
+                "Provider",
                 chrome::model_badge(&source, p, 12.).into_any_element(),
             ))
             .child(fact(
@@ -322,7 +322,7 @@ impl Workspace {
                     .text_color(rgb(p.muted))
                     .child(if fresh {
                         format!(
-                            "A new {name} agent starts here with an empty context and reads a \
+                            "A new {name} session starts here with an empty context and reads a \
                              written brief, so this long context is not read again. This session \
                              keeps its history."
                         )
@@ -430,9 +430,9 @@ impl Workspace {
                                     .text_size(px(chrome::scale::HEADING))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(if fresh {
-                                        format!("Fresh {name} agent")
+                                        format!("Fresh {name} session")
                                     } else {
-                                        format!("New {name} agent")
+                                        format!("New {name} session")
                                     }),
                             )
                             .child(
@@ -443,7 +443,7 @@ impl Workspace {
                     )
                     .when(missing, |d| {
                         d.child(
-                            self.button("handoff-setup", "Agent setup", true)
+                            self.button("handoff-setup", "Provider setup", true)
                                 .flex_shrink_0()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_feature(Screen::Setup, window, cx)
@@ -539,7 +539,7 @@ impl Workspace {
                         "handoff-brief-agent",
                         format!("Written by {source_name}"),
                         if stopped {
-                            "This agent has ended, so it can’t write its own brief.".into()
+                            "This session has ended, so its agent can’t write its own brief.".into()
                         } else {
                             format!(
                                 "{source_name} stops its current work and writes it: one turn, \
@@ -564,7 +564,7 @@ impl Workspace {
                         "handoff-brief-quick",
                         "Quick summary".into(),
                         if stopped {
-                            "The hub summarizes this agent’s retained conversation right away."
+                            "The hub summarizes this session’s retained conversation right away."
                                 .into()
                         } else {
                             "The hub summarizes the retained conversation right away. Nothing is \

@@ -48,7 +48,7 @@ impl Subject {
             text.trim()
         );
         if let Some(provider) = provider {
-            details.push_str(&format!("Session harness: {provider}\n"));
+            details.push_str(&format!("Session provider: {provider}\n"));
         }
         details.push_str(&environment(app_version));
         Self {
@@ -105,7 +105,7 @@ impl Subject {
             log.waiting.as_deref().unwrap_or(""),
         );
         add("Panel error", panel_error.unwrap_or(""));
-        add("Session harness", provider.unwrap_or(""));
+        add("Session provider", provider.unwrap_or(""));
         add(
             "Log",
             &format!(
@@ -191,7 +191,7 @@ fn failure(reason: &str, by: &str) -> String {
         "unauthenticated" => format!("{who} is not signed in on the hub's machine."),
         "limited" => format!("{who} is out of usage right now."),
         "unsupported" => {
-            format!("{who} cannot answer here; pick another harness in Settings → Diagnose.")
+            format!("{who} cannot answer here; pick another provider in Settings → Diagnose.")
         }
         "network-error" => format!("{who} could not reach its service."),
         "empty" => format!("{who} did not give a usable answer."),

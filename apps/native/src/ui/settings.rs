@@ -64,7 +64,7 @@ pub(super) enum SettingsSection {
     Typography,
     Workspace,
     Remote,
-    Agents,
+    Providers,
     Background,
     Chat,
     Keyboard,
@@ -78,7 +78,7 @@ impl SettingsSection {
         Self::Typography,
         Self::Workspace,
         Self::Remote,
-        Self::Agents,
+        Self::Providers,
         Self::Background,
         Self::Chat,
         Self::Keyboard,
@@ -92,7 +92,7 @@ impl SettingsSection {
             Self::Typography => "Typography",
             Self::Workspace => "Workspace",
             Self::Remote => "Remote",
-            Self::Agents => "Agents",
+            Self::Providers => "Providers",
             Self::Background => "Background",
             Self::Chat => "Chat",
             Self::Keyboard => "Keyboard",
@@ -107,8 +107,8 @@ impl SettingsSection {
             Self::Typography => "Fonts and reading size. Saved on this device.",
             Self::Workspace => "How the app fits into your day.",
             Self::Remote => "Reach this machine from your phone over Tailscale.",
-            Self::Agents => {
-                "Defaults for new sessions, per-harness options, and shared hub policy."
+            Self::Providers => {
+                "Defaults for new sessions, per-provider options, and shared hub policy."
             }
             Self::Background => "What the hub does on its own. Saved in the hub's shared settings.",
             Self::Chat => "How conversations and tool calls read.",
@@ -124,7 +124,7 @@ impl SettingsSection {
             Self::Typography => IconName::CaseSensitive,
             Self::Workspace => IconName::LayoutDashboard,
             Self::Remote => IconName::Globe,
-            Self::Agents => IconName::Bot,
+            Self::Providers => IconName::Bot,
             Self::Background => IconName::Calendar,
             Self::Chat => IconName::Inbox,
             Self::Keyboard => IconName::SquareTerminal,
@@ -644,7 +644,7 @@ impl Workspace {
             S::Workspace,
             "terminal-shell",
             "Default terminal shell",
-            "What an agent's terminal starts. Shells are the ones installed on the hub's machine. Saved in the hub's shared settings (desktop's Terminal setting is the same one); only the hub's owner can change it.",
+            "What a session's terminal starts. Shells are the ones installed on the hub's machine. Saved in the hub's shared settings (desktop's Terminal setting is the same one); only the hub's owner can change it.",
             "terminal shell console bash zsh fish powershell pwsh cmd command prompt wsl git bash default",
             Layout::Block,
             self.render_terminal_shell(cx),
@@ -652,9 +652,9 @@ impl Workspace {
         entries.push(Entry::new(
             S::Workspace,
             "agent-setup",
-            "Agent setup",
-            "Install and connect the agents on your workspace host.",
-            "install claude codex providers login connect",
+            "Provider setup",
+            "Install and connect the provider CLIs on your workspace host.",
+            "install claude codex providers agents login connect",
             Layout::Row,
             self.quiet_button("settings-setup", "Set up", IconName::ArrowRight, true)
                 .on_click(
@@ -698,7 +698,7 @@ impl Workspace {
             S::Background,
             "keep-warm",
             "Keep usage windows warm",
-            "Claude and Codex subscriptions meter usage in 5-hour windows that start with the first message. When a window has lapsed, the hub sends one tiny turn so a fresh one is already running; it never sends one while a window is active. Runs on the hub that owns the agents.",
+            "Claude and Codex subscriptions meter usage in 5-hour windows that start with the first message. When a window has lapsed, the hub sends one tiny turn so a fresh one is already running; it never sends one while a window is active. Runs on the hub that owns the sessions.",
             "keep warm keepwarm usage window 5 hour five rate limit subscription ping heartbeat claude codex schedule daily interval",
             Layout::Block,
             self.render_keep_warm(cx),
@@ -706,8 +706,8 @@ impl Workspace {
         entries.push(Entry::new(
             S::Background,
             "artifact-cleanup",
-            "Clean up agent worktrees",
-            "Reclaims disk from build and dependency output in stopped agents' worktrees. A worktree with a running agent is skipped.",
+            "Clean up session worktrees",
+            "Reclaims disk from build and dependency output in stopped sessions' worktrees. A worktree with a running session is skipped.",
             "artifact cleanup worktree disk space node_modules target build dist delete reclaim prune cleanup-agents",
             Layout::Block,
             self.render_artifact_cleanup(cx),
@@ -827,7 +827,7 @@ impl Workspace {
                     ("g p / h", "Projects"),
                     ("Enter / l", "Open the selected project"),
                     ("g h / g d", "Session history / changes"),
-                    ("g a / g e / g m", "Agent setup / session / model"),
+                    ("g a / g e / g m", "Provider setup / session / model"),
                     ("g j", "Jobs"),
                     ("g s", "Settings"),
                     ("g c", "Conversation"),
@@ -835,7 +835,7 @@ impl Workspace {
                     ("n", "New session in the selected project"),
                     (
                         "t / v / a",
-                        "Settings: cycle theme / toggle Vim / switch default agent",
+                        "Settings: cycle theme / toggle Vim / switch default provider",
                     ),
                     ("Ctrl U / D", "Scroll conversation up / down"),
                     ("Ctrl/Cmd ,", "Settings (also when Vim navigation is off)"),
@@ -973,7 +973,7 @@ impl Workspace {
                 chrome::Tone::Info,
             ),
             (Some((true, _)), None) => (
-                "On: new child agents skip provider approval prompts.".to_owned(),
+                "On: new child sessions skip provider approval prompts.".to_owned(),
                 chrome::Tone::Warning,
             ),
             (Some((false, true)), None) => (
@@ -981,7 +981,7 @@ impl Workspace {
                 chrome::Tone::Info,
             ),
             (Some((false, false)), None) => (
-                "Off: child agents ask before edits and commands, as their provider does.".to_owned(),
+                "Off: child sessions ask before edits and commands, as their provider does.".to_owned(),
                 chrome::Tone::Info,
             ),
         };
@@ -992,7 +992,7 @@ impl Workspace {
                 Switch::new("settings-child-access")
                     .checked(current.is_some_and(|(on, _)| on))
                     .disabled(!can_write || current.is_none())
-                    .tooltip("Child agents start with full access")
+                    .tooltip("Child sessions start with full access")
                     .on_click(cx.listener(|this, checked, _, cx| {
                         this.request(
                             Request::ChildAccess {
@@ -1026,11 +1026,11 @@ impl Workspace {
                 chrome::Tone::Info,
             ),
             (Some(true), None) => (
-                "On: agents started by jobs skip provider approval prompts.".to_owned(),
+                "On: sessions started by jobs skip provider approval prompts.".to_owned(),
                 chrome::Tone::Warning,
             ),
             (Some(false), None) => (
-                "Off: job agents use the job's permission mode, or the provider default."
+                "Off: job sessions use the job's permission mode, or the provider default."
                     .to_owned(),
                 chrome::Tone::Info,
             ),
@@ -1042,7 +1042,7 @@ impl Workspace {
                 Switch::new("settings-job-access")
                     .checked(current == Some(true))
                     .disabled(!can_write || current.is_none())
-                    .tooltip("Jobs start agents with full access")
+                    .tooltip("Jobs start sessions with full access")
                     .on_click(cx.listener(|this, checked, _, cx| {
                         this.request(
                             Request::JobAccess {
@@ -1185,11 +1185,11 @@ impl Workspace {
 
     fn default_agent_entry(&self, cx: &mut Context<Self>) -> Entry {
         Entry::new(
-            SettingsSection::Agents,
+            SettingsSection::Providers,
             "default-agent",
-            "Default agent",
+            "Default provider",
             "Provider for new sessions. Press a in Normal mode to switch.",
-            "provider claude codex antigravity agy new session",
+            "provider agent claude codex antigravity agy new session",
             Layout::Row,
             self.segmented(
                 "default-agent",
@@ -1211,9 +1211,9 @@ impl Workspace {
     fn child_access_entry(&self, cx: &mut Context<Self>) -> Entry {
         let (switch, notice) = self.child_access_parts(cx);
         Entry::new(
-            SettingsSection::Agents,
+            SettingsSection::Providers,
             "child-access",
-            "Child agents start with full access",
+            "Child sessions start with full access",
             "Sessions started by your agents (via the spawn skill or tools) skip provider approval prompts. Workspacer's approval gate and existing sessions are unchanged.",
             "child subagent spawn worker full access bypass permissions yolo approvals prompts",
             Layout::RowWithFooter(notice.into_any_element()),
@@ -1224,10 +1224,10 @@ impl Workspace {
     fn job_access_entry(&self, cx: &mut Context<Self>) -> Entry {
         let (switch, notice) = self.job_access_parts(cx);
         Entry::new(
-            SettingsSection::Agents,
+            SettingsSection::Providers,
             "job-access",
-            "Jobs start agents with full access",
-            "Agents launched by scheduled jobs skip provider approval prompts, overriding each job's own permission mode from the next run.",
+            "Jobs start sessions with full access",
+            "Sessions launched by scheduled jobs skip provider approval prompts, overriding each job's own permission mode from the next run.",
             "jobs scheduled cron trigger spawn full access bypass permissions yolo approvals prompts",
             Layout::RowWithFooter(notice.into_any_element()),
             switch,
@@ -1237,10 +1237,10 @@ impl Workspace {
     fn fleet_access_entry(&self, cx: &mut Context<Self>) -> Entry {
         let (switch, note) = self.fleet_access_parts(cx);
         Entry::new(
-            SettingsSection::Agents,
+            SettingsSection::Providers,
             "fleet-access",
             "Fleet workers start with full access",
-            "The Fleet Manager and the workers it dispatches skip provider approval prompts, regardless of the child-agent setting. Applies to the next launch.",
+            "The Fleet Manager and the workers it dispatches skip provider approval prompts, regardless of the child-session setting. Applies to the next launch.",
             "fleet manager worker dispatch full access bypass permissions yolo approvals prompts",
             match note {
                 Some(note) => Layout::RowWithFooter(note.into_any_element()),
@@ -1253,7 +1253,7 @@ impl Workspace {
     fn external_mcp_entry(&self, cx: &mut Context<Self>) -> Entry {
         let (switch, notice) = self.external_mcp_parts(cx);
         Entry::new(
-            SettingsSection::Agents,
+            SettingsSection::Providers,
             "external-mcp",
             "Skip external MCP servers",
             "New Claude sessions ignore MCP servers from .mcp.json and Claude project/user settings, loading only workspacer and MCP library servers.",
@@ -1288,7 +1288,7 @@ impl Workspace {
         };
         vec![
             Entry::new(
-                S::Agents,
+                S::Providers,
                 path_id,
                 "Binary path",
                 path_desc,
@@ -1297,7 +1297,7 @@ impl Workspace {
                 self.render_binary_path(id, cx),
             ),
             Entry::new(
-                S::Agents,
+                S::Providers,
                 update_id,
                 "Version & updates",
                 "Runs this install's own updater when you click Update; never on its own.",
@@ -1337,7 +1337,7 @@ impl Workspace {
             ),
         ] {
             entries.push(Entry::new(
-                S::Agents,
+                S::Providers,
                 id,
                 title,
                 description,
@@ -1347,7 +1347,7 @@ impl Workspace {
             ));
         }
         entries.push(Entry::new(
-            S::Agents,
+            S::Providers,
             "auto-title",
             "Name sessions automatically",
             "After a session's first answer, the hub names it from what you asked. Names you type are never replaced.",
@@ -1356,7 +1356,7 @@ impl Workspace {
             self.render_titles_switch(cx),
         ));
         entries.push(Entry::new(
-            S::Agents,
+            S::Providers,
             "title-model",
             "Title model",
             "Which provider and model write automatic session titles. Keep it cheap: a title is a few words.",
@@ -1372,16 +1372,16 @@ impl Workspace {
         entries.push(self.external_mcp_entry(cx));
         entries.push(self.fleet_access_entry(cx));
         entries.push(Entry::new(
-            S::Agents,
+            S::Providers,
             "manager-provider",
             "Fleet Manager provider",
-            "Which agent a new Fleet Manager runs on.",
+            "Which provider a new Fleet Manager runs on.",
             "fleet manager provider claude codex antigravity copilot opencode harness",
             Layout::Block,
             self.render_manager_provider(cx),
         ));
         entries.push(Entry::new(
-            S::Agents,
+            S::Providers,
             "diagnose",
             "Diagnose errors",
             "Sends a masked view of an error or task log to one disposable turn with no tools. When Workspacer is at fault, you can open a pre-filled GitHub issue.",
@@ -1549,7 +1549,7 @@ impl Workspace {
                             .size(px(icon_size::SM))
                             .text_color(rgb(p.accent)),
                     )
-                    .child("Default agent")
+                    .child("Default provider")
                     .into_any_element()
             } else {
                 self.button(
@@ -1588,7 +1588,7 @@ impl Workspace {
                         Some("Hub settings"),
                         vec![
                             Entry::new(
-                                S::Agents,
+                                S::Providers,
                                 "auto-title",
                                 "Name sessions automatically",
                                 "After a session's first answer, the hub names it from what you asked. Names you type are never replaced.",
@@ -1597,22 +1597,22 @@ impl Workspace {
                                 self.render_titles_switch(cx),
                             ),
                             Entry::new(
-                                S::Agents,
+                                S::Providers,
                                 "title-model",
-                                "Title harness",
-                                "Which harness writes automatic session names. Pick each harness's model in its tab above.",
+                                "Title provider",
+                                "Which provider writes automatic session names. Pick each provider's model in its tab above.",
                                 "title name automatic provider model haiku mini cheap claude codex antigravity",
                                 Layout::Block,
                                 self.render_general_title_harness(cx),
                             ),
                             Entry::new(
-                                S::Agents,
+                                S::Providers,
                                 "diagnose",
                                 "Diagnose errors",
                                 "Sends a masked view of an error or task log to one disposable turn with no tools. When Workspacer is at fault, you can open a pre-filled GitHub issue.",
                                 "diagnose diagnosis error explain debug troubleshoot ai model harness sonnet haiku opus claude codex issue bug report github",
                                 Layout::Block,
-                                self.render_diagnose_harness(cx),
+                                self.render_diagnose_provider(cx),
                             ),
                         ],
                     ))
@@ -1624,10 +1624,10 @@ impl Workspace {
                             self.job_access_entry(cx),
                             self.fleet_access_entry(cx),
                             Entry::new(
-                                S::Agents,
+                                S::Providers,
                                 "manager-provider",
                                 "Fleet Manager provider",
-                                "Which agent a new Fleet Manager runs on.",
+                                "Which provider a new Fleet Manager runs on.",
                                 "fleet manager provider claude codex antigravity copilot opencode harness",
                                 Layout::Block,
                                 self.render_manager_provider(cx),
@@ -1665,7 +1665,7 @@ impl Workspace {
                         None,
                         vec![
                             Entry::new(
-                                S::Agents,
+                                S::Providers,
                                 access_id,
                                 "Default access mode",
                                 access_desc,
@@ -1674,7 +1674,7 @@ impl Workspace {
                                 self.render_access_control(provider.id(), access_id, cx),
                             ),
                             Entry::new(
-                                S::Agents,
+                                S::Providers,
                                 title_id,
                                 "Title model",
                                 title_desc,
@@ -1696,7 +1696,7 @@ impl Workspace {
                         vec![
                             self.external_mcp_entry(cx),
                             Entry::new(
-                                S::Agents,
+                                S::Providers,
                                 "diagnose-claude-model",
                                 "Diagnose model",
                                 "Claude model used when Diagnose explains an error.",
@@ -1970,7 +1970,7 @@ impl Workspace {
                                 .child(section.description()),
                         ),
                 )
-                .child(if section == SettingsSection::Agents {
+                .child(if section == SettingsSection::Providers {
                     self.render_agents_section(cx)
                 } else {
                     self.settings_card(

@@ -544,7 +544,7 @@ async fn project_identity_and_icon_round_trip_through_the_hub() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Settings → Agents → Child agents start with full access reads and writes
+/// Settings → Providers → Child sessions start with full access reads and writes
 /// the hub's shared `agents.childFullAccess` (deep-merged, verified on
 /// readback) and leaves the rest of `agents` alone.
 #[tokio::test]
@@ -657,7 +657,7 @@ async fn child_access_setting_round_trips_through_the_hub() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Settings → Agents → Name sessions automatically / Title model read and
+/// Settings → Providers → Name sessions automatically / Title model read and
 /// write the hub's shared `agents.autoTitle` one field at a time (deep-merged,
 /// verified on readback), so a harness's model survives switching the
 /// provider, and the legacy single `model` stays in step the way desktop

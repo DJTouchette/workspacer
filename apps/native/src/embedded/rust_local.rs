@@ -259,7 +259,7 @@ fn listen_address(saved: Option<u16>, name: &str) -> std::net::SocketAddr {
         .unwrap_or(0);
     if saved.is_some_and(|saved| saved != port) {
         eprintln!(
-            "{name} port {} is busy; clients that expect it (Tailscale sharing, running agents) will not reach this session",
+            "{name} port {} is busy; clients that expect it (Tailscale sharing, running sessions) will not reach this session",
             saved.unwrap()
         );
     }

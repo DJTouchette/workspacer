@@ -3275,7 +3275,7 @@ async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the
             .error
             .as_ref()
             .unwrap()
-            .contains("ended agent")
+            .contains("ended session")
     );
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_no_side_effects(&mut hub);

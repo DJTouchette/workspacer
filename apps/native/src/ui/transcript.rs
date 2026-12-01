@@ -1152,7 +1152,7 @@ impl Workspace {
                             let (icon, effect) = match &action {
                                 wks_native::transcript::CardAction::OpenWorker { .. } => (
                                     "lucide/user-round.svg",
-                                    "Opens that agent's conversation.",
+                                    "Opens that worker's conversation.",
                                 ),
                                 wks_native::transcript::CardAction::ViewDiff { .. } => (
                                     "lucide/file-diff.svg",
@@ -1444,7 +1444,7 @@ impl Workspace {
                     self.command(Command::Select(session_id.clone()), cx);
                 } else {
                     self.local_notice =
-                        "That agent is not a live worker of this conversation.".into();
+                        "That session is not a live worker of this conversation.".into();
                 }
             }
             CardAction::ViewDiff { path, .. } => self.request(

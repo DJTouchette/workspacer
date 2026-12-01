@@ -1,4 +1,4 @@
-//! Settings → Agents → <provider>: where the provider CLI's binary lives and its
+//! Settings → Providers → <provider>: where the provider CLI's binary lives and its
 //! Update action. The path is the hub's shared `agents.binaries.<provider>`
 //! (see `wks_native::launch::provider_cli`), so every spawn, keep-warm launch
 //! and completion the hub starts uses it; version and Update need the hub

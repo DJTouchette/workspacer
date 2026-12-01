@@ -4,7 +4,7 @@ use gpui::AnyElement;
 use serde_json::Value;
 use wks_native::features::{Request, attention_transition};
 
-const HANDOFF_DESCRIPTION: &str = "Start a new agent in this session’s folder with a brief of its work. The handoff message waits in the new agent’s composer for you to review and send.";
+const HANDOFF_DESCRIPTION: &str = "Start a new session in this session’s folder with a brief of its work. The handoff message waits in the new session’s composer for you to review and send.";
 const MODEL_DESCRIPTION: &str = "Choose the model, reasoning effort and access for this session.";
 const MODEL_APPLY_NOTE: &str =
     "Applies to the session’s next work. A busy agent may queue the change.";
@@ -12,7 +12,7 @@ const HISTORY_DESCRIPTION: &str =
     "A snapshot of retained conversation history. Live messages continue in chat.";
 const NAME_DESCRIPTION: &str = "Shown on this device. Leave empty to use the agent’s own title.";
 const END_CONFIRMATION: &str =
-    "End this agent? Its current work stops. You can resume its conversation later.";
+    "End this session? Its current work stops. You can resume its conversation later.";
 const HISTORY_TRIMMED: &str =
     "The server has trimmed earlier events; this starts at its oldest retained event.";
 const SETUP_INFO: &str = "Checking a connection sends a small test request and may use your provider allowance. Git is required for reviewing changes.";
@@ -873,8 +873,8 @@ impl Workspace {
             // The session itself is the hero; its facts follow underneath.
             Screen::Session => (session_name.as_deref().unwrap_or("Session details"), None),
             Screen::Setup => (
-                "Agent setup",
-                Some("Connect your agents on the machine running this workspace.".into()),
+                "Provider setup",
+                Some("Connect your providers on the machine running this workspace.".into()),
             ),
             Screen::Handoff => (handoff_title.as_str(), Some(HANDOFF_DESCRIPTION.into())),
             Screen::PullRequest => (
@@ -967,7 +967,7 @@ impl Workspace {
             .quiet_button(
                 "feature-back",
                 if self.extras.return_launch {
-                    "Back to new agent"
+                    "Back to new session"
                 } else {
                     "Back to chat"
                 },
@@ -1282,7 +1282,7 @@ impl Workspace {
             .child(card_heading("Details", None, p).pb_2())
             .child(name)
             .child(fact(
-                "Agent",
+                "Provider",
                 div()
                     .flex()
                     .items_center()
@@ -1413,9 +1413,9 @@ impl Workspace {
             );
         }
         let carry_note = if s.stopped() {
-            "Resume picks this conversation up again; a handoff starts a new agent with a brief of it."
+            "Resume picks this conversation up again; a handoff starts a new session with a brief of it."
         } else {
-            "A handoff starts a new agent with a brief of this work; this one keeps running."
+            "A handoff starts a new session with a brief of this work; this one keeps running."
         };
         // Managing the row itself: archive (reversible) and end (destructive),
         // each explained on its own line rather than in one footnote.
@@ -1730,7 +1730,7 @@ impl Workspace {
             _ => p.warning,
         };
         let description = if checking {
-            "Checking this agent…"
+            "Checking this provider…"
         } else {
             match status {
                 "responding" => "Ready · the agent responded",

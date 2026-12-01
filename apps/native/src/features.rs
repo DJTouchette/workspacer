@@ -328,7 +328,7 @@ pub enum Request {
     TerminalShell {
         set: Option<String>,
     },
-    /// Each provider CLI's binary for Settings → Agents: the hub's shared
+    /// Each provider CLI's binary for Settings → Providers: the hub's shared
     /// `agents.binaries.<provider>` override, what it resolves to on the hub's
     /// host and, when that host is this machine, the version and how it
     /// updates (see [`crate::launch::provider_cli`]). `set` saves one override

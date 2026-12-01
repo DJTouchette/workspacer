@@ -217,15 +217,15 @@ impl Request {
         );
         ensure!(
             self.successor.cwd == source.cwd,
-            "The new agent must start in the same folder as this session"
+            "The new session must start in the same folder as this one"
         );
         ensure!(
             self.successor.message.trim().is_empty() && self.successor.resume_session_id.is_none(),
-            "A handoff starts a fresh agent and stages its first message for review"
+            "A handoff starts a fresh session and stages its first message for review"
         );
         ensure!(
             self.brief != Brief::Agent || !source.stopped(),
-            "An ended agent cannot write its own brief; use a summary"
+            "An ended session's agent cannot write its own brief; use a summary"
         );
         self.successor.params().map(|_| ())
     }

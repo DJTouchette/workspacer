@@ -423,13 +423,13 @@ impl Workspace {
                         "settings-artifact-cleanup",
                         "/artifactCleanup/enabled",
                         "/agents/artifactCleanup/enabled",
-                        "Clean up stopped agents' build output",
+                        "Clean up stopped sessions' build output",
                         cx,
                     ))
                     .child(
                         div()
                             .text_size(px(scale::META))
-                            .child("Clean up stopped agents' build output"),
+                            .child("Clean up stopped sessions' build output"),
                     ),
             )
             .child(self.labelled(
@@ -478,7 +478,7 @@ impl Workspace {
                 )
             } else {
                 (
-                    "Off: Fleet workers follow Child agents start with full access.".into(),
+                    "Off: Fleet workers follow Child sessions start with full access.".into(),
                     chrome::Tone::Info,
                 )
             }),
@@ -563,7 +563,7 @@ impl Workspace {
 
     /// General tab: which harness diagnoses errors, with a hint pointing to
     /// the Claude tab for Claude's diagnose model.
-    pub(super) fn render_diagnose_harness(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_diagnose_provider(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let provider = self.diagnose_value("provider");
         // The hint names the model in a sentence, so the default reads as the
@@ -643,7 +643,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
-            .child(self.labelled("Harness", harness))
+            .child(self.labelled("Provider", harness))
             .child(self.labelled("Claude model", claude))
             .children(self.hub_note(&["/agents/diagnose"], None))
     }

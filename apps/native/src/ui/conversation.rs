@@ -942,7 +942,7 @@ impl Workspace {
                 .child(
                     div()
                         .text_color(rgb(p.muted))
-                        .child("Messages wait until it resets. A handoff carries this work to the other agent now."),
+                        .child("Messages wait until it resets. A handoff carries this work to the other provider now."),
                 )
                 .child(
                     div()

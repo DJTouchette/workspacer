@@ -563,7 +563,7 @@ impl Fixture {
                     "path": "/fixture/home/.workspacer/handoffs/20261005-120000-fixture.md",
                 })
             }
-            // Overrides saved from Settings → Agents read back as the hub's
+            // Overrides saved from Settings → Providers read back as the hub's
             // `customBin`, so a typed path round-trips.
             "providers.checkAll" => {
                 let bin = |provider: &str| {

@@ -309,7 +309,7 @@ impl Workspace {
             );
         }
         let explain = if pinned.is_empty() {
-            "Each session is titled by its own harness. Choose each harness's title model in its tab above."
+            "Each session is titled by its own provider. Choose each provider's title model in its tab above."
                 .to_owned()
         } else {
             format!(
