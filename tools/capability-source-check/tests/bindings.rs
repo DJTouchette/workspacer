@@ -488,3 +488,38 @@ fn a_call_on_a_port_follows_its_one_implementation() {
     assert!(b.fields.contains("intents"), "{b:?}");
     assert!(!b.unresolved.iter().any(|s| s.contains("claim")), "{b:?}");
 }
+#[test]
+fn a_let_chain_binds_for_the_rest_of_its_condition_and_the_branch() {
+    let report = fixture(
+        r#"
+    fn install(o:Options){o.handler("sessions.answer",|_,p|async move {
+       let integer = if true { Some("option") } else { None };
+       if let Some(key) = integer
+           && p.get(key).is_some_and(|value| !value.is_null() && value.as_i64().is_none())
+       {
+           return Err(anyhow!("{key} must be an integer"));
+       }
+       if let Some(text) = p.get("text") && text.is_string() { let _ = p["answers"].as_array(); }
+       Ok(p)
+    });}
+    "#,
+    );
+    let bound = &report.methods["sessions.answer"];
+    assert!(bound.fields.contains("option"), "{bound:?}");
+    assert!(bound.fields.contains("text"), "{bound:?}");
+    assert!(bound.fields.contains("answers"), "{bound:?}");
+    assert!(bound.unresolved.is_empty(), "{bound:?}");
+    // A `let` known not to match short-circuits the chain: what it would
+    // have bound is never read as a field name.
+    let report = fixture(
+        r#"
+    fn install(o:Options){o.handler("sessions.close",|_,p|async move {
+       let integer: Option<&str> = None;
+       if let Some(key) = integer && p.get(key).is_some() { return Err(anyhow!("no")); }
+       Ok(p)
+    });}
+    "#,
+    );
+    let bound = &report.methods["sessions.close"];
+    assert!(bound.unresolved.is_empty(), "{bound:?}");
+}

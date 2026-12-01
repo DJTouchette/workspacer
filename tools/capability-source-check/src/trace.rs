@@ -476,6 +476,38 @@ impl Trace<'_> {
         }
         None
     }
+    /// An `if` condition, binding each `let` it holds into `env` as it goes:
+    /// `if let P = e`, and the let-chains `if let P = e && cond(P)` where a
+    /// later operand reads what an earlier `let` bound.
+    fn condition(&mut self, cond: &Expr, env: &mut Env) -> Value {
+        match cond {
+            Expr::Paren(p) => self.condition(&p.expr, env),
+            Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_)) && has_let(cond) => {
+                let left = self.condition(&b.left, env);
+                // `&&` short-circuits: a `let` known not to match (a known
+                // `None`) leaves the rest of the chain unread.
+                if left.boolean == Some(false) {
+                    return left;
+                }
+                let right = self.condition(&b.right, env);
+                Value {
+                    boolean: match (left.boolean, right.boolean) {
+                        (Some(false), _) | (_, Some(false)) => Some(false),
+                        (Some(true), Some(true)) => Some(true),
+                        _ => None,
+                    },
+                    ..Default::default()
+                }
+            }
+            Expr::Let(l) => {
+                let value = self.expr(cond, env, None);
+                let bound = self.expr(&l.expr, env, None);
+                Self::bind(&l.pat, bound, env);
+                value
+            }
+            _ => self.expr(cond, env, None),
+        }
+    }
     fn invoke(&mut self, function: &Function, args: &[Value]) -> Value {
         let old_lexical =
             std::mem::replace(&mut self.lexical_blocks, function.lexical_blocks.clone());
@@ -768,7 +800,11 @@ impl Trace<'_> {
                 Value::default()
             }
             Expr::If(i) => {
-                let value = self.expr(&i.cond, env, None);
+                // The condition's `let` bindings (one `if let`, or each `let`
+                // of a let-chain) are in scope for the rest of the chain and
+                // the then-branch, not for the else-branch.
+                let mut bound = env.clone();
+                let value = self.condition(&i.cond, &mut bound);
                 let previous = self.returning;
                 let mut yes = Value::default();
                 let mut no = Value::default();
@@ -776,11 +812,7 @@ impl Trace<'_> {
                 let mut no_exit = false;
                 if value.boolean != Some(false) {
                     self.returning = false;
-                    let mut nested = env.clone();
-                    if let Expr::Let(l) = &*i.cond {
-                        let v = self.expr(&l.expr, env, None);
-                        Self::bind(&l.pat, v, &mut nested);
-                    }
+                    let mut nested = bound;
                     yes = self.block(&i.then_branch, &mut nested);
                     yes_exit = self.returning;
                 }
@@ -1916,5 +1948,17 @@ fn rename(name: &str, rule: Option<&str>) -> String {
             out
         }
         _ => name.into(),
+    }
+}
+
+/// Whether a condition holds a `let` (an `if let` or a let-chain operand).
+fn has_let(cond: &Expr) -> bool {
+    match cond {
+        Expr::Let(_) => true,
+        Expr::Paren(p) => has_let(&p.expr),
+        Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_)) => {
+            has_let(&b.left) || has_let(&b.right)
+        }
+        _ => false,
     }
 }
