@@ -6,7 +6,7 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 use wks_native::{
     bus::{Client, Config, Event},
     controller::{Action, Command, Controller, View},
-    harness::event,
+    dev::fixture_hub::event,
 };
 
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -811,7 +811,7 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
 async fn demo_fixture_completes_a_streaming_send_round_trip() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = Config::new(format!("ws://{}/bus", listener.local_addr().unwrap()), None).unwrap();
-    let server = tokio::spawn(wks_native::harness::serve(listener, 100, 100));
+    let server = tokio::spawn(wks_native::dev::fixture_hub::serve(listener, 100, 100));
     let controller = Controller::start(config);
     view(&controller, |v| {
         v.connected && v.transcript.seq == Some(100)
@@ -1062,7 +1062,7 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
     });
     let result = timeout(
         Duration::from_secs(10),
-        wks_native::live::run(config, "claude".into(), std::env::temp_dir(), false),
+        wks_native::dev::live::run(config, "claude".into(), std::env::temp_dir(), false),
     )
     .await
     .unwrap()

@@ -1428,8 +1428,8 @@ composer's Enter binding taking precedence over the send shortcut.
 | `src/navigation.rs` | Project grouping and persistent native preferences |
 | `src/usage.rs` | Account usage windows from `usage.report` |
 | `src/ui/usage.rs` | Sidebar usage strip, hover card and detail modal |
-| `src/harness.rs` | Isolated protocol fixture |
-| `src/live.rs` | Explicit disposable live-provider exercise |
+| `src/dev/fixture_hub.rs`, `src/dev/fixture_hub/catalog.rs` | Isolated protocol fixture hub (also `--demo`) and its feature-page catalog |
+| `src/dev/live.rs` | Explicit disposable live-provider exercise |
 | `src/bin/native-harness.rs` | Repeatable fixture and benchmark commands |
 | `tests/protocol.rs` | Wire-level and controller regressions |
 

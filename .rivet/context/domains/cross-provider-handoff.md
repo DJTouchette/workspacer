@@ -20,7 +20,7 @@ related_paths:
   - "apps/native/src/handoff.rs"
   - "apps/native/src/controller.rs"
   - "apps/native/src/ui/handoff.rs"
-  - "apps/native/src/harness.rs"
+  - "apps/native/src/dev/fixture_hub.rs"
   - "apps/desktop/src/renderer/src/components/claude/HandoffDialog.tsx"
   - "services/claudemon/src/session/handoff.rs"
   - "services/claudemon/src/daemon/api.rs"

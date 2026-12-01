@@ -303,7 +303,7 @@ impl Fixture {
                 row[key] = value.clone();
             }
             // The fixture hub's titler: one name after the first answer,
-            // never over a launch label, with the configured harness/model
+            // never over a launch label, with the configured provider/model
             // recorded truthfully.
             if row["mode"] == "input"
                 && row["autoTitle"]["state"] == "pending"
@@ -1002,7 +1002,7 @@ impl Fixture {
 
 /// The fixture hub's stand-in titler: deterministic, no model call. Names the
 /// session from the first words of its opening request and records which
-/// harness and model the hub's config would have used.
+/// provider and model the hub's config would have used.
 fn fixture_title(config: &Value, row: &Value, request: &str) -> (String, Value) {
     let auto = &config["agents"]["autoTitle"];
     let provider = auto["provider"]
