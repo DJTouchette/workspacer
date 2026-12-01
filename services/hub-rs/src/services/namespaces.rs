@@ -126,9 +126,6 @@ pub const EXCEPTIONS: &[(&str, Context)] = &[
     ("agents.fork", Launch),
     // The model catalog is Launch (target `launch.models`).
     ("claude.listModels", Launch),
-    // Manager-facing worker reports are Fleet.
-    ("agents.notifyWhen", Fleet),
-    ("agents.reportProgress", Fleet),
     // Remote dispatch to paired workers is Topology.
     ("agents.dispatchPrepare", Topology),
     ("agents.dispatchReplay", Topology),

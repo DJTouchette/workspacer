@@ -831,7 +831,7 @@ async fn status_summary_federation_never_substitutes_local_lookalikes_or_hides_d
 async fn progress_schema_tiers_non_session_identity_and_provider_refusal_are_preserved() {
     let root = tempfile::tempdir().unwrap();
     let tokens = root.path().join("tokens.json");
-    let mut options = Options::default().handler("agents.reportProgress", |_, p| async move {
+    let mut options = Options::default().handler("fleet.reportProgress", |_, p| async move {
         if p["callerSessionId"].as_str().unwrap_or("").is_empty() {
             anyhow::bail!(
                 "report_progress: the host could not identify your session from your credential"
@@ -860,7 +860,7 @@ async fn progress_schema_tiers_non_session_identity_and_provider_refusal_are_pre
             scope
                 .methods()
                 .iter()
-                .any(|p| workspacer_hub::protocol::matches(p, "agents.reportProgress"))
+                .any(|p| workspacer_hub::protocol::matches(p, "fleet.reportProgress"))
         );
         let body = success(
             &facade
@@ -1033,7 +1033,7 @@ async fn typed_legacy_wire_omits_value_zeros_but_keeps_pointer_values_and_opaque
     let worker = provider(
         &facade,
         &[
-            "agents.notifyWhen",
+            "fleet.notifyWhen",
             "terminals.create",
             "sessions.terminalResize",
             "sessions.terminalInput",
@@ -1103,7 +1103,7 @@ async fn explicit_null_context_remains_provider_default_across_canonical_mcp_spa
     let facade = Facade::start(options).await;
     let seen = Arc::new(Mutex::new(Vec::new()));
     let calls = seen.clone();
-    let worker=provider(&facade,&["config.get","agents.spawn","sessions.snapshot","sessions.conversation","claude.setModel","fleetWorkflows.request","agents.notifyWhen"],move|method,params|{
+    let worker=provider(&facade,&["config.get","agents.spawn","sessions.snapshot","sessions.conversation","claude.setModel","fleetWorkflows.request","fleet.notifyWhen"],move|method,params|{
         calls.lock().unwrap().push((method.to_owned(),params.clone()));
         match method{
             "config.get"=>Ok(json!({"claude":{}})),
@@ -1111,7 +1111,7 @@ async fn explicit_null_context_remains_provider_default_across_canonical_mcp_spa
             "sessions.conversation"=>Ok(json!({"items":[{"kind":"user_message","text":"original task"}]})),
             "fleetWorkflows.request"=>Ok(json!({"ok":true,"dispatch":{"taskId":"task","cwd":"/repo","stepId":"implement","expectedTaskRevision":0,"role":"implementer","stage":"implement","template":"ship-task","toolScope":"operator"}})),
             "agents.spawn"=>Ok(json!({"sessionId":"successor","messageQueued":true,"params":params})),
-            "claude.setModel"|"agents.notifyWhen"=>Ok(params),_=>panic!("unexpected composed call")
+            "claude.setModel"|"fleet.notifyWhen"=>Ok(params),_=>panic!("unexpected composed call")
         }
     }).await;
     for (args, window) in [

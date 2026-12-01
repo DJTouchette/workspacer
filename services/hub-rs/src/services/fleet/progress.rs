@@ -200,7 +200,7 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
         service = service.with_replacements(state);
     }
     let service = Arc::new(service);
-    registrar.handler(methods::AGENTS_REPORT_PROGRESS, move |_, params| {
+    registrar.handler(methods::FLEET_REPORT_PROGRESS, move |_, params| {
         let service = service.clone();
         async move {
             service

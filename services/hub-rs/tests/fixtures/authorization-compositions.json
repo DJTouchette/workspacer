@@ -3,7 +3,7 @@
   "actors": [
     "agents.dispatchPrepare",
     "agents.fork",
-    "agents.reportProgress",
+    "fleet.reportProgress",
     "sessions.sendMessage",
     "sessions.review",
     "sessions.setGoal",
@@ -138,7 +138,7 @@
     "sessions.close",
     "agents.dispatchReplay",
     "sessions.snapshots",
-    "agents.notifyWhen",
+    "fleet.notifyWhen",
     "sessions.orphans",
     "sessions.reparent",
     "agents.summarizeStatus",
@@ -264,12 +264,12 @@
     "view": [
       "sessions.transcript",
       "ui.asset",
-      "agents.reportProgress"
+      "fleet.reportProgress"
     ],
     "triage": [
       "sessions.transcript",
       "ui.asset",
-      "agents.reportProgress",
+      "fleet.reportProgress",
       "claude.approve",
       "sessions.sendMessage",
       "claude.signal",

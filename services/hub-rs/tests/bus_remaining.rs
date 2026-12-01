@@ -447,7 +447,7 @@ async fn plugin_ambient_calls_keep_paths_but_host_events_and_foreign_provider_na
         )
         .handler("fs.read", |_, params| async move { Ok(params) })
         .handler(
-            "agents.reportProgress",
+            "fleet.reportProgress",
             |_, params| async move { Ok(params) },
         );
     let hub = Hub::start(options).unwrap();
@@ -511,7 +511,7 @@ async fn plugin_ambient_calls_keep_paths_but_host_events_and_foreign_provider_na
         ("bus-fixture-owner", true),
     ] {
         let (mut caller, _) = connect(address, token, false).await;
-        send(&mut caller,json!({"op":"call","id":"progress","method":"agents.reportProgress","params":{"callerSessionId":"worker","note":"phase complete","needsDecision":true}})).await;
+        send(&mut caller,json!({"op":"call","id":"progress","method":"fleet.reportProgress","params":{"callerSessionId":"worker","note":"phase complete","needsDecision":true}})).await;
         let got = receive(&mut caller).await["result"].clone();
         assert_eq!(
             got.get("callerSessionId").is_some(),
@@ -525,7 +525,7 @@ async fn plugin_ambient_calls_keep_paths_but_host_events_and_foreign_provider_na
                 json!({"note":"unchanged"}),
                 json!({"callerSessionId":{"bad":1},"note":"unchanged"}),
             ] {
-                send(&mut caller, json!({"op":"call","id":"shape","method":"agents.reportProgress","params":params})).await;
+                send(&mut caller, json!({"op":"call","id":"shape","method":"fleet.reportProgress","params":params})).await;
                 assert_eq!(
                     receive(&mut caller).await["result"],
                     json!({"note":"unchanged"})

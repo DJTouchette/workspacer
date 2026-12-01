@@ -161,7 +161,7 @@ async fn explicit_guest_policy_is_live_scoped_and_never_fallback_for_bad_credent
     let count = writes.clone();
     let mut options=Options::default().handler("app.getCwd",|caller,_|async move{Ok(json!({"scope":caller.scope,"host":caller.authenticated_host,"tokenId":caller.token_id}))})
         .handler("fs.write",move|caller,_|{let count=count.clone();async move{count.fetch_add(1,Ordering::SeqCst);Ok(json!({"scope":caller.scope,"host":caller.authenticated_host}))}})
-        .handler("agents.reportProgress",|caller,params|async move{Ok(json!({"host":caller.authenticated_host,"callerSessionId":params["callerSessionId"]}))});
+        .handler("fleet.reportProgress",|caller,params|async move{Ok(json!({"host":caller.authenticated_host,"callerSessionId":params["callerSessionId"]}))});
     options.control_plane_only = true;
     options.config_dir = Some(directory.path().into());
     options.scoped_tokens = Some(tokens.clone());
@@ -665,7 +665,7 @@ async fn progress_identity_comes_from_the_verified_session_token() {
     let tokens = directory.path().join("tokens.json");
     let session = auth::mint(&tokens, Scope::View, "session:worker").unwrap();
     let mut options =
-        Options::default().handler("agents.reportProgress", |caller, params| async move {
+        Options::default().handler("fleet.reportProgress", |caller, params| async move {
             anyhow::ensure!(caller.authenticated_host, "facade delegation missing");
             Ok(params)
         });
@@ -708,7 +708,7 @@ async fn progress_identity_comes_from_the_verified_session_token() {
     );
     assert!(
         raw.call(
-            "agents.reportProgress",
+            "fleet.reportProgress",
             json!({"note":"forged","callerSessionId":"other"})
         )
         .await
@@ -1138,7 +1138,7 @@ async fn forwarding_tools_keep_identity_click_targets_and_operator_boundaries() 
         "sessions.orphans",
         "terminals.open",
         "notifications.post",
-        "agents.notifyWhen",
+        "fleet.notifyWhen",
         "config.save",
     ] {
         let calls = calls.clone();
@@ -1270,7 +1270,7 @@ async fn forwarding_tools_keep_identity_click_targets_and_operator_boundaries() 
         ),
         (
             "notify_when",
-            "agents.notifyWhen",
+            "fleet.notifyWhen",
             json!({"sessionId":"worker","notifySessionId":"manager","contextUsedPct":80}),
             false,
         ),

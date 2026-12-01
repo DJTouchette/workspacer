@@ -12,8 +12,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::AGENTS_DISPATCH_PREPARE,
     methods::AGENTS_DISPATCH_REPLAY,
     methods::AGENTS_FORK,
-    methods::AGENTS_NOTIFY_WHEN,
-    methods::AGENTS_REPORT_PROGRESS,
     methods::AGENTS_SPAWN,
     methods::AGENTS_SUMMARIZE_STATUS,
     methods::ANALYTICS_RECENT,
@@ -61,7 +59,9 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FLEET_DISPATCH_CAPABILITIES,
     methods::FLEET_DISPATCH_TARGETS,
     methods::FLEET_DISPATCHES,
+    methods::FLEET_NOTIFY_WHEN,
     methods::FLEET_QUIESCENCE,
+    methods::FLEET_REPORT_PROGRESS,
     methods::FLEET_SELECT_DISPATCH_MODEL,
     methods::FLEET_WORKFLOWS_REQUEST,
     methods::FS_LIST_DIR,
@@ -261,10 +261,6 @@ pub mod methods {
     pub const AGENTS_DISPATCH_REPLAY: &str = "agents.dispatchReplay";
     /// `agents.fork`
     pub const AGENTS_FORK: &str = "agents.fork";
-    /// `agents.notifyWhen`
-    pub const AGENTS_NOTIFY_WHEN: &str = "agents.notifyWhen";
-    /// `agents.reportProgress`
-    pub const AGENTS_REPORT_PROGRESS: &str = "agents.reportProgress";
     /// `agents.spawn`
     pub const AGENTS_SPAWN: &str = "agents.spawn";
     /// `agents.summarizeStatus`
@@ -359,8 +355,12 @@ pub mod methods {
     pub const FLEET_DISPATCH_TARGETS: &str = "fleet.dispatchTargets";
     /// `fleet.dispatches`
     pub const FLEET_DISPATCHES: &str = "fleet.dispatches";
+    /// `fleet.notifyWhen`
+    pub const FLEET_NOTIFY_WHEN: &str = "fleet.notifyWhen";
     /// `fleet.quiescence`
     pub const FLEET_QUIESCENCE: &str = "fleet.quiescence";
+    /// `fleet.reportProgress`
+    pub const FLEET_REPORT_PROGRESS: &str = "fleet.reportProgress";
     /// `fleet.selectDispatchModel`
     pub const FLEET_SELECT_DISPATCH_MODEL: &str = "fleet.selectDispatchModel";
     /// `fleetWorkflows.request`

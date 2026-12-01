@@ -663,7 +663,7 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     // the frozen Electron app still declares the old name.
     assert_eq!(
         rows.len(),
-        52,
+        50,
         "review the declared overlap contract, do not silently shrink it"
     );
     let allowed: BTreeSet<String> = rows

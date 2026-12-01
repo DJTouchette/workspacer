@@ -18,7 +18,7 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
             Ok(json!({"host":caller.authenticated_host}))
         })
         .handler(
-            "agents.reportProgress",
+            "fleet.reportProgress",
             |_, params| async move { Ok(params) },
         );
     remote_options.listen = Some("127.0.0.1:0".parse().unwrap());
@@ -68,7 +68,7 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
     );
     let result = viewer
         .call(
-            "hub:worker/agents.reportProgress",
+            "hub:worker/fleet.reportProgress",
             json!({"callerSessionId":"forged","message":"progress"}),
         )
         .await

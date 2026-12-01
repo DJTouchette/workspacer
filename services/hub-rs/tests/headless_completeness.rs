@@ -274,12 +274,12 @@ fn declared_brief_methods() -> BTreeSet<String> {
 fn headless_port_keeps_explicit_scope_standing_and_shared_client_wire_markers() {
     use workspacer_hub::auth::Scope;
     let standing: std::collections::BTreeMap<_, _> = [
-        ("agents.reportProgress", true),
+        ("fleet.reportProgress", true),
         ("sessions.recent", true),
         ("sessions.reparent", false),
         ("sessions.close", false),
         ("sessions.orphans", false),
-        ("agents.notifyWhen", false),
+        ("fleet.notifyWhen", false),
         ("brief.append", false),
         ("brief.archive", false),
         ("brief.check", false),

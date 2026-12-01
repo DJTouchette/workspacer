@@ -169,7 +169,7 @@ fn method(name: &str) -> Option<&'static str> {
     Some(match name {
         "help" => "__facade.help",
         "spawn_agent" => "agents.spawn",
-        "notify_when" => "agents.notifyWhen",
+        "notify_when" => "fleet.notifyWhen",
         "close_session" => "sessions.close",
         "list_orphans" => "sessions.orphans",
         "adopt_workers" => "sessions.reparent",
@@ -227,7 +227,7 @@ fn method(name: &str) -> Option<&'static str> {
         "signal" => "claude.signal",
         "answer" => "claude.answer",
         "send_message" => "sessions.sendMessage",
-        "report_progress" => "agents.reportProgress",
+        "report_progress" => "fleet.reportProgress",
         "set_model" => "claude.setModel",
         "terminal_input" => "sessions.terminalInput",
         "terminal_resize" => "sessions.terminalResize",

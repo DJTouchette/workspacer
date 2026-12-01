@@ -39,7 +39,7 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
         map.insert("originKey".into(), json!(identity.token_id));
         return Ok(params);
     }
-    if method == "agents.reportProgress" && !identity.trusted() {
+    if method == "fleet.reportProgress" && !identity.trusted() {
         if let Some(map) = params.as_object_mut() {
             map.retain(|key, _| !key.eq_ignore_ascii_case("callerSessionId"));
         }
@@ -209,7 +209,7 @@ mod tests {
     }
     #[test]
     fn progress_and_replay_use_verified_identity() {
-        assert_eq!(sanitize(&scoped("view",false),"agents.reportProgress",json!({"callerSessionId":"forged","CallerSessionId":"also-forged","text":"progress"})).unwrap(),json!({"text":"progress"}));
+        assert_eq!(sanitize(&scoped("view",false),"fleet.reportProgress",json!({"callerSessionId":"forged","CallerSessionId":"also-forged","text":"progress"})).unwrap(),json!({"text":"progress"}));
         assert_eq!(
             sanitize(
                 &scoped("operator", false),

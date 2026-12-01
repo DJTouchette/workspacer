@@ -302,7 +302,7 @@ async fn dispatch(input: Value, session: &str, call: Call, launch: Launch) -> Re
             receipt["watchError"]="No confirmed sessionId; inspect admission before arming a watch. Do not repeat the spawn.".into();
         } else {
             match call(
-                "agents.notifyWhen".into(),
+                "fleet.notifyWhen".into(),
                 json!({"sessionId":id,"notifySessionId":session,"contextUsedPct":watch}),
             )
             .await
@@ -351,7 +351,7 @@ mod tests {
                             json!({"eligible":true,"role":"reviewer","provider":"codex","model":"gpt-fixture","decisionId":"decision","capability":"worker.review"}),
                         )
                     }
-                    "agents.notifyWhen" => bail!("telemetry unavailable"),
+                    "fleet.notifyWhen" => bail!("telemetry unavailable"),
                     _ => panic!("unexpected method"),
                 }
             })

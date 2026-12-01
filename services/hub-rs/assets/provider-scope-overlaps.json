@@ -4,16 +4,6 @@
   "referenceSha256": "882b6d9cb4ab8181a1d3049e876a50c07a020172928c24d897c5dfe0f5b47e50",
   "overlaps": [
     {
-      "method": "agents.notifyWhen",
-      "rationale": "Predicates observe the serving owner snapshots; desktop-only cached observations are not supplied to an adopted owner.",
-      "requiresAdoptedNote": true
-    },
-    {
-      "method": "agents.reportProgress",
-      "rationale": "Progress is delivered using the serving owner tracked parent identity and bounds; it cannot infer desktop-only lineage.",
-      "requiresAdoptedNote": true
-    },
-    {
       "method": "agents.spawn",
       "rationale": "The serving owner performs real engine admission and returns owned launch identity; per-provider launch controls are reviewed separately.",
       "requiresAdoptedNote": false
