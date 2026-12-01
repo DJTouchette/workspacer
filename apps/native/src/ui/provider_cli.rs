@@ -1,53 +1,53 @@
-//! Settings → Agents → <harness>: where the harness's binary lives and its
+//! Settings → Agents → <provider>: where the provider CLI's binary lives and its
 //! Update action. The path is the hub's shared `agents.binaries.<provider>`
-//! (see `wks_native::harness_binaries`), so every spawn, keep-warm launch
+//! (see `wks_native::launch::provider_cli`), so every spawn, keep-warm launch
 //! and completion the hub starts uses it; version and Update need the hub
 //! to be on this machine, and Update runs only on a click.
 use super::*;
 use serde_json::Value;
 use wks_native::{
-    features::{Request, harness_update_key},
-    harness_binaries::{self as bins, HARNESSES},
+    features::{Request, provider_cli_update_key},
+    launch::provider_cli::{self as bins, PROVIDERS},
 };
 
 impl Workspace {
-    /// Read each harness's binary (and, on this machine, its version).
-    pub(super) fn load_harness_binaries(&mut self, cx: &mut Context<Self>) {
+    /// Read each provider CLI's binary (and, on this machine, its version).
+    pub(super) fn load_provider_clis(&mut self, cx: &mut Context<Self>) {
         if self.demo
             || !self.view.connected
             || self
                 .view
                 .requests
-                .get("harness-binaries")
+                .get("provider-clis")
                 .is_some_and(|s| s.loading)
         {
             return;
         }
-        self.request(Request::HarnessBinaries { set: None }, cx);
+        self.request(Request::ProviderClis { set: None }, cx);
     }
 
-    fn harness_row(&self, provider: &str) -> Option<&Value> {
+    fn provider_cli_row(&self, provider: &str) -> Option<&Value> {
         self.extras
-            .harness_binaries
+            .provider_clis
             .as_ref()?
             .as_array()?
             .iter()
             .find(|row| row["provider"] == provider)
     }
 
-    fn harness_binaries_writable(&self) -> bool {
+    fn provider_clis_writable(&self) -> bool {
         self.view.connected
             && !self.demo
-            && self.extras.harness_binaries.is_some()
+            && self.extras.provider_clis.is_some()
             && !self
                 .view
                 .requests
-                .get("harness-binaries")
+                .get("provider-clis")
                 .is_some_and(|s| s.loading)
     }
 
     fn binary_input(&self, provider: &str) -> Option<&Entity<InputState>> {
-        HARNESSES
+        PROVIDERS
             .iter()
             .position(|p| *p == provider)
             .and_then(|ix| self.extras.binary_inputs.get(ix))
@@ -56,7 +56,7 @@ impl Workspace {
     /// Save the typed path (empty returns to auto-detection). On this
     /// machine a path that can't run is refused here, before the hub sees it.
     fn save_binary_path(&mut self, provider: &'static str, clear: bool, cx: &mut Context<Self>) {
-        if !self.harness_binaries_writable() {
+        if !self.provider_clis_writable() {
             return;
         }
         let typed = match (clear, self.binary_input(provider)) {
@@ -64,7 +64,7 @@ impl Workspace {
             _ => String::new(),
         };
         let local = self
-            .harness_row(provider)
+            .provider_cli_row(provider)
             .is_some_and(|r| r["local"] == true);
         if local
             && !typed.is_empty()
@@ -75,7 +75,7 @@ impl Workspace {
             return;
         }
         let saved = self
-            .harness_row(provider)
+            .provider_cli_row(provider)
             .and_then(|r| r["customBin"].as_str())
             .unwrap_or("")
             .to_owned();
@@ -85,40 +85,40 @@ impl Workspace {
             return;
         }
         self.request(
-            Request::HarnessBinaries {
+            Request::ProviderClis {
                 set: Some((provider.to_owned(), typed)),
             },
             cx,
         );
     }
 
-    /// Fold a `harness-binaries` reply and finished updates into the view.
-    pub(super) fn sync_harness_binaries(
+    /// Fold a `provider-clis` reply and finished updates into the view.
+    pub(super) fn sync_provider_clis(
         &mut self,
         next: &View,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(state) = next.requests.get("harness-binaries")
+        if let Some(state) = next.requests.get("provider-clis")
             && !state.loading
-            && state.number > self.extras.harness_binaries_receipt
+            && state.number > self.extras.provider_clis_receipt
         {
-            self.extras.harness_binaries_receipt = state.number;
+            self.extras.provider_clis_receipt = state.number;
             let wrote = match &state.request {
-                Request::HarnessBinaries {
+                Request::ProviderClis {
                     set: Some((provider, _)),
                 } => Some(provider.clone()),
                 _ => None,
             };
             match (&state.error, wrote) {
                 (None, wrote) => {
-                    self.extras.harness_binaries = Some((*state.value).clone());
+                    self.extras.provider_clis = Some((*state.value).clone());
                     if wrote.is_some() {
                         self.extras.binary_error = None;
                     }
                     // Copy each saved path into its field when the hub's value
                     // changed, so typing is never overwritten by a re-read.
-                    for (ix, provider) in HARNESSES.iter().enumerate() {
+                    for (ix, provider) in PROVIDERS.iter().enumerate() {
                         let saved = state
                             .value
                             .as_array()
@@ -141,44 +141,46 @@ impl Workspace {
                 (Some(_), None) => {}
             }
         }
-        for provider in HARNESSES {
-            let key = harness_update_key(provider);
+        for provider in PROVIDERS {
+            let key = provider_cli_update_key(provider);
             if let Some(state) = next.requests.get(key)
                 && !state.loading
                 && state.number
                     > self
                         .extras
-                        .harness_update_seen
+                        .provider_cli_update_seen
                         .get(key)
                         .copied()
                         .unwrap_or(0)
             {
-                self.extras.harness_update_seen.insert(key, state.number);
+                self.extras
+                    .provider_cli_update_seen
+                    .insert(key, state.number);
                 // Read the versions again after an update.
                 if !self
                     .view
                     .requests
-                    .get("harness-binaries")
+                    .get("provider-clis")
                     .is_some_and(|s| s.loading)
                 {
-                    self.request(Request::HarnessBinaries { set: None }, cx);
+                    self.request(Request::ProviderClis { set: None }, cx);
                 }
             }
         }
     }
 
-    fn harness_status(&self) -> Option<(String, chrome::Tone)> {
-        let state = self.view.requests.get("harness-binaries");
+    fn provider_cli_status(&self) -> Option<(String, chrome::Tone)> {
+        let state = self.view.requests.get("provider-clis");
         if let Some(state) = state.filter(|s| !s.loading)
             && let Some(error) = &state.error
-            && matches!(state.request, Request::HarnessBinaries { set: None })
+            && matches!(state.request, Request::ProviderClis { set: None })
         {
             return Some((
-                format!("Couldn't read the harness binaries: {error}"),
+                format!("Couldn't read the provider CLIs: {error}"),
                 chrome::Tone::Error,
             ));
         }
-        match self.extras.harness_binaries {
+        match self.extras.provider_clis {
             Some(_) => None,
             None if self.view.connected && !self.demo => {
                 Some(("Looking for the binary…".into(), chrome::Tone::Loading))
@@ -193,8 +195,8 @@ impl Workspace {
     /// The path field, Save and Auto-detect, and what the hub will run.
     pub(super) fn render_binary_path(&self, provider: &'static str, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let writable = self.harness_binaries_writable();
-        let row = self.harness_row(provider);
+        let writable = self.provider_clis_writable();
+        let row = self.provider_cli_row(provider);
         let saved = row
             .and_then(|r| r["customBin"].as_str())
             .unwrap_or("")
@@ -206,7 +208,7 @@ impl Workspace {
             && who == provider
         {
             (error.clone(), chrome::Tone::Error)
-        } else if let Some(status) = self.harness_status() {
+        } else if let Some(status) = self.provider_cli_status() {
             status
         } else if let Some(error) = text("error") {
             let what = match (text("source").as_deref(), text("envVar")) {
@@ -303,36 +305,40 @@ impl Workspace {
             )
     }
 
-    fn harness_updating(&self, provider: &str) -> bool {
+    fn provider_cli_updating(&self, provider: &str) -> bool {
         self.view
             .requests
-            .get(harness_update_key(provider))
+            .get(provider_cli_update_key(provider))
             .is_some_and(|s| s.loading)
     }
 
-    pub(super) fn start_harness_update(&mut self, provider: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn start_provider_cli_update(
+        &mut self,
+        provider: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         let runnable = self
-            .harness_row(provider)
+            .provider_cli_row(provider)
             .is_some_and(|r| r["local"] == true && r["update"]["runnable"] == true);
-        if !runnable || self.harness_updating(provider) || self.demo || !self.view.connected {
+        if !runnable || self.provider_cli_updating(provider) || self.demo || !self.view.connected {
             return;
         }
         self.request(
-            Request::HarnessUpdate {
+            Request::ProviderCliUpdate {
                 provider: provider.to_owned(),
             },
             cx,
         );
     }
 
-    /// The Update button for a harness row.
-    pub(super) fn render_harness_update_button(
+    /// The Update button for a provider CLI row.
+    pub(super) fn render_provider_cli_update_button(
         &self,
         provider: &'static str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let row = self.harness_row(provider);
-        let updating = self.harness_updating(provider);
+        let row = self.provider_cli_row(provider);
+        let updating = self.provider_cli_updating(provider);
         let enabled = !updating
             && self.view.connected
             && !self.demo
@@ -343,17 +349,17 @@ impl Workspace {
             enabled,
         )
         .debug_selector(move || format!("harness-update-{provider}"))
-        .on_click(cx.listener(move |this, _, _, cx| this.start_harness_update(provider, cx)))
+        .on_click(cx.listener(move |this, _, _, cx| this.start_provider_cli_update(provider, cx)))
     }
 
     /// The version, the running/finished update, or the command to copy.
-    pub(super) fn render_harness_update_status(
+    pub(super) fn render_provider_cli_update_status(
         &self,
         provider: &'static str,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let row = self.harness_row(provider);
+        let row = self.provider_cli_row(provider);
         let text = |key: &str| row.and_then(|r| r[key].as_str()).map(str::to_owned);
         let update = row.map(|r| &r["update"]);
         let display = update
@@ -367,7 +373,7 @@ impl Workspace {
         let runnable = update.is_some_and(|u| u["runnable"] == true);
         let is_command = update.is_some_and(|u| u["command"] == true);
         let local = row.is_some_and(|r| r["local"] == true);
-        let state = self.view.requests.get(harness_update_key(provider));
+        let state = self.view.requests.get(provider_cli_update_key(provider));
         let mut lines: Vec<(String, chrome::Tone)> = Vec::new();
         match state {
             Some(state) if state.loading => lines.push((
@@ -428,7 +434,7 @@ impl Workspace {
             }
         }
         if lines.is_empty()
-            && let Some(status) = self.harness_status()
+            && let Some(status) = self.provider_cli_status()
         {
             lines.push(status);
         }

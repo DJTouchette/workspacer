@@ -14,7 +14,6 @@ pub mod document;
 pub mod elicitation;
 pub mod features;
 pub mod handoff;
-pub mod harness_binaries;
 pub mod history;
 pub mod host;
 pub mod hosts;

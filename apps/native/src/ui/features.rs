@@ -203,18 +203,18 @@ pub(super) struct Extras {
     /// or saved (see `terminal::shell_settings`); `None` until read.
     pub terminal_shell: Option<Value>,
     pub terminal_shell_receipt: u64,
-    /// Each harness's binary, version and update plan as last read (see
-    /// `wks_native::harness_binaries::report`); `None` until read.
-    pub harness_binaries: Option<Value>,
-    pub harness_binaries_receipt: u64,
-    /// One path field per `harness_binaries::HARNESSES` entry, in order, and
+    /// Each provider CLI's binary, version and update plan as last read (see
+    /// `wks_native::launch::provider_cli::report`); `None` until read.
+    pub provider_clis: Option<Value>,
+    pub provider_clis_receipt: u64,
+    /// One path field per `provider_cli::PROVIDERS` entry, in order, and
     /// the saved value last copied into each.
     pub binary_inputs: Vec<Entity<InputState>>,
     pub binary_applied: Vec<Option<String>>,
     /// A path refused before or by its save: (provider, why).
     pub binary_error: Option<(String, String)>,
     /// The newest finished Update per request key, so each re-reads once.
-    pub harness_update_seen: HashMap<&'static str, u64>,
+    pub provider_cli_update_seen: HashMap<&'static str, u64>,
     /// Harness whose title model is edited while titles follow each agent;
     /// seeded from the default agent on the first Settings visit.
     pub title_harness: &'static str,
@@ -385,15 +385,15 @@ impl Extras {
             titles_receipt: 0,
             terminal_shell: None,
             terminal_shell_receipt: 0,
-            harness_binaries: None,
-            harness_binaries_receipt: 0,
-            binary_inputs: wks_native::harness_binaries::HARNESSES
+            provider_clis: None,
+            provider_clis_receipt: 0,
+            binary_inputs: wks_native::launch::provider_cli::PROVIDERS
                 .iter()
                 .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder("Auto-detect")))
                 .collect(),
-            binary_applied: vec![None; wks_native::harness_binaries::HARNESSES.len()],
+            binary_applied: vec![None; wks_native::launch::provider_cli::PROVIDERS.len()],
             binary_error: None,
-            harness_update_seen: HashMap::new(),
+            provider_cli_update_seen: HashMap::new(),
             title_harness: "claude",
             title_harness_seeded: false,
             title_picker,
@@ -778,7 +778,7 @@ impl Workspace {
                 self.extras.terminal_shell = Some((*state.value).clone());
             }
         }
-        self.sync_harness_binaries(next, window, cx);
+        self.sync_provider_clis(next, window, cx);
         self.sync_attachments(next, window, cx);
         self.sync_questions(next, window, cx);
         self.sync_queue(next, window, cx);

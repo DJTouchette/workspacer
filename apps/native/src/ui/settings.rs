@@ -1302,8 +1302,11 @@ impl Workspace {
                 "Version & updates",
                 "Runs this install's own updater when you click Update; never on its own.",
                 "update upgrade version latest npm brew homebrew install cli claude codex antigravity agy",
-                Layout::RowWithFooter(self.render_harness_update_status(id, cx).into_any_element()),
-                self.render_harness_update_button(id, cx),
+                Layout::RowWithFooter(
+                    self.render_provider_cli_update_status(id, cx)
+                        .into_any_element(),
+                ),
+                self.render_provider_cli_update_button(id, cx),
             ),
         ]
     }

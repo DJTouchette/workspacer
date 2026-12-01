@@ -1274,12 +1274,12 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
         })
     });
     let read = std::iter::from_fn(|| commands.try_recv().ok())
-        .any(|c| matches!(c, Command::Request(Request::HarnessBinaries { set: None })));
-    assert!(read, "opening Settings reads the harness binaries");
+        .any(|c| matches!(c, Command::Request(Request::ProviderClis { set: None })));
+    assert!(read, "opening Settings reads the provider CLIs");
     let reply = |number, request, value: serde_json::Value, error: Option<&str>| {
         let mut next = state("a");
         next.requests.insert(
-            "harness-binaries",
+            "provider-clis",
             RequestState {
                 number,
                 request,
@@ -1304,12 +1304,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(
-                reply(
-                    1,
-                    Request::HarnessBinaries { set: None },
-                    rows.clone(),
-                    None,
-                ),
+                reply(1, Request::ProviderClis { set: None }, rows.clone(), None),
                 window,
                 cx,
             )
@@ -1334,7 +1329,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     click(&mut visual, "binary-path-clear-codex");
     visual.run_until_parked();
     let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::HarnessBinaries { set: Some(set) }) => Some(set),
+        Command::Request(Request::ProviderClis { set: Some(set) }) => Some(set),
         _ => None,
     });
     assert_eq!(set, Some(("codex".to_owned(), String::new())));
@@ -1343,7 +1338,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     visual.run_until_parked();
     assert!(
         !std::iter::from_fn(|| commands.try_recv().ok())
-            .any(|c| matches!(c, Command::Request(Request::HarnessUpdate { .. })))
+            .any(|c| matches!(c, Command::Request(Request::ProviderCliUpdate { .. })))
     );
 
     // Claude: a path that doesn't exist is refused here, before any save.
@@ -1360,10 +1355,8 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     click(&mut visual, "binary-path-save-claude");
     visual.run_until_parked();
     assert!(
-        !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
-            c,
-            Command::Request(Request::HarnessBinaries { set: Some(_) })
-        ))
+        !std::iter::from_fn(|| commands.try_recv().ok())
+            .any(|c| matches!(c, Command::Request(Request::ProviderClis { set: Some(_) })))
     );
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
@@ -1375,7 +1368,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     click(&mut visual, "harness-update-claude");
     visual.run_until_parked();
     let update = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::HarnessUpdate { provider }) => Some(provider),
+        Command::Request(Request::ProviderCliUpdate { provider }) => Some(provider),
         _ => None,
     });
     assert_eq!(update.as_deref(), Some("claude"));
@@ -1386,7 +1379,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
             this.update_view(
                 reply(
                     2,
-                    Request::HarnessBinaries {
+                    Request::ProviderClis {
                         set: Some(("claude".into(), "/opt/claude".into())),
                     },
                     serde_json::Value::Null,
@@ -1395,7 +1388,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
                 window,
                 cx,
             );
-            assert_eq!(this.extras.harness_binaries.as_ref(), Some(&rows));
+            assert_eq!(this.extras.provider_clis.as_ref(), Some(&rows));
             assert_eq!(
                 this.extras.binary_error.as_ref().map(|(p, _)| p.as_str()),
                 Some("claude")

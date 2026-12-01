@@ -215,7 +215,7 @@ impl Workspace {
         }
         if screen == Screen::Settings {
             self.load_terminal_shell(cx);
-            self.load_harness_binaries(cx);
+            self.load_provider_clis(cx);
             self.fonts.fill(&self.settings, window, cx);
         }
         if screen == Screen::Settings {
