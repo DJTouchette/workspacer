@@ -37,7 +37,7 @@ Concrete failures:
 ### 1. One roster policy (shared contract)
 
 `contracts/session-roster-cases.json` holds vector cases. hub-rs
-(`services/hub-rs/src/services/roster.rs`) and desktop TS
+(`services/hub-rs/src/services/sessions/roster.rs`) and desktop TS
 (`apps/desktop/src/main/services/sessionRoster.ts`) implement the same pure
 function and both load the vectors in tests.
 
@@ -79,7 +79,7 @@ render them as Starting instead of guessing from `unknown`.
 
 `sessionOpen` is the shared sidebar: which sessions every client shows. It is
 a hub-owned document modelled on `sessionArchive`
-(`services/hub-rs/src/services/session_open.rs`, persisted to
+(`services/hub-rs/src/services/sessions/session_open.rs`, persisted to
 `<data>/session-open.json`):
 
 ```
@@ -257,7 +257,7 @@ approval does. The hub keeps that as shared view state too, in
 `session-seen.json`: `{version, unseen: {sessionId: finishedAtMs}}`.
 
 - **Marked by the hub only.** The open set's observer feeds every row it sees
-  to `services/hub-rs/src/services/session_seen.rs`. A mark is added only on
+  to `services/hub-rs/src/services/sessions/session_seen.rs`. A mark is added only on
   an OBSERVED working → idle/stopped transition in this hub run. A row that is
   already idle when first seen (upgrade, restart, reconnect) marks nothing,
   and a pending approval or question pauses the turn rather than ending it.

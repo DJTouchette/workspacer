@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use workspacer_hub::services::stores::{Stores, slug};
+use workspacer_hub::services::shell::stores::{Stores, slug};
 #[path = "support/sweepguard.rs"]
 mod sweepguard;
 
@@ -18,7 +18,8 @@ fn store_writes_and_deletes_use_resolved_alias_targets() {
         std::os::windows::fs::symlink_file(&target, &alias)
             .expect("Windows contract CI must provide symlink privilege");
         let resolved =
-            workspacer_hub::services::paths::selected_path(&directory, "alias.yaml").unwrap();
+            workspacer_hub::services::platform::paths::selected_path(&directory, "alias.yaml")
+                .unwrap();
         assert_eq!(resolved, target.canonicalize().unwrap());
         assert!(
             !std::fs::symlink_metadata(&resolved)
@@ -69,12 +70,12 @@ fn filename_slug_contract_matches_all_three_existing_variants() {
     let fixture: Value =
         serde_json::from_str(include_str!("../../../contracts/filename-slug-cases.json")).unwrap();
     assert_eq!(
-        fixture["owners"]["services/hub-rs/src/services/stores.rs"],
+        fixture["owners"]["services/hub-rs/src/services/shell/stores.rs"],
         json!(["layout", "session"]),
         "Rust's slug owner must retain every written filename variant"
     );
     assert_eq!(
-        fixture["owners"]["services/hub-rs/src/services/library.rs"],
+        fixture["owners"]["services/hub-rs/src/services/workspace/library.rs"],
         json!(["library"])
     );
     assert!(
@@ -86,7 +87,7 @@ fn filename_slug_contract_matches_all_three_existing_variants() {
         for variant in ["library", "layout", "session"] {
             let implementation = |input: &str| {
                 if variant == "library" {
-                    workspacer_hub::services::library::slug(input)
+                    workspacer_hub::services::workspace::library::slug(input)
                 } else {
                     slug(input, variant)
                 }
@@ -412,7 +413,7 @@ fn collision_at_a_symlink_slot_never_falls_back_to_overwriting_the_first_session
 
 #[test]
 fn selected_session_filename_shared_contract() {
-    use workspacer_hub::services::paths;
+    use workspacer_hub::services::platform::paths;
     let corpus: Value = serde_json::from_str(include_str!(
         "../../../contracts/path-containment-cases.json"
     ))
@@ -557,9 +558,9 @@ fn saved_boot_documents_report_exact_removed_fields_and_keep_usable_records() {
 
 #[test]
 fn restore_field_lists_stay_in_agreement_with_desktop_and_drive_real_scrubbing() {
-    use workspacer_hub::services::layout::scrub_saved_document;
+    use workspacer_hub::services::shell::layout::scrub_saved_document;
     let desktop = include_str!("../../../apps/desktop/src/main/lib/bootDocumentScrub.ts");
-    let rust = include_str!("../src/services/layout.rs")
+    let rust = include_str!("../src/services/shell/layout.rs")
         .split("#[cfg(test)]")
         .next()
         .unwrap();

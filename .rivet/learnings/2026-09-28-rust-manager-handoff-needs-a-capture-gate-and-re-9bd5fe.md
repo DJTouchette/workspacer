@@ -3,9 +3,9 @@ title: Rust manager handoff needs a capture gate and reply-fenced acknowledgemen
 date: 2026-09-28
 suggested_doc: fleet-manager
 related_paths:
-  - services/hub-rs/src/services/manager_replacements.rs
-  - services/hub-rs/src/services/manager_replacements/messages.rs
-  - services/hub-rs/src/services/manager_replacements/native.rs
+  - services/hub-rs/src/services/fleet/manager_replacements.rs
+  - services/hub-rs/src/services/fleet/manager_replacements/messages.rs
+  - services/hub-rs/src/services/fleet/manager_replacements/native.rs
 promoted: false
 ---
 

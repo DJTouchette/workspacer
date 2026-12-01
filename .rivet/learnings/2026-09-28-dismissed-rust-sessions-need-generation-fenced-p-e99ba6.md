@@ -3,8 +3,8 @@ title: Dismissed Rust sessions need generation-fenced projection tombstones
 date: 2026-09-28
 suggested_doc: session-lifecycle
 related_paths:
-  - services/hub-rs/src/services/sessions.rs
-  - services/hub-rs/src/services/agent_ops.rs
+  - services/hub-rs/src/services/sessions/service.rs
+  - services/hub-rs/src/services/sessions/agent_ops.rs
 promoted: false
 ---
 

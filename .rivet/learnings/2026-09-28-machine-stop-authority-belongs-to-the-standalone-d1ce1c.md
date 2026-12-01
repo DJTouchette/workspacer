@@ -4,7 +4,7 @@ date: 2026-09-28
 confidence: high
 suggested_doc: workspacer-serve-cli
 related_paths:
-  - services/hub-rs/src/services/machine_power.rs
+  - services/hub-rs/src/services/topology/machine_power.rs
   - services/hub/cmd/hub/machinepower.go
 promoted: false
 ---

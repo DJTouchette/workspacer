@@ -4,7 +4,7 @@ date: 2026-09-28
 suggested_doc: session-lifecycle
 related_paths:
   - services/claudemon/src/session/store.rs
-  - services/hub-rs/src/services/sessions.rs
+  - services/hub-rs/src/services/sessions/service.rs
 promoted: false
 ---
 

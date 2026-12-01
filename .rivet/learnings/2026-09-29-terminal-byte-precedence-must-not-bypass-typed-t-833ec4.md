@@ -4,7 +4,7 @@ date: 2026-09-29
 confidence: high
 suggested_doc: headless-desktop-services
 related_paths:
-  - services/hub-rs/src/services/terminals.rs
+  - services/hub-rs/src/services/sessions/terminals.rs
   - services/hub-rs/tests/terminals.rs
 promoted: false
 ---

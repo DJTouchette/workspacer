@@ -4,7 +4,7 @@ date: 2026-09-30
 related_paths:
   - tools/capability-source-check/src/trace.rs
   - tools/capability-source-check/tests/bindings.rs
-  - services/hub-rs/src/services/live_controls.rs
+  - services/hub-rs/src/services/sessions/live_controls.rs
 promoted: false
 ---
 

@@ -437,7 +437,7 @@
           "health"
         ],
         "loaders": [
-          "services/hub-rs/src/services/limits.rs::portable_pacing_contract"
+          "services/hub-rs/src/services/usage/limits.rs::portable_pacing_contract"
         ]
       }
     }

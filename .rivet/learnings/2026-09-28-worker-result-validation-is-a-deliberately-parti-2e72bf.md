@@ -4,7 +4,7 @@ date: 2026-09-28
 confidence: high
 suggested_doc: fleet-manager
 related_paths:
-  - services/hub-rs/src/services/worker_results.rs
+  - services/hub-rs/src/services/fleet/worker_results.rs
   - apps/desktop/src/main/shared/structuredResult.ts
   - services/hub/cmd/brain/workerescalation.go
 promoted: false

@@ -2,8 +2,8 @@
 title: Synthetic evidence clocks must match production read-start timestamps
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/quiescence/sampler_tests.rs
-  - services/hub-rs/src/services/quiescence/source.rs
+  - services/hub-rs/src/services/topology/quiescence/sampler_tests.rs
+  - services/hub-rs/src/services/topology/quiescence/source.rs
 promoted: false
 ---
 

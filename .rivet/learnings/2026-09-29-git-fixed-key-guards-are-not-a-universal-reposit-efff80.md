@@ -2,7 +2,7 @@
 title: Git fixed-key guards are not a universal repository-config sandbox
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/git.rs
+  - services/hub-rs/src/services/workspace/git.rs
   - services/hub-rs/tests/git.rs
 promoted: false
 ---

@@ -4,13 +4,13 @@
       "sha256": "1ec76e1c7259071aff820a8bec232a6936bff3744dae5cd2d1b7bb7b30e4fe02",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/briefs/mod.rs",
-        "services/hub-rs/src/services/briefs/document.rs",
-        "services/hub-rs/src/services/briefs/report.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs",
+        "services/hub-rs/src/services/fleet/briefs/report.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ],
       "review": {
         "behaviors": [
@@ -29,14 +29,14 @@
       "sha256": "7f95896fc096757a895afb764f42109592f7ef480dfed193259bc8c31ec76e83",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/briefs/mod.rs",
-        "services/hub-rs/src/services/briefs/document.rs",
-        "services/hub-rs/src/services/briefs/report.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs",
+        "services/hub-rs/src/services/fleet/briefs/report.rs",
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "review": {
         "behaviors": [
@@ -53,14 +53,14 @@
       "sha256": "59983b754d03aa1a0f08d11d97d8f96c719173d3260fe4cfaef72f6373b69e6d",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/briefs/mod.rs",
-        "services/hub-rs/src/services/briefs/document.rs",
-        "services/hub-rs/src/services/briefs/report.rs",
-        "services/hub-rs/src/services/briefs/cards.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs",
+        "services/hub-rs/src/services/fleet/briefs/report.rs",
+        "services/hub-rs/src/services/fleet/briefs/cards.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ],
       "review": {
         "behaviors": [
@@ -78,13 +78,13 @@
       "sha256": "796b00429c5b286dcad0938a69fca385f1751566aa0cb1a8a9bfc33c4cba2a8e",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/briefs/mod.rs",
-        "services/hub-rs/src/services/briefs/document.rs",
-        "services/hub-rs/src/services/briefs/report.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs",
+        "services/hub-rs/src/services/fleet/briefs/report.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ],
       "review": {
         "behaviors": [
@@ -100,13 +100,13 @@
       "sha256": "c8d04a826800e0d9ff8c7ac9ceb141f27866d2e12b8472d0e36efdf863012f89",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/briefs/mod.rs",
-        "services/hub-rs/src/services/briefs/document.rs",
-        "services/hub-rs/src/services/briefs/report.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs",
+        "services/hub-rs/src/services/fleet/briefs/report.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs",
-        "services/hub-rs/src/services/briefs/mod.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs"
       ],
       "review": {
         "behaviors": [
@@ -124,11 +124,11 @@
       "sha256": "404b15622dfd58c44488d9036a1245d9845d48aabaf782a29ac79c31bcd10cf6",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/briefs/mod.rs",
-        "services/hub-rs/src/services/briefs/document.rs",
-        "services/hub-rs/src/services/briefs/report.rs",
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/image_preview.rs"
+        "services/hub-rs/src/services/fleet/briefs/mod.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs",
+        "services/hub-rs/src/services/fleet/briefs/report.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/sessions/image_preview.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs"
@@ -148,8 +148,8 @@
       "sha256": "dbb9a1e49e820445baac927a89faa7ea70433474ba5400b6cb5b24adf20263f4",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/briefs/report.rs",
-        "services/hub-rs/src/services/briefs/document.rs"
+        "services/hub-rs/src/services/fleet/briefs/report.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs"
@@ -170,8 +170,8 @@
       "sha256": "155aca69e417eb6178a1de1e85b8755d659257c9e2d94c7815cb9e1c9cbfa788",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/briefs/report.rs",
-        "services/hub-rs/src/services/briefs/document.rs"
+        "services/hub-rs/src/services/fleet/briefs/report.rs",
+        "services/hub-rs/src/services/fleet/briefs/document.rs"
       ],
       "tests": [
         "services/hub-rs/tests/briefs.rs"

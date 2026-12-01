@@ -4,8 +4,8 @@
       "status": "ported",
       "sha256": "d5791549fa144eec1d6f803aa0b6b179f94b5de2500976c594f6e6a77321d18e",
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/snapshots.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "tests": [
@@ -25,8 +25,8 @@
       "status": "ported",
       "sha256": "42521389d96eda7cb231d0a214b00e18dd8a609e4dec76f8aa1819b0ed709ddf",
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/snapshots.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "tests": [
@@ -45,13 +45,13 @@
       "status": "ported",
       "sha256": "317f8abb31655b8f7fba7be98826968d948a6581c3da64684dd5a8240b914d03",
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/snapshots.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "tests": [
         "services/hub-rs/tests/snapshot_routes.rs",
-        "services/hub-rs/src/services/sessions.rs"
+        "services/hub-rs/src/services/sessions/service.rs"
       ],
       "review": {
         "behaviors": [

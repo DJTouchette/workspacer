@@ -3,7 +3,7 @@ use std::time::Duration;
 
 pub(super) async fn external(endpoint: &str, budget: Duration) -> Result<()> {
     // Reuse the retained adapter's URL policy before making any probe.
-    let _ = crate::services::external_claudemon::ExternalDaemon::new(endpoint)?;
+    let _ = crate::services::sessions::external_claudemon::ExternalDaemon::new(endpoint)?;
     let mut base = url::Url::parse(endpoint)?;
     if !base.path().ends_with('/') {
         base.set_path(&format!("{}/", base.path()));

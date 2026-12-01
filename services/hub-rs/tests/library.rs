@@ -2,8 +2,8 @@ use serde_json::{Value, json};
 #[path = "support/sweepguard.rs"]
 mod sweepguard;
 use workspacer_hub::services::{
-    dispatch_templates,
-    library::{Library, parse, slug},
+    launch::dispatch_templates,
+    workspace::library::{Library, parse, slug},
 };
 
 #[test]
@@ -121,7 +121,7 @@ fn template_parameter_shared_contract_and_strict_rendering() {
     ))
     .unwrap();
     assert!(
-        corpus["owners"]["services/hub-rs/src/services/dispatch_templates.rs"]
+        corpus["owners"]["services/hub-rs/src/services/launch/dispatch_templates.rs"]
             .as_str()
             .is_some_and(|owner| !owner.is_empty())
     );
@@ -256,7 +256,10 @@ fn claude_basename_and_unknown_frontmatter_survive_edit() {
     let saved = service.save(&json!({"scope":"claude","kind":"skill","cwd":cwd,"id":"my-skill","title":"Edited","body":"new"})).unwrap();
     assert_eq!(
         saved["path"],
-        json!(workspacer_hub::services::paths::canonicalize(&sibling.join("SKILL.md")).unwrap())
+        json!(
+            workspacer_hub::services::platform::paths::canonicalize(&sibling.join("SKILL.md"))
+                .unwrap()
+        )
     );
     for id in ["..", "a/b", "../../.."] {
         assert!(service.save(&json!({"scope":"claude","kind":"skill","cwd":cwd,"id":id,"title":"Refused","body":"new"})).is_err());

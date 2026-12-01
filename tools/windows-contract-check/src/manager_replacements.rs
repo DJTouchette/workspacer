@@ -1,2 +1,2 @@
-#[path = "../../../services/hub-rs/src/services/manager_replacements/artifact.rs"]
+#[path = "../../../services/hub-rs/src/services/fleet/manager_replacements/artifact.rs"]
 pub mod artifact;

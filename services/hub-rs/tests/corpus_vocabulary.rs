@@ -519,7 +519,7 @@ fn retired_go_block_loaders_have_sealed_provenance_and_live_replacements() {
     .unwrap();
     assert_eq!(
         format!("{:x}", Sha256::digest(&bytes)),
-        "174f82db9374ba473137afd695563f06c281b362cc9b6e630dfbe06a5e29e016"
+        "244bc9b73704b21d29d27bf3fac72e006c3b06da100215a9e38bea43acac587f"
     );
     let archived: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(archived["version"], 1);

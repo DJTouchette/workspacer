@@ -89,7 +89,7 @@ and hub-call latency; check it before guessing.
 
 Background cadences after the 2026-10 cost pass (keep them event-driven or
 change-detected; regressions here slow the whole machine, not just the app):
-- Analytics watcher (`hub-rs/src/services/analytics/watcher.rs`): a background
+- Analytics watcher (`hub-rs/src/services/usage/analytics/watcher.rs`): a background
   pass at most every 5 s while engine updates arrive, else every 60 s; archived
   sessions every 5 min; one transaction per pass, `synchronous=NORMAL`, rows
   written only when changed (`store::unchanged`); a live transcript re-folds at

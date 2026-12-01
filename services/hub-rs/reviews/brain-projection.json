@@ -4,16 +4,16 @@
       "sha256": "7b3928428f64b70634d23d11ab896623b89317c3f10a720ded4a1f48639537e5",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/layout.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
+        "services/hub-rs/src/services/shell/layout.rs",
         "services/hub-rs/src/provider_relay/caller.rs"
       ],
       "tests": [
         "services/hub-rs/tests/snapshots.rs",
-        "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/provider_relay/tests.rs"
       ],
       "review": {
@@ -34,16 +34,16 @@
       "sha256": "8b1294d03693ef909e279d66a908bbee5f35b1aa600ffba109a0501fb05aaf59",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/provider_relay/caller.rs"
       ],
       "tests": [
         "services/hub-rs/tests/snapshots.rs",
-        "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/snapshots.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/provider_relay/tests.rs",
         "services/hub-rs/tests/live_streams.rs"
@@ -63,10 +63,10 @@
       "sha256": "2823e64d973e6b75b18561c873793c8d20fa2939c7b9a77ff0b0f8b90e5c8dc6",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/live_streams.rs"
+        "services/hub-rs/src/services/sessions/live_streams.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/live_streams.rs"
       ],
       "review": {
@@ -84,10 +84,10 @@
       "sha256": "f272d79867fff5c1fa6a1a188a1d5523e7eff487330498798734eb959fc2fbbe",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/live_streams.rs"
+        "services/hub-rs/src/services/sessions/live_streams.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/live_streams.rs"
       ],
       "review": {

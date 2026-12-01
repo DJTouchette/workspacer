@@ -5,7 +5,7 @@ confidence: high
 suggested_doc: fleet-manager
 related_paths:
   - services/hub-rs/src/plugins/launch.rs
-  - services/hub-rs/src/services/manager_replacements/native.rs
+  - services/hub-rs/src/services/fleet/manager_replacements/native.rs
 promoted: false
 ---
 

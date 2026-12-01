@@ -2,7 +2,7 @@
 title: Nullable legacy profile scalars need Go zero-value decoding
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/profiles.rs
+  - services/hub-rs/src/services/accounts/profiles.rs
 promoted: false
 ---
 

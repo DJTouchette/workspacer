@@ -208,7 +208,7 @@
           ]
         },
         "loaders": [
-          "services/hub-rs/src/services/library.rs::selected_library_item_directories_match_corpus"
+          "services/hub-rs/src/services/workspace/library.rs::selected_library_item_directories_match_corpus"
         ]
       },
       "projectDirNames.cases": {
@@ -220,7 +220,7 @@
         ],
         "loaders": [
           "apps/desktop/src/main/services/claudeSessionList.test.ts::claudeProjectDirName — contracts/path-containment-cases.json projectDirNames",
-          "services/hub-rs/src/services/discovery.rs::project_dir_names_match_reference_corpus"
+          "services/hub-rs/src/services/sessions/discovery.rs::project_dir_names_match_reference_corpus"
         ]
       },
       "spawnCwds.cases": {

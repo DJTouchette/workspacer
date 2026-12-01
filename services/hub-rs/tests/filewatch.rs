@@ -6,7 +6,7 @@ use workspacer_hub::{Hub, Options, client::Client};
 async fn owned_polling_publishes_live_file_changes_and_releases_watches_on_shutdown() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("appears.txt");
-    let canonical = workspacer_hub::services::paths::canonicalize(&path).unwrap();
+    let canonical = workspacer_hub::services::platform::paths::canonicalize(&path).unwrap();
     let mut options = Options::default();
     options.home_dir = Some(directory.path().into());
     let hub = Hub::start(options).unwrap();

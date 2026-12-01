@@ -4,7 +4,7 @@ date: 2026-09-29
 confidence: high
 suggested_doc: mcp-tool-facade
 related_paths:
-  - services/hub-rs/src/services/session_facade.rs
+  - services/hub-rs/src/services/launch/session_facade.rs
 promoted: false
 ---
 

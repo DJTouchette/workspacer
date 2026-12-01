@@ -70,7 +70,7 @@ impl Config {
             "full worker relay requires a separate upstream caller credential"
         );
         anyhow::ensure!(
-            self.node_id.is_empty() || crate::services::nodes::valid_id(&self.node_id),
+            self.node_id.is_empty() || crate::services::topology::nodes::valid_id(&self.node_id),
             "invalid provider node identity"
         );
         Ok(())
@@ -92,7 +92,7 @@ pub(crate) struct Relay {
     stop: watch::Sender<bool>,
     resume: watch::Sender<u64>,
     status: Mutex<Status>,
-    last_exit: Option<crate::services::nodes::ExitRecord>,
+    last_exit: Option<crate::services::topology::nodes::ExitRecord>,
     caller: Option<Arc<UpstreamCaller>>,
 }
 struct LocalCaller {

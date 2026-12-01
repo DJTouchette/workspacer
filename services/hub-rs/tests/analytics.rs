@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
-use workspacer_hub::services::{analytics::Analytics, pricing::Pricing};
+use workspacer_hub::services::{usage::analytics::Analytics, usage::pricing::Pricing};
 
 #[tokio::test]
 async fn catalog_leaves_analytics_to_the_real_desktop_provider() {
@@ -317,7 +317,7 @@ async fn owned_watcher_records_terminal_hooks_without_an_analytics_query_and_joi
     };
     use workspacer_hub::{
         Hub, Options,
-        services::{analytics::Watcher, profiles::Profiles},
+        services::{accounts::profiles::Profiles, usage::analytics::Watcher},
     };
     let dir = tempfile::tempdir().unwrap();
     let mut engine = EmbeddedDaemon::start_with_options(

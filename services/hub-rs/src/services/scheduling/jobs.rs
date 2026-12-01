@@ -1,0 +1,1636 @@
+//! Host-owned job specifications, scheduling and invocation history.
+#[cfg(test)]
+mod docs_tests;
+#[cfg(test)]
+mod execution_tests;
+mod go_regex;
+#[cfg(test)]
+mod reference_tests;
+use crate::{Caller, Handle, Options, client::Client, protocol::Event};
+use anyhow::{Result, anyhow, bail};
+use chrono::{DateTime, Datelike, Days, Local, NaiveTime, Offset, TimeZone, Timelike, Utc};
+use futures_util::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::mpsc;
+
+const ACTION_FIELDS: &[&str] = &["kind", "spawn", "call", "shell"];
+const SPAWN_FIELDS: &[&str] = &[
+    "cwd",
+    "prompt",
+    "context",
+    "provider",
+    "model",
+    "effort",
+    "permissionMode",
+];
+const CONTEXT_FIELDS: &[&str] = &[
+    "kind",
+    "shell",
+    "call",
+    "skipIfEmpty",
+    "skipUnlessMatch",
+    "ignoreExitCode",
+];
+const SHELL_FIELDS: &[&str] = &["command", "cwd"];
+const CALL_FIELDS: &[&str] = &["method", "params"];
+const JOB_FIELDS: &[&str] = &[
+    "id",
+    "name",
+    "enabled",
+    "trigger",
+    "action",
+    "proposedBy",
+    "replaces",
+    "host",
+    "priority",
+    "createdAt",
+    "updatedAt",
+];
+const TRIGGER_FIELDS: &[&str] = &["kind", "everyMinutes", "at", "days", "once"];
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Trigger {
+    #[serde(deserialize_with = "null_default")]
+    pub kind: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(deserialize_with = "null_default")]
+    pub every_minutes: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "null_default")]
+    pub at: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "nullable_days")]
+    pub days: Vec<i32>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "null_default")]
+    pub once: String,
+}
+fn null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+fn nullable_days<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<i32>, D::Error> {
+    Ok(Option::<Vec<Option<i32>>>::deserialize(deserializer)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(Option::unwrap_or_default)
+        .collect())
+}
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Job {
+    #[serde(deserialize_with = "null_default")]
+    pub id: String,
+    #[serde(deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(deserialize_with = "null_default")]
+    pub enabled: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub trigger: Trigger,
+    pub action: Value,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "null_default")]
+    pub proposed_by: String,
+    /// On a proposal: the id of the existing job it would change. Approving
+    /// it rewrites that job's name, trigger and action in place (keeping its
+    /// id, history and on/off state) and drops the proposal row.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "null_default")]
+    pub replaces: String,
+    /// Where a spawn or shell action runs: empty runs it inline as always;
+    /// `local`, a federation peer name or `any` submits a work-queue item
+    /// instead (docs/host-work-queue.md).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "null_default")]
+    pub host: String,
+    /// The queue item's priority; only used when `host` is set.
+    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(deserialize_with = "null_default")]
+    pub priority: i64,
+    #[serde(deserialize_with = "null_default")]
+    pub created_at: i64,
+    #[serde(deserialize_with = "null_default")]
+    pub updated_at: i64,
+}
+impl Job {
+    pub fn is_proposal(&self) -> bool {
+        !self.proposed_by.trim().is_empty()
+    }
+    /// Runs through the work queue rather than inline.
+    pub fn is_queued(&self) -> bool {
+        !self.host.is_empty() && matches!(string(&self.action, "kind"), "spawn" | "shell")
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Run {
+    #[serde(deserialize_with = "null_default")]
+    pub job_id: String,
+    #[serde(deserialize_with = "null_default")]
+    pub started_at: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(deserialize_with = "null_default")]
+    pub finished_at: i64,
+    #[serde(deserialize_with = "null_default")]
+    pub status: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "null_default")]
+    pub detail: String,
+}
+pub fn validate(job: &Job) -> Result<()> {
+    check_keys(&job.action, ACTION_FIELDS)?;
+    if job.name.trim().is_empty() {
+        bail!("job needs a name");
+    }
+    if !job.host.is_empty()
+        && job.host != "local"
+        && job.host != "any"
+        && !crate::services::scheduling::work_queue::peer_name_shaped(&job.host)
+    {
+        bail!("host must be \"\", \"local\", \"any\" or a federation peer name");
+    }
+    if !(-1_000_000..=1_000_000).contains(&job.priority) {
+        bail!("priority must be an integer between -1000000 and 1000000");
+    }
+    if !job.host.is_empty() && string(&job.action, "kind") == "call" {
+        bail!("a call action runs inline; host applies only to spawn and shell actions");
+    }
+    match job.trigger.kind.as_str() {
+        "interval" => {
+            if job.trigger.every_minutes < 1 {
+                bail!("interval trigger needs everyMinutes >= 1");
+            }
+            if chrono::Duration::try_minutes(job.trigger.every_minutes).is_none() {
+                bail!("interval exceeds supported duration");
+            }
+        }
+        "daily" => {
+            NaiveTime::parse_from_str(&job.trigger.at, "%H:%M")
+                .map_err(|e| anyhow!("daily trigger needs at as HH:MM: {e}"))?;
+            if job.trigger.days.iter().any(|d| !(0..=6).contains(d)) {
+                bail!("daily trigger day out of range");
+            }
+        }
+        "once" => {
+            DateTime::parse_from_rfc3339(&job.trigger.once)
+                .map_err(|e| anyhow!("once trigger needs an RFC3339 time: {e}"))?;
+        }
+        "manual" => (),
+        _ => bail!("unknown trigger kind {:?}", job.trigger.kind),
+    }
+    match job.action["kind"].as_str().unwrap_or("") {
+        "spawn" => {
+            let spawn = &job.action["spawn"];
+            check_keys(spawn, SPAWN_FIELDS)?;
+            for key in [
+                "cwd",
+                "prompt",
+                "provider",
+                "model",
+                "effort",
+                "permissionMode",
+            ] {
+                optional_type(spawn, key, Value::is_string, "a string")?;
+            }
+            if string(spawn, "cwd").trim().is_empty() || string(spawn, "prompt").trim().is_empty() {
+                bail!("spawn action needs cwd and prompt");
+            }
+            if let Some(steps) = spawn.get("context").filter(|v| !v.is_null()) {
+                let steps = steps
+                    .as_array()
+                    .ok_or_else(|| anyhow!("context must be an array"))?;
+                if steps.len() > 4 {
+                    bail!("at most 4 context steps (got {})", steps.len());
+                }
+                for (index, step) in steps.iter().enumerate() {
+                    check_keys(step, CONTEXT_FIELDS)?;
+                    for key in ["skipIfEmpty", "ignoreExitCode"] {
+                        optional_type(step, key, Value::is_boolean, "a boolean")?;
+                    }
+                    optional_type(step, "skipUnlessMatch", Value::is_string, "a string")?;
+                    validate_step(step).map_err(|e| anyhow!("context step {}: {e}", index + 1))?;
+                    if !string(step, "skipUnlessMatch").is_empty() {
+                        go_regex::compile(string(step, "skipUnlessMatch")).map_err(|e| {
+                            anyhow!(
+                                "context step {} has an invalid skipUnlessMatch: {e}",
+                                index + 1
+                            )
+                        })?;
+                    }
+                }
+            }
+        }
+        "call" | "shell" => validate_step(&job.action)?,
+        _ => bail!("unknown action kind {:?}", job.action["kind"]),
+    }
+    Ok(())
+}
+/// The index of the approved job a proposal names in `replaces`.
+fn live_target(jobs: &[Job], id: &str) -> Result<usize> {
+    jobs.iter()
+        .position(|j| j.id == id && !j.is_proposal())
+        .ok_or_else(|| anyhow!("replaces {id:?}, which is not an existing approved job"))
+}
+fn validate_step(action: &Value) -> Result<()> {
+    match string(action, "kind") {
+        "shell" => {
+            check_keys(&action["shell"], SHELL_FIELDS)?;
+            optional_type(&action["shell"], "cwd", Value::is_string, "a string")?;
+            if string(&action["shell"], "command").trim().is_empty() {
+                bail!("shell action needs a command");
+            }
+        }
+        "call" => {
+            check_keys(&action["call"], CALL_FIELDS)?;
+            let method = string(&action["call"], "method");
+            if method.trim().is_empty() {
+                bail!("call action needs a method");
+            }
+            if method.starts_with("jobs.") || method.starts_with("hub:") {
+                bail!("call may not target {method:?}");
+            }
+        }
+        _ => bail!("unknown context step kind"),
+    }
+    Ok(())
+}
+fn optional_type(
+    value: &Value,
+    key: &str,
+    predicate: fn(&Value) -> bool,
+    kind: &str,
+) -> Result<()> {
+    if value
+        .get(key)
+        .is_some_and(|value| !value.is_null() && !predicate(value))
+    {
+        bail!("{key} must be {kind}");
+    }
+    Ok(())
+}
+fn check_keys(value: &Value, known: &[&str]) -> Result<()> {
+    // Go encoding/json uses Unicode SimpleFold for field matching. These are
+    // the non-ASCII members of ASCII fold sets; silently ignoring one could
+    // erase proposedBy or a context veto that the former decoder honored.
+    let folded = |key: &str| -> String {
+        key.chars()
+            .map(|c| match c {
+                'ſ' => 's',
+                'K' => 'k',
+                _ => c.to_ascii_lowercase(),
+            })
+            .collect()
+    };
+    if let Some(map) = value.as_object() {
+        let mut seen = BTreeSet::new();
+        for key in map.keys() {
+            let lower = folded(key);
+            if !seen.insert(lower.clone()) {
+                bail!("ambiguous case-variant job field {key:?}");
+            }
+            if known
+                .iter()
+                .any(|canonical| canonical.to_ascii_lowercase() == lower && *canonical != key)
+            {
+                bail!("non-canonical job field {key:?}");
+            }
+        }
+    }
+    Ok(())
+}
+/// Some MCP clients send nested objects JSON-encoded when a tool's schema
+/// leaves their type open (`"trigger": "{\"kind\":\"interval\",…}"`). A
+/// string field that decodes to an object is taken as that object; anything
+/// else is left for validation to refuse.
+fn decode_stringified(mut job: Value) -> Value {
+    for key in ["trigger", "action"] {
+        if let Some(decoded) = job[key]
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .filter(Value::is_object)
+        {
+            job[key] = decoded;
+        }
+    }
+    job
+}
+fn check_job_keys(value: &Value) -> Result<()> {
+    check_keys(value, JOB_FIELDS)?;
+    check_keys(&value["trigger"], TRIGGER_FIELDS)
+}
+fn string<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or("")
+}
+
+pub fn next_run<T: TimeZone>(
+    trigger: &Trigger,
+    after: DateTime<Utc>,
+    zone: &T,
+) -> Option<DateTime<Utc>> {
+    match trigger.kind.as_str() {
+        "interval" if trigger.every_minutes >= 1 => {
+            after.checked_add_signed(chrono::Duration::try_minutes(trigger.every_minutes)?)
+        }
+        "once" => DateTime::parse_from_rfc3339(&trigger.once)
+            .ok()
+            .map(|t| t.with_timezone(&Utc)),
+        "daily" => {
+            let time = NaiveTime::parse_from_str(&trigger.at, "%H:%M").ok()?;
+            let base = after.with_timezone(zone).date_naive();
+            for d in 0..8 {
+                let date = base.checked_add_days(Days::new(d))?;
+                let wall = date.and_hms_opt(time.hour(), time.minute(), 0)?;
+                // Same two-lookup normalization as Go time.Date, including
+                // wall times in a DST gap or repeated hour.
+                let first = zone.offset_from_utc_datetime(&wall).fix().local_minus_utc();
+                let candidate = wall.checked_sub_signed(chrono::Duration::seconds(first as i64))?;
+                let offset = zone
+                    .offset_from_utc_datetime(&candidate)
+                    .fix()
+                    .local_minus_utc();
+                let utc = wall
+                    .checked_sub_signed(chrono::Duration::seconds(offset as i64))?
+                    .and_utc();
+                if utc > after
+                    && (trigger.days.is_empty()
+                        || trigger.days.contains(
+                            &(utc.with_timezone(zone).weekday().num_days_from_sunday() as i32),
+                        ))
+                {
+                    return Some(utc);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+pub fn fill_prompt(prompt: &str, outputs: &[String]) -> String {
+    let mut filled = prompt.to_owned();
+    let mut used = false;
+    for (i, output) in outputs.iter().enumerate() {
+        let marker = format!("{{{{output.{}}}}}", i + 1);
+        if filled.contains(&marker) {
+            filled = filled.replace(&marker, output);
+            used = true;
+        }
+    }
+    if let Some(last) = outputs.last()
+        && filled.contains("{{output}}")
+    {
+        filled = filled.replace("{{output}}", last);
+        used = true;
+    }
+    if !used {
+        for (i, output) in outputs.iter().enumerate() {
+            filled.push_str(&format!(
+                "\n\n--- context step {} ---\n```\n{}\n```",
+                i + 1,
+                output
+            ));
+        }
+    }
+    filled
+}
+pub fn empty_output(output: &str) -> bool {
+    matches!(output.trim(), "" | "{}" | "[]" | "null" | "\"\"")
+}
+fn head(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        text.into()
+    } else {
+        format!("{}…", String::from_utf8_lossy(&text.as_bytes()[..limit]))
+    }
+}
+fn tail(text: &str, limit: usize) -> String {
+    let text = text.trim();
+    if text.len() <= limit {
+        text.into()
+    } else {
+        format!(
+            "…{}",
+            String::from_utf8_lossy(&text.as_bytes()[text.len() - limit..])
+        )
+    }
+}
+fn elide(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        text.into()
+    } else {
+        let half = limit / 2;
+        format!(
+            "{}\n\n… {} characters elided …\n\n{}",
+            String::from_utf8_lossy(&text.as_bytes()[..half]),
+            text.len() - 2 * half,
+            String::from_utf8_lossy(&text.as_bytes()[text.len() - half..])
+        )
+    }
+}
+
+struct State {
+    jobs: Vec<Job>,
+    next: BTreeMap<String, DateTime<Utc>>,
+    running: BTreeSet<String>,
+    history: BTreeMap<String, Vec<Run>>,
+    /// The queue item each queued job last submitted, as (host, item id):
+    /// `local` or the peer name. Not persisted; local items are also found by
+    /// their `source.jobId` after a restart.
+    queued: BTreeMap<String, (String, String)>,
+    hash: Option<Vec<u8>>,
+    /// Size and mtime of the spec as last read, so an unchanged file is not
+    /// re-read and re-hashed on every tick.
+    stamp: Option<(u64, std::time::SystemTime)>,
+}
+pub struct Service {
+    path: PathBuf,
+    history_path: PathBuf,
+    hub: Handle,
+    state: Mutex<State>,
+    queue: mpsc::UnboundedSender<Job>,
+    work_queue: Option<Arc<crate::services::scheduling::work_queue::WorkQueue>>,
+}
+impl Service {
+    pub fn open(path: PathBuf, hub: Handle) -> (Arc<Self>, mpsc::UnboundedReceiver<Job>) {
+        Self::open_with_queue(path, hub, None)
+    }
+    pub(crate) fn open_with_queue(
+        path: PathBuf,
+        hub: Handle,
+        work_queue: Option<Arc<crate::services::scheduling::work_queue::WorkQueue>>,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<Job>) {
+        let history_path = path.with_file_name("jobs-history.json");
+        let history = std::fs::read(&history_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| serde_json::from_value(v["runs"].clone()).ok())
+            .unwrap_or_default();
+        let (queue, receiver) = mpsc::unbounded_channel();
+        let service = Arc::new(Self {
+            path,
+            history_path,
+            hub,
+            state: Mutex::new(State {
+                jobs: vec![],
+                next: BTreeMap::new(),
+                running: BTreeSet::new(),
+                history,
+                queued: BTreeMap::new(),
+                hash: None,
+                stamp: None,
+            }),
+            queue,
+            work_queue,
+        });
+        service.reload(&mut service.state.lock().unwrap(), Utc::now());
+        (service, receiver)
+    }
+    fn reload(&self, state: &mut State, now: DateTime<Utc>) {
+        let stamp = std::fs::metadata(&self.path)
+            .ok()
+            .and_then(|m| Some((m.len(), m.modified().ok()?)));
+        // A just-written file may still change within its mtime granularity.
+        let settled =
+            stamp.is_some_and(|(_, at)| at.elapsed().is_ok_and(|age| age > Duration::from_secs(2)));
+        if settled && state.stamp == stamp {
+            return;
+        }
+        let raw = match std::fs::read(&self.path) {
+            Ok(raw) => raw,
+            Err(_) => return,
+        };
+        state.stamp = stamp;
+        let hash = Sha256::digest(&raw).to_vec();
+        if state.hash.as_ref() == Some(&hash) {
+            return;
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct File {
+            #[serde(deserialize_with = "null_default")]
+            jobs: Vec<Option<Job>>,
+        }
+        let parsed = serde_json::from_slice::<Value>(&raw);
+        if let Ok(value) = &parsed
+            && let Err(error) = check_keys(value, &["jobs"])
+        {
+            eprintln!("jobs: ambiguous spec; retaining last good schedule: {error}");
+            return;
+        }
+        if let Ok(value) = &parsed
+            && let Some(rows) = value["jobs"].as_array()
+        {
+            for row in rows {
+                if let Err(error) = check_job_keys(row) {
+                    eprintln!("jobs: ambiguous spec; retaining last good schedule: {error}");
+                    return;
+                }
+            }
+        }
+        let file = match serde_json::from_slice::<Option<File>>(&raw) {
+            Ok(file) => file.unwrap_or_default(),
+            Err(error) => {
+                eprintln!("jobs: unreadable spec; retaining last good schedule: {error}");
+                return;
+            }
+        };
+        let mut jobs = Vec::new();
+        let mut ids = BTreeSet::new();
+        let mut filled = false;
+        for job in file.jobs {
+            let mut job = job.unwrap_or_default();
+            if let Err(error) = validate(&job) {
+                eprintln!("jobs: invalid row {:?} skipped: {error}", job.name);
+                continue;
+            }
+            if job.id.is_empty() || ids.contains(&job.id) {
+                job.id = uuid::Uuid::new_v4().simple().to_string()[..24].into();
+                filled = true;
+            }
+            ids.insert(job.id.clone());
+            if job.created_at == 0 {
+                job.created_at = now.timestamp_millis();
+                filled = true;
+            }
+            if job.updated_at == 0 {
+                job.updated_at = now.timestamp_millis();
+                filled = true;
+            }
+            let unchanged = state.jobs.iter().any(|old| {
+                old.id == job.id
+                    && old.enabled == job.enabled
+                    && old.proposed_by == job.proposed_by
+                    && old.trigger == job.trigger
+            });
+            if !unchanged {
+                reschedule(state, &job, now);
+            }
+            jobs.push(job);
+        }
+        state.jobs = jobs;
+        state.next.retain(|id, _| ids.contains(id));
+        state.hash = Some(hash);
+        if filled {
+            self.persist(state);
+        }
+    }
+    fn persist(&self, state: &mut State) {
+        let value = json!({"jobs":state.jobs});
+        if let Err(error) = crate::services::platform::atomic_json(&self.path, &value, true) {
+            eprintln!("jobs: failed to persist spec: {error}");
+        } else if let Ok(raw) = std::fs::read(&self.path) {
+            state.hash = Some(Sha256::digest(raw).to_vec());
+        }
+    }
+    fn record(&self, state: &mut State, run: Run) {
+        let rows = state.history.entry(run.job_id.clone()).or_default();
+        rows.insert(0, run);
+        rows.truncate(30);
+        if let Err(error) = crate::services::platform::atomic_json(
+            &self.history_path,
+            &json!({"runs":state.history}),
+            true,
+        ) {
+            eprintln!("jobs: failed to persist history: {error}");
+        }
+    }
+    /// Read the scheduler's owned timing state without triggering file writes or
+    /// a bus authorization round trip. An unreadable first load is unknown.
+    pub fn schedule(&self) -> Result<Vec<crate::services::topology::quiescence::JobInfo>> {
+        let state = self.state.lock().unwrap();
+        if state.hash.is_none() {
+            match std::fs::metadata(&self.path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+                Ok(_) => bail!("job specification has not produced a valid scheduler snapshot"),
+            }
+        }
+        let mut rows: Vec<_> = state
+            .jobs
+            .iter()
+            .map(|job| crate::services::topology::quiescence::JobInfo {
+                id: job.id.clone(),
+                name: job.name.clone(),
+                action_kind: string(&job.action, "kind").into(),
+                next_run_ms: state.next.get(&job.id).map(|at| at.timestamp_millis()),
+                running: state.running.contains(&job.id),
+            })
+            .collect();
+        for id in &state.running {
+            if !rows.iter().any(|row| &row.id == id) {
+                rows.push(crate::services::topology::quiescence::JobInfo {
+                    id: id.clone(),
+                    name: id.clone(),
+                    action_kind: "unknown".into(),
+                    next_run_ms: None,
+                    running: true,
+                });
+            }
+        }
+        Ok(rows)
+    }
+    pub fn call(&self, caller: &Caller, method: &str, params: Value) -> Result<Value> {
+        if !caller.authenticated_host || !caller.trusted || caller.scope != "operator" {
+            bail!("{method} requires the server owner");
+        }
+        let mut state = self.state.lock().unwrap();
+        let now = Utc::now();
+        if method != "jobs.history" {
+            self.reload(&mut state, now);
+        }
+        match method {
+            "jobs.list" => {
+                let jobs: Vec<_> = state
+                    .jobs
+                    .iter()
+                    .map(|j| {
+                        let mut v = json!(j);
+                        if let Some(at) = state.next.get(&j.id) {
+                            v["nextRunAt"] = json!(at.timestamp_millis());
+                        }
+                        if state.running.contains(&j.id) {
+                            v["running"] = json!(true);
+                        }
+                        if let Some(run) = state.history.get(&j.id).and_then(|r| r.first()) {
+                            v["lastRun"] = json!(run);
+                        }
+                        v
+                    })
+                    .collect();
+                Ok(json!({"jobs":jobs}))
+            }
+            "jobs.upsert" | "jobs.propose" => {
+                let params = decode_stringified(params);
+                check_job_keys(&params)?;
+                let mut job: Job = serde_json::from_value(params)?;
+                let proposal = method == "jobs.propose";
+                job.replaces = job.replaces.trim().to_owned();
+                if proposal {
+                    job.enabled = false;
+                    job.id.clear();
+                    if job.proposed_by.trim().is_empty() {
+                        job.proposed_by = "an agent".into();
+                    }
+                    if state.jobs.iter().filter(|j| j.is_proposal()).count() >= 20 {
+                        bail!(
+                            "20 job proposals are already waiting for review — approve or remove some first"
+                        );
+                    }
+                    if !job.replaces.is_empty() {
+                        live_target(&state.jobs, &job.replaces)?;
+                    }
+                }
+                validate(&job)?;
+                job.updated_at = now.timestamp_millis();
+                // Approving a proposed change: the owner clears the stamp on a
+                // row that names the job it replaces. Only the spec moves; the
+                // target keeps its id, history, createdAt and on/off state, so
+                // approving an edit never resumes a job the user paused.
+                if !proposal && !job.is_proposal() && !job.replaces.is_empty() {
+                    let from = state
+                        .jobs
+                        .iter()
+                        .position(|j| j.id == job.id && j.is_proposal())
+                        .ok_or_else(|| anyhow!("no proposal {:?}", job.id))?;
+                    let target = live_target(&state.jobs, &job.replaces)?;
+                    let mut updated = state.jobs[target].clone();
+                    updated.name = job.name;
+                    updated.trigger = job.trigger;
+                    updated.action = job.action;
+                    updated.host = job.host;
+                    updated.priority = job.priority;
+                    updated.updated_at = job.updated_at;
+                    state.jobs[target] = updated.clone();
+                    state.jobs.remove(from);
+                    state.next.remove(&job.id);
+                    reschedule(&mut state, &updated, now);
+                    self.persist(&mut state);
+                    return Ok(json!(updated));
+                }
+                if !job.is_proposal() {
+                    job.replaces.clear();
+                }
+                if job.id.is_empty() {
+                    job.id = uuid::Uuid::new_v4().simple().to_string()[..24].into();
+                    job.created_at = job.updated_at;
+                    state.jobs.push(job.clone());
+                } else {
+                    let index = state
+                        .jobs
+                        .iter()
+                        .position(|j| j.id == job.id)
+                        .ok_or_else(|| anyhow!("no job {:?}", job.id))?;
+                    job.created_at = state.jobs[index].created_at;
+                    state.jobs[index] = job.clone();
+                }
+                reschedule(&mut state, &job, now);
+                self.persist(&mut state);
+                if proposal {
+                    let (title, body) = if job.replaces.is_empty() {
+                        (
+                            format!("Job proposed: {}", job.name),
+                            format!(
+                                "{} suggested a job. It won't run until you approve it — click to read the trigger and the action.",
+                                job.proposed_by
+                            ),
+                        )
+                    } else {
+                        (
+                            format!("Job change proposed: {}", job.name),
+                            format!(
+                                "{} suggested a change to a job. Nothing changes until you approve it — click to compare it with the current one.",
+                                job.proposed_by
+                            ),
+                        )
+                    };
+                    let _=self.hub.publish(Event::new("notify.post","jobs",json!({"title":title,"body":body,"level":"info","key":format!("job-proposal-{}",job.id),"paneType":"settings","paneSection":"jobs"})));
+                }
+                Ok(json!(job))
+            }
+            "jobs.remove" | "jobs.run" | "jobs.history" => {
+                let id = string(&params, "id");
+                // Without an id, history is every job's runs, newest first.
+                if method == "jobs.history" && id.is_empty() {
+                    let mut runs: Vec<_> = state.history.values().flatten().cloned().collect();
+                    runs.sort_by_key(|run| std::cmp::Reverse(run.started_at));
+                    return Ok(json!({"runs":runs}));
+                }
+                if id.is_empty() {
+                    bail!("{method} requires {{id}}");
+                }
+                if method == "jobs.history" {
+                    return Ok(json!({"runs":state.history.get(id).cloned().unwrap_or_default()}));
+                }
+                if method == "jobs.remove" {
+                    // Pending changes to a removed job have nothing left to change.
+                    state
+                        .jobs
+                        .retain(|j| j.id != id && !(j.is_proposal() && j.replaces == id));
+                    state.next.remove(id);
+                    state.history.remove(id);
+                    self.persist(&mut state);
+                    let _ = crate::services::platform::atomic_json(
+                        &self.history_path,
+                        &json!({"runs":state.history}),
+                        true,
+                    );
+                    return Ok(json!({"ok":true}));
+                }
+                let job = state
+                    .jobs
+                    .iter()
+                    .find(|j| j.id == id)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("no job {id:?}"))?;
+                if job.is_proposal() {
+                    bail!(
+                        "job {:?} is an unapproved proposal — the user approves it in Jobs first",
+                        job.name
+                    );
+                }
+                if !state.running.insert(id.into()) {
+                    return Ok(json!({"started":false,"reason":"already running"}));
+                }
+                if self.queue.send(job).is_err() {
+                    state.running.remove(id);
+                    bail!("job executor is stopped; run was not started");
+                }
+                Ok(json!({"started":true}))
+            }
+            _ => bail!("unknown job method"),
+        }
+    }
+    fn due(&self, now: DateTime<Utc>) -> Vec<Job> {
+        let mut state = self.state.lock().unwrap();
+        self.reload(&mut state, now);
+        let mut due = Vec::new();
+        let jobs = state.jobs.clone();
+        for mut job in jobs {
+            if !job.enabled
+                || job.is_proposal()
+                || !state.next.get(&job.id).is_some_and(|at| *at <= now)
+            {
+                continue;
+            }
+            if job.trigger.kind == "once" {
+                job.enabled = false;
+                if let Some(stored) = state.jobs.iter_mut().find(|j| j.id == job.id) {
+                    stored.enabled = false;
+                }
+                state.next.remove(&job.id);
+                self.persist(&mut state);
+            } else {
+                reschedule(&mut state, &job, now);
+            }
+            if !state.running.insert(job.id.clone()) {
+                self.record(
+                    &mut state,
+                    Run {
+                        job_id: job.id,
+                        started_at: now.timestamp_millis(),
+                        finished_at: now.timestamp_millis(),
+                        status: "skipped".into(),
+                        detail: "previous run still in progress".into(),
+                    },
+                );
+                continue;
+            }
+            due.push(job);
+        }
+        due
+    }
+    async fn execute(self: Arc<Self>, job: Job, client: Client) {
+        let runner = Live {
+            client,
+            queue: self.work_queue.clone(),
+        };
+        self.execute_with_runner(job, &runner).await
+    }
+    async fn execute_with_runner(self: Arc<Self>, job: Job, client: &impl Runner) {
+        let started = Utc::now();
+        let work = async {
+            if !job.is_queued() {
+                return perform(&job, client).await;
+            }
+            let last = self.state.lock().unwrap().queued.get(&job.id).cloned();
+            let (host, id) = perform_queued(&job, client, last).await?;
+            let detail = format!("queued {id} on {host}");
+            self.state
+                .lock()
+                .unwrap()
+                .queued
+                .insert(job.id.clone(), (host, id));
+            Ok(detail)
+        };
+        let result = tokio::time::timeout(Duration::from_secs(15 * 60), work).await;
+        let (status, detail) = match result {
+            Ok(Ok(detail)) => ("ok", head(&detail, 2000)),
+            Ok(Err(error)) if error.downcast_ref::<Skip>().is_some() => {
+                ("skipped", head(&error.to_string(), 2000))
+            }
+            Ok(Err(error)) => ("error", head(&error.to_string(), 2000)),
+            Err(_) => ("error", "job timed out after 15 minutes".into()),
+        };
+        if status == "error" {
+            let _=self.hub.publish_wait(Event::new("notify.post","jobs",json!({"title":format!("Job failed: {}",job.name),"body":detail,"level":"error","key":format!("job-{}",job.id)}))).await;
+        }
+        let run = Run {
+            job_id: job.id,
+            started_at: started.timestamp_millis(),
+            finished_at: Utc::now().timestamp_millis(),
+            status: status.into(),
+            detail,
+        };
+        // Recording rewrites the history file; keep it off the async workers.
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut state = self.state.lock().unwrap();
+            state.running.remove(&run.job_id);
+            self.record(&mut state, run);
+        })
+        .await;
+    }
+    async fn run(self: Arc<Self>, receiver: mpsc::UnboundedReceiver<Job>) -> Result<()> {
+        self.run_with_clock(receiver, Duration::from_secs(30), Utc::now)
+            .await
+    }
+    async fn run_with_clock(
+        self: Arc<Self>,
+        mut receiver: mpsc::UnboundedReceiver<Job>,
+        tick_every: Duration,
+        now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
+    ) -> Result<()> {
+        self.hub.ready().await?;
+        let client = Client::connect_service(&self.hub).await?;
+        let mut runs = tokio::task::JoinSet::new();
+        let mut tick = tokio::time::interval(tick_every);
+        tick.tick().await;
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            let jobs = tokio::select! {
+                _ = tick.tick() => {
+                    // Reloading the spec and recording skipped runs touch files.
+                    let (service, at) = (self.clone(), now());
+                    tokio::task::spawn_blocking(move || service.due(at)).await?
+                }
+                Some(job) = receiver.recv() => vec![job],
+                Some(_) = runs.join_next() => continue,
+            };
+            for job in jobs {
+                let service = self.clone();
+                let client = client.clone();
+                runs.spawn(async move {
+                    service.execute(job, client).await;
+                });
+            }
+        }
+    }
+}
+fn reschedule(state: &mut State, job: &Job, now: DateTime<Utc>) {
+    state.next.remove(&job.id);
+    if job.enabled && !job.is_proposal() {
+        if let Some(at) = next_run(&job.trigger, now, &Local) {
+            state.next.insert(job.id.clone(), at);
+        }
+    }
+}
+#[derive(Debug)]
+struct Skip(String);
+impl std::fmt::Display for Skip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for Skip {}
+trait Runner: Send + Sync {
+    fn invoke<'a>(&'a self, method: &'a str, params: Value) -> BoxFuture<'a, Result<Value>>;
+    fn shell<'a>(&'a self, action: &'a Value) -> BoxFuture<'a, Result<(String, bool)>>;
+    /// Submit a work-queue item with the owner's authority, routed by its
+    /// `host`. Returns where it landed (`local` or the peer) and its id.
+    fn submit(&self, _params: Value) -> BoxFuture<'_, Result<(String, String)>> {
+        Box::pin(async { bail!("this hub has no work queue; a job with host cannot run") })
+    }
+    /// An item of this job still queued or running: (id, state, host).
+    fn queue_active<'a>(
+        &'a self,
+        _job_id: &'a str,
+        _last: Option<(&'a str, &'a str)>,
+    ) -> BoxFuture<'a, Result<Option<(String, String, String)>>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+/// The production runner: the hub's own bus client plus the work queue.
+struct Live {
+    client: Client,
+    queue: Option<Arc<crate::services::scheduling::work_queue::WorkQueue>>,
+}
+impl Runner for Live {
+    fn invoke<'a>(&'a self, method: &'a str, params: Value) -> BoxFuture<'a, Result<Value>> {
+        self.client.invoke(method, params)
+    }
+    fn shell<'a>(&'a self, action: &'a Value) -> BoxFuture<'a, Result<(String, bool)>> {
+        Box::pin(shell(action))
+    }
+    fn submit(&self, params: Value) -> BoxFuture<'_, Result<(String, String)>> {
+        Box::pin(async move {
+            match &self.queue {
+                Some(queue) => queue.submit_routed_as_owner(params).await,
+                None => bail!("this hub has no work queue; a job with host cannot run"),
+            }
+        })
+    }
+    fn queue_active<'a>(
+        &'a self,
+        job_id: &'a str,
+        last: Option<(&'a str, &'a str)>,
+    ) -> BoxFuture<'a, Result<Option<(String, String, String)>>> {
+        Box::pin(async move {
+            match &self.queue {
+                Some(queue) => queue.job_item_active(job_id, last).await,
+                None => Ok(None),
+            }
+        })
+    }
+}
+impl Runner for Client {
+    fn invoke<'a>(&'a self, method: &'a str, params: Value) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(self.call_with_timeout(method, params, Duration::from_secs(900)))
+    }
+    fn shell<'a>(&'a self, action: &'a Value) -> BoxFuture<'a, Result<(String, bool)>> {
+        Box::pin(shell(action))
+    }
+}
+async fn perform(job: &Job, client: &impl Runner) -> Result<String> {
+    let action = &job.action;
+    match string(action, "kind") {
+        "shell" => {
+            let (output, ok) = client.shell(&action["shell"]).await?;
+            if !ok {
+                bail!("shell exited nonzero — output: {}", tail(&output, 1000));
+            }
+            Ok(tail(&output, 2000))
+        }
+        "call" => Ok(client
+            .invoke(
+                string(&action["call"], "method"),
+                action["call"].get("params").cloned().unwrap_or(json!({})),
+            )
+            .await?
+            .to_string()),
+        "spawn" => {
+            let spawn = &action["spawn"];
+            let outputs = context_outputs(spawn, client).await?;
+            let prompt = fill_prompt(string(spawn, "prompt"), &outputs);
+            let mut params = json!({"cwd":spawn["cwd"],"label":job.name,"jobId":job.id});
+            // The user's "jobs start with full access" choice (the hub's
+            // `agents.jobFullAccess`): the provider's own approval policy,
+            // read at fire time so a toggle applies to the next run.
+            let full_access = job_full_access(client).await?;
+            if full_access {
+                params["skipPermissions"] = json!(true);
+            }
+            for key in ["provider", "model", "effort", "permissionMode"] {
+                if (key != "permissionMode" || !full_access) && !string(spawn, key).is_empty() {
+                    params[key] = spawn[key].clone();
+                }
+            }
+            // The prompt rides the spawn itself, like spawn_agent: the host
+            // queues it and drains it when the wrapper registers. A separate
+            // send right after the spawn races that registration and claudemon
+            // answers 404 "no wrapper attached" until it lands.
+            if !prompt.trim().is_empty() {
+                params["message"] = json!(prompt);
+            }
+            let result = client.invoke("agents.spawn", params).await?;
+            let id = result["sessionId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("agents.spawn returned no sessionId"))?;
+            if prompt.trim().is_empty() || result["messageQueued"] == true {
+                return Ok(format!("spawned {id}"));
+            }
+            if result.get("messageQueued").is_some() {
+                // The host tried and could not confirm delivery; a blind
+                // resend could hand the agent its task twice.
+                bail!("spawned {id} but the host did not confirm the prompt was queued");
+            }
+            // An older host that ignores `message`: send it ourselves, waiting
+            // out the wrapper registration instead of losing the race.
+            send_first_prompt(client, id, &prompt)
+                .await
+                .map_err(|e| anyhow!("spawned {id} but prompt failed: {e}"))?;
+            Ok(format!("spawned {id}"))
+        }
+        _ => bail!("unknown action kind"),
+    }
+}
+async fn job_full_access(client: &impl Runner) -> Result<bool> {
+    let config = client.invoke("config.get", json!({})).await?;
+    Ok(config["agents"]["jobFullAccess"] == true)
+}
+/// A queued run: refuse to overlap this job's previous item, run the context
+/// steps here, render the prompt, then submit one queue item routed by
+/// `job.host`. Returns where it landed and the item id.
+async fn perform_queued(
+    job: &Job,
+    client: &impl Runner,
+    last: Option<(String, String)>,
+) -> Result<(String, String)> {
+    let last_ref = last.as_ref().map(|(h, i)| (h.as_str(), i.as_str()));
+    match client.queue_active(&job.id, last_ref).await {
+        Ok(None) => {}
+        Ok(Some((id, state, host))) => {
+            return Err(Skip(format!(
+                "previous queue item {id} is still {state} on {host}"
+            ))
+            .into());
+        }
+        Err(error) => {
+            let (host, id) = last.unwrap_or_default();
+            return Err(Skip(format!(
+                "cannot check previous queue item {id} on {host} ({error}); treating it as still running"
+            ))
+            .into());
+        }
+    }
+    let action = &job.action;
+    let mut params = json!({
+        "host": job.host,
+        "label": job.name,
+        "priority": job.priority,
+        "source": {"kind": "job", "jobId": job.id},
+    });
+    match string(action, "kind") {
+        "shell" => {
+            params["kind"] = json!("shell");
+            let mut shell = json!({"command": string(&action["shell"], "command")});
+            if !string(&action["shell"], "cwd").is_empty() {
+                shell["cwd"] = action["shell"]["cwd"].clone();
+            }
+            params["shell"] = shell;
+        }
+        "spawn" => {
+            let spawn = &action["spawn"];
+            let outputs = context_outputs(spawn, client).await?;
+            let mut item = json!({
+                "cwd": spawn["cwd"],
+                "prompt": fill_prompt(string(spawn, "prompt"), &outputs),
+            });
+            // Same mapping as an inline spawn job, so a queued spawn launches
+            // identically: full access replaces the permission mode.
+            let full_access = job_full_access(client).await?;
+            if full_access {
+                item["fullAccess"] = json!(true);
+            }
+            for key in ["provider", "model", "effort", "permissionMode"] {
+                if (key != "permissionMode" || !full_access) && !string(spawn, key).is_empty() {
+                    item[key] = spawn[key].clone();
+                }
+            }
+            params["kind"] = json!("spawn");
+            params["spawn"] = item;
+        }
+        _ => bail!("only spawn and shell actions run through the work queue"),
+    }
+    client.submit(params).await
+}
+/// Run a spawn action's context steps, applying their guards.
+async fn context_outputs(spawn: &Value, client: &impl Runner) -> Result<Vec<String>> {
+    {
+        let mut outputs = Vec::new();
+        if let Some(steps) = spawn["context"].as_array() {
+            for step in steps {
+                let output = match string(step, "kind") {
+                    "shell" => {
+                        let (out, ok) = client.shell(&step["shell"]).await?;
+                        if !ok && step["ignoreExitCode"] != true {
+                            bail!("shell exited nonzero — output: {}", tail(&out, 1000));
+                        }
+                        out
+                    }
+                    "call" => client
+                        .invoke(
+                            string(&step["call"], "method"),
+                            step["call"].get("params").cloned().unwrap_or(json!({})),
+                        )
+                        .await?
+                        .to_string(),
+                    _ => bail!("unknown context step kind"),
+                };
+                let output = output.trim();
+                if step["skipIfEmpty"] == true && empty_output(output) {
+                    return Err(Skip("no output — nothing to send an agent".into()).into());
+                }
+                let pattern = string(step, "skipUnlessMatch");
+                if !pattern.is_empty() && !go_regex::compile(pattern)?.is_match(output) {
+                    return Err(Skip(format!("output did not match {pattern}")).into());
+                }
+                outputs.push(elide(output, 12000));
+            }
+        }
+        Ok(outputs)
+    }
+}
+async fn send_first_prompt(client: &impl Runner, id: &str, prompt: &str) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut delay = Duration::from_millis(250);
+    loop {
+        match client
+            .invoke("agents.sendMessage", json!({"sessionId":id,"text":prompt}))
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(e)
+                if e.to_string().contains("no wrapper attached")
+                    && tokio::time::Instant::now() + delay < deadline =>
+            {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(4));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+async fn shell(action: &Value) -> Result<(String, bool)> {
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = tokio::process::Command::new("cmd.exe");
+        command.args(["/D", "/S", "/C"]);
+        // Shell programs are not CRT argv strings: ordinary args escaping
+        // inserts backslashes before quotes that cmd treats as literal bytes.
+        command
+            .as_std_mut()
+            .raw_arg(format!("\"{}\"", string(action, "command")));
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", string(action, "command")]);
+        command
+    };
+    if !string(action, "cwd").is_empty() {
+        command.current_dir(string(action, "cwd"));
+    }
+    let output = crate::services::platform::owned_process::capture_combined(
+        &mut command,
+        64 * 1024 * 1024,
+        Duration::from_secs(15 * 60),
+    )
+    .await?;
+    Ok((
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        output.status.success(),
+    ))
+}
+pub(crate) fn install(
+    mut options: Options,
+    hub: Handle,
+) -> (Options, Option<tokio::task::JoinHandle<Result<()>>>) {
+    let Some(path) = options.jobs_file.clone() else {
+        return (options, None);
+    };
+    let (service, receiver) = Service::open_with_queue(path, hub, options.work_queue.clone());
+    options.jobs_service = Some(service.clone());
+    for method in [
+        "jobs.list",
+        "jobs.upsert",
+        "jobs.propose",
+        "jobs.remove",
+        "jobs.run",
+        "jobs.history",
+    ] {
+        let service = service.clone();
+        options = options.handler(method, move |caller, params| {
+            let service = service.clone();
+            async move {
+                tokio::task::spawn_blocking(move || service.call(&caller, method, params)).await?
+            }
+        });
+    }
+    (options, Some(tokio::spawn(service.run(receiver))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Recording {
+        calls: Mutex<Vec<(String, Value)>>,
+        output: String,
+        config: Value,
+    }
+    impl Runner for Recording {
+        fn invoke<'a>(&'a self, method: &'a str, params: Value) -> BoxFuture<'a, Result<Value>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push((method.into(), params));
+                Ok(match method {
+                    "context.read" => json!({"count":1}),
+                    "agents.spawn" => json!({"sessionId":"child"}),
+                    "config.get" => self.config.clone(),
+                    _ => json!({"ok":true}),
+                })
+            })
+        }
+        fn shell<'a>(&'a self, action: &'a Value) -> BoxFuture<'a, Result<(String, bool)>> {
+            Box::pin(async move {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(("shell".into(), action.clone()));
+                Ok((self.output.clone(), true))
+            })
+        }
+    }
+    #[tokio::test]
+    async fn spawn_collects_all_context_before_launch_and_delivers_the_prompt_once() {
+        let runner = Recording {
+            calls: Mutex::new(vec![]),
+            output: " diff \n".into(),
+            config: json!({}),
+        };
+        let job:Job=serde_json::from_value(json!({"name":"review","trigger":{"kind":"manual"},"action":{"kind":"spawn","spawn":{"cwd":"/project","provider":"codex","model":"chosen-model","prompt":"Build {{output.1}} / {{output}}","context":[{"kind":"shell","shell":{"command":"git diff"},"skipUnlessMatch":"diff"},{"kind":"call","call":{"method":"context.read"}}]}}})).unwrap();
+        validate(&job).unwrap();
+        assert_eq!(perform(&job, &runner).await.unwrap(), "spawned child");
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "shell",
+                "context.read",
+                "config.get",
+                "agents.spawn",
+                "agents.sendMessage"
+            ]
+        );
+        assert_eq!(
+            calls[3].1,
+            json!({"cwd":"/project","label":"review","jobId":"","provider":"codex","model":"chosen-model","message":"Build diff / {\"count\":1}"})
+        );
+        assert_eq!(
+            calls[4].1,
+            json!({"sessionId":"child","text":"Build diff / {\"count\":1}"})
+        );
+    }
+    #[tokio::test]
+    async fn job_full_access_setting_launches_without_provider_prompts() {
+        let job: Job = serde_json::from_value(json!({"name":"nightly","trigger":{"kind":"manual"},"action":{"kind":"spawn","spawn":{"cwd":"/project","permissionMode":"plan","prompt":"go"}}})).unwrap();
+        for (enabled, expected) in [
+            (
+                false,
+                json!({"cwd":"/project","label":"nightly","jobId":"","permissionMode":"plan","message":"go"}),
+            ),
+            (
+                true,
+                json!({"cwd":"/project","label":"nightly","jobId":"","skipPermissions":true,"message":"go"}),
+            ),
+        ] {
+            let runner = Recording {
+                calls: Mutex::new(vec![]),
+                output: String::new(),
+                config: json!({"agents":{"jobFullAccess":enabled}}),
+            };
+            perform(&job, &runner).await.unwrap();
+            let calls = runner.calls.lock().unwrap();
+            let spawn = calls
+                .iter()
+                .find(|(name, _)| name == "agents.spawn")
+                .unwrap();
+            assert_eq!(spawn.1, expected, "jobFullAccess={enabled}");
+        }
+    }
+    #[tokio::test]
+    async fn context_veto_never_invokes_spawn() {
+        let runner = Recording {
+            calls: Mutex::new(vec![]),
+            output: "no changes".into(),
+            config: json!({}),
+        };
+        let job:Job=serde_json::from_value(json!({"name":"review","trigger":{"kind":"manual"},"action":{"kind":"spawn","spawn":{"cwd":"/project","prompt":"task","context":[{"kind":"shell","shell":{"command":"inspect"},"skipUnlessMatch":"changed files"}]}}})).unwrap();
+        assert!(
+            perform(&job, &runner)
+                .await
+                .unwrap_err()
+                .downcast_ref::<Skip>()
+                .is_some()
+        );
+        assert_eq!(runner.calls.lock().unwrap().len(), 1);
+    }
+    #[tokio::test]
+    async fn context_regex_uses_go_ascii_guards_without_losing_unicode_properties() {
+        for (pattern, expected_skip) in [(r"^\w+$", true), (r"^\p{L}+$", false)] {
+            let runner = Recording {
+                calls: Mutex::new(vec![]),
+                output: "é".into(),
+                config: json!({}),
+            };
+            let job:Job=serde_json::from_value(json!({"name":"guard","trigger":{"kind":"manual"},"action":{"kind":"spawn","spawn":{"cwd":"/project","prompt":"{{output}}","context":[{"kind":"shell","shell":{"command":"fixture"},"skipUnlessMatch":pattern}]}}})).unwrap();
+            validate(&job).unwrap();
+            let result = perform(&job, &runner).await;
+            if expected_skip {
+                assert!(result.unwrap_err().downcast_ref::<Skip>().is_some());
+                assert_eq!(
+                    runner.calls.lock().unwrap().len(),
+                    1,
+                    "veto reached an agent"
+                );
+            } else {
+                assert_eq!(result.unwrap(), "spawned child");
+                assert_eq!(runner.calls.lock().unwrap().len(), 4);
+                assert_eq!(runner.calls.lock().unwrap()[3].1["text"], "é");
+            }
+        }
+    }
+    struct Queueing {
+        calls: Mutex<Vec<(String, Value)>>,
+        active: Result<Option<(String, String, String)>, String>,
+        full_access: bool,
+    }
+    impl Runner for Queueing {
+        fn invoke<'a>(&'a self, method: &'a str, params: Value) -> BoxFuture<'a, Result<Value>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push((method.into(), params));
+                Ok(match method {
+                    "config.get" => json!({"agents":{"jobFullAccess":self.full_access}}),
+                    _ => json!({"ok":true}),
+                })
+            })
+        }
+        fn shell<'a>(&'a self, action: &'a Value) -> BoxFuture<'a, Result<(String, bool)>> {
+            Box::pin(async move {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(("shell".into(), action.clone()));
+                Ok(("FAIL: two tests".into(), true))
+            })
+        }
+        fn submit(&self, params: Value) -> BoxFuture<'_, Result<(String, String)>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push(("submit".into(), params));
+                Ok(("box".into(), "q_1".into()))
+            })
+        }
+        fn queue_active<'a>(
+            &'a self,
+            job_id: &'a str,
+            last: Option<(&'a str, &'a str)>,
+        ) -> BoxFuture<'a, Result<Option<(String, String, String)>>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push((
+                    "active".into(),
+                    json!({"job":job_id,"last":last.map(|(h, i)| [h, i])}),
+                ));
+                self.active.clone().map_err(|e| anyhow!(e))
+            })
+        }
+    }
+    #[test]
+    fn host_and_priority_validate_and_call_actions_refuse_a_host() {
+        let job = |host: &str, priority: i64, kind: &str| -> Job {
+            let action = match kind {
+                "call" => json!({"kind":"call","call":{"method":"sessions.list"}}),
+                _ => json!({"kind":"shell","shell":{"command":"true"}}),
+            };
+            serde_json::from_value(json!({"name":"q","trigger":{"kind":"manual"},"host":host,"priority":priority,"action":action})).unwrap()
+        };
+        for host in ["", "local", "any", "build-box_2"] {
+            validate(&job(host, 3, "shell")).unwrap();
+        }
+        for host in ["hub:box/x", "a b", "box/queue"] {
+            assert!(validate(&job(host, 0, "shell")).is_err(), "{host}");
+        }
+        assert!(validate(&job("local", 2_000_000, "shell")).is_err());
+        let refused = validate(&job("local", 0, "call")).unwrap_err().to_string();
+        assert!(refused.contains("call action"), "{refused}");
+        validate(&job("", 0, "call")).unwrap();
+        assert!(serde_json::from_value::<Job>(json!({"name":"q","priority":"high"})).is_err());
+        // Unset fields stay off the wire, so old specs round-trip unchanged.
+        let plain = json!(job("", 0, "shell"));
+        assert!(plain.get("host").is_none() && plain.get("priority").is_none());
+    }
+    #[tokio::test]
+    async fn queued_spawn_runs_context_here_and_submits_one_item_like_an_inline_launch() {
+        let job: Job = serde_json::from_value(json!({"id":"j1","name":"triage","host":"any","priority":4,"trigger":{"kind":"manual"},"action":{"kind":"spawn","spawn":{"cwd":"/project","provider":"codex","model":"m","permissionMode":"plan","prompt":"Fix {{output}}","context":[{"kind":"shell","shell":{"command":"run tests"},"skipUnlessMatch":"FAIL"}]}}})).unwrap();
+        validate(&job).unwrap();
+        assert!(job.is_queued());
+        for full_access in [false, true] {
+            let runner = Queueing {
+                calls: Mutex::new(vec![]),
+                active: Ok(None),
+                full_access,
+            };
+            let landed = perform_queued(&job, &runner, Some(("box".into(), "q_0".into())))
+                .await
+                .unwrap();
+            assert_eq!(landed, ("box".into(), "q_1".into()));
+            let calls = runner.calls.lock().unwrap();
+            let names: Vec<_> = calls.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names, ["active", "shell", "config.get", "submit"]);
+            assert_eq!(calls[0].1["last"], json!(["box", "q_0"]));
+            let mut spawn = json!({"cwd":"/project","prompt":"Fix FAIL: two tests","provider":"codex","model":"m"});
+            if full_access {
+                spawn["fullAccess"] = json!(true);
+            } else {
+                spawn["permissionMode"] = json!("plan");
+            }
+            assert_eq!(
+                calls[3].1,
+                json!({"host":"any","label":"triage","priority":4,"source":{"kind":"job","jobId":"j1"},"kind":"spawn","spawn":spawn})
+            );
+        }
+    }
+    #[tokio::test]
+    async fn queued_runs_skip_while_the_previous_item_lives_or_cannot_be_checked() {
+        let job: Job = serde_json::from_value(json!({"id":"j1","name":"build","host":"box","trigger":{"kind":"manual"},"action":{"kind":"shell","shell":{"command":"make","cwd":"/src"}}})).unwrap();
+        for (active, expected) in [
+            (
+                Ok(Some(("q_0".into(), "running".into(), "box".into()))),
+                "previous queue item q_0 is still running on box",
+            ),
+            (
+                Err("no answer from box within 10 s".into()),
+                "cannot check previous queue item q_0 on box (no answer from box within 10 s); treating it as still running",
+            ),
+        ] {
+            let runner = Queueing {
+                calls: Mutex::new(vec![]),
+                active,
+                full_access: false,
+            };
+            let error = perform_queued(&job, &runner, Some(("box".into(), "q_0".into())))
+                .await
+                .unwrap_err();
+            assert!(error.downcast_ref::<Skip>().is_some());
+            assert_eq!(error.to_string(), expected);
+            assert_eq!(runner.calls.lock().unwrap().len(), 1, "nothing submitted");
+        }
+        let runner = Queueing {
+            calls: Mutex::new(vec![]),
+            active: Ok(None),
+            full_access: true,
+        };
+        perform_queued(&job, &runner, None).await.unwrap();
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(
+            calls.last().unwrap().1,
+            json!({"host":"box","label":"build","priority":0,"source":{"kind":"job","jobId":"j1"},"kind":"shell","shell":{"command":"make","cwd":"/src"}})
+        );
+    }
+    fn owner() -> Caller {
+        Caller {
+            call_id: 0,
+            activity_seq: 0,
+            federated: false,
+            connection_id: 1,
+            authenticated_host: true,
+            trusted: true,
+            scope: "operator".into(),
+            plugin_id: String::new(),
+            token_id: String::new(),
+        }
+    }
+    #[tokio::test]
+    async fn settled_unchanged_spec_is_not_reread_until_its_stamp_moves() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("jobs.json");
+        let hub = crate::Hub::start(Options::default()).unwrap();
+        hub.ready().await.unwrap();
+        let row = |name: &str| {
+            json!({"jobs":[{"id":"job","name":name,"enabled":false,"createdAt":1,"updatedAt":1,
+                "trigger":{"kind":"interval","everyMinutes":5},
+                "action":{"kind":"call","call":{"method":"fixture"}}}]})
+            .to_string()
+        };
+        let old = std::time::SystemTime::now() - Duration::from_secs(60);
+        let write = |text: String| {
+            std::fs::write(&path, text).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        };
+        write(row("aaaa"));
+        let (service, _) = Service::open(path.clone(), hub.handle());
+        let name = || service.state.lock().unwrap().jobs[0].name.clone();
+        assert_eq!(name(), "aaaa");
+        // Same size and mtime: the tick trusts the stamp and skips the read.
+        write(row("bbbb"));
+        service.due(Utc::now());
+        assert_eq!(name(), "aaaa");
+        write(row("longer"));
+        service.due(Utc::now());
+        assert_eq!(name(), "longer");
+        hub.shutdown().unwrap();
+    }
+    #[tokio::test]
+    async fn once_disarms_before_execution_and_interval_overlap_records_a_skip() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = crate::Hub::start(Options::default()).unwrap();
+        hub.ready().await.unwrap();
+        let (service, _) = Service::open(directory.path().join("jobs.json"), hub.handle());
+        let once=service.call(&owner(),"jobs.upsert",json!({"name":"once","enabled":true,"trigger":{"kind":"once","once":"2020-01-01T00:00:00Z"},"action":{"kind":"call","call":{"method":"fixture"}}})).unwrap();
+        assert_eq!(service.due(Utc::now()).len(), 1);
+        assert!(service.due(Utc::now()).is_empty());
+        assert!(
+            !service
+                .state
+                .lock()
+                .unwrap()
+                .jobs
+                .iter()
+                .find(|j| j.id == once["id"])
+                .unwrap()
+                .enabled
+        );
+        let interval=service.call(&owner(),"jobs.upsert",json!({"name":"interval","enabled":true,"trigger":{"kind":"interval","everyMinutes":1},"action":{"kind":"call","call":{"method":"fixture"}}})).unwrap();
+        let due = Utc::now() + chrono::Duration::seconds(61);
+        assert_eq!(service.due(due).len(), 1);
+        assert!(service.due(due + chrono::Duration::seconds(61)).is_empty());
+        assert_eq!(
+            service
+                .call(&owner(), "jobs.history", json!({"id":interval["id"]}))
+                .unwrap()["runs"][0]["status"],
+            "skipped"
+        );
+        // Without an id, history is every job's runs, newest first.
+        service.record(
+            &mut service.state.lock().unwrap(),
+            Run {
+                job_id: "later".into(),
+                started_at: i64::MAX - 1,
+                status: "ok".into(),
+                ..Default::default()
+            },
+        );
+        let all = service.call(&owner(), "jobs.history", json!({})).unwrap();
+        let ids: Vec<_> = all["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|run| run["jobId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["later", interval["id"].as_str().unwrap()]);
+        hub.shutdown().unwrap();
+    }
+}

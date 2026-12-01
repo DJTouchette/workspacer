@@ -1,8 +1,8 @@
 //! Source and destination routing are independent gates over a real peer socket.
 use super::*;
 use crate::services::{
-    agent_lifecycle::Operation,
-    remote_dispatch::{Delivery, OriginRecord, Update},
+    launch::agent_lifecycle::Operation,
+    topology::remote_dispatch::{Delivery, OriginRecord, Update},
 };
 struct UnownedDelivery;
 impl Delivery for UnownedDelivery {
@@ -32,7 +32,7 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
     destination_options.token = "destination-owner-fixture".into();
     destination_options.listen = Some("127.0.0.1:0".parse().unwrap());
     destination_options.routing = Some(Arc::new(
-        crate::services::routing::RoutingService::open(destination_dir.clone()).unwrap(),
+        crate::services::usage::routing::RoutingService::open(destination_dir.clone()).unwrap(),
     ));
     let destination = Hub::start(destination_options).unwrap();
     let destination_address = destination.ready().await.unwrap().unwrap();

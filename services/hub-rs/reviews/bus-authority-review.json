@@ -8,7 +8,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/server.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/auth.rs",
@@ -23,7 +23,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/server.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/auth.rs",
@@ -38,7 +38,7 @@
       "replacement": [
         "services/hub-rs/src/auth.rs",
         "services/hub-rs/src/server.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/auth.rs",

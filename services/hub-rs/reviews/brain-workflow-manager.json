@@ -4,12 +4,12 @@
       "status": "ported",
       "sha256": "08be435cc56af5d81b9070afc32dab8cf437c89e688b8ec55d3e72ccd27f7d77",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
-        "services/hub-rs/src/services/workflows.rs",
-        "services/hub-rs/src/services/workflow_runtime.rs",
-        "services/hub-rs/src/services/manager_requests.rs",
-        "services/hub-rs/src/services/manager_replacements/messages.rs",
-        "services/hub-rs/src/services/desktop_workflows.rs",
+        "services/hub-rs/src/services/shell/config.rs",
+        "services/hub-rs/src/services/fleet/workflows.rs",
+        "services/hub-rs/src/services/fleet/workflow_runtime.rs",
+        "services/hub-rs/src/services/fleet/manager_requests.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements/messages.rs",
+        "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "tests": [
@@ -18,7 +18,7 @@
         "services/hub-rs/tests/workflow_runtime.rs",
         "services/hub-rs/tests/task_store.rs",
         "services/hub-rs/tests/manager_replacements.rs",
-        "services/hub-rs/src/services/desktop_workflows.rs",
+        "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "review": {
@@ -38,12 +38,12 @@
       "status": "ported",
       "sha256": "c1bdb98213a393c16a4b01682ebe1b647795ff94a194c8980b9755550818d7a1",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
-        "services/hub-rs/src/services/workflows.rs",
-        "services/hub-rs/src/services/workflow_runtime.rs",
-        "services/hub-rs/src/services/manager_requests.rs",
-        "services/hub-rs/src/services/manager_replacements/messages.rs",
-        "services/hub-rs/src/services/desktop_workflows.rs",
+        "services/hub-rs/src/services/shell/config.rs",
+        "services/hub-rs/src/services/fleet/workflows.rs",
+        "services/hub-rs/src/services/fleet/workflow_runtime.rs",
+        "services/hub-rs/src/services/fleet/manager_requests.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements/messages.rs",
+        "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "tests": [
@@ -52,7 +52,7 @@
         "services/hub-rs/tests/workflow_runtime.rs",
         "services/hub-rs/tests/task_store.rs",
         "services/hub-rs/tests/manager_replacements.rs",
-        "services/hub-rs/src/services/desktop_workflows.rs",
+        "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "review": {
@@ -73,12 +73,12 @@
       "status": "ported",
       "sha256": "e90855255f47a2b59a9cf18b06d221f6b5dabe2d07b3951fcdfeabf1679ab6e2",
       "replacement": [
-        "services/hub-rs/src/services/config.rs",
-        "services/hub-rs/src/services/workflows.rs",
-        "services/hub-rs/src/services/workflow_runtime.rs",
-        "services/hub-rs/src/services/manager_requests.rs",
-        "services/hub-rs/src/services/manager_replacements/messages.rs",
-        "services/hub-rs/src/services/desktop_workflows.rs",
+        "services/hub-rs/src/services/shell/config.rs",
+        "services/hub-rs/src/services/fleet/workflows.rs",
+        "services/hub-rs/src/services/fleet/workflow_runtime.rs",
+        "services/hub-rs/src/services/fleet/manager_requests.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements/messages.rs",
+        "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "tests": [
@@ -87,7 +87,7 @@
         "services/hub-rs/tests/workflow_runtime.rs",
         "services/hub-rs/tests/task_store.rs",
         "services/hub-rs/tests/manager_replacements.rs",
-        "services/hub-rs/src/services/desktop_workflows.rs",
+        "services/hub-rs/src/services/fleet/desktop_workflows.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "review": {
@@ -117,7 +117,7 @@
     "witness": "workflows integration unmapped; owning workflows/config targets chosen explicitly"
   },
   "readyToStage": [
-    "services/hub-rs/src/services/config.rs",
+    "services/hub-rs/src/services/shell/config.rs",
     "services/hub-rs/tests/workflows.rs",
     ".rivet/learnings/2026-09-30-workflow-revision-echoes-must-normalize-numeric-6901b3.md",
     "services/hub-rs/reviews/brain-workflow-manager.json"

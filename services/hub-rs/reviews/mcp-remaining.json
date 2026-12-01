@@ -397,7 +397,7 @@
       "replacement": [
         "services/hub-rs/src/mcp.rs",
         "services/hub-rs/src/mcp/raw_preferences.rs",
-        "services/hub-rs/src/services/routing/preferences.rs"
+        "services/hub-rs/src/services/usage/routing/preferences.rs"
       ],
       "tests": [
         "services/hub-rs/tests/mcp.rs",
@@ -421,7 +421,7 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/mcp.rs",
-        "services/hub-rs/src/services/routing.rs",
+        "services/hub-rs/src/services/usage/routing.rs",
         "services/hub-rs/src/mcp/help.rs"
       ],
       "tests": [

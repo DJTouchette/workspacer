@@ -141,7 +141,7 @@ keeps `apps/desktop/package.json` equal to it. HTML and CSS do not have language
 Start cross-cutting changes with a symbol search to find the current parallel
 owners, then inspect the concrete implementations.
 
-For configuration, review `services/hub-rs/src/services/config.rs`,
+For configuration, review `services/hub-rs/src/services/shell/config.rs`,
 `apps/desktop/src/main/services/configService.ts` and the TUI config consumer.
 The shared config file has a Rust writer and, in the deprecated Electron app, a
 TypeScript writer; keep their locking, defaults and persistence semantics aligned. Historical Go symbols belong

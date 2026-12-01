@@ -3,8 +3,8 @@ title: View-scoped display assets require managed basename confinement and descr
 date: 2026-09-28
 suggested_doc: headless-desktop-services
 related_paths:
-  - services/hub-rs/src/services/ui_assets.rs
-  - services/hub-rs/src/services/files.rs
+  - services/hub-rs/src/services/shell/ui_assets.rs
+  - services/hub-rs/src/services/workspace/files.rs
 promoted: false
 ---
 

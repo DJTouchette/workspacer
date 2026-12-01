@@ -2,7 +2,7 @@
 title: Serde object structs can accept positional arrays in provider responses
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/models.rs
+  - services/hub-rs/src/services/launch/models.rs
 promoted: false
 ---
 

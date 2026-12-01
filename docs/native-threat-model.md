@@ -84,7 +84,7 @@ When the app attaches to an existing hub instead of owning one
 then a bearer token from the `Authorization` header or the `t` query parameter,
 resolved to an identity. Sessions the app launches are given the facade URL and
 a bearer in their MCP configuration
-(`services/hub-rs/src/services/session_facade.rs`). Request bodies are capped
+(`services/hub-rs/src/services/launch/session_facade.rs`). Request bodies are capped
 at 64 MiB. A prompt-injected agent holds a valid MCP credential by design; what
 it can do with it is bounded by the tool catalog and its scope, not by this
 gate.
@@ -123,7 +123,7 @@ Agents and hub services can ask the window to do things. All of it goes through
 - **Notifications** (`notify.post`, from an agent's `notify` tool or from hub
   services such as a proposed or failed job): the hub forwards only the
   documented string and boolean fields
-  (`notification_event` in `services/hub-rs/src/services/mod.rs`). The window
+  (`notification_event` in `services/hub-rs/src/services/shell/mod.rs`). The window
   shows the text as a notice, and as an OS notification when the window is not
   active and the request is not `silent`/`inAppOnly`. A click can only select
   the named session. The `url`, `paneType` and `paneSection` fields are not
@@ -297,8 +297,8 @@ plane, and its guards do not carry over by default. Specifically not reviewed:
   install-folder permissions.
 - Tailscale sharing set up from Settings → Remote.
 - Keep-warm and worktree artifact cleanup in the Rust hub
-  (`services/hub-rs/src/services/keep_warm.rs`,
-  `services/hub-rs/src/services/worktrees/artifact_cleanup.rs`), which are new
+  (`services/hub-rs/src/services/usage/keep_warm.rs`,
+  `services/hub-rs/src/services/workspace/worktrees/artifact_cleanup.rs`), which are new
   ports. Cleanup deletes directories.
 
 ## Known gaps

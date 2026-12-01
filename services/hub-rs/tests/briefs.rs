@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
-use workspacer_hub::services::briefs::{Briefs, document, report};
+use workspacer_hub::services::fleet::briefs::{Briefs, document, report};
 #[test]
 fn shared_document_archive_and_check_contract() {
     #[path = "support/sweepguard.rs"]
@@ -466,7 +466,7 @@ fn image_confinement_reference_refuses_secret_extensions_and_keeps_png_control()
     for name in [".env", "id_rsa"] {
         let path = root.path().join(name);
         std::fs::write(&path, secret).unwrap();
-        let error = workspacer_hub::services::files::call(
+        let error = workspacer_hub::services::workspace::files::call(
             "fs.readImage",
             json!({"path":path}),
             root.path(),
@@ -483,9 +483,12 @@ fn image_confinement_reference_refuses_secret_extensions_and_keeps_png_control()
         b'D', 0xae, 0x42, 0x60, 0x82,
     ];
     std::fs::write(&path, png).unwrap();
-    let result =
-        workspacer_hub::services::files::call("fs.readImage", json!({"path":path}), root.path())
-            .unwrap();
+    let result = workspacer_hub::services::workspace::files::call(
+        "fs.readImage",
+        json!({"path":path}),
+        root.path(),
+    )
+    .unwrap();
     assert_eq!(
         result["dataUrl"],
         format!(
@@ -501,7 +504,7 @@ fn image_confinement_reference_refuses_secret_extensions_and_keeps_png_control()
 #[test]
 fn ambient_windows_project_spellings_and_ordinal_containment_match_reference() {
     use std::path::Path;
-    use workspacer_hub::services::paths;
+    use workspacer_hub::services::platform::paths;
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("FleetManager");
     let service = Briefs::new();

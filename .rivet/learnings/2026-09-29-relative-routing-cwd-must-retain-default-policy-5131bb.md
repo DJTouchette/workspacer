@@ -3,8 +3,8 @@ title: Relative routing cwd must retain default policy rather than process cwd p
 date: 2026-09-29
 suggested_doc: limit-aware-routing
 related_paths:
-  - services/hub-rs/src/services/routing.rs
-  - services/hub-rs/src/services/routing/audit.rs
+  - services/hub-rs/src/services/usage/routing.rs
+  - services/hub-rs/src/services/usage/routing/audit.rs
 promoted: false
 ---
 

@@ -4,9 +4,9 @@
       "sha256": "1d8f639241c09033664975e831acdc208338a6bf64b216a169ac6401595de73e",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/stores.rs",
-        "services/hub-rs/src/services/config.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/shell/stores.rs",
+        "services/hub-rs/src/services/shell/config.rs",
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/stores.rs",
@@ -28,9 +28,9 @@
       "sha256": "4d4053e2b7c0d45209271de194a86f7bfb9b245d628406e1ecaa1d193401e88e",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/stores.rs",
-        "services/hub-rs/src/services/config.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/shell/stores.rs",
+        "services/hub-rs/src/services/shell/config.rs",
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/stores.rs",
@@ -52,9 +52,9 @@
       "sha256": "dd617c4481060cb89e93a833eca878fc7b319720cfcb5077b2c788383cc72fd1",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/stores.rs",
-        "services/hub-rs/src/services/config.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/shell/stores.rs",
+        "services/hub-rs/src/services/shell/config.rs",
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/stores.rs",

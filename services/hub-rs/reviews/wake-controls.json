@@ -4,14 +4,14 @@
       "sha256": "bacfdf1e4f71741481d59f90a644d86236f87f1ca48b65cc057e2d69429a56dc",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/fleet_messages.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs"
       ],
       "tests": [
         "services/hub-rs/tests/wakes.rs",
         "services/hub-rs/tests/fleet_messages.rs",
         "services/hub-rs/tests/local_spawn.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "review": {
         "behaviors": [
@@ -29,14 +29,14 @@
       "sha256": "a71d5402bb3d12c24ae3133b3a0eb4069855d835c83e0cc80bcca7309899cde9",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/fleet_messages.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs"
       ],
       "tests": [
         "services/hub-rs/tests/wakes.rs",
         "services/hub-rs/tests/fleet_messages.rs",
         "services/hub-rs/tests/local_spawn.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "review": {
         "behaviors": [
@@ -54,16 +54,16 @@
       "sha256": "0b3309eed7571f9e3c4a0f5f33f756a7c07b22f593c4586042d9b1a14ac7eb53",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/fleet_messages.rs",
-        "services/hub-rs/src/services/worker_results.rs",
-        "services/hub-rs/src/services/task_store.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs",
+        "services/hub-rs/src/services/fleet/worker_results.rs",
+        "services/hub-rs/src/services/fleet/task_store.rs"
       ],
       "tests": [
         "services/hub-rs/tests/wakes.rs",
         "services/hub-rs/tests/fleet_messages.rs",
         "services/hub-rs/tests/local_spawn.rs",
-        "services/hub-rs/src/services/wakes.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs",
         "services/hub-rs/tests/worker_results.rs"
       ],
       "review": {
@@ -82,16 +82,16 @@
       "sha256": "101e4327fb4c0d69c325ec0016695825fde7b217276464e8dec198c773df6e75",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/fleet_messages.rs",
-        "services/hub-rs/src/services/worker_results.rs",
-        "services/hub-rs/src/services/task_store.rs"
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs",
+        "services/hub-rs/src/services/fleet/worker_results.rs",
+        "services/hub-rs/src/services/fleet/task_store.rs"
       ],
       "tests": [
         "services/hub-rs/tests/wakes.rs",
         "services/hub-rs/tests/fleet_messages.rs",
         "services/hub-rs/tests/local_spawn.rs",
-        "services/hub-rs/src/services/wakes.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs",
         "services/hub-rs/tests/worker_results.rs"
       ],
       "review": {
@@ -110,8 +110,8 @@
       "sha256": "d3694593926c7ccf59c55feefe04e1c94c04cd6623e196fe66e2811f09548b47",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/fleet_messages.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs",
         "services/hub-rs/assets/fleet-messages.json"
       ],
       "tests": [
@@ -134,8 +134,8 @@
       "sha256": "701509910b66b4f3c64545368b9bc9d8c1e8e3c559eff02000ff112dfde9adf2",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/wakes.rs",
-        "services/hub-rs/src/services/fleet_messages.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs",
         "services/hub-rs/assets/fleet-messages.json"
       ],
       "tests": [
@@ -158,9 +158,9 @@
       "sha256": "78ec9ad8a0d7e6d0423cff4bee51258976e81e140e462755fe60615264791a3d",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/worker_results.rs",
-        "services/hub-rs/src/services/session_facade.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/worker_results.rs",
+        "services/hub-rs/src/services/launch/session_facade.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "tests": [
         "services/hub-rs/tests/worker_results.rs",
@@ -183,9 +183,9 @@
       "sha256": "f8b27524b371763bd4566b1bb1c624b08d7bcdf8cedef8b71d72bf01aeb40999",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/worker_results.rs",
-        "services/hub-rs/src/services/session_facade.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/worker_results.rs",
+        "services/hub-rs/src/services/launch/session_facade.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "tests": [
         "services/hub-rs/tests/worker_results.rs",
@@ -208,13 +208,13 @@
       "sha256": "a2246fe3e70d0d610aa0d1a2f568b38013e16271b081017efd19cef96f99eccc",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
         "services/hub-rs/tests/local_spawn.rs"
       ],
@@ -235,13 +235,13 @@
       "sha256": "2dd9d47c3e35b4732ed7fb85f8d28f6836ba1737ec4d7c5cbfacc8573060d429",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
         "services/hub-rs/tests/local_spawn.rs"
       ],
@@ -262,17 +262,17 @@
       "sha256": "c74559b0434629fa5ff132a0a6c6bebb86334de2fb25dafb0d730670884cf67c",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/live_controls/handoff.rs"
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/sessions/live_controls/handoff.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
         "services/hub-rs/tests/local_spawn.rs",
-        "services/hub-rs/src/services/live_controls/handoff.rs"
+        "services/hub-rs/src/services/sessions/live_controls/handoff.rs"
       ],
       "review": {
         "behaviors": [
@@ -289,17 +289,17 @@
       "sha256": "d375f7c0775f49e0a3311a0666b79de1f0df78c6b2dc0482c1df9b1dcd2992b2",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/live_controls/handoff.rs"
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/sessions/live_controls/handoff.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/live_controls.rs",
-        "services/hub-rs/src/services/live_controls/confirmation.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
+        "services/hub-rs/src/services/sessions/live_controls/confirmation.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
         "services/hub-rs/tests/local_spawn.rs",
-        "services/hub-rs/src/services/live_controls/handoff.rs"
+        "services/hub-rs/src/services/sessions/live_controls/handoff.rs"
       ],
       "review": {
         "behaviors": [
@@ -316,8 +316,8 @@
       "sha256": "a23a239299096189f11f908d4baf824c651215b26805653d3893f17b601f7c47",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/live_controls.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs"
       ],
       "tests": [
         "services/hub-rs/tests/spawn_plan.rs",
@@ -337,8 +337,8 @@
       "sha256": "3f89c1c8b0c4e2b407bc01e7fb5ea1a3f783728b3714ba5c52c355ef756d50f2",
       "status": "retired",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/live_controls.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs",
         "apps/desktop/src/main/lib/permissionBypass.ts"
       ],
       "tests": [

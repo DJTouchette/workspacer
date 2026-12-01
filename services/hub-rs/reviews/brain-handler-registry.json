@@ -4,13 +4,13 @@
       "sha256": "2506b12a11a361ae4a0200efd6dd152d4b2b6c64b8b12d0bcbda4b60c6779f61",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/profiles.rs",
-        "services/hub-rs/src/services/stores.rs",
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/git.rs"
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/workspace/git.rs"
       ],
       "tests": [
         "services/hub-rs/tests/engine_adapter.rs",
@@ -48,13 +48,13 @@
       "sha256": "91819f0ff54265c3b8f429d3b96262a0c6d6136ae42fb60036f6ce8edd92cd42",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/profiles.rs",
-        "services/hub-rs/src/services/stores.rs",
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/git.rs"
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/workspace/git.rs"
       ],
       "tests": [
         "services/hub-rs/tests/engine_adapter.rs",
@@ -90,13 +90,13 @@
       "sha256": "a3dd094f8df4adf158723dbfde2e6ba246b3a36105ed249c21078ef21943e3df",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/profiles.rs",
-        "services/hub-rs/src/services/stores.rs",
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/git.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/accounts/profiles.rs",
+        "services/hub-rs/src/services/shell/stores.rs",
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/workspace/git.rs",
         "contracts/spawn-parameter-support.json",
         "tools/capability-source-check/src/spawn_support.rs",
         "apps/desktop/tests/support/spawnSupport.ts"

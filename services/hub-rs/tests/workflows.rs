@@ -1,14 +1,14 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
 use workspacer_hub::services::{
-    config::Config,
-    library::Library,
-    workflows::{WorkflowStore, validate_definition},
+    fleet::workflows::{WorkflowStore, validate_definition},
+    shell::config::Config,
+    workspace::library::Library,
 };
 fn fixture_cwd(dir: &tempfile::TempDir) -> String {
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    workspacer_hub::services::paths::canonicalize(&project)
+    workspacer_hub::services::platform::paths::canonicalize(&project)
         .unwrap()
         .to_string_lossy()
         .into_owned()
@@ -200,7 +200,7 @@ fn generic_config_cannot_remove_or_type_confuse_selected_workflows_and_refusal_i
 
 #[test]
 fn revision_equivalence_preserves_exact_integers_without_rounding_or_coercing_ids() {
-    use workspacer_hub::services::config::{defaults, merge_patch};
+    use workspacer_hub::services::shell::config::{defaults, merge_patch};
     for (old, echoed, expected) in [
         (json!(0), json!(0.0), 0u64),
         (json!(3.0), json!(3), 3),

@@ -5,7 +5,7 @@ related_paths:
   - "apps/desktop/src/main/services/managedSpawn.ts"
   - "apps/desktop/src/main/services/claudeSpawn.ts"
   - "apps/desktop/src/main/services/agentSkillPlugins.ts"
-  - "services/hub-rs/src/services/launch_instructions.rs"
+  - "services/hub-rs/src/services/launch/launch_instructions.rs"
   - "apps/desktop/src/main/services/claudeSessionStore.ts"
   - "services/hub/cmd/brain/handlers.go"
   - "services/hub/cmd/brain/agent_collaboration_skills.go"

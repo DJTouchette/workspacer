@@ -4,12 +4,12 @@
       "sha256": "1db04ef311e80a33f6b3c7f2e9902e2408de37ce4436ea17aeb097c5a6da8801",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/files.rs",
-        "services/hub-rs/src/services/files.rs"
+        "services/hub-rs/src/services/workspace/files.rs"
       ],
       "review": {
         "behaviors": [
@@ -29,12 +29,12 @@
       "sha256": "a3b88a0034332001c5a0c4eb1606d0f04af2231e7701e667ae1f84cdbf078d16",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/files.rs",
-        "services/hub-rs/src/services/files.rs"
+        "services/hub-rs/src/services/workspace/files.rs"
       ],
       "review": {
         "behaviors": [
@@ -52,12 +52,12 @@
       "sha256": "f6f551f13f1336f26e6db7d808cffa4b52d5f7c2df7316aa35cf9c4a484062a2",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/files.rs",
-        "services/hub-rs/src/services/paths.rs"
+        "services/hub-rs/src/services/workspace/files.rs",
+        "services/hub-rs/src/services/platform/paths.rs"
       ],
       "tests": [
         "services/hub-rs/tests/files.rs",
-        "services/hub-rs/src/services/files.rs"
+        "services/hub-rs/src/services/workspace/files.rs"
       ],
       "review": {
         "behaviors": [

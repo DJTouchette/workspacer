@@ -2,8 +2,8 @@
 title: Claude spawn binary escape hatch is separate from provider detection
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/spawn_plan.rs
-  - services/hub-rs/src/services/models.rs
+  - services/hub-rs/src/services/launch/spawn_plan.rs
+  - services/hub-rs/src/services/launch/models.rs
 promoted: false
 ---
 

@@ -38,7 +38,7 @@ fn current_support_has_exact_source_closure_and_inverse_exceptions() {
     }
     let mut middleware = sources;
     let source = middleware
-        .get_mut("services/hub-rs/src/services/workflow_runtime.rs")
+        .get_mut("services/hub-rs/src/services/fleet/workflow_runtime.rs")
         .unwrap();
     *source = source.replace(
         "let params = &params;",
@@ -103,7 +103,7 @@ fn stale_directional_and_semantic_exceptions_cannot_hide_changes() {
 }
 fn workflow(body: &str) -> Index {
     Index::parse(BTreeMap::from([(
-        "services/hub-rs/src/services/workflow_runtime.rs".into(),
+        "services/hub-rs/src/services/fleet/workflow_runtime.rs".into(),
         format!("struct WorkflowRuntime;impl WorkflowRuntime{{fn admit(params:Value){{{body}}}}}"),
     )]))
     .unwrap()
@@ -134,7 +134,7 @@ fn removed_implementation_cannot_be_replaced_by_comment_or_string() {
     let report = scan(sources.clone()).unwrap();
     let mut changed = sources;
     let source = changed
-        .get_mut("services/hub-rs/src/services/spawn_plan.rs")
+        .get_mut("services/hub-rs/src/services/launch/spawn_plan.rs")
         .unwrap();
     let anchor = "request[\"model\"] = json!(model);";
     assert!(source.contains(anchor));

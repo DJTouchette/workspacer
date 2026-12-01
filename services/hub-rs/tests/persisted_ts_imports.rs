@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use workspacer_hub::services::{
-    manager_replacements::ReplacementState,
-    task_store::{TaskStore, revision},
+    fleet::manager_replacements::ReplacementState,
+    fleet::task_store::{TaskStore, revision},
 };
 fn capture(name: &str) -> (Vec<u8>, Value) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");

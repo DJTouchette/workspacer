@@ -3,7 +3,8 @@
 The shipped Electron path starts `serve --hub-only` with a borrowed claudemon
 and sets `DELEGATE_CATALOG_TO_BRAIN=false`. Electron therefore registers both
 its file-backed catalog and live/native methods. Rust maps that flag to
-`control_plane_only`, which skips native `install_config`; its internal
+`control_plane_only`, which skips the configured-hub installs
+(`services::configured_dir`); its internal
 log-only notification fallback cannot take the desktop notification slot on
 this path. The notification handler in Electron records an in-app item and,
 when enabled/supported, creates the OS notification.

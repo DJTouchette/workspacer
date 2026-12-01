@@ -2,7 +2,7 @@
 title: Resume picker ordering uses millisecond wire timestamps
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/discovery.rs
+  - services/hub-rs/src/services/sessions/discovery.rs
 promoted: false
 ---
 

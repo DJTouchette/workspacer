@@ -633,7 +633,7 @@ async fn spawn_defaults_and_legacy_grant_metadata_preserve_the_provider_wire() {
 }
 #[tokio::test]
 async fn routing_forecast_fields_reach_weighted_selection_and_help_tracks_live_tiers() {
-    use workspacer_hub::services::routing::RoutingService;
+    use workspacer_hub::services::usage::routing::RoutingService;
     let root = tempfile::tempdir().unwrap();
     let service = Arc::new(RoutingService::open(root.path().into()).unwrap());
     let routing = service.clone();

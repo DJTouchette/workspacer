@@ -9,7 +9,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use workspacer_hub::{
     Hub, Options, Status,
     auth::{self, Scope},
-    services::routing,
+    services::usage::routing,
     test_support,
 };
 #[derive(Clone, Copy, ValueEnum)]
@@ -46,7 +46,7 @@ struct Args {
 fn contained(root: &std::path::Path, path: &std::path::Path) -> Result<()> {
     anyhow::ensure!(
         path.is_absolute()
-            && workspacer_hub::services::paths::canonicalize(path)?.starts_with(root),
+            && workspacer_hub::services::platform::paths::canonicalize(path)?.starts_with(root),
         "fixture state path escaped its scratch root"
     );
     Ok(())

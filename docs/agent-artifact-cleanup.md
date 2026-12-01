@@ -94,7 +94,7 @@ skip reasons to distinguish protected live worktrees from unavailable daemon
 state. No git branches or uncommitted source changes are removed.
 
 Tests: the Rust core and scheduler have unit tests using disposable fixtures
-(`services/hub-rs/src/services/worktrees/artifact_cleanup_tests.rs` and the
+(`services/hub-rs/src/services/workspace/worktrees/artifact_cleanup_tests.rs` and the
 tests in `artifact_cleanup_scheduler.rs`; run with `make test-hub`). In
 `apps/desktop`, `npm run test:cleanup-agents` covers the CLI's argument/config
 handling and the TypeScript core has focused Vitest tests.

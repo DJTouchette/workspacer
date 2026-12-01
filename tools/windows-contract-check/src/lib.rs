@@ -2,13 +2,13 @@
 //! SQLite C build dependencies. This is a type check, not a Windows test run.
 #![cfg(windows)]
 #![allow(dead_code)]
-#[path = "../../../services/hub-rs/src/services/task_store/directory.rs"]
+#[path = "../../../services/hub-rs/src/services/fleet/task_store/directory.rs"]
 mod directory;
-#[path = "../../../services/hub-rs/src/services/routing/path.rs"]
+#[path = "../../../services/hub-rs/src/services/usage/routing/path.rs"]
 mod path;
 #[path = "../../../services/hub-rs/src/plugins/process_logs.rs"]
 mod process_logs;
-#[path = "../../../services/hub-rs/src/services/routing/windows_audit.rs"]
+#[path = "../../../services/hub-rs/src/services/usage/routing/windows_audit.rs"]
 mod windows_audit;
 #[path = "../../../services/hub-rs/src/plugins/windows_job.rs"]
 mod windows_job;
@@ -32,10 +32,10 @@ mod plugin_windows_command;
 
 mod services;
 
-#[path = "../../../services/hub-rs/src/services/filewatch/sample.rs"]
+#[path = "../../../services/hub-rs/src/services/workspace/filewatch/sample.rs"]
 mod filewatch_sample;
 
-#[path = "../../../services/hub-rs/src/services/atomic_persist.rs"]
+#[path = "../../../services/hub-rs/src/services/platform/atomic_persist.rs"]
 mod atomic_persist;
 #[path = "../../../services/claudemon/src/protocol.rs"]
 mod protocol;
@@ -44,7 +44,7 @@ mod pty;
 #[path = "../../../services/claudemon/src/daemon/pty_output.rs"]
 mod pty_output;
 
-#[path = "../../../services/hub-rs/src/services/nodes/exposure.rs"]
+#[path = "../../../services/hub-rs/src/services/topology/nodes/exposure.rs"]
 mod node_exposure;
 
 extern crate self as claudemon;
@@ -55,10 +55,10 @@ pub mod child_env;
 #[path = "../../../services/claudemon/src/wrapper/pty_windows_job.rs"]
 pub mod child_job;
 
-#[path = "../../../services/hub-rs/src/services/owned_process.rs"]
+#[path = "../../../services/hub-rs/src/services/platform/owned_process.rs"]
 mod owned_process;
 
-#[path = "../../../services/hub-rs/src/services/task_store/project.rs"]
+#[path = "../../../services/hub-rs/src/services/fleet/task_store/project.rs"]
 mod task_project;
 
 #[path = "../../../services/hub-rs/src/cli/install.rs"]

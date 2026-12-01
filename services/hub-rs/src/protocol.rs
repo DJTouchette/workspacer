@@ -117,7 +117,7 @@ impl Frame {
                     | "routing.preferences.reset"
             )
         {
-            crate::services::routing::validate_preferences_raw(
+            crate::services::usage::routing::validate_preferences_raw(
                 raw.params
                     .map(|params| params.get().as_bytes())
                     .unwrap_or(b"{}"),

@@ -8,16 +8,16 @@ on the connected hub. Host security policy remains in the trusted matrix file.
 
 Current Rust owners:
 
-- `services/hub-rs/src/services/routing.default.yaml` is the embedded matrix.
-- `services/hub-rs/src/services/routing.rs` owns matrix loading, validation,
+- `services/hub-rs/src/services/usage/routing.default.yaml` is the embedded matrix.
+- `services/hub-rs/src/services/usage/routing.rs` owns matrix loading, validation,
   route selection, model/effort stepping and ceilings.
-- `services/hub-rs/src/services/routing/sampler.rs` owns the daemon adapter,
+- `services/hub-rs/src/services/usage/routing/sampler.rs` owns the daemon adapter,
   bounded shared fetch lifetime and registered routing/usage capabilities.
-- `services/hub-rs/src/services/routing/preferences.rs`, `raw.rs` and
+- `services/hub-rs/src/services/usage/routing/preferences.rs`, `raw.rs` and
   `preview.rs` own safe preference mutation and read-only preview.
-- `services/hub-rs/src/services/routing/audit.rs` records admission outcomes.
-- `services/hub-rs/src/services/limits.rs` owns window validity and pacing.
-- `services/hub-rs/src/runtime.rs` and `src/services/remote_dispatch/origin.rs`
+- `services/hub-rs/src/services/usage/routing/audit.rs` records admission outcomes.
+- `services/hub-rs/src/services/usage/limits.rs` owns window validity and pacing.
+- `services/hub-rs/src/runtime.rs` and `src/services/topology/remote_dispatch/origin.rs`
   enforce local and qualified source-side spawn admission.
 
 The policy/wire descriptions below are retained across the Rust migration.
@@ -61,7 +61,7 @@ decide whether to move anything. When a mode shift or a fallover lands the
 answer on a different provider, `shiftCapacity`/`shiftMode` carry that landing
 provider's own reading, and the published `health`/`pace` fields are drawn from
 whichever of the two actually describes `provider` (`Decision.EffectiveCapacity`
-in `services/hub-rs/src/services/routing.rs`). Both readings are kept on the wire rather than
+in `services/hub-rs/src/services/usage/routing.rs`). Both readings are kept on the wire rather than
 only the second, because "we looked at claude before sending claude the work"
 is the claim a decision that never moved is making, and a field that appeared
 only after a shift would not support it.
@@ -582,7 +582,7 @@ included.
 It is a count rather than a level name because **the ladders are not portable**:
 claude runs `low, medium, high, xhigh, max`, codex stops at `xhigh`, and copilot
 starts below both at `none`. One notch down means the same thing on all three;
-`medium` does not. The ladders live in `services/hub-rs/src/services/routing.rs`, taken from
+`medium` does not. The ladders live in `services/hub-rs/src/services/usage/routing.rs`, taken from
 the adapters that build each CLI's argv.
 
 Three things stop a step:
@@ -961,8 +961,8 @@ assertion a failure rather than a note.
 Current Rust policy and window tests run without that historical checkout:
 
 ```sh
-cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::routing
-cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::limits
+cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::usage::routing
+cargo test --locked --manifest-path services/hub-rs/Cargo.toml --lib services::usage::limits
 ```
 
 The full hub suite additionally exercises admission through real registered
@@ -1008,7 +1008,7 @@ profiles/roles/capabilities, ranks, ceilings, legacy tool-scope fields and arbit
 are rejected. Existing host-defined profiles and roles can be edited. A patch
 can map a role only to an existing capability. Unedited fields survive every
 save. Manual modes use a closed enum; forecast weights must be between 0 and
-1,000,000. See `services/hub-rs/src/services/routing/raw.rs` for the exact schema.
+1,000,000. See `services/hub-rs/src/services/usage/routing/raw.rs` for the exact schema.
 
 The revision fingerprints both source layers. A concurrent managed save or
 human YAML edit invalidates a draft; conflict responses include the current

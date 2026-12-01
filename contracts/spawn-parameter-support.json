@@ -26,8 +26,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
-          "services::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
+          "services::launch::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
+          "services::launch::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
         ]
       },
       "desktop": {
@@ -49,8 +49,8 @@
         "reason": "Recorded on the launch journal only when no label was given; the owning hub's titler names the session once and a user label always wins. Grants no authority.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|match params.get(\"autoTitle\")",
-          "services::spawn_plan::resolve|metadata[\"autoTitle\"] = json!"
+          "services::launch::spawn_plan::resolve|match params.get(\"autoTitle\")",
+          "services::launch::spawn_plan::resolve|metadata[\"autoTitle\"] = json!"
         ]
       },
       "desktop": {
@@ -74,8 +74,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|for key in [\"role\", \"capability\", \"decisionId\"]",
-          "services::spawn_plan::resolve|metadata[\"routing\"] = routing;"
+          "services::launch::spawn_plan::resolve|for key in [\"role\", \"capability\", \"decisionId\"]",
+          "services::launch::spawn_plan::resolve|metadata[\"routing\"] = routing;"
         ]
       },
       "desktop": {
@@ -96,7 +96,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|params[\"cols\"].as_u64().filter(|n|*n>0)"
+          "services::launch::spawn_plan::resolve|params[\"cols\"].as_u64().filter(|n|*n>0)"
         ]
       },
       "desktop": {
@@ -117,7 +117,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|request[\"context_window\"] = json!(window);"
+          "services::launch::spawn_plan::resolve|request[\"context_window\"] = json!(window);"
         ]
       },
       "desktop": {
@@ -138,8 +138,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
-          "services::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
+          "services::launch::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
+          "services::launch::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
         ]
       },
       "desktop": {
@@ -161,8 +161,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|for key in [\"role\", \"capability\", \"decisionId\"]",
-          "services::spawn_plan::resolve|metadata[\"routing\"] = routing;"
+          "services::launch::spawn_plan::resolve|for key in [\"role\", \"capability\", \"decisionId\"]",
+          "services::launch::spawn_plan::resolve|metadata[\"routing\"] = routing;"
         ]
       },
       "desktop": {
@@ -183,8 +183,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
-          "services::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
+          "services::launch::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
+          "services::launch::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
         ]
       },
       "desktop": {
@@ -206,7 +206,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|request[\"effort\"] = json!(effort);"
+          "services::launch::spawn_plan::resolve|request[\"effort\"] = json!(effort);"
         ]
       },
       "desktop": {
@@ -248,7 +248,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::routing::sanitize|if params[\"exactModel\"] == true"
+          "services::usage::routing::sanitize|if params[\"exactModel\"] == true"
         ]
       },
       "desktop": {
@@ -269,7 +269,7 @@
         "reason": "Supported by authenticated paired dispatch; remoteCwd is read in that adapter rather than the ordinary local spawn trace.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::remote_dispatch::paired::Paired::spawn_owned|let mut wire = json!({\"cwd\":params[\"remoteCwd\"],\"dispatchOwnerSessionId\":owner_id});"
+          "services::topology::remote_dispatch::paired::Paired::spawn_owned|let mut wire = json!({\"cwd\":params[\"remoteCwd\"],\"dispatchOwnerSessionId\":owner_id});"
         ]
       },
       "desktop": {
@@ -290,7 +290,7 @@
         "reason": "Optional workflow CAS revision must equal the current owned task revision; extracted from the actual middleware caller reads.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::workflow_runtime::WorkflowRuntime::admit|revision.as_u64() != Some(task_store::revision(task))"
+          "services::fleet::workflow_runtime::WorkflowRuntime::admit|revision.as_u64() != Some(task_store::revision(task))"
         ]
       },
       "desktop": {
@@ -311,7 +311,7 @@
         "reason": "Caller flag ignored; fleet bypass is derived from host configuration and verified manager/parent.",
         "evidenceKind": "compatibility-policy",
         "evidence": [
-          "services::spawn_plan::resolve|if config[\"agents\"][\"fleetFullAccess\"] == true && (manager || fleet_parent)"
+          "services::launch::spawn_plan::resolve|if config[\"agents\"][\"fleetFullAccess\"] == true && (manager || fleet_parent)"
         ]
       },
       "desktop": {
@@ -332,7 +332,7 @@
         "reason": "Shared workflow normalizer validates nested cwd, but agents.spawn does not execute batch intents.",
         "evidenceKind": "compatibility-policy",
         "evidence": [
-          "services::workflow_runtime::WorkflowRuntime::normalize_request|for intent in intents"
+          "services::fleet::workflow_runtime::WorkflowRuntime::normalize_request|for intent in intents"
         ]
       },
       "desktop": {
@@ -353,8 +353,8 @@
         "reason": "Attribution only: the hub job that launched the session, recorded in launch metadata and projected onto its row. Grants nothing.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\"]",
-          "services::spawn_plan::resolve|metadata[key] = params[key].clone();"
+          "services::launch::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\"]",
+          "services::launch::spawn_plan::resolve|metadata[key] = params[key].clone();"
         ]
       },
       "desktop": {
@@ -375,8 +375,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\"]",
-          "services::spawn_plan::resolve|metadata[key] = params[key].clone();"
+          "services::launch::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\"]",
+          "services::launch::spawn_plan::resolve|metadata[key] = params[key].clone();"
         ]
       },
       "desktop": {
@@ -418,8 +418,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::spawn_owned|preparation.admit(permit)?",
-          "services::agent_spawn::SpawnCoordinator::spawn_owned|Some(preparation.admit(permit)?)"
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|preparation.admit(permit)?",
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|Some(preparation.admit(permit)?)"
         ]
       },
       "desktop": {
@@ -440,8 +440,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
-          "services::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
+          "services::launch::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
+          "services::launch::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
         ]
       },
       "desktop": {
@@ -463,8 +463,8 @@
         "reason": "Caller flag ignored; supported agents receive the facade unconditionally.",
         "evidenceKind": "compatibility-policy",
         "evidence": [
-          "services::session_facade::SessionFacade::mint|scope: \"operator\".into(),",
-          "services::session_facade::SessionFacade::mint|record.metadata.insert(\"plugins\".into(), json!([\"*\"]));"
+          "services::launch::session_facade::SessionFacade::mint|scope: \"operator\".into(),",
+          "services::launch::session_facade::SessionFacade::mint|record.metadata.insert(\"plugins\".into(), json!([\"*\"]));"
         ]
       },
       "desktop": {
@@ -486,7 +486,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|metadata[\"settings\"][\"mcpItemIds\"] = json!(mcp_item_ids);"
+          "services::launch::spawn_plan::resolve|metadata[\"settings\"][\"mcpItemIds\"] = json!(mcp_item_ids);"
         ]
       },
       "desktop": {
@@ -507,7 +507,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|request[\"first_message\"] = params[\"message\"].clone();"
+          "services::launch::spawn_plan::resolve|request[\"first_message\"] = params[\"message\"].clone();"
         ]
       },
       "desktop": {
@@ -528,7 +528,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|request[\"model\"] = json!(model);"
+          "services::launch::spawn_plan::resolve|request[\"model\"] = json!(model);"
         ]
       },
       "desktop": {
@@ -549,7 +549,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|request[\"model_identity\"] = json!(identity);"
+          "services::launch::spawn_plan::resolve|request[\"model_identity\"] = json!(identity);"
         ]
       },
       "desktop": {
@@ -570,8 +570,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\"]",
-          "services::spawn_plan::resolve|metadata[key] = params[key].clone();"
+          "services::launch::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\"]",
+          "services::launch::spawn_plan::resolve|metadata[key] = params[key].clone();"
         ]
       },
       "desktop": {
@@ -592,8 +592,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
-          "services::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
+          "services::launch::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
+          "services::launch::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
         ]
       },
       "desktop": {
@@ -615,8 +615,8 @@
         "reason": "Local caller list ignored because enabled plugin tools are ambient; paired dispatch refuses local process configuration, including an empty array.",
         "evidenceKind": "compatibility-policy",
         "evidence": [
-          "services::session_facade::SessionFacade::mint|scope: \"operator\".into(),",
-          "services::session_facade::SessionFacade::mint|record.metadata.insert(\"plugins\".into(), json!([\"*\"]));"
+          "services::launch::session_facade::SessionFacade::mint|scope: \"operator\".into(),",
+          "services::launch::session_facade::SessionFacade::mint|record.metadata.insert(\"plugins\".into(), json!([\"*\"]));"
         ]
       },
       "desktop": {
@@ -660,7 +660,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|metadata[\"settings\"][\"profileId\"] = json!(profile.id);"
+          "services::launch::spawn_plan::resolve|metadata[\"settings\"][\"profileId\"] = json!(profile.id);"
         ]
       },
       "desktop": {
@@ -681,7 +681,7 @@
         "reason": "Caller claim discarded; project identity and workflow lease are generated by the owning launch operation.",
         "evidenceKind": "host-value",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::spawn_owned|map.remove(\"projectCwd\");"
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|map.remove(\"projectCwd\");"
         ]
       },
       "desktop": {
@@ -702,8 +702,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
-          "services::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
+          "services::launch::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
+          "services::launch::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
         ]
       },
       "desktop": {
@@ -725,7 +725,7 @@
         "reason": "Supported by authenticated paired dispatch; remoteCwd is read in that adapter rather than the ordinary local spawn trace.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::remote_dispatch::paired::Paired::spawn_owned|let mut wire = json!({\"cwd\":params[\"remoteCwd\"],\"dispatchOwnerSessionId\":owner_id});"
+          "services::topology::remote_dispatch::paired::Paired::spawn_owned|let mut wire = json!({\"cwd\":params[\"remoteCwd\"],\"dispatchOwnerSessionId\":owner_id});"
         ]
       },
       "desktop": {
@@ -768,7 +768,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|metadata[\"resultSchema\"] = schema.clone();"
+          "services::launch::spawn_plan::resolve|metadata[\"resultSchema\"] = schema.clone();"
         ]
       },
       "desktop": {
@@ -789,8 +789,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
-          "services::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
+          "services::launch::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
+          "services::launch::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
         ]
       },
       "desktop": {
@@ -812,8 +812,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
-          "services::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
+          "services::launch::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
+          "services::launch::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
         ]
       },
       "desktop": {
@@ -835,8 +835,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|for key in [\"role\", \"capability\", \"decisionId\"]",
-          "services::spawn_plan::resolve|metadata[\"routing\"] = routing;"
+          "services::launch::spawn_plan::resolve|for key in [\"role\", \"capability\", \"decisionId\"]",
+          "services::launch::spawn_plan::resolve|metadata[\"routing\"] = routing;"
         ]
       },
       "desktop": {
@@ -857,7 +857,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|params[\"rows\"].as_u64().filter(|n|*n>0)"
+          "services::launch::spawn_plan::resolve|params[\"rows\"].as_u64().filter(|n|*n>0)"
         ]
       },
       "desktop": {
@@ -878,8 +878,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
-          "services::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
+          "services::launch::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
+          "services::launch::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
         ]
       },
       "desktop": {
@@ -901,8 +901,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
-          "services::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
+          "services::launch::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
+          "services::launch::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
         ]
       },
       "desktop": {
@@ -924,7 +924,7 @@
         "reason": "Incomplete local remote selector is refused; paired execution uses its complete admission adapter.",
         "evidenceKind": "refusal",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::spawn_owned|bail!(\"{key} requires its complete launch admission adapter\");"
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|bail!(\"{key} requires its complete launch admission adapter\");"
         ]
       },
       "desktop": {
@@ -945,8 +945,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
-          "services::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
+          "services::launch::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
+          "services::launch::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
         ]
       },
       "desktop": {
@@ -968,7 +968,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::spawn_owned|dispatch_templates::render(text(item, \"body\"), &params[\"templateParams\"], \"\", \"\")?;"
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|dispatch_templates::render(text(item, \"body\"), &params[\"templateParams\"], \"\", \"\")?;"
         ]
       },
       "desktop": {
@@ -989,7 +989,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::spawn_owned|dispatch_templates::render(text(item, \"body\"), &params[\"templateParams\"], \"\", \"\")?;"
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|dispatch_templates::render(text(item, \"body\"), &params[\"templateParams\"], \"\", \"\")?;"
         ]
       },
       "desktop": {
@@ -1010,8 +1010,8 @@
         "reason": "Caller tier does not choose local credentials: host mints operator scope; paired wire may carry tier metadata.",
         "evidenceKind": "compatibility-policy",
         "evidence": [
-          "services::session_facade::SessionFacade::mint|scope: \"operator\".into(),",
-          "services::session_facade::SessionFacade::mint|record.metadata.insert(\"plugins\".into(), json!([\"*\"]));"
+          "services::launch::session_facade::SessionFacade::mint|scope: \"operator\".into(),",
+          "services::launch::session_facade::SessionFacade::mint|record.metadata.insert(\"plugins\".into(), json!([\"*\"]));"
         ]
       },
       "desktop": {
@@ -1033,8 +1033,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
-          "services::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
+          "services::launch::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
+          "services::launch::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
         ]
       },
       "desktop": {
@@ -1056,8 +1056,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
-          "services::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
+          "services::launch::spawn_plan::resolve|let mut metadata = json!({\"settings\":{\"permissionMode\":permission,\"bypassAvailable\":skip},\"isWakeTarget\":manager});",
+          "services::launch::spawn_plan::resolve|json!({\"provider\":provider,\"cwd\":cwd,\"bin\":binary,\"session_id\":session_id,\"yolo\":skip})"
         ]
       },
       "desktop": {
@@ -1079,8 +1079,8 @@
         "reason": "Caller claim discarded; project identity and workflow lease are generated by the owning launch operation.",
         "evidenceKind": "host-value",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::spawn_owned|map.remove(\"workflowReservationToken\");",
-          "services::agent_spawn::SpawnCoordinator::spawn_owned|plan.metadata[\"workflowReservationToken\"]=json!(admission.token);"
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|map.remove(\"workflowReservationToken\");",
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|plan.metadata[\"workflowReservationToken\"]=json!(admission.token);"
         ]
       },
       "desktop": {
@@ -1101,8 +1101,8 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
-          "services::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
+          "services::launch::agent_spawn::SpawnCoordinator::tracking_input|input[key] = value.clone();",
+          "services::launch::agent_spawn::SpawnCoordinator::dispatch_owner|self.workflow.owner_snapshot(parent).unwrap_or(Value::Null)"
         ]
       },
       "desktop": {
@@ -1124,7 +1124,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::agent_spawn::SpawnCoordinator::spawn_owned|self.worktrees.create_reserved(json!({\"repoCwd\":project,\"name\":params[\"label\"]}))"
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|self.worktrees.create_reserved(json!({\"repoCwd\":project,\"name\":params[\"label\"]}))"
         ]
       },
       "desktop": {

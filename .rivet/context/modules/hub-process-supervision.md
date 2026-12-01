@@ -4,7 +4,7 @@ tags: [hub, rust, process-lifecycle, supervisor, shutdown, cross-platform]
 related_paths:
   - "services/hub-rs/src/plugins/supervisor.rs"
   - "services/hub-rs/src/plugins/windows_job.rs"
-  - "services/hub-rs/src/services/owned_process.rs"
+  - "services/hub-rs/src/services/platform/owned_process.rs"
   - "services/hub-rs/src/cli/parent.rs"
   - "services/hub-rs/src/backend.rs"
   - "apps/desktop/src/main/lib/daemonUtils.ts"
@@ -17,7 +17,7 @@ last_reviewed: 2026-09-30
 ## Current Rust ownership
 
 Plugin sidecars use `services/hub-rs/src/plugins/supervisor.rs` and
-`windows_job.rs`; bounded command execution uses `services/owned_process.rs`.
+`windows_job.rs`; bounded command execution uses `services/platform/owned_process.rs`.
 `cli/parent.rs` owns declared-parent/stdin monitoring, and `backend.rs` owns
 embedded shutdown. Standalone services no longer run a sibling Go brain child.
 Electron's `daemonUtils.ts` remains a separate real process owner. Current

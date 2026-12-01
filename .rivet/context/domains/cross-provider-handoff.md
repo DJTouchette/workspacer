@@ -13,10 +13,10 @@ related_paths:
   - "apps/desktop/src/renderer/src/lib/watchBus.ts"
   - "apps/desktop/src/renderer/src/components/claude/ConversationEmptyState.tsx"
   - "apps/desktop/src/renderer/src/backend/webBackend.ts"
-  - "services/hub-rs/src/services/live_controls/handoff.rs"
-  - "services/hub-rs/src/services/live_controls/summary.rs"
-  - "services/hub-rs/src/services/provider_utilities/completion.rs"
-  - "services/hub-rs/src/services/live_controls.rs"
+  - "services/hub-rs/src/services/sessions/live_controls/handoff.rs"
+  - "services/hub-rs/src/services/sessions/live_controls/summary.rs"
+  - "services/hub-rs/src/services/shell/provider_utilities/completion.rs"
+  - "services/hub-rs/src/services/sessions/live_controls.rs"
   - "apps/native/src/launch/handoff.rs"
   - "apps/native/src/controller.rs"
   - "apps/native/src/ui/launch/handoff.rs"
@@ -79,7 +79,7 @@ another; do not treat these filenames as immutable request identities.
 ## Agent-authored brief
 
 Desktop `apps/desktop/src/main/services/agentHandoff.ts` and the Rust hub's
-`services/hub-rs/src/services/live_controls/handoff.rs` (dispatched from
+`services/hub-rs/src/services/sessions/live_controls/handoff.rs` (dispatched from
 `live_controls.rs`; the Go `agenthandoff.go` is historical) both ask the source
 to write a six-part brief and poll for up to 150 seconds at one-second intervals. Sending failure
 or deadline triggers the mechanical fallback, with `fallback=true` on success.

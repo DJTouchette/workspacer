@@ -50,6 +50,10 @@ pub fn update(m: &Manifest, partial: &Map<String, Value>) -> Result<Value> {
             values.insert(k.clone(), v.clone());
         }
     }
-    crate::services::atomic_json(&m.dir.join(".settings.json"), &Value::Object(values), true)?;
+    crate::services::platform::atomic_json(
+        &m.dir.join(".settings.json"),
+        &Value::Object(values),
+        true,
+    )?;
     Ok(redacted(m))
 }

@@ -75,11 +75,11 @@
     }
   },
   "owners": {
-    "services/hub-rs/src/services/stores.rs": [
+    "services/hub-rs/src/services/shell/stores.rs": [
       "layout",
       "session"
     ],
-    "services/hub-rs/src/services/library.rs": [
+    "services/hub-rs/src/services/workspace/library.rs": [
       "library"
     ],
     "apps/desktop/src/main/lib/fileUtils.ts": [

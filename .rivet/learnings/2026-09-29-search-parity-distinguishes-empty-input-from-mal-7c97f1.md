@@ -4,7 +4,7 @@ date: 2026-09-29
 confidence: high
 suggested_doc: headless-desktop-services
 related_paths:
-  - services/hub-rs/src/services/search.rs
+  - services/hub-rs/src/services/workspace/search.rs
 promoted: false
 ---
 

@@ -3,7 +3,7 @@ title: Terminal pane requests and daemon-owned PTYs have different ownership
 date: 2026-09-28
 suggested_doc: claudemon-pty-wrapper
 related_paths:
-  - services/hub-rs/src/services/terminals.rs
+  - services/hub-rs/src/services/sessions/terminals.rs
   - services/claudemon/src/daemon/embedded.rs
 promoted: false
 ---

@@ -6,7 +6,7 @@ related_paths:
   - "services/hub-rs/src/mcp/ui.rs"
   - "services/hub-rs/assets/mcp-tools.json"
   - "services/hub-rs/assets/mcp-help.json"
-  - "services/hub-rs/src/services/session_facade.rs"
+  - "services/hub-rs/src/services/launch/session_facade.rs"
   - "services/hub-rs/tests/mcp.rs"
   - "apps/native/src/shell/ui_requests.rs"
   - "scripts/mcp-catalog.py"
@@ -85,7 +85,7 @@ A configured but unverified Rust facade refuses launch before minting. This is
 an explicit change from the retired Go brain's omit-and-continue fallback.
 Deliberately disabled facade mode remains supported and does not invent a URL
 or credential. Failed checks are not cached, so later healthy preparation can
-recover. See `services/hub-rs/src/services/session_facade.rs` for these distinct
+recover. See `services/hub-rs/src/services/launch/session_facade.rs` for these distinct
 ownership modes.
 
 ## Supervision

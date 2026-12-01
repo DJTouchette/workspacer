@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use workspacer_hub::{model_selection::foreign_manager_model, services::models::catalog};
+use workspacer_hub::{model_selection::foreign_manager_model, services::launch::models::catalog};
 #[test]
 fn claude_model_catalog_matches_shared_contract() {
     #[path = "support/sweepguard.rs"]
@@ -42,7 +42,7 @@ fn claude_model_catalog_matches_shared_contract() {
 
 #[test]
 fn provider_detection_and_spawn_override_are_isolated_from_parent_environment() {
-    use workspacer_hub::services::models::{check_all, resolve_spawn_binary};
+    use workspacer_hub::services::launch::models::{check_all, resolve_spawn_binary};
     if std::env::var("WKS_PROVIDER_PARITY_CHILD").as_deref() == Ok("1") {
         let root = std::path::PathBuf::from(std::env::var_os("WKS_PROVIDER_PARITY_ROOT").unwrap());
         let rows = check_all(&json!({}));
@@ -102,7 +102,7 @@ fn provider_detection_and_spawn_override_are_isolated_from_parent_environment() 
         assert_eq!(rows[4]["provider"], "opencode");
         assert_eq!(rows[4]["found"], false);
         assert!(rows[4]["resolvedPath"].is_null());
-        let plan = workspacer_hub::services::spawn_plan::resolve(
+        let plan = workspacer_hub::services::launch::spawn_plan::resolve(
             &json!({"provider":"claude","transport":"pty","cwd":root}),
             &json!({}),
             None,

@@ -6,7 +6,7 @@ confidence: high
 suggested_doc: agent-spawn
 related_paths:
   - services/hub-rs/src/runtime.rs
-  - services/hub-rs/src/services/session_facade.rs
+  - services/hub-rs/src/services/launch/session_facade.rs
   - services/hub-rs/tests/no_mcp_spawn.rs
   - services/hub-rs/tests/session_facade.rs
 promoted: false

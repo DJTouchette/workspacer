@@ -6,7 +6,7 @@ Exact source hashes and behavioral mappings are in `reviews/cmd-hub-routing.json
 The final frozen-source library checkpoint passed 391 tests with no failures
 or ignored tests (`/tmp/workspacer-watcher-barrier-full-lib.log`).
 
-The Rust owner is `services/routing/sampler.rs`, installed for both standalone
+The Rust owner is `services/usage/routing/sampler.rs`, installed for both standalone
 and embedded backends. It obtains observations through the owned daemon client
 or the explicitly configured external daemon. Callers cannot choose that URL
 or supply their own usage observations.

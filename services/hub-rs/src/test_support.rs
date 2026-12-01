@@ -2,8 +2,8 @@
 use crate::{
     Handle, Options,
     services::{
-        remote_dispatch::{Execution, Receiver},
-        routing::RoutingService,
+        topology::remote_dispatch::{Execution, Receiver},
+        usage::routing::RoutingService,
     },
 };
 use anyhow::Result;
@@ -32,25 +32,25 @@ pub async fn receiver(handle: &Handle) -> Result<Arc<Receiver>> {
 }
 
 pub fn wake_returns(
-    wakes: Arc<crate::services::wakes::Wakes>,
+    wakes: Arc<crate::services::fleet::wakes::Wakes>,
     receiver: Arc<Receiver>,
-) -> Arc<crate::services::wakes::Wakes> {
-    crate::services::wakes::Wakes::fixture_remote(wakes, receiver)
+) -> Arc<crate::services::fleet::wakes::Wakes> {
+    crate::services::fleet::wakes::Wakes::fixture_remote(wakes, receiver)
 }
 pub fn progress_returns(
-    progress: crate::services::progress::Progress,
+    progress: crate::services::fleet::progress::Progress,
     receiver: Arc<Receiver>,
-) -> crate::services::progress::Progress {
+) -> crate::services::fleet::progress::Progress {
     progress.fixture_remote(receiver)
 }
 pub async fn git(cwd: &std::path::Path, args: &[&str]) -> Result<Vec<u8>> {
     let mut command = tokio::process::Command::new("git");
     command.current_dir(cwd);
-    for value in crate::services::files::GIT_NO_EXEC {
+    for value in crate::services::workspace::files::GIT_NO_EXEC {
         command.args(["-c", value]);
     }
     command.args(args);
-    let output = crate::services::owned_process::capture(
+    let output = crate::services::platform::owned_process::capture(
         &mut command,
         1024 * 1024,
         std::time::Duration::from_secs(15),

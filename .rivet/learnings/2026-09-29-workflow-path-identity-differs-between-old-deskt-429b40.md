@@ -5,8 +5,8 @@ author: codex
 confidence: high
 suggested_doc: fleet-manager
 related_paths:
-  - services/hub-rs/src/services/workflow_runtime.rs
-  - services/hub-rs/src/services/task_store/project.rs
+  - services/hub-rs/src/services/fleet/workflow_runtime.rs
+  - services/hub-rs/src/services/fleet/task_store/project.rs
   - services/hub-rs/tests/agent_spawn.rs
   - services/hub-rs/tests/workflow_runtime.rs
 promoted: false

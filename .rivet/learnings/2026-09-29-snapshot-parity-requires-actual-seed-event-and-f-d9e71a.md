@@ -2,7 +2,7 @@
 title: Snapshot parity requires actual seed event and fallback routes
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/sessions.rs
+  - services/hub-rs/src/services/sessions/service.rs
   - services/hub-rs/tests/snapshot_routes.rs
 promoted: false
 ---

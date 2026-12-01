@@ -9,9 +9,10 @@ related_paths:
   - "apps/desktop/src/renderer/src/backend/desktopServices.ts"
   - "services/hub-rs/src/backend.rs"
   - "services/hub-rs/src/services/mod.rs"
-  - "services/hub-rs/src/services/host_chores.rs"
-  - "services/hub-rs/src/services/keep_warm.rs"
-  - "services/hub-rs/src/services/worktrees/artifact_cleanup_scheduler.rs"
+  - "services/hub-rs/src/services/shell/mod.rs"
+  - "services/hub-rs/src/services/topology/host_chores.rs"
+  - "services/hub-rs/src/services/usage/keep_warm.rs"
+  - "services/hub-rs/src/services/workspace/worktrees/artifact_cleanup_scheduler.rs"
   - "services/hub-rs/COMPANION_RETIREMENT.md"
 owner: Damien Touchette
 last_reviewed: 2026-11-14
@@ -42,7 +43,7 @@ private backend process. Node also remains desktop/build/test tooling.
 
 Keep-warm (`claude.keepWarm`) and worktree artifact cleanup
 (`agents.artifactCleanup`) were Electron main-process timers. They are now
-Rust: `services/hub-rs/src/services/host_chores.rs` starts both from
+Rust: `services/hub-rs/src/services/topology/host_chores.rs` starts both from
 `Backend::initialize` once the engine and hub are ready, and stops them first
 in `Backend::shutdown`. Only a backend that owns its engine runs them, so they
 run under the native app's `--local` mode and `workspacer serve`, and not in a
@@ -51,7 +52,7 @@ Without a configuration directory neither starts.
 
 When no host has registered `notifications.post`, the Rust services install a
 handler that validates the documented fields and publishes them as a
-`notify.post` event (`notification_event` in `services/mod.rs`), the topic
+`notify.post` event (`notification_event` in `services/shell/mod.rs`), the topic
 jobs already use. Attached clients decide how to show it; the native app shows
 a notice and, in the background, an OS notification. With no client attached
 the notification is only logged.

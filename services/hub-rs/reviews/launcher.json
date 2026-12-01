@@ -134,12 +134,12 @@
         "services/hub-rs/src/cli/mod.rs",
         "services/hub-rs/src/cli/serve.rs",
         "services/hub-rs/src/cli/readiness.rs",
-        "services/hub-rs/src/services/external_claudemon.rs"
+        "services/hub-rs/src/services/sessions/external_claudemon.rs"
       ],
       "tests": [
         "services/hub-rs/src/cli/readiness.rs",
         "services/hub-rs/tests/cli.rs",
-        "services/hub-rs/src/services/external_claudemon.rs"
+        "services/hub-rs/src/services/sessions/external_claudemon.rs"
       ],
       "review": "Retained bare external flag resolves loopback at selected API port, now only with explicit hub-only ownership. Old full-stack Go/Node control topology is architecturally retired and refuses clearly rather than silently becoming a partial owner. Fake HTTP matrix requires exact200/maintenance1/bodyok and no redirects. Actual subprocess attaches, publishes borrowed endpoint, never writes external daemon/routes/hooks/database, keeps it alive after owned shutdown and refuses collisions on owned Hub/MCP ports without creating config. Read-only adapter has no remote stop ownership. Final Linux launcher checkpoint passed the full library and all21 CLI tests; platform runtime execution remains separately gated.",
       "status": "ported"

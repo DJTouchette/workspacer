@@ -3,7 +3,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use workspacer_hub::services::routing::RoutingService;
+use workspacer_hub::services::usage::routing::RoutingService;
 async fn ask(
     http: &reqwest::Client,
     base: &str,

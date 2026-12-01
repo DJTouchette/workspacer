@@ -4,12 +4,12 @@
       "sha256": "13de5dcc29aa4875503d63280772cfb1c5f6b93a71c4dc3b4f99cffab03a525c",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "tests": [
         "services/hub-rs/tests/terminals.rs",
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/tests/pty_ownership.rs"
       ],
       "review": {
@@ -28,12 +28,12 @@
       "sha256": "7bb0e7c55e01a27b83e34c1e5133d15f8a17c2db136405922fb79b7590d4fea2",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/claudemon/src/daemon/embedded.rs"
       ],
       "tests": [
         "services/hub-rs/tests/terminals.rs",
-        "services/hub-rs/src/services/terminals.rs",
+        "services/hub-rs/src/services/sessions/terminals.rs",
         "services/hub-rs/tests/pty_ownership.rs"
       ],
       "review": {
@@ -52,8 +52,8 @@
       "sha256": "6d66a5c1c1957f8a2ffd0298d963fd88ebfdc78ec888495c325c2290029698e2",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/spawn_plan.rs"
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs"
       ],
       "tests": [
         "services/hub-rs/tests/agent_spawn.rs",
@@ -72,8 +72,8 @@
       "sha256": "3801d118f9f1b09ae3d8bf35b2f95430dcb45beb9bced9b68e115f1c311290fa",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/spawn_plan.rs"
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/spawn_plan.rs"
       ],
       "tests": [
         "services/hub-rs/tests/agent_spawn.rs",
@@ -92,9 +92,9 @@
       "sha256": "2ec51d1662e4993db8e25e57c3b6a95f766fb41bbe5cab70d4c5f2074c469f78",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
         "services/hub-rs/tests/spawn_plan.rs",
@@ -113,9 +113,9 @@
       "sha256": "5c088637354ff1ca3687e3e83bdc3eecdfa424eb7ee00b209fcc185bc5c7907b",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
         "services/hub-rs/tests/spawn_plan.rs",
@@ -136,9 +136,9 @@
       "sha256": "b13f21845b8ce2ab96b0fe7b8bc85aa64e19add3f2c2348b306aa44cc8460c4d",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
         "services/hub-rs/tests/spawn_plan.rs",
@@ -156,9 +156,9 @@
       "sha256": "c90e3e0010681093b2c46ea99cc9d4b90c72b4edd284f9c4fb60e241703182a5",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
         "services/hub-rs/tests/spawn_plan.rs",
@@ -178,9 +178,9 @@
       "sha256": "983492b50ec0c0b537040d57b99fef27927f9ca43bba735994f8322b9f3340b5",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
         "services/hub-rs/tests/spawn_plan.rs",
@@ -198,9 +198,9 @@
       "sha256": "d6bdf705c7447dde10960ad28301a7f126af17e28f4791ba79c36a098eb6a152",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
         "services/hub-rs/tests/spawn_plan.rs",
@@ -220,9 +220,9 @@
       "sha256": "df1d036cbbf3df46e2045071e082245ece204c7f53ecf0a4e022bff9bb228f47",
       "status": "retired",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
         "services/hub-rs/tests/agent_spawn.rs"
@@ -239,9 +239,9 @@
       "sha256": "9782093251656806175e150db2d8ebe23e462373071992475e4941838be6eddd",
       "status": "retired",
       "replacement": [
-        "services/hub-rs/src/services/spawn_plan.rs",
-        "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs"
+        "services/hub-rs/src/services/launch/spawn_plan.rs",
+        "services/hub-rs/src/services/launch/agent_spawn.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs"
       ],
       "tests": [
         "services/hub-rs/tests/auth.rs",
@@ -260,10 +260,10 @@
       "sha256": "cf06c74f88c670eba8418c5ecb891344fb7491463023a9119436ee1533e83c11",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_controls.rs"
+        "services/hub-rs/src/services/sessions/snapshots.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs"
       ],
       "tests": [
         "services/hub-rs/tests/snapshots.rs",
@@ -287,10 +287,10 @@
       "sha256": "5b367a6b46c1b76040c061e19149e0b43ac6709d7d0d6d9c3f9c4bd84d45b1c0",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/snapshots.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_controls.rs"
+        "services/hub-rs/src/services/sessions/snapshots.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_controls.rs"
       ],
       "tests": [
         "services/hub-rs/tests/snapshots.rs",
@@ -314,11 +314,11 @@
       "sha256": "e516bf35c6c9fc87fb4926c30475d786e73c34221a24dfc8ecdfd5c7f90fead9",
       "status": "retired",
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs"
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/sessions.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
         "services/hub-rs/tests/live_streams.rs"
       ],
       "review": {
@@ -335,15 +335,15 @@
       "sha256": "5c26e7c0d864e03b0f8f642e4ecb1af37ab62478782a6088ffc902c572b7adf4",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/workflow_artifacts/mod.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/agent_ops.rs"
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
+        "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/sessions/agent_ops.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/embedded_engine.rs",
         "services/hub-rs/tests/workflow_artifacts.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
@@ -366,15 +366,15 @@
       "sha256": "2d1fb074db7bdd59f47310bdaee0cc56122a329667b927cf76abe1d3eccf481c",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/workflow_artifacts/mod.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/agent_ops.rs"
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
+        "services/hub-rs/src/services/fleet/workflow_artifacts/mod.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/sessions/agent_ops.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/embedded_engine.rs",
         "services/hub-rs/tests/workflow_artifacts.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
@@ -394,13 +394,13 @@
       "sha256": "334935299c5461998363f144475d91e1889bc3447622bbadff1e6c485cd38cc6",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/external_claudemon.rs"
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/live_streams.rs",
         "services/hub-rs/tests/embedded_engine.rs",
         "services/hub-rs/tests/agent_lifecycle.rs"
@@ -420,13 +420,13 @@
       "sha256": "581594658c6e222560454570646ddda70e346eaffec94f43498f663a286fd551",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
-        "services/hub-rs/src/services/external_claudemon.rs"
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
+        "services/hub-rs/src/services/sessions/external_claudemon.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/live_streams.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/sessions/live_streams.rs",
         "services/hub-rs/tests/live_streams.rs",
         "services/hub-rs/tests/embedded_engine.rs",
         "services/hub-rs/tests/agent_lifecycle.rs"
@@ -445,17 +445,17 @@
       "sha256": "bd53cc9d957914c180e7174e5e3fe88211f530ebbca3e1853277b04246f307f3",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/progress.rs",
-        "services/hub-rs/src/services/thresholds.rs",
-        "services/hub-rs/src/services/agent_ops.rs",
-        "services/hub-rs/src/services/sessions.rs",
-        "services/hub-rs/src/services/agent_lifecycle.rs",
-        "services/hub-rs/src/services/manager_replacements.rs"
+        "services/hub-rs/src/services/fleet/progress.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
+        "services/hub-rs/src/services/sessions/agent_ops.rs",
+        "services/hub-rs/src/services/sessions/service.rs",
+        "services/hub-rs/src/services/launch/agent_lifecycle.rs",
+        "services/hub-rs/src/services/fleet/manager_replacements.rs"
       ],
       "tests": [
         "services/hub-rs/tests/progress.rs",
-        "services/hub-rs/src/services/thresholds.rs",
-        "services/hub-rs/src/services/agent_ops.rs",
+        "services/hub-rs/src/services/fleet/thresholds.rs",
+        "services/hub-rs/src/services/sessions/agent_ops.rs",
         "services/hub-rs/tests/local_spawn.rs",
         "services/hub-rs/tests/agent_lifecycle.rs",
         "services/hub-rs/tests/manager_replacements.rs"
@@ -478,10 +478,10 @@
       "sha256": "951543cb2859e915c54168a5099a73da6fb0dd31eedf89f9c5706092db3533e5",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/thresholds.rs"
+        "services/hub-rs/src/services/fleet/thresholds.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/thresholds.rs"
+        "services/hub-rs/src/services/fleet/thresholds.rs"
       ],
       "review": {
         "behaviors": [
@@ -497,10 +497,10 @@
       "sha256": "2837ade8594f7e01f7c586d119ab55a835f78c0f58350b26cadf2c3f71d4bf03",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/fleet_messages.rs",
+        "services/hub-rs/src/services/fleet/fleet_messages.rs",
         "services/hub-rs/assets/fleet-messages.json",
-        "services/hub-rs/src/services/progress.rs",
-        "services/hub-rs/src/services/wakes.rs"
+        "services/hub-rs/src/services/fleet/progress.rs",
+        "services/hub-rs/src/services/fleet/wakes.rs"
       ],
       "tests": [
         "services/hub-rs/tests/fleet_messages.rs",

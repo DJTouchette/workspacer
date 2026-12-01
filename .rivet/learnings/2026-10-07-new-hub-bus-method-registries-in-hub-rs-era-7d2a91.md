@@ -3,7 +3,7 @@ title: A new claudemon-proxied hub-rs bus method touches ten registries (hub-rs 
 date: 2026-10-07
 confidence: high
 related_paths:
-  - services/hub-rs/src/services/sessions.rs
+  - services/hub-rs/src/services/sessions/service.rs
   - services/hub-rs/assets/hub-vocabulary.json
   - apps/desktop/src/main/services/rustParameterBindings.test.ts
 promoted: false

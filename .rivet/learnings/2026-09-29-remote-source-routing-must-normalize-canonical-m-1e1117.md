@@ -3,9 +3,9 @@ title: Remote source routing must normalize canonical models and distinguish pai
 date: 2026-09-29
 confidence: high
 related_paths:
-  - services/hub-rs/src/services/remote_dispatch/origin.rs
-  - services/hub-rs/src/services/remote_dispatch/paired.rs
-  - services/hub-rs/src/services/routing.rs
+  - services/hub-rs/src/services/topology/remote_dispatch/origin.rs
+  - services/hub-rs/src/services/topology/remote_dispatch/paired.rs
+  - services/hub-rs/src/services/usage/routing.rs
 promoted: false
 ---
 

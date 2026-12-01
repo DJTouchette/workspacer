@@ -2,8 +2,8 @@
 title: Brief liveness must read known rows before UI visibility filtering
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/briefs/mod.rs
-  - services/hub-rs/src/services/briefs/report.rs
+  - services/hub-rs/src/services/fleet/briefs/mod.rs
+  - services/hub-rs/src/services/fleet/briefs/report.rs
 promoted: false
 ---
 
