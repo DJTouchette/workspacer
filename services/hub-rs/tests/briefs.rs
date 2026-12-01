@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
 use workspacer_hub::services::fleet::briefs::{Briefs, document, report};
-/// `report::compose` over a `brief.append` parameter object.
+/// `report::compose` over a `briefs.append` parameter object.
 fn compose(line: &str, params: &Value, today: &str) -> anyhow::Result<String> {
     report::compose(line, &params["sessionId"], &params["result"], today)
 }
@@ -73,7 +73,7 @@ fn real_parallel_appends_and_archive_preserve_text() {
     let home = dir.path().join("home");
     std::fs::create_dir(&home).unwrap();
     let service = Arc::new(Briefs::new());
-    let threads:Vec<_>=(0..12).map(|i|{let service=service.clone();let home=home.clone();std::thread::spawn(move||service.call("brief.append",json!({"project":home,"section":"Recently","line":format!("entry {i}  unchanged")}),&[]).unwrap())}).collect();
+    let threads:Vec<_>=(0..12).map(|i|{let service=service.clone();let home=home.clone();std::thread::spawn(move||service.call("briefs.append",json!({"project":home,"section":"Recently","line":format!("entry {i}  unchanged")}),&[]).unwrap())}).collect();
     for thread in threads {
         thread.join().unwrap();
     }
@@ -81,7 +81,7 @@ fn real_parallel_appends_and_archive_preserve_text() {
     assert_eq!(document::parse(&before).entries.len(), 12);
     let result = service
         .call(
-            "brief.archive",
+            "briefs.archive",
             json!({"project":home,"section":"Recently","keep":10}),
             &[],
         )
@@ -90,7 +90,7 @@ fn real_parallel_appends_and_archive_preserve_text() {
     assert_eq!(
         service
             .call(
-                "brief.archive",
+                "briefs.archive",
                 json!({"project":home,"section":"Recently","keep":10}),
                 &[]
             )
@@ -101,7 +101,7 @@ fn real_parallel_appends_and_archive_preserve_text() {
     assert!(
         service
             .call(
-                "brief.append",
+                "briefs.append",
                 json!({"project":home,"section":"Now","line":"x".repeat(4001)}),
                 &[]
             )
@@ -126,7 +126,7 @@ fn composed_path_symlink_escape_is_refused() {
     std::os::windows::fs::symlink_dir(&other, home.join(".workspacer"))
         .expect("Windows contract CI must provide symlink privilege");
     let service = Briefs::new();
-    for method in ["brief.append", "brief.archive", "brief.check"] {
+    for method in ["briefs.append", "briefs.archive", "briefs.check"] {
         assert!(
             service
                 .call(
@@ -169,7 +169,7 @@ fn reference_writer_lock_is_respected_and_stale_lease_recovers() {
     });
     service
         .call(
-            "brief.append",
+            "briefs.append",
             json!({"project":dir.path(),"section":"Now","line":"rust writer"}),
             &[],
         )
@@ -190,7 +190,7 @@ fn reference_writer_lock_is_respected_and_stale_lease_recovers() {
         .unwrap();
     service
         .call(
-            "brief.append",
+            "briefs.append",
             json!({"project":dir.path(),"section":"Now","line":"after restart"}),
             &[],
         )
@@ -311,7 +311,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
             .unwrap()
             .extend(patch.as_object().unwrap().clone());
         let error = service
-            .call("brief.archive", params, &[])
+            .call("briefs.archive", params, &[])
             .unwrap_err()
             .to_string();
         let expected = if patch.get("count").is_none() || patch.get("keep").is_some() {
@@ -322,7 +322,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
         assert!(error.contains(expected), "{error}");
         assert!(!root.path().join(".workspacer").exists());
     }
-    service.call("brief.append",json!({"project":root.path(),"section":"Now","line":"plain","sessionId":null,"result":null}),&[]).unwrap();
+    service.call("briefs.append",json!({"project":root.path(),"section":"Now","line":"plain","sessionId":null,"result":null}),&[]).unwrap();
     let path = root.path().join(".workspacer/brief.md");
     assert!(
         std::fs::read_to_string(&path)
@@ -333,7 +333,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
     std::fs::write(&path, content).unwrap();
     let result = service
         .call(
-            "brief.archive",
+            "briefs.archive",
             json!({"project":root.path(),"section":"Now","count":2.0,"keep":null}),
             &[],
         )
@@ -354,7 +354,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
     assert_eq!(
         service
             .call(
-                "brief.archive",
+                "briefs.archive",
                 json!({"project":root.path(),"section":"Now","keep":0,"count":null}),
                 &[]
             )
@@ -366,7 +366,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
     assert!(
         service
             .call(
-                "brief.archive",
+                "briefs.archive",
                 json!({"project":root.path(),"section":"Recently","count":1}),
                 &[]
             )
@@ -377,7 +377,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
     assert!(
         service
             .call(
-                "brief.append",
+                "briefs.append",
                 json!({"project":root.path(),"section":"Landed","line":"no"}),
                 &[]
             )
@@ -386,7 +386,7 @@ fn archive_bounds_and_noop_preserve_files_and_null_append_metadata_is_absent() {
             .contains("unknown section")
     );
     let long = json!({"project":root.path(),"section":"Now","line":"judgement","result":{"caveats":["x".repeat(4100)]}});
-    assert!(service.call("brief.append", long, &[]).is_err());
+    assert!(service.call("briefs.append", long, &[]).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), remaining);
 }
 
@@ -420,7 +420,7 @@ async fn live_brief_check_keeps_snake_case_ids_and_reports_unavailable_sources_w
         hub.ready().await.unwrap();
         let client = Client::connect(&hub.handle()).await.unwrap();
         let report = client
-            .call("brief.check", json!({"project":root.path()}))
+            .call("briefs.check", json!({"project":root.path()}))
             .await
             .unwrap();
         assert_eq!(report["entriesChecked"], 4);
@@ -450,7 +450,7 @@ async fn live_brief_check_keeps_snake_case_ids_and_reports_unavailable_sources_w
         assert_eq!(std::fs::read_dir(&hidden).unwrap().count(), 1);
         std::fs::remove_file(&path).unwrap();
         let empty = client
-            .call("brief.check", json!({"project":root.path()}))
+            .call("briefs.check", json!({"project":root.path()}))
             .await
             .unwrap();
         assert_eq!(empty["entriesChecked"], 0);
@@ -534,18 +534,18 @@ fn ambient_windows_project_spellings_and_ordinal_containment_match_reference() {
             .collect::<String>();
         service
             .call(
-                "brief.append",
+                "briefs.append",
                 json!({"project":variant,"section":"Recently","line":"ambient update"}),
                 &[],
             )
             .unwrap();
         service
-            .call("brief.check", json!({"project":variant}), &[])
+            .call("briefs.check", json!({"project":variant}), &[])
             .unwrap();
         assert_eq!(
             service
                 .call(
-                    "brief.archive",
+                    "briefs.archive",
                     json!({"project":variant,"section":"Recently","count":1}),
                     &[]
                 )

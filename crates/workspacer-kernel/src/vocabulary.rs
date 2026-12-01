@@ -16,9 +16,9 @@ pub const ALL_METHODS: &[&str] = &[
     methods::ANALYTICS_SUMMARY,
     methods::APP_GET_CWD,
     methods::BRAIN_INFO,
-    methods::BRIEF_APPEND,
-    methods::BRIEF_ARCHIVE,
-    methods::BRIEF_CHECK,
+    methods::BRIEFS_APPEND,
+    methods::BRIEFS_ARCHIVE,
+    methods::BRIEFS_CHECK,
     methods::CLAUDE_PROFILES_ADD,
     methods::CLAUDE_PROFILES_LIST,
     methods::CLAUDE_PROFILES_REMOVE,
@@ -268,12 +268,12 @@ pub mod methods {
     pub const APP_GET_CWD: &str = "app.getCwd";
     /// `brain.info`
     pub const BRAIN_INFO: &str = "brain.info";
-    /// `brief.append`
-    pub const BRIEF_APPEND: &str = "brief.append";
-    /// `brief.archive`
-    pub const BRIEF_ARCHIVE: &str = "brief.archive";
-    /// `brief.check`
-    pub const BRIEF_CHECK: &str = "brief.check";
+    /// `briefs.append`
+    pub const BRIEFS_APPEND: &str = "briefs.append";
+    /// `briefs.archive`
+    pub const BRIEFS_ARCHIVE: &str = "briefs.archive";
+    /// `briefs.check`
+    pub const BRIEFS_CHECK: &str = "briefs.check";
     /// `claude.profiles.add`
     pub const CLAUDE_PROFILES_ADD: &str = "claude.profiles.add";
     /// `claude.profiles.list`

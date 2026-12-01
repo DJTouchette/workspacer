@@ -177,7 +177,7 @@ pub fn archive(
 ) -> Result<(String, String, usize)> {
     if count.is_some() == keep.is_some() {
         bail!(
-            "brief.archive: give either count (archive this many of the oldest) or keep (leave this many of the newest), and not both"
+            "briefs.archive: give either count (archive this many of the oldest) or keep (leave this many of the newest), and not both"
         );
     }
     let doc = parse(text);
@@ -232,10 +232,10 @@ pub fn flatten(line: &str) -> String {
 pub fn normalized(line: &str) -> Result<String> {
     let line = flatten(line);
     if line.is_empty() {
-        bail!("brief.append: line is empty");
+        bail!("briefs.append: line is empty");
     }
     if line.encode_utf16().count() > 4000 {
-        bail!("brief.append: line exceeds 4000 characters; nothing written; split the entry");
+        bail!("briefs.append: line exceeds 4000 characters; nothing written; split the entry");
     }
     Ok(if line.starts_with("- ") || line.starts_with('#') {
         line
