@@ -166,7 +166,7 @@ impl Workspace {
         {
             self.request(
                 SessionsRequest::Upload {
-                    session,
+                    session: session.to_string(),
                     source: AttachmentSource::WindowsClipboard,
                 },
                 cx,
