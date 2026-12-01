@@ -16,6 +16,13 @@ pub fn configure_local_integrations(options: &mut Options) -> Result<()> {
         .config_dir
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("local integrations require a config directory"))?;
+    // Before the first write: the identity below and the config store's first
+    // load both judge "established install" by what was here before this start.
+    let before = match &options.config_dir_before_start {
+        Some(before) if before.directory() == directory => before.clone(),
+        _ => crate::state_loss::Snapshot::take(directory),
+    };
+    options.config_dir_before_start = Some(before.clone());
     std::fs::create_dir_all(directory)?;
     let historical = crate::cli::config_directory().ok().and_then(|standard| {
         crate::services::platform::state_paths::historical_directory(directory, &standard)
@@ -42,7 +49,7 @@ pub fn configure_local_integrations(options: &mut Options) -> Result<()> {
                 let token = match std::fs::read_to_string(directory.join("hub.token")) {
                     Ok(token) => token.trim().to_owned(),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        crate::cli::load_or_create_host_token(directory, false)?
+                        crate::cli::load_or_create_host_token_after(directory, false, &before)?
                     }
                     Err(error) => return Err(error.into()),
                 };
