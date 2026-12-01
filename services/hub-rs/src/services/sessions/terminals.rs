@@ -1,9 +1,11 @@
 //! Leased terminal byte forwarding over the bus. The embedded daemon owns every
 //! shell/process; this service owns only subscriptions and visible-pane requests.
+use crate::runtime::params::{lenient, parse};
 use crate::{Caller, Handle, protocol::Event};
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{Mutex, broadcast, watch};
+use workspacer_kernel::{SessionId, methods};
 const LEASE: Duration = Duration::from_secs(20);
 const FRAME: Duration = Duration::from_millis(16);
 const FLUSH: usize = 64 * 1024;
@@ -22,6 +25,50 @@ struct Forwarder {
     leases: BTreeMap<u64, Instant>,
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
+}
+/// `terminals.open { cwd?, command?, label?, parentSessionId? }`: optional
+/// text fields (absent or `null` is empty; another type is refused).
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OpenTerminal {
+    pub cwd: Value,
+    pub command: Value,
+    pub label: Value,
+    pub parent_session_id: Value,
+}
+/// `terminals.create { shell?, cwd?, cols?, rows? }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct CreateTerminal {
+    pub shell: Value,
+    pub cwd: Value,
+    pub cols: Value,
+    pub rows: Value,
+}
+/// `{ sessionId }` for attach, keepalive and detach.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TerminalTarget {
+    #[serde(deserialize_with = "lenient")]
+    pub session_id: Option<SessionId>,
+}
+/// `sessions.terminalInput { sessionId, bytesB64?, data? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TerminalInput {
+    #[serde(deserialize_with = "lenient")]
+    pub session_id: Option<SessionId>,
+    pub bytes_b64: Value,
+    pub data: Value,
+}
+/// `sessions.terminalResize { sessionId, cols, rows }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TerminalResize {
+    #[serde(deserialize_with = "lenient")]
+    pub session_id: Option<SessionId>,
+    pub cols: Value,
+    pub rows: Value,
 }
 pub struct Terminals {
     engine: EmbeddedClient,
@@ -34,8 +81,8 @@ pub struct Terminals {
     sweep_stop: watch::Sender<bool>,
     sweeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
-fn id(params: &Value) -> Result<&str> {
-    let id = params["sessionId"].as_str().unwrap_or("");
+fn id(session: &Option<SessionId>) -> Result<&str> {
+    let id = session.as_ref().map_or("", SessionId::as_str);
     if id.is_empty()
         || matches!(id, "." | "..")
         || !id
@@ -46,10 +93,11 @@ fn id(params: &Value) -> Result<&str> {
     }
     Ok(id)
 }
-fn typed<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
-    match params.get(key) {
-        None | Some(Value::Null) => Ok(""),
-        Some(v) => v.as_str().ok_or_else(|| anyhow!("{key} must be a string")),
+/// An optional text field: absent or `null` is `""`, any other type an error.
+fn typed<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
+    match value {
+        Value::Null => Ok(""),
+        v => v.as_str().ok_or_else(|| anyhow!("{key} must be a string")),
     }
 }
 pub fn normalize_cwd(raw: &str, home: &std::path::Path) -> String {
@@ -63,10 +111,10 @@ pub fn normalize_cwd(raw: &str, home: &std::path::Path) -> String {
         raw.into()
     }
 }
-fn dimension(params: &Value, key: &str, default: Option<u16>) -> Result<u16> {
-    match params.get(key) {
-        None | Some(Value::Null) => default.ok_or_else(|| anyhow!("{key} is required")),
-        Some(v) => {
+fn dimension(value: &Value, key: &str, default: Option<u16>) -> Result<u16> {
+    match value {
+        Value::Null => default.ok_or_else(|| anyhow!("{key} is required")),
+        v => {
             let n = v
                 .as_u64()
                 .ok_or_else(|| anyhow!("{key} must be a positive integer"))?;
@@ -395,126 +443,154 @@ impl Terminals {
         forwarders.insert(session, Forwarder { leases, stop, task });
         Ok(())
     }
+    /// In-process dispatch by bus method name (tests and tools). The bus
+    /// registers each typed handler directly (see [`install`]).
     pub async fn call(&self, caller: Caller, method: &str, params: Value) -> Result<Value> {
+        self.admit(&params)?;
+        match method {
+            methods::TERMINALS_OPEN => self.open(parse(params)?).await,
+            methods::TERMINALS_SHELLS => Ok(available_shells()),
+            methods::TERMINALS_CREATE => self.create(parse(params)?).await,
+            methods::SESSIONS_ATTACH_TERMINAL => self.attach_viewer(caller, parse(params)?).await,
+            methods::SESSIONS_TERMINAL_KEEPALIVE => self.keepalive(caller, parse(params)?).await,
+            methods::SESSIONS_DETACH_TERMINAL => self.detach(caller, parse(params)?).await,
+            methods::SESSIONS_TERMINAL_INPUT => self.input(parse(params)?).await,
+            methods::SESSIONS_TERMINAL_RESIZE => self.resize(parse(params)?).await,
+            _ => bail!("unknown terminal method"),
+        }
+    }
+    /// Checks every terminal method runs before reading its parameters.
+    fn admit(&self, params: &Value) -> Result<()> {
         if self.closing.load(Ordering::Acquire) {
             bail!("terminal service is closing");
         }
         if !params.is_object() && !params.is_null() {
             bail!("terminal parameters must be an object or null");
         }
-        match method {
-            "terminals.open" => {
-                let cwd = normalize_cwd(typed(&params, "cwd")?, &self.home);
-                let payload = json!({"cwd":cwd,"command":typed(&params,"command")?,"label":typed(&params,"label")?,"parentSessionId":typed(&params,"parentSessionId")?});
-                self.hub
-                    .publish_wait(Event::new("facade.openTerminal", "brain", payload))
-                    .await?;
-                Ok(json!({"ok":true}))
-            }
-            "terminals.shells" => Ok(available_shells()),
-            "terminals.create" => {
-                let shell = resolve_shell(typed(&params, "shell")?)?;
-                let cwd = normalize_cwd(typed(&params, "cwd")?, &self.home);
-                let cols = dimension(&params, "cols", Some(120))?;
-                let rows = dimension(&params, "rows", Some(32))?;
-                let session = uuid::Uuid::new_v4().to_string();
-                // Attribute before engine admission: losing an acknowledgement
-                // cannot make a running shell invisible to quiescence checks.
-                self.shells.lock().unwrap().insert(session.clone());
-                self.uncertain_shells
-                    .lock()
-                    .unwrap()
-                    .insert(session.clone());
-                let result=self.engine.request(Command::Request {
-                    method:"POST".into(),path:"/sessions/spawn".into(),
-                    payload:Some(json!({"session_id":session,"argv":[shell],"cwd":cwd,"cols":cols,"rows":rows})),
-                }).await;
-                let result = match result {
-                    Ok(result) => result,
-                    Err(error) => {
-                        if error
-                            .downcast_ref::<claudemon::daemon::embedded::CommandRejected>()
-                            .is_some()
-                        {
-                            self.shells.lock().unwrap().remove(&session);
-                            self.uncertain_shells.lock().unwrap().remove(&session);
-                        }
-                        return Err(error);
-                    }
-                };
-                if result["session_id"] != session {
-                    bail!(
-                        "terminal spawn acknowledgement differs from pinned identity; outcome unknown, do not retry automatically"
-                    );
+        Ok(())
+    }
+    /// `terminals.open`: ask the visible client to open a terminal pane.
+    pub async fn open(&self, params: OpenTerminal) -> Result<Value> {
+        let cwd = normalize_cwd(typed(&params.cwd, "cwd")?, &self.home);
+        let payload = json!({"cwd":cwd,"command":typed(&params.command,"command")?,"label":typed(&params.label,"label")?,"parentSessionId":typed(&params.parent_session_id,"parentSessionId")?});
+        self.hub
+            .publish_wait(Event::new("facade.openTerminal", "brain", payload))
+            .await?;
+        Ok(json!({"ok":true}))
+    }
+    /// `terminals.create`: spawn a plain shell session in the engine.
+    pub async fn create(&self, params: CreateTerminal) -> Result<Value> {
+        let shell = resolve_shell(typed(&params.shell, "shell")?)?;
+        let cwd = normalize_cwd(typed(&params.cwd, "cwd")?, &self.home);
+        let cols = dimension(&params.cols, "cols", Some(120))?;
+        let rows = dimension(&params.rows, "rows", Some(32))?;
+        let session = uuid::Uuid::new_v4().to_string();
+        // Attribute before engine admission: losing an acknowledgement
+        // cannot make a running shell invisible to quiescence checks.
+        self.shells.lock().unwrap().insert(session.clone());
+        self.uncertain_shells
+            .lock()
+            .unwrap()
+            .insert(session.clone());
+        let result = self
+            .engine
+            .request(Command::Request {
+                method: "POST".into(),
+                path: "/sessions/spawn".into(),
+                payload: Some(
+                    json!({"session_id":session,"argv":[shell],"cwd":cwd,"cols":cols,"rows":rows}),
+                ),
+            })
+            .await;
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                if error
+                    .downcast_ref::<claudemon::daemon::embedded::CommandRejected>()
+                    .is_some()
+                {
+                    self.shells.lock().unwrap().remove(&session);
+                    self.uncertain_shells.lock().unwrap().remove(&session);
                 }
-                self.uncertain_shells.lock().unwrap().remove(&session);
-                Ok(json!({"sessionId":session}))
+                return Err(error);
             }
-            "sessions.attachTerminal" => {
-                self.attach(id(&params)?, caller.connection_id).await?;
-                Ok(json!({"ok":true}))
-            }
-            "sessions.terminalKeepalive" => {
-                let mut map = self.forwarders.lock().await;
-                let ok = map.get_mut(id(&params)?).is_some_and(|row| {
-                    if row.task.is_finished() {
-                        return false;
-                    }
-                    if let Some(deadline) = row.leases.get_mut(&caller.connection_id) {
-                        *deadline = Instant::now() + LEASE;
-                        true
-                    } else {
-                        false
-                    }
-                });
-                Ok(json!({"ok":ok}))
-            }
-            "sessions.detachTerminal" => {
-                let id = id(&params)?;
-                let mut map = self.forwarders.lock().await;
-                if let Some(row) = map.get_mut(id) {
-                    row.leases.remove(&caller.connection_id);
-                    if row.leases.is_empty() {
-                        let row = map.remove(id).unwrap();
-                        Self::stop_forwarder(row).await;
-                    }
-                }
-                Ok(json!({"ok":true}))
-            }
-            "sessions.terminalInput" => {
-                let id = id(&params)?;
-                let bytes = typed(&params, "bytesB64")?;
-                let data = typed(&params, "data")?;
-                let payload = if !bytes.is_empty() {
-                    base64::engine::general_purpose::STANDARD.decode(bytes)?;
-                    json!({"bytes_b64":bytes,"newline":false})
-                } else {
-                    json!({"text":data,"newline":false})
-                };
-                self.engine
-                    .request(Command::Request {
-                        method: "POST".into(),
-                        path: format!("/sessions/{id}/input"),
-                        payload: Some(payload),
-                    })
-                    .await?;
-                Ok(json!({"ok":true}))
-            }
-            "sessions.terminalResize" => {
-                let id = id(&params)?;
-                let cols = dimension(&params, "cols", None)?;
-                let rows = dimension(&params, "rows", None)?;
-                self.engine
-                    .request(Command::Request {
-                        method: "POST".into(),
-                        path: format!("/sessions/{id}/resize"),
-                        payload: Some(json!({"cols":cols,"rows":rows})),
-                    })
-                    .await?;
-                Ok(json!({"ok":true}))
-            }
-            _ => bail!("unknown terminal method"),
+        };
+        if result["session_id"] != session {
+            bail!(
+                "terminal spawn acknowledgement differs from pinned identity; outcome unknown, do not retry automatically"
+            );
         }
+        self.uncertain_shells.lock().unwrap().remove(&session);
+        Ok(json!({"sessionId":session}))
+    }
+    /// `sessions.attachTerminal`: lease the session's output to this caller.
+    pub async fn attach_viewer(&self, caller: Caller, params: TerminalTarget) -> Result<Value> {
+        self.attach(id(&params.session_id)?, caller.connection_id)
+            .await?;
+        Ok(json!({"ok":true}))
+    }
+    /// `sessions.terminalKeepalive`: renew this caller's lease.
+    pub async fn keepalive(&self, caller: Caller, params: TerminalTarget) -> Result<Value> {
+        let mut map = self.forwarders.lock().await;
+        let ok = map.get_mut(id(&params.session_id)?).is_some_and(|row| {
+            if row.task.is_finished() {
+                return false;
+            }
+            if let Some(deadline) = row.leases.get_mut(&caller.connection_id) {
+                *deadline = Instant::now() + LEASE;
+                true
+            } else {
+                false
+            }
+        });
+        Ok(json!({"ok":ok}))
+    }
+    /// `sessions.detachTerminal`: drop this caller's lease.
+    pub async fn detach(&self, caller: Caller, params: TerminalTarget) -> Result<Value> {
+        let id = id(&params.session_id)?;
+        let mut map = self.forwarders.lock().await;
+        if let Some(row) = map.get_mut(id) {
+            row.leases.remove(&caller.connection_id);
+            if row.leases.is_empty() {
+                let row = map.remove(id).unwrap();
+                Self::stop_forwarder(row).await;
+            }
+        }
+        Ok(json!({"ok":true}))
+    }
+    /// `sessions.terminalInput { sessionId, bytesB64? | data? }`.
+    pub async fn input(&self, params: TerminalInput) -> Result<Value> {
+        let id = id(&params.session_id)?;
+        let bytes = typed(&params.bytes_b64, "bytesB64")?;
+        let data = typed(&params.data, "data")?;
+        let payload = if !bytes.is_empty() {
+            base64::engine::general_purpose::STANDARD.decode(bytes)?;
+            json!({"bytes_b64":bytes,"newline":false})
+        } else {
+            json!({"text":data,"newline":false})
+        };
+        self.engine
+            .request(Command::Request {
+                method: "POST".into(),
+                path: format!("/sessions/{id}/input"),
+                payload: Some(payload),
+            })
+            .await?;
+        Ok(json!({"ok":true}))
+    }
+    /// `sessions.terminalResize { sessionId, cols, rows }`.
+    pub async fn resize(&self, params: TerminalResize) -> Result<Value> {
+        let id = id(&params.session_id)?;
+        let cols = dimension(&params.cols, "cols", None)?;
+        let rows = dimension(&params.rows, "rows", None)?;
+        self.engine
+            .request(Command::Request {
+                method: "POST".into(),
+                path: format!("/sessions/{id}/resize"),
+                payload: Some(json!({"cols":cols,"rows":rows})),
+            })
+            .await?;
+        Ok(json!({"ok":true}))
     }
 }
 async fn publish(
@@ -623,23 +699,77 @@ pub(crate) fn home(host: &crate::Options) -> PathBuf {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")))
 }
 
+/// Register one terminal method: the service-wide checks, then the typed
+/// parameters.
+#[track_caller]
+fn route<P, F, Fut>(
+    registrar: &mut crate::Registrar,
+    method: &'static str,
+    service: &Arc<Terminals>,
+    handler: F,
+) where
+    P: serde::de::DeserializeOwned + Send + 'static,
+    F: Fn(Arc<Terminals>, Caller, P) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value>> + Send + 'static,
+{
+    let service = service.clone();
+    registrar.handler(method, move |caller, params: Value| {
+        let call = service
+            .admit(&params)
+            .and_then(|()| parse::<P>(params))
+            .map(|params| handler(service.clone(), caller, params));
+        async move { call?.await }
+    });
+}
 pub(crate) fn install(registrar: &mut crate::Registrar, service: Arc<Terminals>) {
-    for method in [
-        "terminals.open",
-        "terminals.create",
-        "terminals.shells",
-        "sessions.attachTerminal",
-        "sessions.detachTerminal",
-        "sessions.terminalKeepalive",
-        "sessions.terminalInput",
-        "sessions.terminalResize",
-    ] {
-        let service = service.clone();
-        registrar.handler(method, move |caller, params| {
-            let service = service.clone();
-            async move { service.call(caller, method, params).await }
-        });
-    }
+    route(
+        registrar,
+        methods::TERMINALS_OPEN,
+        &service,
+        |s, _, p| async move { s.open(p).await },
+    );
+    route(
+        registrar,
+        methods::TERMINALS_CREATE,
+        &service,
+        |s, _, p| async move { s.create(p).await },
+    );
+    route(
+        registrar,
+        methods::TERMINALS_SHELLS,
+        &service,
+        |_, _, _: IgnoredAny| async { Ok(available_shells()) },
+    );
+    route(
+        registrar,
+        methods::SESSIONS_ATTACH_TERMINAL,
+        &service,
+        |s, c, p| async move { s.attach_viewer(c, p).await },
+    );
+    route(
+        registrar,
+        methods::SESSIONS_DETACH_TERMINAL,
+        &service,
+        |s, c, p| async move { s.detach(c, p).await },
+    );
+    route(
+        registrar,
+        methods::SESSIONS_TERMINAL_KEEPALIVE,
+        &service,
+        |s, c, p| async move { s.keepalive(c, p).await },
+    );
+    route(
+        registrar,
+        methods::SESSIONS_TERMINAL_INPUT,
+        &service,
+        |s, _, p| async move { s.input(p).await },
+    );
+    route(
+        registrar,
+        methods::SESSIONS_TERMINAL_RESIZE,
+        &service,
+        |s, _, p| async move { s.resize(p).await },
+    );
 }
 #[cfg(test)]
 mod tests {
@@ -885,7 +1015,7 @@ mod tests {
         assert!(resolve_shell("/tmp/caller-created-executable").is_err());
         #[cfg(unix)]
         assert_eq!(resolve_shell("/bin/sh").unwrap(), "/bin/sh");
-        assert!(dimension(&json!({"cols":-1}), "cols", None).is_err());
-        assert_eq!(dimension(&json!({}), "cols", Some(120)).unwrap(), 120);
+        assert!(dimension(&json!(-1), "cols", None).is_err());
+        assert_eq!(dimension(&Value::Null, "cols", Some(120)).unwrap(), 120);
     }
 }

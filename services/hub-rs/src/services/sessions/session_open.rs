@@ -39,19 +39,21 @@
 //! `kept_open` ids (unmarked), every live row, and every row stopped within the
 //! retired 24h window (marked ended unless kept), so nothing a user currently
 //! sees disappears.
+use crate::services::sessions::row::SessionRow;
 use crate::services::sessions::session_archive::SessionArchive;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     path::PathBuf,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
+use workspacer_kernel::methods;
 
 /// Upper bound on sidebar ids; past it the oldest ended entries go first,
 /// then the oldest overall.
@@ -142,7 +144,7 @@ enum Observation {
 
 fn classify(row: &Value, shells: &BTreeSet<String>) -> Observation {
     // A federated row belongs to its own hub's set.
-    if row["hub"].as_str().is_some_and(|h| !h.is_empty()) {
+    if SessionRow::new(row).is_remote() {
         return Observation::Neither;
     }
     let ctx = crate::services::sessions::roster::Ctx {
@@ -670,7 +672,7 @@ impl SessionOpen {
         self: &Arc<Self>,
         hub: Handle,
         terminals: Option<Arc<crate::services::sessions::terminals::Terminals>>,
-        rows: Arc<RwLock<BTreeMap<String, Value>>>,
+        rows: crate::services::Rows,
     ) {
         let open = self.clone();
         let task = tokio::spawn(async move {
@@ -685,7 +687,7 @@ impl SessionOpen {
         self: Arc<Self>,
         hub: Handle,
         terminals: Option<Arc<crate::services::sessions::terminals::Terminals>>,
-        raw: Arc<RwLock<BTreeMap<String, Value>>>,
+        raw: crate::services::Rows,
     ) -> Result<()> {
         let mut stopping = self.stop.subscribe();
         if *stopping.borrow() {
@@ -741,13 +743,13 @@ impl SessionOpen {
     async fn prime(
         self: &Arc<Self>,
         client: &crate::client::Client,
-        raw: &Arc<RwLock<BTreeMap<String, Value>>>,
+        raw: &crate::services::Rows,
         shells: &BTreeSet<String>,
     ) {
         let local: Vec<Value> = raw.read().unwrap().values().cloned().collect();
         let listed = match tokio::time::timeout(
             Duration::from_secs(10),
-            client.call("sessions.snapshots", json!({})),
+            client.call(methods::SESSIONS_SNAPSHOTS, json!({})),
         )
         .await
         {

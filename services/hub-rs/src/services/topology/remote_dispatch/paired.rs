@@ -22,6 +22,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
+use workspacer_kernel::methods;
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("")
 }
@@ -91,7 +92,7 @@ pub(crate) struct Paired {
     workflow: Arc<WorkflowRuntime>,
     library: Library,
     hub: Handle,
-    proxies: Arc<std::sync::RwLock<std::collections::BTreeMap<String, Value>>>,
+    proxies: crate::services::Rows,
     replacements: Option<Arc<crate::services::fleet::manager_replacements::ReplacementState>>,
     closing: AtomicBool,
     active: AtomicUsize,
@@ -155,7 +156,7 @@ impl Paired {
             self.routes
                 .forward(
                     &self.target.peer.name,
-                    "fleet.dispatchCapabilities",
+                    methods::FLEET_DISPATCH_CAPABILITIES,
                     Value::Null,
                 )
                 .await?,
@@ -212,7 +213,7 @@ impl Paired {
         }
         let mut decision = self
             .routes
-            .forward(&self.target.peer.name, "routing.select", wire)
+            .forward(&self.target.peer.name, methods::ROUTING_SELECT, wire)
             .await?;
         if decision["eligible"] == true
             && !caps.providers.iter().any(|provider| {
@@ -413,7 +414,7 @@ impl Paired {
                     .routes
                     .forward(
                         &self.target.peer.name,
-                        "sessions.snapshot",
+                        methods::SESSIONS_SNAPSHOT,
                         json!({"sessionId":record.session_id}),
                     )
                     .await
@@ -448,7 +449,7 @@ struct Source {
     admission: Option<Admission>,
     booked: AtomicBool,
     host: String,
-    proxies: Arc<std::sync::RwLock<std::collections::BTreeMap<String, Value>>>,
+    proxies: crate::services::Rows,
     hub: Handle,
 }
 impl Booking for Source {
@@ -514,7 +515,7 @@ impl Booking for Source {
             self.proxies
                 .write()
                 .unwrap()
-                .insert(self.session.clone(), proxy.clone());
+                .insert(self.session.clone().into(), proxy.clone());
             let mut event = crate::protocol::Event::new("agent.snapshot", "brain", proxy);
             event.hub = "@paired".into();
             self.hub.publish_wait(event).await?;
@@ -606,7 +607,7 @@ pub(crate) fn result_entry(
 pub(crate) async fn project_snapshot(
     record: &OriginRecord,
     snapshot: &Value,
-    proxies: &Arc<std::sync::RwLock<std::collections::BTreeMap<String, Value>>>,
+    proxies: &crate::services::Rows,
     workflow: Option<&WorkflowRuntime>,
     hub: &Handle,
 ) -> Result<()> {
@@ -652,7 +653,7 @@ pub(crate) async fn project_snapshot(
     proxies
         .write()
         .unwrap()
-        .insert(session.clone(), proxy.clone());
+        .insert(session.clone().into(), proxy.clone());
     let mut event = crate::protocol::Event::new("agent.snapshot", "brain", proxy);
     event.hub = "@paired".into();
     hub.publish_wait(event).await
@@ -660,7 +661,7 @@ pub(crate) async fn project_snapshot(
 
 pub(crate) async fn project_retained(
     record: &OriginRecord,
-    proxies: &Arc<std::sync::RwLock<std::collections::BTreeMap<String, Value>>>,
+    proxies: &crate::services::Rows,
     workflow: Option<&WorkflowRuntime>,
     hub: &Handle,
 ) -> Result<()> {
@@ -690,7 +691,7 @@ pub(crate) async fn project_retained(
 }
 pub(crate) async fn mark_offline(
     record: &OriginRecord,
-    proxies: &Arc<std::sync::RwLock<std::collections::BTreeMap<String, Value>>>,
+    proxies: &crate::services::Rows,
     hub: &Handle,
 ) -> Result<()> {
     let Some(session) = &record.local_session_id else {
@@ -698,7 +699,7 @@ pub(crate) async fn mark_offline(
     };
     let snapshot = {
         let mut rows = proxies.write().unwrap();
-        let Some(row) = rows.get_mut(session) else {
+        let Some(row) = rows.get_mut(session.as_str()) else {
             return Ok(());
         };
         row["connectionState"] = "offline".into();

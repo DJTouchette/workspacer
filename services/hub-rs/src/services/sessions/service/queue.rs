@@ -5,6 +5,7 @@
 use super::{Sessions, segment, send::MessageOutcome};
 use crate::protocol::Event;
 use crate::services::sessions::message_queue::{Delivery, Entry, QueueConflict, valid_id};
+use crate::services::sessions::row::SessionRow;
 use anyhow::{Result, anyhow, bail};
 use claudemon::session::Delivery as SendDelivery;
 use serde_json::{Value, json};
@@ -49,13 +50,17 @@ impl Sessions {
     /// session's queue lock, which delivery also holds.
     pub(super) async fn queue_call(&self, method: &str, params: Value) -> Result<Value> {
         let id = segment(params["sessionId"].as_str().unwrap_or(""))?.to_owned();
-        if self.remote_proxies.read().unwrap().contains_key(&id)
+        if self
+            .remote_proxies
+            .read()
+            .unwrap()
+            .contains_key(id.as_str())
             || self
                 .rows
                 .read()
                 .unwrap()
-                .get(&id)
-                .is_some_and(|row| row["hub"].as_str().is_some_and(|hub| !hub.is_empty()))
+                .get(id.as_str())
+                .is_some_and(|row| SessionRow::new(row).is_remote())
         {
             bail!("queue messages for a remote session on its owning hub");
         }
@@ -73,7 +78,7 @@ impl Sessions {
                         "queued messages cannot carry images or attachments; send them with agents.sendMessage"
                     );
                 }
-                if !self.rows.read().unwrap().contains_key(&id) {
+                if !self.rows.read().unwrap().contains_key(id.as_str()) {
                     bail!("unknown session");
                 }
                 let entry = self.queue.add(&id, text_param(&params, "text")?).await?;
@@ -118,7 +123,7 @@ impl Sessions {
                     Some(_) => bail!("delivery must be 'steer' or 'now'"),
                 };
                 let entry = entry_param(&params)?.to_owned();
-                let row = self.rows.read().unwrap().get(&id).cloned();
+                let row = self.rows.read().unwrap().get(id.as_str()).cloned();
                 self.queue
                     .send_now(&id, &entry, row.as_ref(), |entry| {
                         self.deliver(&id, entry, delivery)
@@ -235,7 +240,7 @@ impl Sessions {
             .iter()
             .filter_map(|row| row["session_id"].as_str().map(str::to_owned))
             .collect();
-        keep.extend(self.rows.read().unwrap().keys().cloned());
+        keep.extend(self.rows.read().unwrap().keys().map(ToString::to_string));
         if let Some(lifecycle) = &self.lifecycle {
             keep.extend(lifecycle.session_ids());
         }
@@ -264,7 +269,7 @@ impl Sessions {
                     // Re-observing the current row runs the stale-turn
                     // fallback and kicks any session that may now send.
                     for id in self.queue.pending_sessions() {
-                        let row = self.rows.read().unwrap().get(&id).cloned();
+                        let row = self.rows.read().unwrap().get(id.as_str()).cloned();
                         if let Some(row) = row {
                             self.queue.observe(&row);
                         }

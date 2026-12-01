@@ -53,6 +53,7 @@ type Handler = Arc<dyn Fn(Caller, Value) -> BoxFuture<'static, Result<Value>> + 
 #[cfg(any(test, feature = "test-support"))]
 pub type AfterServices = Arc<dyn Fn(&mut Registrar, &mut crate::services::Services) + Send + Sync>;
 
+pub(crate) mod params;
 mod registrar;
 pub use registrar::Registrar;
 
@@ -110,8 +111,8 @@ pub struct Options {
     pub event_buffer: usize,
     /// The hub's session projection and the paired-worker projections. The
     /// host may seed or observe them; `Services` shares these same maps.
-    pub(crate) session_snapshots: Arc<std::sync::RwLock<BTreeMap<String, Value>>>,
-    pub(crate) remote_proxy_snapshots: Arc<std::sync::RwLock<BTreeMap<String, Value>>>,
+    pub(crate) session_snapshots: crate::services::sessions::row::Rows,
+    pub(crate) remote_proxy_snapshots: crate::services::sessions::row::Rows,
     /// Live controls the engine acknowledged, shared the same way.
     pub(crate) confirmed_controls: Arc<crate::services::sessions::live_controls::ConfirmedControls>,
     /// Injected in place of the service the hub would build (fixtures).

@@ -7,8 +7,10 @@
 //! records the Workspacer label on the launch record (so every client shows
 //! it) and, for a live Codex session, also names the Codex thread.
 use super::{Sessions, segment};
+use crate::services::sessions::row::SessionRow;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
+use workspacer_kernel::Provider;
 
 /// Longest label `agents.rename` accepts.
 const MAX_NAME: usize = 200;
@@ -71,13 +73,17 @@ pub(super) fn review_target(target: &Value) -> Result<Value> {
 impl Sessions {
     pub(super) async fn codex_call(&self, method: &str, params: Value) -> Result<Value> {
         let id = segment(params["sessionId"].as_str().unwrap_or(""))?.to_owned();
-        if self.remote_proxies.read().unwrap().contains_key(&id)
+        if self
+            .remote_proxies
+            .read()
+            .unwrap()
+            .contains_key(id.as_str())
             || self
                 .rows
                 .read()
                 .unwrap()
-                .get(&id)
-                .is_some_and(|row| row["hub"].as_str().is_some_and(|hub| !hub.is_empty()))
+                .get(id.as_str())
+                .is_some_and(|row| SessionRow::new(row).is_remote())
         {
             bail!("{method} for a remote session runs on its owning hub");
         }
@@ -156,7 +162,7 @@ impl Sessions {
             .ok_or_else(|| anyhow!("this session has no Workspacer launch record to name"))?;
         lifecycle.note_label(id, name).await?;
         let codex =
-            row["provider"] == "codex" && !crate::services::sessions::agent_ops::ended(&row);
+            SessionRow::new(&row).provider() == Provider::Codex && !SessionRow::new(&row).ended();
         let thread = if codex {
             match self
                 .request(
@@ -196,7 +202,7 @@ impl Sessions {
         let Some(row) = row.map(|r| self.enrich(r)) else {
             return;
         };
-        if row["provider"] != "codex"
+        if SessionRow::new(&row).provider() != Provider::Codex
             || crate::services::sessions::agent_ops::ended(&row)
             || row["thread_name"].as_str().is_some_and(|n| !n.is_empty())
         {

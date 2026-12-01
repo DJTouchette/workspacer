@@ -1,0 +1,830 @@
+//! The session service's bus methods: one typed handler per method, each with
+//! its parameters as a `Deserialize` struct.
+//!
+//! Every call runs `params::validate` on the raw parameters first (its
+//! messages are the bus contract), then parses them leniently (see
+//! `runtime::params`): a missing or wrongly typed optional field reads as
+//! absent, exactly as the old `params["x"].as_str()` indexing did.
+use super::{Sessions, params, segment, send, snapshots};
+use crate::Registrar;
+use crate::runtime::params::{lenient, parse};
+use anyhow::{Result, anyhow, bail};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use workspacer_kernel::{SessionId, methods};
+
+/// Register one session-service method.
+#[track_caller]
+fn route<P, F, Fut>(
+    registrar: &mut Registrar,
+    method: &'static str,
+    service: &Arc<Sessions>,
+    handler: F,
+) where
+    P: DeserializeOwned + Send + 'static,
+    F: Fn(Arc<Sessions>, P) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value>> + Send + 'static,
+{
+    let service = service.clone();
+    registrar.handler(method, move |_, mut raw: Value| {
+        let call = params::validate(method, &mut raw)
+            .and_then(|()| parse::<P>(raw))
+            .map(|params| handler(service.clone(), params));
+        async move { call?.await }
+    });
+}
+
+pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
+    route(registrar, methods::AGENTS_CLOSE, service, Sessions::close);
+    route(
+        registrar,
+        methods::AGENTS_ORPHANS,
+        service,
+        Sessions::orphans,
+    );
+    route(
+        registrar,
+        methods::AGENTS_REPARENT,
+        service,
+        Sessions::reparent_to,
+    );
+    route(registrar, methods::AGENTS_LIST, service, Sessions::list);
+    route(
+        registrar,
+        methods::SESSIONS_SNAPSHOTS,
+        service,
+        Sessions::list,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_SNAPSHOT,
+        service,
+        Sessions::snapshot,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_TRANSCRIPT,
+        service,
+        Sessions::transcript,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_CONVERSATION,
+        service,
+        Sessions::conversation,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_SUBAGENT_CONVERSATION,
+        service,
+        Sessions::subagent_conversation,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_TASK_OUTPUT,
+        service,
+        Sessions::task_output,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_TASK_STOP,
+        service,
+        Sessions::task_stop,
+    );
+    route(
+        registrar,
+        methods::AGENTS_SEND_MESSAGE,
+        service,
+        Sessions::send,
+    );
+    route(
+        registrar,
+        methods::CLAUDE_APPROVE,
+        service,
+        Sessions::approve,
+    );
+    route(registrar, methods::CLAUDE_ANSWER, service, Sessions::answer);
+    route(registrar, methods::CLAUDE_SIGNAL, service, Sessions::signal);
+    route(registrar, methods::CLAUDE_GATE, service, Sessions::gate);
+    route(
+        registrar,
+        methods::CLAUDE_COMPACT,
+        service,
+        Sessions::compact,
+    );
+    route(
+        registrar,
+        methods::CLAUDE_REWIND_FILES,
+        service,
+        Sessions::rewind_files,
+    );
+    route(registrar, methods::CLAUDE_REVERT, service, Sessions::revert);
+    route(
+        registrar,
+        methods::SESSIONS_MCP_STATUS,
+        service,
+        Sessions::mcp_status,
+    );
+    route(
+        registrar,
+        methods::CLAUDE_MCP_RECONNECT,
+        service,
+        Sessions::mcp_reconnect,
+    );
+    route(
+        registrar,
+        methods::CLAUDE_SET_FAST_MODE,
+        service,
+        Sessions::set_fast_mode,
+    );
+}
+
+/// The session id a method names, as one safe URL path segment.
+pub(super) fn session(id: &Option<SessionId>) -> Result<&str> {
+    segment(id.as_ref().map_or("", SessionId::as_str))
+}
+
+/// No parameters (anything sent is ignored).
+#[derive(Deserialize)]
+pub(super) struct NoParams {}
+
+/// `{ sessionId }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Target {
+    #[serde(deserialize_with = "lenient")]
+    pub(super) session_id: Option<SessionId>,
+}
+
+/// `agents.reparent { fromSessionId, toSessionId }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Reparent {
+    #[serde(deserialize_with = "lenient")]
+    pub(super) from_session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    pub(super) to_session_id: Option<SessionId>,
+}
+
+/// `sessions.transcript { sessionId, cwd? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Transcript {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<String>,
+}
+
+/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Conversation {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    since_seq: Option<i64>,
+    #[serde(deserialize_with = "lenient")]
+    limit: Option<u64>,
+    #[serde(deserialize_with = "lenient")]
+    before_seq: Option<u64>,
+    #[serde(deserialize_with = "lenient")]
+    result_chars: Option<u64>,
+}
+
+impl Conversation {
+    /// claudemon `/conversation` query for `sinceSeq` / `limit`. `limit` asks
+    /// for the newest N items; the reply's `window_first_seq` says whether
+    /// older retained items remain. `beforeSeq` pages back: the `limit` items
+    /// older than that sequence. `resultChars` clips each tool result and
+    /// command output in the reply, for a client that would only discard the
+    /// rest.
+    fn query(&self) -> String {
+        query([
+            self.since_seq.map(|since| format!("since={since}")),
+            self.limit
+                .filter(|limit| *limit > 0)
+                .map(|limit| format!("limit={limit}")),
+            self.before_seq.map(|before| format!("before={before}")),
+            self.result_chars
+                .filter(|chars| *chars > 0)
+                .map(|chars| format!("result_chars={chars}")),
+        ])
+    }
+}
+
+/// `sessions.subagentConversation { sessionId, agentId }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct SubagentConversation {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    agent_id: Option<String>,
+}
+
+/// `sessions.taskOutput { sessionId, taskId, offset?, maxBytes?, source? }`
+/// and `sessions.taskStop { sessionId, taskId }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Task {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    task_id: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    source: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    offset: Option<u64>,
+    #[serde(deserialize_with = "lenient")]
+    max_bytes: Option<u64>,
+}
+
+impl Task {
+    /// A background-task id as claudemon mints them (short alphanumerics). It
+    /// becomes one URL path segment, so anything else is refused here.
+    fn segment(&self) -> Result<&str> {
+        let id = self.task_id.as_deref().unwrap_or("");
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            bail!("invalid task identifier");
+        }
+        Ok(id)
+    }
+
+    /// claudemon task-output query for `offset` (resume a follow) / `maxBytes`
+    /// / `source` (`redirect`: the file the command redirects into).
+    fn output_query(&self) -> String {
+        query([
+            self.source
+                .as_deref()
+                .filter(|s| *s == "redirect")
+                .map(|s| format!("source={s}")),
+            self.offset.map(|o| format!("offset={o}")),
+            self.max_bytes
+                .filter(|m| *m > 0)
+                .map(|m| format!("max={m}")),
+        ])
+    }
+}
+
+fn query<const N: usize>(parts: [Option<String>; N]) -> String {
+    let query: Vec<String> = parts.into_iter().flatten().collect();
+    if query.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", query.join("&"))
+    }
+}
+
+/// `agents.sendMessage { sessionId, text, delivery?, images?, fromSessionId? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct SendMessage {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    text: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    delivery: Option<String>,
+    images: Value,
+    #[serde(deserialize_with = "lenient")]
+    from_session_id: Option<SessionId>,
+}
+
+/// `claude.approve { sessionId, decision, reason?, alwaysOption?, requestId? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Approve {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    decision: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    reason: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    always_option: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    request_id: Option<String>,
+}
+
+/// `claude.answer { sessionId, option? | text? | answers? , … }`. The rest of
+/// the parameters are forwarded to a structural answer as they came.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Answer {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    option: Option<i64>,
+    #[serde(deserialize_with = "lenient")]
+    text: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    answers: Option<Vec<Value>>,
+}
+
+/// `claude.signal { sessionId, signal }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Signal {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    signal: Option<String>,
+}
+
+/// `claude.gate { sessionId, on? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Gate {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    on: Option<bool>,
+}
+
+/// `claude.compact { sessionId, instructions? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Compact {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    instructions: Option<String>,
+}
+
+/// `claude.rewindFiles { sessionId, userMessageId, preview? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RewindFiles {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    /// Forwarded as sent (validated as non-empty text).
+    user_message_id: Value,
+    #[serde(deserialize_with = "lenient")]
+    preview: Option<bool>,
+}
+
+/// `claude.revert { sessionId, userMessageId | beforeTurnId }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Revert {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    user_message_id: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    before_turn_id: Option<String>,
+}
+
+/// `claude.mcpReconnect { sessionId, server }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct McpReconnect {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    server: Option<String>,
+}
+
+/// `claude.setFastMode { sessionId, enabled }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct SetFastMode {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    enabled: Option<bool>,
+}
+
+fn non_empty(text: &Option<String>) -> Option<&str> {
+    text.as_deref().filter(|s| !s.is_empty())
+}
+
+fn root(id: &str) -> String {
+    format!("/sessions/{id}")
+}
+
+impl Sessions {
+    async fn orphans(self: Arc<Self>, _: NoParams) -> Result<Value> {
+        let mut rows: Vec<_> = self
+            .rows
+            .read()
+            .unwrap()
+            .values()
+            .cloned()
+            .map(|r| self.enrich(r))
+            .collect();
+        rows.extend(self.dismissals.tombstones());
+        Ok(crate::services::sessions::agent_ops::orphans(&rows))
+    }
+
+    async fn close(self: Arc<Self>, params: Target) -> Result<Value> {
+        self.close_agent(&params).await
+    }
+
+    async fn reparent_to(self: Arc<Self>, params: Reparent) -> Result<Value> {
+        self.reparent(&params).await
+    }
+
+    async fn list(self: Arc<Self>, _: NoParams) -> Result<Value> {
+        Ok(self.listed_rows())
+    }
+
+    async fn snapshot(self: Arc<Self>, params: Target) -> Result<Value> {
+        // A remote proxy row answers for its id as sent, before validation.
+        let raw = params.session_id.as_ref().map_or("", SessionId::as_str);
+        if let Some(row) = self.remote_proxies.read().unwrap().get(raw).cloned() {
+            return Ok(row);
+        }
+        let id = session(&params.session_id)?;
+        if let Some(row) = self.rows.read().unwrap().get(id).cloned() {
+            return Ok(self.enrich(row));
+        }
+        Ok(self.enrich(snapshots::compat(
+            self.request("GET", root(id), None).await?,
+        )))
+    }
+
+    async fn transcript(self: Arc<Self>, params: Transcript) -> Result<Value> {
+        let mut path = format!("{}/transcript", root(session(&params.session_id)?));
+        if let Some(cwd) = non_empty(&params.cwd) {
+            path.push('?');
+            path.push_str(
+                &url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("cwd", cwd)
+                    .finish(),
+            );
+        }
+        self.request("GET", path, None).await
+    }
+
+    async fn conversation(self: Arc<Self>, params: Conversation) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let path = format!("{root}/conversation{}", params.query());
+        self.request("GET", path, None).await
+    }
+
+    async fn subagent_conversation(self: Arc<Self>, params: SubagentConversation) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let agent = segment(params.agent_id.as_deref().unwrap_or(""))?;
+        self.request(
+            "GET",
+            format!("{root}/subagents/{agent}/conversation"),
+            None,
+        )
+        .await
+    }
+
+    /// A background task's log, read by claudemon from the CLI-named output
+    /// file of THAT task on THAT session. The caller names ids only;
+    /// claudemon resolves (and confines) the path.
+    async fn task_output(self: Arc<Self>, params: Task) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let task = params.segment()?;
+        self.request(
+            "GET",
+            format!("{root}/tasks/{task}/output{}", params.output_query()),
+            None,
+        )
+        .await
+    }
+
+    /// Stop one background task through the CLI's own `stop_task` control
+    /// request; claudemon returns the CLI's verdict.
+    async fn task_stop(self: Arc<Self>, params: Task) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let task = params.segment()?;
+        self.request("POST", format!("{root}/tasks/{task}/stop"), Some(json!({})))
+            .await
+    }
+
+    async fn send(self: Arc<Self>, params: SendMessage) -> Result<Value> {
+        let id = session(&params.session_id)?;
+        // Validated in `params`; absent (or null) is a plain steer.
+        let delivery = params
+            .delivery
+            .as_deref()
+            .and_then(claudemon::session::Delivery::from_wire)
+            .unwrap_or_default();
+        // Uploads only: anything else is refused before a send.
+        let images = send::confined_images_off_thread(&params.images).await?;
+        self.send_message(
+            id,
+            params.text.as_deref(),
+            delivery,
+            params.from_session_id.as_ref().map(SessionId::as_str),
+            None,
+            &images,
+        )
+        .await
+        .into_result()
+    }
+
+    async fn approve(self: Arc<Self>, params: Approve) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let decision = non_empty(&params.decision).ok_or_else(|| {
+            anyhow!("claude.approve requires {{ sessionId, decision: 'yes'|'no'|'always' }}")
+        })?;
+        let mut payload = json!({"decision":decision});
+        if let Some(reason) = non_empty(&params.reason) {
+            payload["reason"] = reason.into();
+        }
+        // `alwaysOption`: the `pendingApproval.alwaysOptions[].id` the user
+        // picked — only with `decision:"yes"`, so the legacy `"always"` can
+        // never be widened into a session grant. `requestId`: the card the
+        // user saw (`pendingRequestId`). claudemon refuses either when the
+        // card on screen differs.
+        if let Some(option) = non_empty(&params.always_option) {
+            if decision != "yes" {
+                bail!("claude.approve alwaysOption requires decision 'yes'");
+            }
+            payload["alwaysOption"] = option.into();
+        }
+        if let Some(request) = non_empty(&params.request_id) {
+            payload["requestId"] = request.into();
+        }
+        self.request("POST", format!("{root}/approve"), Some(payload))
+            .await?;
+        Ok(json!({"ok":true}))
+    }
+
+    async fn signal(self: Arc<Self>, params: Signal) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let signal = non_empty(&params.signal)
+            .ok_or_else(|| anyhow!("claude.signal requires {{ sessionId, signal }}"))?;
+        let reply = self
+            .request(
+                "POST",
+                format!("{root}/signal"),
+                Some(json!({"signal":signal})),
+            )
+            .await?;
+        Ok(signal_result(&reply))
+    }
+
+    /// Refresh the session's MCP server list from the provider (Claude
+    /// `mcp_status`, Codex `mcpServerStatus/list`); the snapshot's
+    /// `mcpServers` follows.
+    async fn mcp_status(self: Arc<Self>, params: Target) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let reply = self
+            .request("POST", format!("{root}/mcp-status"), Some(json!({})))
+            .await?;
+        Ok(json!({"ok":true,"mcpServers":reply["mcp_servers"]}))
+    }
+
+    async fn mcp_reconnect(self: Arc<Self>, params: McpReconnect) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let server = non_empty(&params.server)
+            .ok_or_else(|| anyhow!("claude.mcpReconnect requires {{ sessionId, server }}"))?;
+        self.request(
+            "POST",
+            format!("{root}/mcp-reconnect"),
+            Some(json!({"server":server})),
+        )
+        .await?;
+        Ok(json!({"ok":true,"server":server}))
+    }
+
+    /// `ok` is the CLI accepting the setting; whether fast mode is ON is the
+    /// snapshot's `fastMode`, as the CLI reports it.
+    async fn set_fast_mode(self: Arc<Self>, params: SetFastMode) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let enabled = params
+            .enabled
+            .ok_or_else(|| anyhow!("claude.setFastMode requires {{ sessionId, enabled }}"))?;
+        self.request(
+            "POST",
+            format!("{root}/fast-mode"),
+            Some(json!({"enabled":enabled})),
+        )
+        .await?;
+        Ok(json!({"ok":true,"enabled":enabled}))
+    }
+
+    async fn gate(self: Arc<Self>, params: Gate) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        self.request(
+            "POST",
+            format!("{root}/gate"),
+            Some(json!({"on":params.on.unwrap_or(false)})),
+        )
+        .await
+    }
+
+    // Conversation-history controls, carried out by the session's own driver
+    // through its provider's protocol; claudemon answers `{ok, result}` with
+    // the provider's own result object. The two "go back" actions are
+    // distinct on purpose: rewindFiles restores FILES to a user message
+    // (Claude), revert drops TURNS (Codex).
+
+    async fn compact(self: Arc<Self>, params: Compact) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let mut payload = json!({});
+        if let Some(text) = non_empty(&params.instructions) {
+            payload["instructions"] = json!(text);
+        }
+        self.request("POST", format!("{root}/compact"), Some(payload))
+            .await
+    }
+
+    async fn rewind_files(self: Arc<Self>, params: RewindFiles) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        self.request(
+            "POST",
+            format!("{root}/rewind-files"),
+            Some(json!({
+                "user_message_id": params.user_message_id,
+                "dry_run": params.preview.unwrap_or(false),
+            })),
+        )
+        .await
+    }
+
+    async fn revert(self: Arc<Self>, params: Revert) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let mut payload = json!({});
+        for (wire, id) in [
+            ("user_message_id", &params.user_message_id),
+            ("before_turn_id", &params.before_turn_id),
+        ] {
+            if let Some(id) = non_empty(id) {
+                payload[wire] = json!(id);
+            }
+        }
+        self.request("POST", format!("{root}/revert"), Some(payload))
+            .await
+    }
+
+    async fn answer(self: Arc<Self>, raw: Value) -> Result<Value> {
+        let params: Answer = parse(raw.clone())?;
+        let root = root(session(&params.session_id)?);
+        let answers = params.answers.as_ref();
+        if params.option.is_none() && params.text.is_none() && answers.is_none_or(Vec::is_empty) {
+            bail!("claude.answer requires one of {{ option, text, answers }}");
+        }
+        let row = self.request("GET", root.clone(), None).await?;
+        // An MCP server's question on a PTY session is parked by the engine
+        // itself (it holds the CLI's `Elicitation` hook open and answers
+        // through it), so it is answered structurally like a stream card.
+        // Typing the answers into the terminal instead submitted them as
+        // prompts and left the MCP server waiting. Only the engine sets the
+        // per-question mark.
+        let elicitation = row["pending"]["questions"]
+            .as_array()
+            .is_some_and(|questions| {
+                !questions.is_empty()
+                    && questions
+                        .iter()
+                        .all(|q| q["elicitation"].as_str().is_some_and(|s| !s.is_empty()))
+            });
+        if row["transport"] == "stream" || elicitation {
+            let mut payload = raw;
+            if let Some(payload) = payload.as_object_mut() {
+                payload.remove("sessionId");
+            }
+            self.request("POST", format!("{root}/answer"), Some(payload))
+                .await?;
+        } else {
+            let texts = if let Some(option) = params.option {
+                vec![option.to_string()]
+            } else if let Some(text) = params.text {
+                vec![text]
+            } else {
+                answers
+                    .unwrap()
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| anyhow!("answer must be text"))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
+            for text in texts {
+                self.request(
+                    "POST",
+                    format!("{root}/input"),
+                    Some(json!({"text":format!("{text}\r"), "newline": false})),
+                )
+                .await?;
+            }
+        }
+        Ok(json!({"ok":true}))
+    }
+}
+
+/// `claude.signal`'s result: `{ok}`, plus the interrupt receipt a Claude
+/// stream SIGINT reports — `interrupt: {supported, stillQueued, cancelled}`
+/// (uuids of OUR messages; `stillQueued` ones run after the interrupt and must
+/// never be resent), or `interrupt: null` when the CLI sent none in time.
+fn signal_result(reply: &Value) -> Value {
+    let mut result = json!({"ok":true});
+    match reply.get("interrupt") {
+        Some(Value::Object(receipt)) => {
+            result["interrupt"] = json!({
+                "supported": receipt.get("supported").cloned().unwrap_or(json!(false)),
+                "stillQueued": receipt.get("still_queued").cloned().unwrap_or(json!([])),
+                "cancelled": receipt.get("cancelled").cloned().unwrap_or(json!([])),
+            });
+        }
+        Some(Value::Null) => result["interrupt"] = Value::Null,
+        _ => {}
+    }
+    if let Some(error) = reply.get("interrupt_error").filter(|e| !e.is_null()) {
+        result["interruptError"] = error.clone();
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(params: Value) -> Task {
+        parse(params).unwrap()
+    }
+
+    #[test]
+    fn signal_results_carry_the_interrupt_receipt_in_camel_case() {
+        assert_eq!(
+            signal_result(&json!({"ok":true,"signal":"SIGTERM"})),
+            json!({"ok":true})
+        );
+        assert_eq!(
+            signal_result(
+                &json!({"ok":true,"interrupt":{"supported":true,"still_queued":["u1"],"cancelled":[]}})
+            ),
+            json!({"ok":true,"interrupt":{"supported":true,"stillQueued":["u1"],"cancelled":[]}})
+        );
+        assert_eq!(
+            signal_result(&json!({"ok":true,"interrupt":null,"interrupt_error":"no"})),
+            json!({"ok":true,"interrupt":null,"interruptError":"no"})
+        );
+    }
+
+    #[test]
+    fn task_ids_are_one_plain_segment() {
+        assert_eq!(
+            task(json!({"taskId":"bgznz35pp"})).segment().unwrap(),
+            "bgznz35pp"
+        );
+        for bad in [
+            json!({}),
+            json!({"taskId":""}),
+            json!({"taskId":"../x"}),
+            json!({"taskId":"a/b"}),
+            json!({"taskId":"a.b"}),
+            json!({"taskId":7}),
+            json!({"taskId":"a".repeat(65)}),
+        ] {
+            assert!(task(bad.clone()).segment().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn forwards_offset_and_max() {
+        let query = |params| task(params).output_query();
+        assert_eq!(query(json!({})), "");
+        assert_eq!(query(json!({"offset":0})), "?offset=0");
+        assert_eq!(
+            query(json!({"offset":9,"maxBytes":4096})),
+            "?offset=9&max=4096"
+        );
+        assert_eq!(query(json!({"maxBytes":0})), "");
+        assert_eq!(
+            query(json!({"source":"redirect","offset":4})),
+            "?source=redirect&offset=4"
+        );
+        assert_eq!(query(json!({"source":"task"})), "");
+    }
+
+    #[test]
+    fn forwards_since_and_limit() {
+        let conversation_query =
+            |params: &Value| parse::<Conversation>(params.clone()).unwrap().query();
+        assert_eq!(conversation_query(&json!({})), "");
+        assert_eq!(conversation_query(&json!({"sinceSeq":4})), "?since=4");
+        assert_eq!(conversation_query(&json!({"limit":200})), "?limit=200");
+        assert_eq!(
+            conversation_query(&json!({"sinceSeq":4,"limit":200})),
+            "?since=4&limit=200"
+        );
+        assert_eq!(conversation_query(&json!({"limit":0})), "");
+        assert_eq!(
+            conversation_query(&json!({"limit":200,"resultChars":4000})),
+            "?limit=200&result_chars=4000"
+        );
+        assert_eq!(conversation_query(&json!({"resultChars":0})), "");
+        assert_eq!(
+            conversation_query(&json!({"beforeSeq":41,"limit":200,"resultChars":4000})),
+            "?limit=200&before=41&result_chars=4000"
+        );
+    }
+}

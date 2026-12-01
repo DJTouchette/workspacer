@@ -3,6 +3,7 @@ use anyhow::{Result, bail};
 use futures_util::future::{BoxFuture, join_all};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
+use workspacer_kernel::methods;
 type Read = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Value>> + Send + Sync>;
 pub(super) async fn call(client: &Client, params: Value, session: &str) -> Result<Value> {
     let client = client.clone();
@@ -11,7 +12,7 @@ pub(super) async fn call(client: &Client, params: Value, session: &str) -> Resul
         session,
         Arc::new(move |params| {
             let client = client.clone();
-            Box::pin(async move { client.call("fleetWorkflows.request", params).await })
+            Box::pin(async move { client.call(methods::FLEET_WORKFLOWS_REQUEST, params).await })
         }),
     )
     .await

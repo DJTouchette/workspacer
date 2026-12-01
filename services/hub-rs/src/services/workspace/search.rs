@@ -9,12 +9,12 @@ use std::{
     time::Duration,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
+use workspacer_kernel::methods;
 
 pub(crate) fn install(registrar: &mut Registrar) {
-    registrar.handler(
-        "search.project",
-        |_, params| async move { search(params).await },
-    );
+    registrar.handler(methods::SEARCH_PROJECT, |_, params| async move {
+        search(params).await
+    });
 }
 pub struct Collector {
     cwd: PathBuf,

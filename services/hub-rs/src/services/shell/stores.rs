@@ -1,13 +1,16 @@
 use crate::Registrar;
+use crate::runtime::params::{lenient, parse};
 use crate::services::{
     platform::paths, shell::config::atomic_bytes, shell::layout::scrub_saved_document,
 };
 use anyhow::{Result, bail};
+use serde::{Deserialize, de::IgnoredAny as Ignored};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+use workspacer_kernel::methods;
 mod yaml_strings;
 
 pub fn slug(input: &str, variant: &str) -> String {
@@ -64,6 +67,42 @@ fn now_iso() -> String {
         now.millisecond()
     )
 }
+/// `layouts.save { name?, id?, agents? }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct SaveLayout {
+    #[serde(deserialize_with = "lenient")]
+    pub name: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    pub id: Option<String>,
+    pub agents: Value,
+}
+/// `layouts.delete { id }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct LayoutId {
+    #[serde(deserialize_with = "lenient")]
+    pub id: Option<String>,
+}
+/// `sessions.load` / `sessions.delete { filename }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct SessionFile {
+    #[serde(deserialize_with = "lenient")]
+    pub filename: Option<String>,
+}
+/// `sessions.save { name?, agents?, activeAgentId?, tabs?, activeTabId? }`:
+/// the agent-scoped form when `agents` is an array, else the legacy tabs.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SaveSession {
+    #[serde(deserialize_with = "lenient")]
+    pub name: Option<String>,
+    pub agents: Value,
+    pub active_agent_id: Value,
+    pub tabs: Value,
+    pub active_tab_id: Value,
+}
 pub struct Stores {
     directory: PathBuf,
     lock: Mutex<()>,
@@ -93,95 +132,127 @@ impl Stores {
             .and_then(|bytes| serde_yaml::from_slice::<Value>(&bytes).ok())
             .filter(|v| v.is_object() || v.is_null())
     }
+    /// In-process dispatch by bus method name (tests and tools). The bus
+    /// registers each typed handler directly (see [`install`]).
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
-        let _lock = self.lock.lock().unwrap();
         match method {
-            "layouts.list" => Ok(Value::Array(self.list(true))),
-            "sessions.list" => Ok(Value::Array(self.list(false))),
-            "layouts.save" => {
-                let input = &params;
-                let name = input["name"].as_str().unwrap_or("").trim();
-                let id = input["id"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| slug(name, "layout"));
-                let path = self.layout_path(&id)?;
-                let id = slug(&id, "layout");
-                let mut layout = json!({"id":id,"name":if name.is_empty(){id.as_str()}else{name},"createdAt":now_iso(),"agents":input.get("agents").filter(|v|!v.is_null()).cloned().unwrap_or(json!([]))});
-                scrub_saved_document(&mut layout);
-                atomic_bytes(&path, &yaml_strings::encode(&layout, "createdAt")?)?;
-                Ok(layout)
-            }
-            "layouts.delete" => {
-                let id = params["id"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("layouts.delete requires {{ id }}"))?;
-                if let Ok(path) = self.layout_path(id) {
-                    let _ = std::fs::remove_file(path);
-                }
-                Ok(json!({"ok":true}))
-            }
-            "sessions.load" | "sessions.delete" => {
-                let name = params["filename"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("{method} requires {{ filename }}"))?;
-                let path = paths::selected_path(&self.folder("sessions"), name);
-                if method == "sessions.load" {
-                    return Ok(path
-                        .ok()
-                        .and_then(|p| Self::read(&p))
-                        .unwrap_or(Value::Null));
-                }
-                if let Ok(path) = path {
-                    let _ = std::fs::remove_file(path);
-                }
-                Ok(json!({"ok":true}))
-            }
-            "sessions.save" => {
-                let name = params["name"].as_str().unwrap_or("");
-                let base = slug(name, "session");
-                let mut filename = format!("{base}.yaml");
-                let mut index = 2;
-                let path = loop {
-                    let path = paths::selected_path(&self.folder("sessions"), &filename)?;
-                    match std::fs::read(&path) {
-                        Err(_) => break path,
-                        Ok(bytes) => {
-                            if serde_yaml::from_slice::<Value>(&bytes)
-                                .is_ok_and(|v| v["name"] == name)
-                            {
-                                break path;
-                            }
-                        }
-                    }
-                    filename = format!("{base}-{index}.yaml");
-                    index += 1;
-                };
-                let mut data = json!({"name":name,"timestamp":now_iso(),"schemaVersion":1});
-                if params["agents"].is_array() {
-                    data["agents"] = params["agents"].clone();
-                    if !params["activeAgentId"].is_null() {
-                        data["activeAgentId"] = params["activeAgentId"].clone();
-                    }
-                    scrub_saved_document(&mut data);
-                } else {
-                    data["tabs"] = params
-                        .get("tabs")
-                        .filter(|v| !v.is_null())
-                        .cloned()
-                        .unwrap_or(json!([]));
-                    if !params["activeTabId"].is_null() {
-                        data["activeTabId"] = params["activeTabId"].clone();
-                    }
-                }
-                atomic_bytes(&path, &yaml_strings::encode(&data, "timestamp")?)?;
-                Ok(json!(filename))
-            }
+            methods::LAYOUTS_LIST => Ok(self.list_layouts()),
+            methods::SESSIONS_LIST => Ok(self.list_sessions()),
+            methods::LAYOUTS_SAVE => self.save_layout(parse(params)?),
+            methods::LAYOUTS_DELETE => self.delete_layout(parse(params)?),
+            methods::SESSIONS_LOAD => self.load_session(parse(params)?),
+            methods::SESSIONS_DELETE => self.delete_session(parse(params)?),
+            methods::SESSIONS_SAVE => self.save_session(parse(params)?),
             _ => bail!("unknown saved-state method"),
         }
+    }
+    /// `layouts.list`: saved layouts, newest first.
+    pub fn list_layouts(&self) -> Value {
+        let _lock = self.lock.lock().unwrap();
+        Value::Array(self.list(true))
+    }
+    /// `sessions.list`: saved sessions, newest first.
+    pub fn list_sessions(&self) -> Value {
+        let _lock = self.lock.lock().unwrap();
+        Value::Array(self.list(false))
+    }
+    /// `layouts.save`: write a layout; returns the stored document.
+    pub fn save_layout(&self, input: SaveLayout) -> Result<Value> {
+        let _lock = self.lock.lock().unwrap();
+        let name = input.name.as_deref().unwrap_or("").trim();
+        let id = input
+            .id
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| slug(name, "layout"));
+        let path = self.layout_path(&id)?;
+        let id = slug(&id, "layout");
+        let agents = if input.agents.is_null() {
+            json!([])
+        } else {
+            input.agents
+        };
+        let mut layout = json!({"id":id,"name":if name.is_empty(){id.as_str()}else{name},"createdAt":now_iso(),"agents":agents});
+        scrub_saved_document(&mut layout);
+        atomic_bytes(&path, &yaml_strings::encode(&layout, "createdAt")?)?;
+        Ok(layout)
+    }
+    /// `layouts.delete { id }`.
+    pub fn delete_layout(&self, params: LayoutId) -> Result<Value> {
+        let _lock = self.lock.lock().unwrap();
+        let id = params
+            .id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("layouts.delete requires {{ id }}"))?;
+        if let Ok(path) = self.layout_path(id) {
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(json!({"ok":true}))
+    }
+    fn session_file(&self, method: &str, params: &SessionFile) -> Result<Result<PathBuf>> {
+        let name = params
+            .filename
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("{method} requires {{ filename }}"))?;
+        Ok(paths::selected_path(&self.folder("sessions"), name))
+    }
+    /// `sessions.load { filename }`: the saved document, or `null`.
+    pub fn load_session(&self, params: SessionFile) -> Result<Value> {
+        let _lock = self.lock.lock().unwrap();
+        let path = self.session_file(methods::SESSIONS_LOAD, &params)?;
+        Ok(path
+            .ok()
+            .and_then(|p| Self::read(&p))
+            .unwrap_or(Value::Null))
+    }
+    /// `sessions.delete { filename }`.
+    pub fn delete_session(&self, params: SessionFile) -> Result<Value> {
+        let _lock = self.lock.lock().unwrap();
+        if let Ok(path) = self.session_file(methods::SESSIONS_DELETE, &params)? {
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(json!({"ok":true}))
+    }
+    /// `sessions.save`: write a saved session; returns its file name.
+    pub fn save_session(&self, params: SaveSession) -> Result<Value> {
+        let _lock = self.lock.lock().unwrap();
+        let name = params.name.as_deref().unwrap_or("");
+        let base = slug(name, "session");
+        let mut filename = format!("{base}.yaml");
+        let mut index = 2;
+        let path = loop {
+            let path = paths::selected_path(&self.folder("sessions"), &filename)?;
+            match std::fs::read(&path) {
+                Err(_) => break path,
+                Ok(bytes) => {
+                    if serde_yaml::from_slice::<Value>(&bytes).is_ok_and(|v| v["name"] == name) {
+                        break path;
+                    }
+                }
+            }
+            filename = format!("{base}-{index}.yaml");
+            index += 1;
+        };
+        let mut data = json!({"name":name,"timestamp":now_iso(),"schemaVersion":1});
+        if params.agents.is_array() {
+            data["agents"] = params.agents;
+            if !params.active_agent_id.is_null() {
+                data["activeAgentId"] = params.active_agent_id;
+            }
+            scrub_saved_document(&mut data);
+        } else {
+            data["tabs"] = if params.tabs.is_null() {
+                json!([])
+            } else {
+                params.tabs
+            };
+            if !params.active_tab_id.is_null() {
+                data["activeTabId"] = params.active_tab_id;
+            }
+        }
+        atomic_bytes(&path, &yaml_strings::encode(&data, "timestamp")?)?;
+        Ok(json!(filename))
     }
     fn list(&self, layouts: bool) -> Vec<Value> {
         let folder = self.folder(if layouts { "layouts" } else { "sessions" });
@@ -288,21 +359,60 @@ fn quarantine(path: &Path, bytes: &[u8]) {
         let _ = file.write_all(bytes);
     }
 }
+/// Run one store method off the async workers.
+fn blocking<P, F>(registrar: &mut Registrar, method: &'static str, service: &Arc<Stores>, run: F)
+where
+    P: serde::de::DeserializeOwned + Send + 'static,
+    F: Fn(&Stores, P) -> Result<Value> + Copy + Send + Sync + 'static,
+{
+    let service = service.clone();
+    registrar.typed(method, move |_, params: P| {
+        let service = service.clone();
+        async move { tokio::task::spawn_blocking(move || run(&service, params)).await? }
+    });
+}
 pub(crate) fn install(registrar: &mut Registrar, directory: PathBuf) {
     let service = Arc::new(Stores::new(directory));
-    for method in [
-        "layouts.list",
-        "layouts.save",
-        "layouts.delete",
-        "sessions.list",
-        "sessions.load",
-        "sessions.save",
-        "sessions.delete",
-    ] {
-        let service = service.clone();
-        registrar.handler(method, move |_, params| {
-            let service = service.clone();
-            async move { tokio::task::spawn_blocking(move || service.call(method, params)).await? }
-        });
-    }
+    blocking(
+        registrar,
+        methods::LAYOUTS_LIST,
+        &service,
+        |s, _: Ignored| Ok(s.list_layouts()),
+    );
+    blocking(
+        registrar,
+        methods::LAYOUTS_SAVE,
+        &service,
+        Stores::save_layout,
+    );
+    blocking(
+        registrar,
+        methods::LAYOUTS_DELETE,
+        &service,
+        Stores::delete_layout,
+    );
+    blocking(
+        registrar,
+        methods::SESSIONS_LIST,
+        &service,
+        |s, _: Ignored| Ok(s.list_sessions()),
+    );
+    blocking(
+        registrar,
+        methods::SESSIONS_LOAD,
+        &service,
+        Stores::load_session,
+    );
+    blocking(
+        registrar,
+        methods::SESSIONS_SAVE,
+        &service,
+        Stores::save_session,
+    );
+    blocking(
+        registrar,
+        methods::SESSIONS_DELETE,
+        &service,
+        Stores::delete_session,
+    );
 }

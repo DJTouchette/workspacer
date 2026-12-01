@@ -3,6 +3,7 @@
 //! handoff board was dropped); startup settles any operation an older build
 //! left unfinished, and an unacknowledged send is never replayed.
 use crate::services::fleet::task_store::{TaskStore, text};
+use crate::services::sessions::row::SessionRow;
 pub mod messages;
 use anyhow::{Context, Result, bail};
 pub use messages::{BeginDelivery, MessageTracker, SendOutcome};
@@ -335,7 +336,7 @@ impl ReplacementState {
         metadata(&self.data.lock().unwrap(), id)
     }
     pub fn enrich(&self, mut snapshot: Value) -> Value {
-        if !text(&snapshot["hub"]).is_empty() {
+        if SessionRow::new(&snapshot).is_remote() {
             return snapshot;
         }
         let id = snapshot["sessionId"]

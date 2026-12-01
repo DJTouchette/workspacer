@@ -24,6 +24,7 @@ pub mod live_controls;
 pub mod live_streams;
 pub mod message_queue;
 pub mod roster;
+pub mod row;
 pub mod service;
 pub mod session_archive;
 pub mod session_open;
@@ -37,6 +38,7 @@ use crate::{
     services::{Services, namespaces::Context},
 };
 use std::{path::Path, sync::Arc, time::Instant};
+use workspacer_kernel::methods;
 
 /// The shared open, seen and archive sets of a hub with a data directory.
 /// Built with the shared services: the roster and the runtime read the open
@@ -138,11 +140,11 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
     let (archive, open, unseen) = (sets.archive.clone(), sets.open.clone(), sets.unseen.clone());
     let get_unseen = unseen.clone();
     registrar
-        .handler("sessionSeen.get", move |_, _| {
+        .handler(methods::SESSION_SEEN_GET, move |_, _| {
             let service = get_unseen.clone();
             async move { Ok(service.get()) }
         })
-        .handler("sessionSeen.mark", move |_, params| {
+        .handler(methods::SESSION_SEEN_MARK, move |_, params| {
             let service = unseen.clone();
             async move { tokio::task::spawn_blocking(move || service.mark(params)).await? }
         });
@@ -171,11 +173,11 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
     let many_open = open.clone();
     let many_live = live_check.clone();
     registrar
-        .handler("sessionArchive.get", move |_, _| {
+        .handler(methods::SESSION_ARCHIVE_GET, move |_, _| {
             let service = get.clone();
             async move { Ok(service.get()) }
         })
-        .handler("sessionArchive.set", move |_, params| {
+        .handler(methods::SESSION_ARCHIVE_SET, move |_, params| {
             let service = set_archive.clone();
             let open = set_open.clone();
             let live = set_live.clone();
@@ -199,7 +201,7 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
             }
         })
         // Bulk Hide/Unhide as ONE archive change (a cleanup's Undo).
-        .handler("sessionArchive.setMany", move |_, params| {
+        .handler(methods::SESSION_ARCHIVE_SET_MANY, move |_, params| {
             let service = many_archive.clone();
             let open = many_open.clone();
             let live = many_live.clone();
@@ -221,18 +223,18 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
     let cleanup_open = open.clone();
     let cleanup_archive = archive.clone();
     registrar
-        .handler("sessionOpen.get", move |_, _| {
+        .handler(methods::SESSION_OPEN_GET, move |_, _| {
             let service = get.clone();
             async move { Ok(service.get()) }
         })
-        .handler("sessionOpen.snoozeCleanup", move |_, _| {
+        .handler(methods::SESSION_OPEN_SNOOZE_CLEANUP, move |_, _| {
             let service = snooze.clone();
             async move { tokio::task::spawn_blocking(move || service.snooze_cleanup()).await? }
         })
         // Hide every counted ended session (optionally only those whose end
         // is at least `olderThanMs` old) as ONE archive change; never Paused
         // or live sessions. `dryRun` only reports.
-        .handler("sessionOpen.cleanup", move |_, params| {
+        .handler(methods::SESSION_OPEN_CLEANUP, move |_, params| {
             let open = cleanup_open.clone();
             let archive = cleanup_archive.clone();
             async move {
@@ -264,7 +266,7 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
         })
         // Historical shape (`{sessions:[{sessionId,since}]}`, newest first),
         // now served from the hub's open set: open, unended ids.
-        .handler("sessions.kept", move |_, _| {
+        .handler(methods::SESSIONS_KEPT, move |_, _| {
             let service = open.clone();
             async move { Ok(service.kept()) }
         });

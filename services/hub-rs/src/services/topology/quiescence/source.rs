@@ -14,6 +14,7 @@ use claudemon::daemon::embedded::{Command, EmbeddedClient};
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
 use std::time::Duration;
+use workspacer_kernel::methods;
 pub trait EvidenceSource: Send + Sync + 'static {
     fn read(&self) -> BoxFuture<'_, Result<Evidence>>;
 }
@@ -51,7 +52,7 @@ impl EvidenceSource for NativeSources {
                             // cannot recurse into the watcher. Its connection
                             // is marked infrastructure by the owning broker.
                             let client = crate::client::Client::connect_service(&self.hub).await?;
-                            let result = client.call("sessions.snapshots", json!({})).await;
+                            let result = client.call(methods::SESSIONS_SNAPSHOTS, json!({})).await;
                             client.close();
                             result
                         }
@@ -74,8 +75,11 @@ impl EvidenceSource for NativeSources {
                     } else {
                         match tokio::time::timeout(
                             Duration::from_secs(10),
-                            self.federation
-                                .forward(&peer.name, "sessions.snapshots", json!({})),
+                            self.federation.forward(
+                                &peer.name,
+                                methods::SESSIONS_SNAPSHOTS,
+                                json!({}),
+                            ),
                         )
                         .await
                         {

@@ -14,6 +14,8 @@ base64 = "0.22"
 axum = { version = "0.7", features = ["ws"] }
 clap = { version = "4", features = ["derive"] }
 claudemon = { path = "../claudemon" }
+# Shared kernel: ids, Provider/Transport/SessionMode, bus method consts (domain-model §4).
+workspacer-kernel = { path = "../../crates/workspacer-kernel" }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 os_pipe = "1.2"

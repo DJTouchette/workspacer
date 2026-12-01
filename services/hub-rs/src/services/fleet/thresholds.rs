@@ -1,5 +1,6 @@
 //! One-shot host observations. Cumulative usage never substitutes for a
 //! correlated runtime context sample; epoch identity survives JSON precision.
+use crate::services::sessions::row::SessionRow;
 use crate::services::{fleet::progress::Deliver, fleet::task_store::OwnerLookup};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use workspacer_kernel::methods;
 
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
     row[key].as_str().unwrap_or("")
@@ -17,7 +19,7 @@ fn provider(value: &str) -> String {
     value.trim().to_lowercase()
 }
 fn ended(row: &Value) -> bool {
-    row["status"] == "ended" || row["mode"] == "stopped"
+    SessionRow::new(row).ended()
 }
 fn unsupported(provider: &str) -> bool {
     matches!(provider, "opencode" | "pi")
@@ -446,7 +448,7 @@ pub(crate) fn install(
     Arc::get_mut(&mut service).unwrap().replacements = services.replacements.clone();
     let hub = services.handle.clone();
     let handler = service.clone();
-    registrar.handler("agents.notifyWhen", move |_, params| {
+    registrar.handler(methods::AGENTS_NOTIFY_WHEN, move |_, params| {
         let handler = handler.clone();
         async move { handler.arm(&params, chrono::Utc::now().timestamp_millis()) }
     });

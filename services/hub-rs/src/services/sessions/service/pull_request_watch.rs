@@ -10,6 +10,7 @@
 //! Comments present when a link is made are taken as read, and comments this
 //! hub posted (the app's or an agent's replies) are never news.
 use super::Sessions;
+use crate::services::sessions::row::SessionRow;
 use crate::services::workspace::pull_requests::{
     links::{Link, Source},
     model::Threads,
@@ -54,9 +55,8 @@ fn idle(row: &Value) -> bool {
 }
 
 fn live(row: &Value) -> bool {
-    row["mode"] != "stopped"
-        && row["status"] != "ended"
-        && row["hub"].as_str().is_none_or(str::is_empty)
+    let row = SessionRow::new(row);
+    !row.ended() && !row.is_remote()
 }
 
 /// The agent's message for `fresh` comments: where each one is, who wrote
@@ -131,13 +131,13 @@ impl Sessions {
             .unwrap()
             .iter()
             .filter(|(_, row)| live(row))
-            .map(|(id, row)| (id.clone(), row.clone()))
+            .map(|(id, row)| (id.to_string(), row.clone()))
             .collect();
         let now = Instant::now();
         for (id, row) in rows {
             match service.links.get(&id) {
                 None if settings.auto_link => {
-                    let cwd = row["cwd"].as_str().unwrap_or_default().to_owned();
+                    let cwd = SessionRow::new(&row).cwd().unwrap_or_default().to_owned();
                     if cwd.is_empty() || !due(&state.branch_checked, &cwd, BRANCH_EVERY, now) {
                         continue;
                     }

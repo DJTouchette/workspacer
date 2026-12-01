@@ -1,12 +1,15 @@
 //! Owner-controlled network sharing and ordinary remote-device pairing.
+use crate::runtime::params::{lenient, parse};
 use crate::{
     Caller, Options,
     auth::{self, Record, Scope},
 };
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::future::BoxFuture;
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
+use workspacer_kernel::methods;
 fn trusted(caller: &Caller) -> bool {
     caller.authenticated_host && caller.trusted && caller.scope == "operator"
 }
@@ -50,57 +53,101 @@ impl Pairings {
     pub fn new(path: Option<PathBuf>) -> Self {
         Self { path }
     }
+    /// In-process dispatch by bus method name (tests and tools). The bus
+    /// registers each typed handler directly (see [`install`]).
     pub fn call(&self, caller: &Caller, method: &str, params: &Value) -> Result<Value> {
-        if method == "remote.pairingInfo" {
-            return Ok(
-                json!({"scope":caller.scope,"canManageTokens":self.path.is_some()&&trusted(caller)}),
-            );
-        }
-        guard(caller, method, true)?;
-        let path = self
-            .path
-            .as_ref()
-            .context("pairing token store is disabled")?;
         match method {
-            "remote.tokensList" => Ok(serde_json::to_value(
-                auth::load(path)?
-                    .into_iter()
-                    .filter(is_pairing)
-                    .collect::<Vec<_>>(),
-            )?),
-            "remote.tokenGetOrCreate" => {
-                let scope = match params["scope"].as_str() {
-                    Some("view") => Scope::View,
-                    Some("triage") => Scope::Triage,
-                    Some("operator") => Scope::Operator,
-                    _ => bail!("pairing scope must be view, triage or operator"),
-                };
-                let label = format!("Remote Control: {}", scope.name());
-                auth::update_records(path, |records| {
-                    if let Some(record) = records
-                        .iter()
-                        .find(|r| r.scope() == Some(scope) && r.label == label && is_pairing(r))
-                    {
-                        return Ok(serde_json::to_value(record)?);
-                    }
-                    let record = auth::new_record(scope, &label)?;
-                    let result = serde_json::to_value(&record)?;
-                    records.push(record);
-                    Ok(result)
-                })
+            methods::REMOTE_PAIRING_INFO => Ok(self.info(caller)),
+            methods::REMOTE_TOKENS_LIST => self.tokens(caller),
+            methods::REMOTE_TOKEN_GET_OR_CREATE => self.token(caller, parse(params.clone())?),
+            methods::REMOTE_TOKEN_REVOKE => self.revoke(caller, parse(params.clone())?),
+            _ => {
+                self.store(caller, method)?;
+                bail!("unknown remote pairing method")
             }
-            "remote.tokenRevoke" => {
-                let token = params["token"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("token must be text"))?;
-                auth::update_records(path, |records| {
-                    let index=records.iter().position(|r|r.token==token&&is_pairing(r)).context("pairing token not found; infrastructure credentials cannot be revoked here")?;
-                    Ok(serde_json::to_value(records.remove(index))?)
-                })
-            }
-            _ => bail!("unknown remote pairing method"),
         }
     }
+    /// `remote.pairingInfo`: the caller's scope and whether it may manage
+    /// pairing tokens here.
+    pub fn info(&self, caller: &Caller) -> Value {
+        json!({"scope":caller.scope,"canManageTokens":self.path.is_some()&&trusted(caller)})
+    }
+    /// The token store, for the server owner.
+    fn store(&self, caller: &Caller, method: &str) -> Result<&PathBuf> {
+        guard(caller, method, true)?;
+        self.path
+            .as_ref()
+            .context("pairing token store is disabled")
+    }
+    /// `remote.tokensList`: the pairing tokens (never infrastructure ones).
+    pub fn tokens(&self, caller: &Caller) -> Result<Value> {
+        let path = self.store(caller, methods::REMOTE_TOKENS_LIST)?;
+        Ok(serde_json::to_value(
+            auth::load(path)?
+                .into_iter()
+                .filter(is_pairing)
+                .collect::<Vec<_>>(),
+        )?)
+    }
+    /// `remote.tokenGetOrCreate { scope }`: the scope's pairing token, minted
+    /// on first use.
+    pub fn token(&self, caller: &Caller, params: PairingScope) -> Result<Value> {
+        let path = self.store(caller, methods::REMOTE_TOKEN_GET_OR_CREATE)?;
+        let scope = match params.scope.as_deref() {
+            Some("view") => Scope::View,
+            Some("triage") => Scope::Triage,
+            Some("operator") => Scope::Operator,
+            _ => bail!("pairing scope must be view, triage or operator"),
+        };
+        let label = format!("Remote Control: {}", scope.name());
+        auth::update_records(path, |records| {
+            if let Some(record) = records
+                .iter()
+                .find(|r| r.scope() == Some(scope) && r.label == label && is_pairing(r))
+            {
+                return Ok(serde_json::to_value(record)?);
+            }
+            let record = auth::new_record(scope, &label)?;
+            let result = serde_json::to_value(&record)?;
+            records.push(record);
+            Ok(result)
+        })
+    }
+    /// `remote.tokenRevoke { token }`: revoke one pairing token.
+    pub fn revoke(&self, caller: &Caller, params: PairingToken) -> Result<Value> {
+        let path = self.store(caller, methods::REMOTE_TOKEN_REVOKE)?;
+        let token = params.token.ok_or_else(|| anyhow!("token must be text"))?;
+        auth::update_records(path, |records| {
+            let index = records
+                .iter()
+                .position(|r| r.token == token && is_pairing(r))
+                .context(
+                    "pairing token not found; infrastructure credentials cannot be revoked here",
+                )?;
+            Ok(serde_json::to_value(records.remove(index))?)
+        })
+    }
+}
+/// `remote.tokenGetOrCreate { scope }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct PairingScope {
+    #[serde(deserialize_with = "lenient")]
+    pub scope: Option<String>,
+}
+/// `remote.tokenRevoke { token }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct PairingToken {
+    #[serde(deserialize_with = "lenient")]
+    pub token: Option<String>,
+}
+/// `remote.tailscaleServe` / `remote.setSharing { enabled }`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Sharing {
+    #[serde(deserialize_with = "lenient")]
+    pub enabled: Option<bool>,
 }
 trait Command: Send + Sync {
     fn run<'a>(&'a self, args: Vec<String>, timeout: Duration) -> BoxFuture<'a, Result<Vec<u8>>>;
@@ -440,23 +487,32 @@ impl Network {
         }
         Ok(json!({"ok":true}))
     }
+    #[cfg(test)]
     async fn call(&self, caller: &Caller, method: &str, params: &Value) -> Result<Value> {
-        guard(caller, method, false)?;
-        if method == "remote.tailscaleInfo" {
-            return tokio::time::timeout(Duration::from_secs(10), self.info())
-                .await
-                .context("server network information timed out")?;
+        match method {
+            methods::REMOTE_TAILSCALE_INFO => self.tailscale_info(caller).await,
+            _ => self.share(caller, method, parse(params.clone())?).await,
         }
-        if method == "remote.setSharing" && self.socket.is_none() {
+    }
+    /// `remote.tailscaleInfo`.
+    async fn tailscale_info(&self, caller: &Caller) -> Result<Value> {
+        guard(caller, methods::REMOTE_TAILSCALE_INFO, false)?;
+        tokio::time::timeout(Duration::from_secs(10), self.info())
+            .await
+            .context("server network information timed out")?
+    }
+    /// `remote.tailscaleServe` and `remote.setSharing { enabled }`: turn
+    /// Tailscale Serve on or off (`setSharing` only through a broker).
+    async fn share(&self, caller: &Caller, method: &str, params: Sharing) -> Result<Value> {
+        guard(caller, method, false)?;
+        if method == methods::REMOTE_SET_SHARING && self.socket.is_none() {
             bail!("this server's network listener is managed by its launcher");
         }
-        let enabled = params["enabled"]
-            .as_bool()
-            .context("enabled boolean required")?;
+        let enabled = params.enabled.context("enabled boolean required")?;
         let result = tokio::time::timeout(Duration::from_secs(120), self.set_serve(enabled))
             .await
             .context("server network change was not confirmed before timeout")??;
-        if method == "remote.setSharing" {
+        if method == methods::REMOTE_SET_SHARING {
             Ok(json!({"enabled":enabled,"canToggleSharing":true}))
         } else {
             Ok(result)
@@ -492,32 +548,45 @@ pub(crate) fn install(
         linux: cfg!(target_os = "linux"),
         identity: None,
     });
-    for method in [
-        "remote.tailscaleInfo",
-        "remote.tailscaleServe",
-        "remote.setSharing",
-    ] {
+    {
         let network = network.clone();
-        registrar.handler(method, move |caller, params| {
+        registrar.typed(
+            methods::REMOTE_TAILSCALE_INFO,
+            move |caller, _: IgnoredAny| {
+                let network = network.clone();
+                async move { network.tailscale_info(&caller).await }
+            },
+        );
+    }
+    for method in [methods::REMOTE_TAILSCALE_SERVE, methods::REMOTE_SET_SHARING] {
+        let network = network.clone();
+        registrar.typed(method, move |caller, params: Sharing| {
             let network = network.clone();
-            async move { network.call(&caller, method, &params).await }
+            async move { network.share(&caller, method, params).await }
         });
     }
     let pairings = Arc::new(Pairings::new(options.scoped_tokens.clone()));
-    for method in [
-        "remote.pairingInfo",
-        "remote.tokensList",
-        "remote.tokenGetOrCreate",
-        "remote.tokenRevoke",
-    ] {
+    let blocking = |registrar: &mut crate::Registrar,
+                    method: &'static str,
+                    run: fn(&Pairings, &Caller, Value) -> Result<Value>| {
         let pairings = pairings.clone();
         registrar.handler(method, move |caller, params| {
             let pairings = pairings.clone();
-            async move {
-                tokio::task::spawn_blocking(move || pairings.call(&caller, method, &params)).await?
-            }
+            async move { tokio::task::spawn_blocking(move || run(&pairings, &caller, params)).await? }
         });
-    }
+    };
+    blocking(registrar, methods::REMOTE_PAIRING_INFO, |p, c, _| {
+        Ok(p.info(c))
+    });
+    blocking(registrar, methods::REMOTE_TOKENS_LIST, |p, c, _| {
+        p.tokens(c)
+    });
+    blocking(registrar, methods::REMOTE_TOKEN_GET_OR_CREATE, |p, c, v| {
+        p.token(c, parse(v)?)
+    });
+    blocking(registrar, methods::REMOTE_TOKEN_REVOKE, |p, c, v| {
+        p.revoke(c, parse(v)?)
+    });
 }
 
 #[cfg(test)]

@@ -22,6 +22,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use workspacer_kernel::methods;
 
 /// Budget for one peer `host.resources` read.
 pub const RESOURCES_BUDGET: Duration = Duration::from_secs(5);
@@ -249,7 +250,7 @@ impl WorkQueue {
             params["source"]["origin"] = json!(self.host());
         }
         let mut result = routes
-            .forward(peer, "queue.submit", params)
+            .forward(peer, methods::QUEUE_SUBMIT, params)
             .await
             .map_err(|error| forward_error(peer, "queue.submit", error))?;
         if !result["item"].is_object() {
@@ -283,7 +284,11 @@ impl WorkQueue {
                     .routes()
                     .ok_or_else(|| anyhow!("unknown federation peer {peer:?}"))?;
                 routes
-                    .forward(&peer, "queue.cancel", json!({"id": id, "host": "local"}))
+                    .forward(
+                        &peer,
+                        methods::QUEUE_CANCEL,
+                        json!({"id": id, "host": "local"}),
+                    )
                     .await
                     .map_err(|error| forward_error(&peer, "queue.cancel", error))
             }
@@ -305,7 +310,7 @@ impl WorkQueue {
             }
             match tokio::time::timeout(
                 LIST_BUDGET,
-                routes.forward(&info.name, "queue.list", json!({})),
+                routes.forward(&info.name, methods::QUEUE_LIST, json!({})),
             )
             .await
             {
@@ -345,7 +350,7 @@ impl WorkQueue {
         }
         let value = tokio::time::timeout(
             RESOURCES_BUDGET,
-            routes.forward(peer, "host.resources", json!({})),
+            routes.forward(peer, methods::HOST_RESOURCES, json!({})),
         )
         .await
         .map_err(|_| anyhow!("no answer within {} s", RESOURCES_BUDGET.as_secs()))??;
@@ -396,7 +401,7 @@ impl WorkQueue {
             (Some(routes), Some(peer)) => serde_json::from_value(
                 tokio::time::timeout(
                     CAPABILITIES_BUDGET,
-                    routes.forward(peer, "fleet.dispatchCapabilities", Value::Null),
+                    routes.forward(peer, methods::FLEET_DISPATCH_CAPABILITIES, Value::Null),
                 )
                 .await
                 .map_err(|_| anyhow!("no answer within {} s", CAPABILITIES_BUDGET.as_secs()))??,
@@ -672,9 +677,12 @@ impl WorkQueue {
         let routes = self
             .routes()
             .ok_or_else(|| anyhow!("peer {peer} is no longer configured"))?;
-        let list = tokio::time::timeout(LIST_BUDGET, routes.forward(peer, "queue.list", json!({})))
-            .await
-            .map_err(|_| anyhow!("no answer from {peer} within {} s", LIST_BUDGET.as_secs()))??;
+        let list = tokio::time::timeout(
+            LIST_BUDGET,
+            routes.forward(peer, methods::QUEUE_LIST, json!({})),
+        )
+        .await
+        .map_err(|_| anyhow!("no answer from {peer} within {} s", LIST_BUDGET.as_secs()))??;
         Ok(list["items"]
             .as_array()
             .into_iter()

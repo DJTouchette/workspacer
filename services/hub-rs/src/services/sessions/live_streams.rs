@@ -1,5 +1,6 @@
 //! Engine-owned conversation fragments and status lines on the shared bus.
 //! Ready is a broker-committed generation barrier, not a subscribe acknowledgement.
+use crate::services::sessions::row::SessionRow;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
 use claudemon::{
@@ -9,7 +10,7 @@ use claudemon::{
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::{Notify, broadcast, watch};
@@ -63,7 +64,7 @@ struct State {
 }
 pub struct LiveStreams {
     source: Arc<dyn Source>,
-    rows: Arc<RwLock<BTreeMap<String, Value>>>,
+    rows: crate::services::Rows,
     roster: crate::services::sessions::roster::Sources,
     state: Mutex<State>,
     changed: Notify,
@@ -72,14 +73,14 @@ pub struct LiveStreams {
 impl LiveStreams {
     pub fn new(
         engine: EmbeddedClient,
-        rows: Arc<RwLock<BTreeMap<String, Value>>>,
+        rows: crate::services::Rows,
         roster: crate::services::sessions::roster::Sources,
     ) -> Arc<Self> {
         Self::from_source(Arc::new(EngineSource(engine)), rows, roster)
     }
     fn from_source(
         source: Arc<dyn Source>,
-        rows: Arc<RwLock<BTreeMap<String, Value>>>,
+        rows: crate::services::Rows,
         roster: crate::services::sessions::roster::Sources,
     ) -> Arc<Self> {
         let (closed, _) = watch::channel(false);
@@ -167,7 +168,7 @@ impl LiveStreams {
             let Some(row) = rows.get(id) else {
                 return false;
             };
-            if row["hub"].as_str().is_some_and(|s| !s.is_empty()) {
+            if SessionRow::new(row).is_remote() {
                 return false;
             }
             if !crate::services::sessions::roster::ended(row) {
@@ -193,8 +194,8 @@ impl LiveStreams {
             // A status update may refresh an admitted row; it must never invent one.
             {
                 let mut rows = self.rows.write().unwrap();
-                let row = rows.get_mut(&delivery.session)?;
-                if !row.is_object() || row["hub"].as_str().is_some_and(|s| !s.is_empty()) {
+                let row = rows.get_mut(delivery.session.as_str())?;
+                if !row.is_object() || SessionRow::new(row).is_remote() {
                     return None;
                 }
                 row["status_line"] = delivery.data.clone();
@@ -378,6 +379,7 @@ mod tests {
     use super::*;
     use crate::Options;
     use claudemon::session::{conversation::ConversationItem, state::StatusLine};
+    use std::sync::RwLock;
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct FixtureSource {
         delta: broadcast::Sender<ConversationDelta>,
@@ -441,7 +443,7 @@ mod tests {
     }
     async fn rig(
         source: Arc<FixtureSource>,
-        rows: BTreeMap<String, Value>,
+        rows: crate::services::sessions::row::SessionRows,
         upstream: Option<Arc<RwLock<Value>>>,
     ) -> (
         crate::Hub,
@@ -471,7 +473,7 @@ mod tests {
         until(|| source.status.receiver_count() == 1).await;
         (hub, service, client, events)
     }
-    fn shown() -> BTreeMap<String, Value> {
+    fn shown() -> crate::services::sessions::row::SessionRows {
         BTreeMap::from([
             ("s1".into(), json!({"session_id":"s1","mode":"input"})),
             ("s2".into(), json!({"session_id":"s2","mode":"input"})),

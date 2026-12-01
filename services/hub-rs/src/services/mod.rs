@@ -34,7 +34,6 @@ pub use topology::machine_power;
 use crate::{Handle, Options, Registrar};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
     net::SocketAddr,
     path::PathBuf,
     sync::{Arc, RwLock},
@@ -42,7 +41,7 @@ use std::{
 
 type Task = tokio::task::JoinHandle<anyhow::Result<()>>;
 /// Session rows by id: the hub projection, or the paired-worker proxies.
-pub(crate) type Rows = Arc<RwLock<BTreeMap<String, Value>>>;
+pub(crate) use sessions::row::Rows;
 
 /// The config directory of a hub that serves its own configuration: set, and
 /// not an Electron `--hub-only` control plane.

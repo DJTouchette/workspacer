@@ -3,17 +3,13 @@ mod confirmation;
 mod handoff;
 pub(crate) mod summary;
 use crate::services::launch::agent_lifecycle::Lifecycle;
+use crate::services::sessions::row::SessionRow;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
 pub(crate) use confirmation::ConfirmedControls;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    path::PathBuf,
-    sync::{Arc, RwLock},
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -42,7 +38,7 @@ struct Controls {
     engine: EmbeddedClient,
     confirmed: Arc<ConfirmedControls>,
     lifecycle: Option<Arc<Lifecycle>>,
-    rows: Arc<RwLock<BTreeMap<String, Value>>>,
+    rows: crate::services::Rows,
     /// The shared sidebar set (and through it the archive), for history rows.
     open: Option<Arc<crate::services::sessions::session_open::SessionOpen>>,
     hub: Handle,
@@ -87,7 +83,7 @@ impl Controls {
             let Some(row) = rows.get_mut(id) else {
                 return Ok(());
             };
-            if row["status"] == "ended" || row["hub"].as_str().is_some_and(|s| !s.is_empty()) {
+            if SessionRow::new(row).status() == Some("ended") || SessionRow::new(row).is_remote() {
                 return Ok(());
             }
             if !self.confirmed.confirm(row, stamp, &patch) {
@@ -687,7 +683,7 @@ fn history_row(
     name: &impl Fn(&str, &str) -> String,
     hidden: &std::collections::BTreeSet<String>,
     sidebar: &std::collections::BTreeSet<String>,
-    live: &BTreeMap<String, Value>,
+    live: &crate::services::sessions::row::SessionRows,
 ) -> Option<Value> {
     let id = row["session_id"].as_str().filter(|id| !id.is_empty())?;
     let field = |key: &str, fallback: &str| {
@@ -706,7 +702,7 @@ fn history_row(
     let seconds = |key: &str| row[key].as_i64().map(|s| s.saturating_mul(1000));
     let mode = live
         .get(id)
-        .and_then(|row| row["mode"].as_str())
+        .and_then(|row| row.get("mode").and_then(Value::as_str))
         .filter(|mode| !mode.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| field("mode", "stopped"));
@@ -1219,7 +1215,7 @@ mod history_tests {
     fn history_rows_carry_hide_sidebar_live_mode_and_record_fields() {
         let hidden = ["h".to_owned()].into();
         let sidebar = ["h".to_owned(), "l".to_owned()].into();
-        let live = BTreeMap::from([("l".to_owned(), json!({"mode":"responding"}))]);
+        let live = std::collections::BTreeMap::from([("l".into(), json!({"mode":"responding"}))]);
         let name = |id: &str, _: &str| {
             if id == "h" {
                 "Label".into()

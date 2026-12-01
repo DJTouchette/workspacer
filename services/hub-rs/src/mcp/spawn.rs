@@ -2,6 +2,7 @@ use crate::client::Client;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::time::Duration;
+use workspacer_kernel::methods;
 pub(super) fn prepare(params: &mut Value, session: &str) -> Result<()> {
     if !session.is_empty() {
         params["parentSessionId"] = session.into();
@@ -129,7 +130,7 @@ fn resolve_defaults(params: &mut Value, config: &Value) -> Result<()> {
 pub(super) async fn call(client: &Client, method: &str, mut params: Value) -> Result<Value> {
     let config = if needs_config(&params) {
         client
-            .call("config.get", json!({}))
+            .call(methods::CONFIG_GET, json!({}))
             .await
             .unwrap_or(Value::Null)
     } else {
