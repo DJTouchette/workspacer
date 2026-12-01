@@ -5,8 +5,10 @@
 //! the ubiquitous language have exactly one type each:
 //!
 //! - **ids** ([`SessionId`], [`AgentId`], [`PendingRequestId`], [`JobId`],
-//!   [`HostName`], [`ProfileId`]): `#[serde(transparent)]` newtypes over
-//!   `String`, so adopting them never changes the wire;
+//!   [`HostName`], [`ProfileId`]) and the **path** [`ProjectPath`] (the
+//!   directory a Project is known by, a Session's `cwd`):
+//!   `#[serde(transparent)]` newtypes over `String`, so adopting them never
+//!   changes the wire;
 //! - **enums** ([`Provider`], [`Transport`], [`SessionMode`],
 //!   [`SessionStatus`]): serialized as the exact lowercase strings the engine
 //!   and Hub already use, with a fallback variant so a value from a newer peer
@@ -30,8 +32,11 @@
 
 #[macro_use]
 mod wire_enum;
+#[macro_use]
+mod string_newtype;
 
 mod ids;
+mod project;
 mod provider;
 mod session;
 mod transport;
@@ -39,6 +44,7 @@ mod transport;
 pub mod vocabulary;
 
 pub use ids::{AgentId, HostName, JobId, PendingRequestId, ProfileId, SessionId};
+pub use project::ProjectPath;
 pub use provider::Provider;
 pub use session::{SessionMode, SessionStatus};
 pub use transport::Transport;
