@@ -1,5 +1,5 @@
 //! Small, typed requests for the native workspace's secondary views.
-use crate::{backend::Backend, sessions::session::Session};
+use crate::{sessions::session::Session, wire::backend::Backend};
 use anyhow::{Result, bail, ensure};
 use base64::Engine;
 use serde_json::{Value, json};

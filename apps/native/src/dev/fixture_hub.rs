@@ -1426,7 +1426,7 @@ fn preview_image() -> Value {
 /// Exercise the same WebSocket/controller boundary without a GUI or provider.
 /// UI intent receipt is not permission to start an invisible terminal/agent.
 pub async fn ui_intent_probe() -> Result<Value> {
-    use crate::{bus::Config, controller::Controller, shell::ui_requests::Intent};
+    use crate::{controller::Controller, shell::ui_requests::Intent, wire::bus::Config};
     use std::time::Duration;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let config = Config::new(format!("ws://{}/bus", listener.local_addr()?), None)?;
@@ -1517,7 +1517,8 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
     use std::time::{Duration, Instant};
     const PARENT: &str = "bench-parent";
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let config = crate::bus::Config::new(format!("ws://{}/bus", listener.local_addr()?), None)?;
+    let config =
+        crate::wire::bus::Config::new(format!("ws://{}/bus", listener.local_addr()?), None)?;
     let calls = Arc::new(Mutex::new(BTreeMap::<String, usize>::new()));
     let parent = dense_items(parent_items, "parent");
     let child_ids: Vec<String> = (0..cycles)

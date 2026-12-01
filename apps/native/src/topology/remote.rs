@@ -1,7 +1,7 @@
 //! Remote access over Tailscale: the hub is served at `https://<node>.ts.net`
 //! by Tailscale Serve, and phones pair with scoped, revocable tokens. Every
 //! change runs on the connected hub as its owner; nothing here shells out.
-use crate::backend::Backend;
+use crate::wire::backend::Backend;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 

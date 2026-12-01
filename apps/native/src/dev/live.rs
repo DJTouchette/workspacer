@@ -1,7 +1,7 @@
 //! Explicit live-provider exercise for the `native-harness` CLI. Never used by demo or tests.
 use crate::{
-    bus::{Client, Config, Event},
     controller::{Action, Command, Controller, View},
+    wire::bus::{Client, Config, Event},
 };
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};

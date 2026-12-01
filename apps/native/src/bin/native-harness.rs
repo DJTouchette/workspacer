@@ -126,14 +126,14 @@ async fn main() -> Result<()> {
             keep_open,
         } => {
             let token = std::fs::read_to_string(token_file)?.trim().to_owned();
-            let config = wks_native::bus::Config::new(bus, Some(token))?;
+            let config = wks_native::wire::bus::Config::new(bus, Some(token))?;
             let report = wks_native::dev::live::run(config, provider, cwd, keep_open).await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::Probe { bus, token_file } => {
             use wks_native::{
-                bus::{Client, Config, Event},
                 sessions::session::Session,
+                wire::bus::{Client, Config, Event},
             };
             let token = match token_file {
                 Some(path) => Some(std::fs::read_to_string(path)?.trim().to_owned()),

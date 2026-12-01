@@ -1,9 +1,9 @@
 //! Shared native backend boundary. Hub projections and launch setup stay intact;
 //! an owned local engine can execute session controls through in-process channels.
 use crate::{
-    bus::{Client, Config, Event},
     controller::Action,
     launch::CatalogKey,
+    wire::bus::{Client, Config, Event},
 };
 use anyhow::Result;
 use serde_json::{Value, json};

@@ -3,9 +3,9 @@
 //! or the connection to a remote hub. GPUI never enters this Tokio runtime.
 //! Not to be confused with [`crate::topology::hosts`] (machines that run sessions).
 use crate::{
-    backend::Backend,
-    bus::Config,
     controller::{Command, Controller, View},
+    wire::backend::Backend,
+    wire::bus::Config,
 };
 use anyhow::{Context, Result, anyhow};
 use std::{sync::Arc, thread::JoinHandle};

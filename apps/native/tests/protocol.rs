@@ -4,9 +4,9 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 use wks_native::{
-    bus::{Client, Config, Event},
     controller::{Action, Command, Controller, View},
     dev::fixture_hub::event,
+    wire::bus::{Client, Config, Event},
 };
 
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -2807,7 +2807,7 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
 
 #[tokio::test]
 async fn guarded_save_on_an_old_hub_never_falls_back_to_an_unconditional_write() {
-    use wks_native::{backend::Backend, features::Request};
+    use wks_native::{features::Request, wire::backend::Backend};
     let mut hub = Hub::new().await;
     let (backend, events) = Backend::connect(hub.config.clone());
     connected(&events).await;
@@ -2838,7 +2838,7 @@ async fn guarded_save_on_an_old_hub_never_falls_back_to_an_unconditional_write()
 /// config file exists here too) answers with something else, or an error.
 #[tokio::test]
 async fn a_loopback_hub_is_local_only_when_it_reads_back_this_machines_secret() {
-    use wks_native::backend::Backend;
+    use wks_native::wire::backend::Backend;
     let mut hub = Hub::new().await;
     let (backend, events) = Backend::connect(hub.config.clone());
     connected(&events).await;

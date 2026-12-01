@@ -1,7 +1,7 @@
 #![cfg(feature = "rust-hub")]
 use serde_json::json;
 use std::time::Duration;
-use wks_native::{backend::Backend, bus::Event};
+use wks_native::{wire::backend::Backend, wire::bus::Event};
 
 #[tokio::test]
 async fn owned_rust_host_survives_viewer_drop_and_joins_every_reported_listener() {

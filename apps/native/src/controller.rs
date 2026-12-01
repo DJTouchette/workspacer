@@ -15,14 +15,14 @@ use std::{
 use tokio::time::Instant;
 
 use crate::{
-    backend::Backend,
-    bus::{Config, Event},
     conversation::transcript::ConversationSnapshot,
     conversation::transcript::Delta,
     conversation::transcript::Fold,
     conversation::transcript::Transcript,
     launch::{Catalog, CatalogKey, Permission, absolute_directory, parse_models},
     sessions::session::Session,
+    wire::backend::Backend,
+    wire::bus::{Config, Event},
 };
 
 const MAX_SESSIONS: usize = 10_000;
@@ -547,7 +547,7 @@ mod republish_tests {
     use super::*;
 
     fn controller_loop() -> ControllerLoop {
-        let config = crate::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
+        let config = crate::wire::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
         ControllerLoop::new(Backend::connect(config).0)
     }
 
@@ -590,7 +590,7 @@ mod republish_tests {
     async fn loop_queues_output_into_the_feed_the_window_waits_on() {
         let (controller, commands, updates) = Controller::channels();
         let waited_on = controller.views.borrow().terminal_feed.clone();
-        let config = crate::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
+        let config = crate::wire::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
         let (sender, events) = async_channel::unbounded();
         drop(sender);
         // A closed event stream publishes once and stops.
