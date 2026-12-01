@@ -75,6 +75,29 @@ pub struct SessionsState {
     pub rewind: Slot<Rewind, SessionsRequest>,
     /// The composer's attachment thumbnails.
     pub previews: Slot<Thumbnails, SessionsRequest>,
+    // The shared archive/open/seen sets: status only, since `apply` folds
+    // each reply (the set document) into the typed sets above, which views
+    // read through `is_archived`, `is_paused` and `unseen`.
+    /// `sessionArchive.get`.
+    pub archive_read: Slot<Done, SessionsRequest>,
+    /// One `sessionArchive.set` (each also leaves an [`ArchiveReceipt`]).
+    pub archive_set: Slot<Done, SessionsRequest>,
+    /// `sessionOpen.get`.
+    pub open_read: Slot<Done, SessionsRequest>,
+    /// `sessionSeen.get`.
+    pub unseen_read: Slot<Done, SessionsRequest>,
+    /// `sessionSeen.mark`.
+    pub mark_seen: Slot<Done, SessionsRequest>,
+    /// `sessionOpen.snoozeCleanup`.
+    pub snooze: Slot<Done, SessionsRequest>,
+    /// `sessionArchive.setMany` undoing a cleanup.
+    pub undo_cleanup: Slot<Done, SessionsRequest>,
+    /// Status only: `sessions.signal` answers an acknowledgement; the
+    /// session's end arrives as its next snapshot.
+    pub end: Slot<Done, SessionsRequest>,
+    /// Status only: `sessions.forget` answers an acknowledgement; `apply`
+    /// drops the session from the history lists and the roster.
+    pub forget: Slot<Done, SessionsRequest>,
     /// Which shared sets were adopted since this connection came up: until
     /// then the next document is adopted whatever its version, since a
     /// restarted hub may count versions from zero again.
@@ -114,6 +137,15 @@ crate::typed_slots!(SessionsState {
     "task-stop" => task_stop,
     "rewind-files" => rewind,
     "previews" => previews,
+    "archive" => archive_read,
+    "archive-set" => archive_set,
+    "session-open" => open_read,
+    "session-unseen" => unseen_read,
+    "session-seen" => mark_seen,
+    "session-snooze" => snooze,
+    "session-undo" => undo_cleanup,
+    "session-end" => end,
+    "session-forget" => forget,
 });
 
 impl SessionsState {

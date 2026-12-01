@@ -27,7 +27,7 @@ pub use crate::wire::bus::{hello_methods, method_matches};
 pub use crate::workspace::state::ProjectTouchReceipt;
 
 use crate::requests::{
-    ContextRequest, ConversationRequest, FollowUp, Policy, RequestState, SessionsRequest, Settled,
+    ContextRequest, ConversationRequest, FollowUp, Policy, SessionsRequest, Settled,
     TopologyRequest, WorkspaceRequest,
 };
 use crate::{
@@ -561,18 +561,14 @@ impl ControllerLoop {
             return;
         }
         let key = request.key();
-        let in_flight = self.view.slot(key).map_or_else(
-            || {
-                self.view
-                    .requests
-                    .get(key)
-                    .map(|s| (s.loading, Some(s.request.clone()), s.error.is_some()))
-            },
-            |slot| {
-                slot.status()
-                    .map(|s| (s.loading, slot.request(), s.error.is_some()))
-            },
-        );
+        // Every request settles in a slot on its context's slice.
+        let Some(slot) = self.view.slot(key) else {
+            debug_assert!(false, "request {key} has no slot");
+            return;
+        };
+        let in_flight = slot
+            .status()
+            .map(|s| (s.loading, slot.request(), s.error.is_some()));
         // A write already on its way cannot be recalled (see
         // `Policy::never_superseded`).
         if let Some((true, Some(before), _)) = &in_flight
@@ -593,24 +589,8 @@ impl ControllerLoop {
         let keep = in_flight.is_some_and(|(_, before, failed)| {
             before.is_some_and(|before| request.keeps(&before, failed))
         });
-        match self.view.slot_mut(key) {
-            Some(slot) => slot.begin(number, request.clone(), keep),
-            None => {
-                let previous = match self.view.requests.get(key) {
-                    Some(before) if keep => before.value.clone(),
-                    _ => Arc::new(Value::Null),
-                };
-                self.view.requests.insert(
-                    key,
-                    RequestState {
-                        number,
-                        request: request.clone(),
-                        loading: true,
-                        value: previous,
-                        error: None,
-                    },
-                );
-            }
+        if let Some(slot) = self.view.slot_mut(key) {
+            slot.begin(number, request.clone(), keep);
         }
         let backend = self.backend.clone();
         let epoch = self.epoch;
@@ -642,7 +622,6 @@ impl ControllerLoop {
             "card-diff",
             "file-preview",
         ] {
-            self.view.requests.remove(key);
             if let Some(slot) = self.view.slot_mut(key) {
                 slot.clear();
             }
@@ -717,12 +696,6 @@ impl ControllerLoop {
         self.view.shell.connected = false;
         self.view.shell.ui_requests.clear();
         const LOST: &str = "Connection lost. Check the result before retrying.";
-        for state in self.view.requests.values_mut() {
-            if state.loading {
-                state.loading = false;
-                state.error = Some(LOST.into());
-            }
-        }
         for key in View::slot_keys() {
             if let Some(slot) = self.view.slot_mut(key) {
                 slot.lose(LOST);
@@ -921,20 +894,8 @@ impl ControllerLoop {
                     error: error.as_deref(),
                 };
                 let follow_up = request.apply(&settled, &mut self.view);
-                match self.view.slot_mut(key) {
-                    Some(slot) => slot.finish(number, request, &value, error),
-                    None => {
-                        self.view.requests.insert(
-                            key,
-                            RequestState {
-                                number,
-                                request,
-                                loading: false,
-                                value: Arc::new(value),
-                                error,
-                            },
-                        );
-                    }
+                if let Some(slot) = self.view.slot_mut(key) {
+                    slot.finish(number, request, &value, error);
                 }
                 if let Some(follow_up) = follow_up {
                     self.follow_up(follow_up).await;

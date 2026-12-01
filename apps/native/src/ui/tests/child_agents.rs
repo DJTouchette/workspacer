@@ -785,7 +785,6 @@ fn inline_children_update_and_open_parent_scoped_transcripts_without_losing_draf
             let mut other = state("b");
             Arc::make_mut(&mut other.sessions.roster)[1]
                 .merge(&serde_json::json!({"subagents":[{"id":"native-one","status":"running"}]}));
-            other.requests = this.view.requests.clone();
             other.conversation.subagent_history = this.view.conversation.subagent_history.clone();
             this.update_view(Arc::new(other), window, cx);
         })

@@ -3,7 +3,6 @@
 //! summary of the chosen project and a hub-side folder browser.
 use super::*;
 use gpui_component::input::{MoveDown, MoveUp};
-use wks_native::requests::ContextRequest;
 use wks_native::requests::WorkspaceRequest;
 use wks_native::workspace::projects::{
     self, GitSettings, Identity, Inspection, KnownProject, Patch, Source,
@@ -567,14 +566,12 @@ impl Workspace {
                 }
             }
         }
-        if let Some(state) = next.requests.get("project-save").map(|s| s.status())
+        if let Some(state) = next.workspace.project_save.status()
             && !state.loading
             && state.number > self.projects.save_receipt
         {
             self.projects.save_receipt = state.number;
-            if let ContextRequest::Workspace(WorkspaceRequest::SaveProject { path, change }) =
-                state.request
-            {
+            if let WorkspaceRequest::SaveProject { path, change } = state.request {
                 match (state.error, change) {
                     (Some(error), Patch::Pin(true)) => {
                         self.projects.notice = format!("Couldn't pin on the hub: {error}");

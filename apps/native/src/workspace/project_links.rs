@@ -182,6 +182,10 @@ pub struct Link {
     pub created_at: Option<i64>,
 }
 
+/// The links a `projectLinks.set` / `projectLinks.remove` answered with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SavedLinks(pub Vec<Link>);
+
 /// `projectLinks.list`, `projectLinks.set`, `projectLinks.remove` replies and
 /// the `projectLinks.changed` event: `{links: [...]}`. `None` when there
 /// is no `links` array.

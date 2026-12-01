@@ -161,14 +161,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let action = self.view.requests.get("link-action").map(|s| s.status());
+        let action = self.view.workspace.link_action.status();
         let busy = action.is_some_and(|s| s.loading);
         let enabled = self.view.shell.connected && !busy;
         let pair = (project.path.clone(), cell.peer.clone());
         let error = action
             .filter(|s| !s.loading)
             .filter(|s| {
-                matches!(&s.request, ContextRequest::Workspace(WorkspaceRequest::LinkAction(a))
+                matches!(s.request, WorkspaceRequest::LinkAction(a)
                     if a.pair() == (pair.0.as_str(), pair.1.as_str()))
             })
             .and_then(|s| s.error.map(str::to_owned));

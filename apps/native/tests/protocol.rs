@@ -1693,7 +1693,7 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
         .await;
     controller.command(Command::Select("b".into())).unwrap();
     let selected = view(&controller, |v| v.selected_id() == Some("b")).await;
-    assert!(!selected.requests.contains_key("subagent-history"));
+    assert!(selected.status("subagent-history").is_none());
     pending.result(snapshot(1, "stale after switch")).await;
     hub.frame("call", Some("sessions.conversation"))
         .await
@@ -1703,7 +1703,7 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
         v.selected_id() == Some("b") && !v.conversation.loading
     })
     .await;
-    assert!(!switched.requests.contains_key("subagent-history"));
+    assert!(switched.status("subagent-history").is_none());
     assert_eq!(
         switched.conversation.transcript.rows[0].text,
         "other parent"
@@ -2693,10 +2693,7 @@ async fn overlapping_project_writes_queue_and_every_change_survives() {
         }
     }
     let done = |keys: &'static [&'static str]| {
-        move |v: &View| {
-            keys.iter()
-                .all(|k| v.requests.get(k).is_some_and(|s| !s.loading))
-        }
+        move |v: &View| keys.iter().all(|k| v.status(k).is_some_and(|s| !s.loading))
     };
     let a_view = view(&a, done(&["project-save", "project-touch"])).await;
     let b_view = view(&b, done(&["project-save"])).await;
@@ -2705,12 +2702,12 @@ async fn overlapping_project_writes_queue_and_every_change_survives() {
         (&a_view, "project-touch"),
         (&b_view, "project-save"),
     ] {
-        let receipt = &view.requests[key];
+        let receipt = view.status(key).unwrap();
         assert!(receipt.error.is_none(), "{key}: {:?}", receipt.error);
     }
     assert!(matches!(
-        a_view.requests["project-touch"].request,
-        ContextRequest::Workspace(WorkspaceRequest::TouchProject { .. })
+        a_view.workspace.project_touch.request,
+        Some(WorkspaceRequest::TouchProject { .. })
     ));
     assert_eq!(state["projects"]["/pin"]["favourite"], true);
     assert_eq!(state["projects"]["/launch"]["lastOpened"], 100);
@@ -2758,10 +2755,12 @@ async fn skipped_legacy_only_removal_is_reported_as_refused() {
     assert_eq!(save.value["params"]["directories"]["favourites"], json!([]));
     save.result(unchanged).await;
     let done = view(&controller, |v| {
-        v.requests.get("project-save").is_some_and(|s| !s.loading)
+        v.status("project-save").is_some_and(|s| !s.loading)
     })
     .await;
-    let error = done.requests["project-save"]
+    let error = done
+        .workspace
+        .project_save
         .error
         .clone()
         .unwrap_or_default();
@@ -2805,7 +2804,7 @@ async fn registry_refresh_waits_for_pin_unpin_and_remove_transactions() {
             )))
             .unwrap();
         view(&controller, |v| {
-            v.requests.get("projects").is_some_and(|s| s.loading)
+            v.status("projects").is_some_and(|s| s.loading)
         })
         .await;
         // Old code sends this read immediately, returning the pre-save map.
@@ -2827,15 +2826,15 @@ async fn registry_refresh_waits_for_pin_unpin_and_remove_transactions() {
         let done = view(&controller, |v| {
             ["projects", "project-save"]
                 .iter()
-                .all(|k| v.requests.get(k).is_some_and(|s| !s.loading))
+                .all(|k| v.status(k).is_some_and(|s| !s.loading))
         })
         .await;
-        let written = &done.requests["project-save"];
-        let refreshed = &done.requests["projects"];
+        let written = &done.workspace.project_save;
+        let refreshed = &done.workspace.projects;
         assert!(written.error.is_none() && refreshed.error.is_none());
         assert!(refreshed.number > written.number);
-        let write_revision = written.value["revision"].as_u64().unwrap();
-        let read_revision = refreshed.value["revision"].as_u64().unwrap();
+        let write_revision = written.ready().unwrap().revision;
+        let read_revision = refreshed.ready().unwrap().revision;
         assert!(revision < write_revision && write_revision < read_revision);
         revision = read_revision;
         assert_eq!(
@@ -2896,7 +2895,7 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
         .unwrap();
     // Wait until the later request has been accepted, before the first reply.
     view(&controller, |v| {
-        v.requests.get("projects").is_some_and(|s| s.loading)
+        v.status("projects").is_some_and(|s| s.loading)
     })
     .await;
     first.result(state.clone()).await;
@@ -2921,8 +2920,7 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
         }
     }
     let done = view(&controller, |v| {
-        v.workspace.touch_receipts.len() == 5
-            && v.requests.get("projects").is_some_and(|s| !s.loading)
+        v.workspace.touch_receipts.len() == 5 && v.status("projects").is_some_and(|s| !s.loading)
     })
     .await;
     let receipts: Vec<_> = done
@@ -2992,19 +2990,19 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
     }
     let done = view(&controller, |v| {
         v.workspace.touch_receipts.len() == 6
-            && v.requests.get("project-save").is_some_and(|s| {
+            && v.workspace.project_save.status().is_some_and(|s| {
                 !s.loading
                     && matches!(
                         s.request,
-                        ContextRequest::Workspace(WorkspaceRequest::SaveProject {
+                        WorkspaceRequest::SaveProject {
                             change: Patch::Remove,
                             ..
-                        })
+                        }
                     )
             })
     })
     .await;
-    assert!(done.requests["project-save"].error.is_none());
+    assert!(done.workspace.project_save.error.is_none());
     assert!(state["projects"].get("/gone/").is_none());
     assert_eq!(
         done.workspace.registry().unwrap().projects,
@@ -3952,8 +3950,7 @@ async fn shared_open_set_is_read_on_connect_followed_live_and_resynced() {
     .await;
     let v = view(&controller, |v| {
         v.shell.connected
-            && v.requests
-                .get("session-open")
+            && v.status("session-open")
                 .is_some_and(|s| !s.loading && s.error.is_some())
     })
     .await;
@@ -4153,7 +4150,7 @@ async fn history_pages_fall_back_append_and_forget() {
     assert_eq!(call.value["params"], json!({"sessionId":"h3"}));
     call.result(json!({"ok":true,"session_id":"h3"})).await;
     let v = view(&controller, |v| {
-        v.requests.get("session-forget").is_some_and(|s| !s.loading)
+        v.status("session-forget").is_some_and(|s| !s.loading)
     })
     .await;
     let ids = |list: &wks_native::sessions::history::HistoryList| -> Vec<String> {

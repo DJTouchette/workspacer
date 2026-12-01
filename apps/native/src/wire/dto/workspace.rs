@@ -77,6 +77,21 @@ pub fn registry(snapshot: &Value) -> Registry {
 
 /// `projectGroups.list` (or a save/remove's refreshed list); no answer
 /// without a `groups` array.
+/// A registry read or write: the snapshot it answered.
+impl Reply for Registry {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(registry(reply))
+    }
+}
+
+/// A link change: the hub's links after it; no answer without a `links`
+/// array.
+impl Reply for project_links::SavedLinks {
+    fn parse(reply: &Value) -> Option<Self> {
+        project_links::parse_links(reply).map(Self)
+    }
+}
+
 impl Reply for Groups {
     fn parse(reply: &Value) -> Option<Self> {
         project_groups::parse(reply)
