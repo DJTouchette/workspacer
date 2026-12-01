@@ -6,6 +6,8 @@ related_paths:
   - "apps/desktop/src/renderer/src/types/claudeSession.ts"
   - "apps/desktop/src/main/services/sessionStore/hookEventRouter.ts"
   - "services/claudemon/src/session/state.rs"
+  - "services/claudemon/src/session/snapshot.rs"
+  - "contracts/schemas/session-snapshot.schema.json"
   - "services/claudemon/src/session/store.rs"
   - "services/claudemon/src/session/store/*.rs"
   - "apps/desktop/src/main/services/sessionStore/pendingSlot.ts"
@@ -38,6 +40,21 @@ closure hatch over `SessionState`.
 plan and subagent state. Claude PTY hooks drive its hook state machine; managed
 adapters drive their session modes through the provider apply layer. Hooks may
 enrich managed sessions without taking over their mode or pending decisions.
+
+`SessionState` is not a wire type. Clients see `session::snapshot::SessionSnapshot`,
+built by `SessionSnapshot::from_state(&state, Some(&usage))` (plus `with_usage`,
+`with_archived` for REST rows). It is the only published form: `GET /sessions`
+(default and `state_only` rows), `GET /sessions/:id` and the `/events`
+`session.update` frame (`SessionUpdateFrame`); the embedded client goes through
+the same router. `SessionState` and the in-process `SessionUpdate` have no
+`Serialize`. Nothing persists `SessionState` through serde (SQLite stores
+`HistoryFacts` columns); its `Deserialize` and `#[serde]` attributes serve only
+the watch TUI decoding published rows. A new `SessionState` field must be added
+to the DTO or to the internal list in `snapshot.rs`'s
+`every_state_field_is_published_or_declared_internal`. Routes publish through
+`SessionSnapshot::to_value`, whose sorted map is the wire key order. The shape is
+pinned byte for byte by `contracts/schemas/session-snapshot-cases.json` and
+described by `contracts/schemas/session-snapshot.schema.json`.
 
 The desktop `claudeSessionStore` combines hooks, daemon state, conversation and
 status-line observations into a richer snapshot. The full-scope brain maintains
