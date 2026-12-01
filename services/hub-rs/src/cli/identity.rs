@@ -25,7 +25,7 @@ pub fn config_directory() -> Result<PathBuf> {
         return Ok(PathBuf::from(root).join("workspacer"));
     }
     let home = home_directory()?;
-    Ok(PathBuf::from(home).join(if cfg!(windows) {
+    Ok(home.join(if cfg!(windows) {
         "AppData/Roaming/workspacer"
     } else {
         ".config/workspacer"

@@ -213,12 +213,11 @@ impl Origin {
             if scrubbed
                 .iter()
                 .any(|field| matches!(field.as_str(), "model" | "provider"))
+                && let Some(map) = params.as_object_mut()
             {
-                if let Some(map) = params.as_object_mut() {
-                    for key in ["modelIdentity", "contextWindow"] {
-                        if map.remove(key).is_some() {
-                            scrubbed.push(key.into());
-                        }
+                for key in ["modelIdentity", "contextWindow"] {
+                    if map.remove(key).is_some() {
+                        scrubbed.push(key.into());
                     }
                 }
             }
@@ -395,13 +394,13 @@ impl Origin {
     }
     fn uncertain(&self, id: &str, note: &str) -> Result<()> {
         self.journal.change(|rows| {
-            if let Some(record) = rows.get_mut(id) {
-                if record.state == "open" {
-                    record.note = Some(format!(
-                        "Admission unknown; do not repeat spawn. {}",
-                        note.chars().take(500).collect::<String>()
-                    ));
-                }
+            if let Some(record) = rows.get_mut(id)
+                && record.state == "open"
+            {
+                record.note = Some(format!(
+                    "Admission unknown; do not repeat spawn. {}",
+                    note.chars().take(500).collect::<String>()
+                ));
             }
             Ok(())
         })
@@ -545,20 +544,20 @@ impl Origin {
                 continue;
             }
             if let (Some(seq), Some(update)) = (record.delivering_seq, record.last_update.as_ref())
+                && update.seq == seq
+                && self.delivery.confirmed(&record, seq).await?
             {
-                if update.seq == seq && self.delivery.confirmed(&record, seq).await? {
-                    self.acknowledge(update)?;
-                    continue;
-                }
+                self.acknowledge(update)?;
+                continue;
             }
-            if record.delivering_seq.is_none() {
-                if let Some(update) = record.last_update.clone() {
-                    let _serial = self.deliveries.lock().await;
-                    let _ = self.accept_and_deliver(peer, update).await?;
-                }
+            if record.delivering_seq.is_none()
+                && let Some(update) = record.last_update.clone()
+            {
+                let _serial = self.deliveries.lock().await;
+                let _ = self.accept_and_deliver(peer, update).await?;
             }
             match self.link.call(peer,methods::AGENTS_DISPATCH_REPLAY,json!({"dispatchId":record.dispatch_id})).await{
-                Ok(reply) if reply["state"]=="unknown"=>self.journal.change(|rows|{if let Some(current)=rows.get_mut(&record.dispatch_id){if current.state=="open"{current.note=Some(if current.last_update.as_ref().is_some_and(|update|update.terminal){"Remote journal lost; terminal outcome retained locally, wake delivery unconfirmed. Do not repeat spawn or wake."}else{"Remote journal lost; worker outcome unknown. Do not repeat spawn."}.into());}}Ok(())})?,_=>{}
+                Ok(reply) if reply["state"]=="unknown"=>self.journal.change(|rows|{if let Some(current)=rows.get_mut(&record.dispatch_id)&& current.state=="open"{current.note=Some(if current.last_update.as_ref().is_some_and(|update|update.terminal){"Remote journal lost; terminal outcome retained locally, wake delivery unconfirmed. Do not repeat spawn or wake."}else{"Remote journal lost; worker outcome unknown. Do not repeat spawn."}.into());}Ok(())})?,_=>{}
             }
         }
         Ok(())

@@ -225,10 +225,10 @@ impl Drop for UsageSampler {
     fn drop(&mut self) {
         // Cancel the outstanding read when its sampler owner drops. Dropping
         // one waiter does not reach this while the service still owns it.
-        if let Ok(mut cache) = self.cache.lock() {
-            if let Some(flight) = cache.flight.take() {
-                flight.cancel.abort();
-            }
+        if let Ok(mut cache) = self.cache.lock()
+            && let Some(flight) = cache.flight.take()
+        {
+            flight.cancel.abort();
         }
     }
 }
@@ -368,12 +368,11 @@ impl UsageSampler {
     pub async fn report(&self, max_age: Duration) -> Result<Value> {
         let future = {
             let mut cache = self.cache.lock().unwrap();
-            if !max_age.is_zero() {
-                if let Some((at, report)) = &cache.report {
-                    if at.elapsed() < max_age {
-                        return Ok(report.clone());
-                    }
-                }
+            if !max_age.is_zero()
+                && let Some((at, report)) = &cache.report
+                && at.elapsed() < max_age
+            {
+                return Ok(report.clone());
             }
             if let Some(flight) = &cache.flight {
                 flight.result.clone()

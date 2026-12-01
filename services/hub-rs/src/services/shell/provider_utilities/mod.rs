@@ -335,7 +335,8 @@ impl Service {
                 _=self.activation.notified(),if !armed=>{armed=true;startup.as_mut().reset(Instant::now()+self.startup_delay);},
                 _=&mut startup,if armed&&!started=>{started=true;let context=self.context(None);if context.enabled&&context.local&&context.binary.is_some(){let(reply,_)=oneshot::channel();self.admit(Check{context,automatic:true,reply},&mut jobs);}},
                 request=receiver.recv()=>{let Some(request)=request else{break;};self.admit(request,&mut jobs);},
-                Some(result)=jobs.join_next()=>{if let Ok((context,mut result))=result{if self.context(Some(&context.provider)).key!=context.key{result=json!({"state":"unchecked"});}if let Some(entry)=self.entries.lock().unwrap().get_mut(&context.key){entry.value=result.clone();entry.at=Some(Instant::now());for waiter in entry.waiters.drain(..){let _=waiter.send(result.clone());}}}},
+                Some(result)=jobs.join_next()=>{if let Ok((context,mut result))=result{if self.context(Some(&context.provider)).key!=context.key{result=json!({"state":"unchecked"});}
+                if let Some(entry)=self.entries.lock().unwrap().get_mut(&context.key){entry.value=result.clone();entry.at=Some(Instant::now());for waiter in entry.waiters.drain(..){let _=waiter.send(result.clone());}}}},
             }
         }
         jobs.abort_all();

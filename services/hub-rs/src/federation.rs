@@ -489,7 +489,7 @@ async fn run_link(hub: Handle, link: Arc<Link>) {
                 biased;
                 reason=client.disconnected_reason()=>break reason,
                 event=events.recv()=>match event {
-                    Ok(event)=>if let Some(event)=forward_event(&link.peer.name,event){if hub.publish_wait(event).await.is_err(){client.close();return;}},
+                    Ok(event)=>if let Some(event)=forward_event(&link.peer.name,event)&& hub.publish_wait(event).await.is_err(){client.close();return;},
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{
                         // Reseed fleet consumers on the existing socket. Closing
                         // it here could discard a queued4001 and turn repair into

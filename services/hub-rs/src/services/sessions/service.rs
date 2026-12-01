@@ -389,16 +389,14 @@ impl Sessions {
         step("projected");
         self.record_history(observations).await;
         step("history");
-        if !publish {
-            if let Some(wakes) = &self.wakes {
-                wakes.prime(
-                    &rows
-                        .values()
-                        .cloned()
-                        .map(|row| self.enrich(row))
-                        .collect::<Vec<_>>(),
-                );
-            }
+        if !publish && let Some(wakes) = &self.wakes {
+            wakes.prime(
+                &rows
+                    .values()
+                    .cloned()
+                    .map(|row| self.enrich(row))
+                    .collect::<Vec<_>>(),
+            );
         }
         step("primed");
         if publish {
@@ -567,11 +565,10 @@ impl Sessions {
             tokio::select! {
                 _ = sidebar_fill.tick(), if self.roster.open.is_some() => self.fill_evicted().await,
                 _ = lifecycle_retry.tick(), if self.lifecycle.is_some() || self.history.is_some() => {
-                    if let Some(lifecycle) = &self.lifecycle {
-                        if let Err(error) = lifecycle.reconcile().await {
+                    if let Some(lifecycle) = &self.lifecycle
+                        && let Err(error) = lifecycle.reconcile().await {
                             eprintln!("session credential reconciliation failed; will retry: {error}");
                         }
-                    }
                     // Every current row is recorded here, deferred metrics included.
                     let rows={let rows=self.rows.read().unwrap();deferred.recorded_all(&rows);rows.values().cloned().collect()};
                     self.record_history(rows).await;

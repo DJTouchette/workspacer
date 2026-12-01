@@ -391,13 +391,10 @@ pub(crate) fn install(
     options: &Options,
     hub: Handle,
 ) -> Option<Observer> {
-    let Some(root) = options
+    let root = options
         .push_dir
         .clone()
-        .or_else(|| options.config_dir.clone())
-    else {
-        return None;
-    };
+        .or_else(|| options.config_dir.clone())?;
     if root.as_os_str().is_empty() {
         return None;
     }

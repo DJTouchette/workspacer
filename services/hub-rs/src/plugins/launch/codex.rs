@@ -240,7 +240,8 @@ async fn read(plan: &Plan) -> Result<Provider> {
         async fn send(stdin:&mut tokio::process::ChildStdin,value:Value)->Result<()>{let mut bytes=serde_json::to_vec(&value)?;bytes.push(b'\n');stdin.write_all(&bytes).await.map_err(|_|anyhow!("Could not communicate with Codex"))?;Ok(())}
         send(&mut stdin,json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"workspacer_launch_routing","version":"1.0.0"}}})).await?;
         let mut lines=BufReader::new(stdout.take(16<<20)).lines();
-        while let Some(line)=lines.next_line().await?{let Ok(message)=serde_json::from_str::<Value>(&line)else{continue};if message["id"]!=1&&message["id"]!=2{continue}if message.get("error").is_some_and(|error|!error.is_null()){bail!("Codex could not read configuration; check it with codex app-server")}
+        while let Some(line)=lines.next_line().await?{let Ok(message)=serde_json::from_str::<Value>(&line)else{continue};if message["id"]!=1&&message["id"]!=2{continue}
+        if message.get("error").is_some_and(|error|!error.is_null()){bail!("Codex could not read configuration; check it with codex app-server")}
             if message["id"]==1{send(&mut stdin,json!({"method":"initialized","params":{}})).await?;send(&mut stdin,json!({"id":2,"method":"config/read","params":{"includeLayers":false,"cwd":cwd}})).await?;}
             else{return provider_from_config(&message["result"]["config"],&env,std::env::var("OPENAI_BASE_URL").ok().as_deref())}
         }bail!("Codex exited before returning routing configuration")

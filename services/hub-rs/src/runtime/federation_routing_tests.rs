@@ -27,13 +27,15 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
     let destination_dir = root.path().join("destination");
     std::fs::create_dir(&destination_dir).unwrap();
     std::fs::write(destination_dir.join("routing.yaml"),"ceilings:\n  default: {max_capability: frontier_plus}\nprofiles:\n  mixed:\n    reviewer: {fresh: false}\n    deep_reviewer: {fresh: false}\n    frontier_plus: {fresh: false}\n").unwrap();
-    let mut destination_options = Options::default();
-    destination_options.control_plane_only = true;
-    destination_options.token = "destination-owner-fixture".into();
-    destination_options.listen = Some("127.0.0.1:0".parse().unwrap());
-    destination_options.routing = Some(Arc::new(
-        crate::services::usage::routing::RoutingService::open(destination_dir.clone()).unwrap(),
-    ));
+    let destination_options = Options {
+        control_plane_only: true,
+        token: "destination-owner-fixture".into(),
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        routing: Some(Arc::new(
+            crate::services::usage::routing::RoutingService::open(destination_dir.clone()).unwrap(),
+        )),
+        ..Options::default()
+    };
     let destination = Hub::start(destination_options).unwrap();
     let destination_address = destination.ready().await.unwrap().unwrap();
     let mut provider = destination.handle().connect().await.unwrap();
@@ -70,19 +72,21 @@ async fn source_policy_refuses_before_peer_invocation_and_both_hubs_keep_distinc
     let tokens = source_dir.join("tokens.json");
     let operator =
         crate::auth::mint(&tokens, crate::auth::Scope::Operator, "source operator").unwrap();
-    let mut source_options = Options::default();
-    source_options.token = "source-owner-fixture".into();
-    source_options.listen = Some("127.0.0.1:0".parse().unwrap());
-    source_options.control_plane_only = true;
-    source_options.config_dir = Some(source_dir.clone());
-    source_options.scoped_tokens = Some(tokens);
-    source_options.remote_dispatch_delivery = Some(Arc::new(UnownedDelivery));
-    source_options.federation_peers = vec![Peer {
-        name: "destination".into(),
-        url: format!("ws://{destination_address}/bus"),
-        token: "destination-owner-fixture".into(),
-        dispatch: true,
-    }];
+    let source_options = Options {
+        token: "source-owner-fixture".into(),
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        control_plane_only: true,
+        config_dir: Some(source_dir.clone()),
+        scoped_tokens: Some(tokens),
+        remote_dispatch_delivery: Some(Arc::new(UnownedDelivery)),
+        federation_peers: vec![Peer {
+            name: "destination".into(),
+            url: format!("ws://{destination_address}/bus"),
+            token: "destination-owner-fixture".into(),
+            dispatch: true,
+        }],
+        ..Options::default()
+    };
     let source = Hub::start(source_options).unwrap();
     let source_address = source.ready().await.unwrap().unwrap();
     let client = Client::connect_remote(&format!("ws://{source_address}/bus"), &operator.token)
@@ -261,29 +265,33 @@ async fn destination_policy_independently_refuses_fresh_resume_and_clamps_model_
     std::fs::create_dir(&destination_dir).unwrap();
     let tokens = destination_dir.join("tokens.json");
     let link = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "peer link").unwrap();
-    let mut destination_options = Options::default();
-    destination_options.control_plane_only = true;
-    destination_options.token = "destination-only-policy".into();
-    destination_options.listen = Some("127.0.0.1:0".parse().unwrap());
-    destination_options.config_dir = Some(destination_dir.clone());
-    destination_options.scoped_tokens = Some(tokens);
+    let destination_options = Options {
+        control_plane_only: true,
+        token: "destination-only-policy".into(),
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        config_dir: Some(destination_dir.clone()),
+        scoped_tokens: Some(tokens),
+        ..Options::default()
+    };
     let (destination, direct, destination_calls, destination_task) =
         echo(destination_options).await;
     let source_dir = root.path().join("source");
     std::fs::create_dir(&source_dir).unwrap();
     std::fs::write(source_dir.join("routing.yaml"),"ceilings:\n  default: {max_capability: frontier_plus}\nprofiles:\n  mixed:\n    reviewer: {fresh: false}\n    deep_reviewer: {fresh: false}\n").unwrap();
-    let mut source_options = Options::default();
-    source_options.control_plane_only = true;
-    source_options.token = "source-permissive-policy".into();
-    source_options.listen = Some("127.0.0.1:0".parse().unwrap());
-    source_options.config_dir = Some(source_dir.clone());
-    source_options.remote_dispatch_delivery = Some(Arc::new(UnownedDelivery));
-    source_options.federation_peers = vec![Peer {
-        name: "destination".into(),
-        url: format!("ws://{}/bus", destination.ready().await.unwrap().unwrap()),
-        token: link.token,
-        dispatch: true,
-    }];
+    let source_options = Options {
+        control_plane_only: true,
+        token: "source-permissive-policy".into(),
+        listen: Some("127.0.0.1:0".parse().unwrap()),
+        config_dir: Some(source_dir.clone()),
+        remote_dispatch_delivery: Some(Arc::new(UnownedDelivery)),
+        federation_peers: vec![Peer {
+            name: "destination".into(),
+            url: format!("ws://{}/bus", destination.ready().await.unwrap().unwrap()),
+            token: link.token,
+            dispatch: true,
+        }],
+        ..Options::default()
+    };
     let (source, client, _, source_task) = echo(source_options).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while client.call("federation.peers", Value::Null).await.unwrap()[0]["connected"] != true {

@@ -685,6 +685,8 @@ mod identity_tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
+            // tungstenite's handshake Callback fixes the Err type to an HTTP response.
+            #[allow(clippy::result_large_err)]
             let mut socket=tokio_tungstenite::accept_hdr_async(stream,|request:&tokio_tungstenite::tungstenite::handshake::server::Request,response:tokio_tungstenite::tungstenite::handshake::server::Response|{let query=request.uri().query().unwrap();let pairs:Vec<_>=url::form_urlencoded::parse(query.as_bytes()).collect();assert_eq!(pairs.iter().filter(|(key,_)|key=="identity").count(),1);assert!(pairs.iter().any(|(key,value)|key=="identity"&&value=="1"));assert!(!pairs.iter().any(|(key,_)|key=="peer"));Ok(response)}).await.unwrap();
             socket
                 .send(Message::Text(

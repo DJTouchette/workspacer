@@ -276,14 +276,12 @@ pub(crate) struct Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let removed = self.owner.remove(&self.permit);
-        if removed {
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                let host = self.owner.host.clone();
-                let permit = self.permit.clone();
-                runtime.spawn(async move {
-                    let _ = host.check(&permit, true).await;
-                });
-            }
+        if removed && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let host = self.owner.host.clone();
+            let permit = self.permit.clone();
+            runtime.spawn(async move {
+                let _ = host.check(&permit, true).await;
+            });
         }
     }
 }

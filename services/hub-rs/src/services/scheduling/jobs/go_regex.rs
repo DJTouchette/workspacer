@@ -68,18 +68,18 @@ fn normalize(pattern: &str) -> Result<String> {
                 }
                 continue;
             }
-            if next == 'b' && !class {
-                if let Some(suffix) = ["{start}", "{end}", "{start-half}", "{end-half}"]
+            if next == 'b'
+                && !class
+                && let Some(suffix) = ["{start}", "{end}", "{start-half}", "{end-half}"]
                     .into_iter()
                     .find(|suffix| rest[2..].starts_with(suffix))
-                {
-                    // In Go these are a boundary followed by literal braces,
-                    // not the extra zero-width assertions Rust offers.
-                    out.push_str(r"\b");
-                    out.push_str(&regex::escape(suffix));
-                    offset += 2 + suffix.len();
-                    continue;
-                }
+            {
+                // In Go these are a boundary followed by literal braces,
+                // not the extra zero-width assertions Rust offers.
+                out.push_str(r"\b");
+                out.push_str(&regex::escape(suffix));
+                offset += 2 + suffix.len();
+                continue;
             }
             ensure!(
                 !matches!(next, 'u' | 'U'),
@@ -319,10 +319,7 @@ fn rewrite(ast: &mut Ast, budget: u32) -> Result<()> {
                 _ => 1,
             };
             ensure!(count <= budget, "Go regexp repetition exceeds 1000");
-            rewrite(
-                &mut repeat.ast,
-                if count == 0 { 1000 } else { budget / count },
-            )?;
+            rewrite(&mut repeat.ast, budget.checked_div(count).unwrap_or(1000))?;
         }
         Ast::Alternation(value) => {
             for item in &mut value.asts {

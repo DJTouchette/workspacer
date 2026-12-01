@@ -748,13 +748,13 @@ mod tests {
             assert_eq!(branch_header(header), (upstream, ahead, behind), "{header}");
         }
         assert_eq!(
-            log_rows("abc123\0first subject\01700000000\ndef456\0second\01700000001\n"),
+            log_rows("abc123\0first subject\x001700000000\ndef456\0second\x001700000001\n"),
             vec![
                 json!({"hash":"abc123","subject":"first subject","authoredAt":1700000000}),
                 json!({"hash":"def456","subject":"second","authoredAt":1700000001})
             ]
         );
-        assert!(log_rows("abc\0s\0notanumber\n\0empty hash\01700000000\n").is_empty());
+        assert!(log_rows("abc\0s\0notanumber\n\0empty hash\x001700000000\n").is_empty());
     }
     #[test]
     fn real_command_prefix_applies_to_the_diff_family() {

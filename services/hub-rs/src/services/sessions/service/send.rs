@@ -163,10 +163,10 @@ impl Sessions {
         uuid: Option<&str>,
     ) -> Option<MessageOutcome> {
         // A replaced manager routes elsewhere; never revive its old life.
-        if let Some(lineage) = &self.lineage {
-            if lineage.wake_target(id).ok().as_deref() != Some(id) {
-                return None;
-            }
+        if let Some(lineage) = &self.lineage
+            && lineage.wake_target(id).ok().as_deref() != Some(id)
+        {
+            return None;
         }
         let mut flight = self.idle_resumes.lock().await;
         let now = std::time::Instant::now();

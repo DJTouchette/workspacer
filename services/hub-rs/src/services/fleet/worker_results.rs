@@ -119,10 +119,10 @@ fn walk(value: &Value, schema: &Value, path: &str, errors: &mut Vec<String>) {
         ));
         return;
     }
-    if let Some(choices) = schema["enum"].as_array() {
-        if !choices.iter().any(|choice| equal(choice, value)) {
-            errors.push(format!("{at}: {value} is not one of {}", schema["enum"]));
-        }
+    if let Some(choices) = schema["enum"].as_array()
+        && !choices.iter().any(|choice| equal(choice, value))
+    {
+        errors.push(format!("{at}: {value} is not one of {}", schema["enum"]));
     }
     if let Some(map) = value.as_object() {
         for key in schema["required"]

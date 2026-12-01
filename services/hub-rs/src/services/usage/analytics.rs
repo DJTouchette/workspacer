@@ -355,10 +355,10 @@ fn index(roots: &[PathBuf]) -> std::collections::BTreeMap<String, PathBuf> {
                 if let Ok(files) = std::fs::read_dir(project.path()) {
                     for file in files.flatten() {
                         let p = file.path();
-                        if p.extension().is_some_and(|e| e == "jsonl") {
-                            if let Some(id) = p.file_stem().and_then(|s| s.to_str()) {
-                                out.insert(id.into(), p);
-                            }
+                        if p.extension().is_some_and(|e| e == "jsonl")
+                            && let Some(id) = p.file_stem().and_then(|s| s.to_str())
+                        {
+                            out.insert(id.into(), p);
                         }
                     }
                 }

@@ -187,10 +187,11 @@ pub fn extract(provider: &str, raw: &str) -> String {
             if let Some(text) = value["item"]["text"].as_str() {
                 result = text.into();
             }
-        } else if provider == "opencode" && value["type"] == "text" {
-            if let Some(text) = value["part"]["text"].as_str() {
-                result.push_str(text);
-            }
+        } else if provider == "opencode"
+            && value["type"] == "text"
+            && let Some(text) = value["part"]["text"].as_str()
+        {
+            result.push_str(text);
         }
     }
     if result.trim().is_empty() && !json_seen {

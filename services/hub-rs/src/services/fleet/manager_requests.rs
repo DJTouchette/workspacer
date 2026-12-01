@@ -32,10 +32,8 @@ pub fn context(request: &Value, content: bool) -> Value {
     let mut host = request.clone();
     remove(&mut host, "userContent");
     let mut out = json!({"host":host});
-    if content {
-        if let Some(v) = request.get("userContent") {
-            out["userContent"] = json!({"text":v,"trust":"user"});
-        }
+    if content && let Some(v) = request.get("userContent") {
+        out["userContent"] = json!({"text":v,"trust":"user"});
     }
     out
 }
@@ -154,8 +152,10 @@ impl ManagerRequests {
                 let id=if i["kind"]=="update"{text(&i["taskId"]).to_string()}else{uuid::Uuid::new_v4().to_string()};
                 if i["kind"]=="update"{
                     let task=state.task_mut(&id)?;if task.get("dispatchReservation").is_some(){bail!("Task dispatch is in progress");}
-                    if i.get("workflowId").is_some(){if !task["attempts"].as_array().unwrap().is_empty(){bail!("Cannot replace workflow after a worker has started");}if i["workflowId"].is_null(){remove(task,"workflow");}else{task["workflow"]=pins[text(&i["key"])].clone();}}
-                    if let Some(title)=i.get("title"){task["title"]=title.clone();}if let Some(cancel)=i.get("cancel"){task["cancelled"]=cancel.clone();}remove(task,"acceptedOutcome");
+                    if i.get("workflowId").is_some(){if !task["attempts"].as_array().unwrap().is_empty(){bail!("Cannot replace workflow after a worker has started");}
+                    if i["workflowId"].is_null(){remove(task,"workflow");}else{task["workflow"]=pins[text(&i["key"])].clone();}}
+                    if let Some(title)=i.get("title"){task["title"]=title.clone();}
+                    if let Some(cancel)=i.get("cancel"){task["cancelled"]=cancel.clone();}remove(task,"acceptedOutcome");
                 }else{
                     let mut task=json!({"taskId":id,"ownerSessionId":caller,"ownerLabel":crate::services::fleet::task_store::owner_label(&owner),"projectCwd":i["cwd"],"title":i["title"],"createdAt":now(),"attempts":[]});if let Some(pin)=pins.get(text(&i["key"])){task["workflow"]=pin.clone();}state.tasks.push(task);
                 }
@@ -327,16 +327,15 @@ fn validate_intents(value: &Value) -> Result<Vec<Value>> {
             }
             continue;
         }
-        if let Some(w) = i.get("workflowId") {
-            if !w.is_null()
-                && !w.as_str().is_some_and(|s| {
-                    regex::Regex::new(r"^[a-z][a-z0-9-]{0,63}$")
-                        .unwrap()
-                        .is_match(s)
-                })
-            {
-                bail!("workflowId must name enabled workflow, be null, or omitted");
-            }
+        if let Some(w) = i.get("workflowId")
+            && !w.is_null()
+            && !w.as_str().is_some_and(|s| {
+                regex::Regex::new(r"^[a-z][a-z0-9-]{0,63}$")
+                    .unwrap()
+                    .is_match(s)
+            })
+        {
+            bail!("workflowId must name enabled workflow, be null, or omitted");
         }
         if !i["cwd"].is_string() || !Path::new(text(&i["cwd"])).is_absolute() {
             bail!("Task requires an absolute project cwd");
@@ -344,21 +343,20 @@ fn validate_intents(value: &Value) -> Result<Vec<Value>> {
         if let Some(title) = i.get("title") {
             bounded(title, 300)?;
         }
-        if let Some(refs) = i.get("references") {
-            if refs.as_array().is_none_or(|a| a.len() > 20) {
-                bail!("Use at most20 mapped references per intent");
-            }
+        if let Some(refs) = i.get("references")
+            && refs.as_array().is_none_or(|a| a.len() > 20)
+        {
+            bail!("Use at most20 mapped references per intent");
         }
-        if let Some(replace) = i.get("replacePullRequest") {
-            if !replace.is_boolean()
+        if let Some(replace) = i.get("replacePullRequest")
+            && (!replace.is_boolean()
                 || !i["references"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .any(|r| r["kind"] == "pullRequest")
-            {
-                bail!("PR replacement requires explicit PR mapping");
-            }
+                    .any(|r| r["kind"] == "pullRequest"))
+        {
+            bail!("PR replacement requires explicit PR mapping");
         }
         if kind == "update" {
             bounded(&i["taskId"], 100)?;

@@ -202,15 +202,14 @@ impl Manifest {
                     if id.is_empty() || !seen.insert(id) {
                         bail!("empty or duplicate contribution");
                     }
-                    if field == "widgets" {
-                        if let Some(sizes) = item.get("sizes").and_then(Value::as_array) {
-                            if sizes.iter().any(|s| {
-                                !s.as_str()
-                                    .is_some_and(|s| ["small", "medium", "large"].contains(&s))
-                            }) {
-                                bail!("unknown widget size");
-                            }
-                        }
+                    if field == "widgets"
+                        && let Some(sizes) = item.get("sizes").and_then(Value::as_array)
+                        && sizes.iter().any(|s| {
+                            !s.as_str()
+                                .is_some_and(|s| ["small", "medium", "large"].contains(&s))
+                        })
+                    {
+                        bail!("unknown widget size");
                     }
                 }
             }

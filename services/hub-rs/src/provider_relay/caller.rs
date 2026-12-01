@@ -90,10 +90,9 @@ impl UpstreamCaller {
         if let Ok(value) = client
             .call_with_timeout("layout.get", serde_json::json!({}), Duration::from_secs(2))
             .await
+            && value.is_object()
         {
-            if value.is_object() {
-                *self.layout.write().unwrap() = value;
-            }
+            *self.layout.write().unwrap() = value;
         }
     }
     pub(crate) async fn run(self: Arc<Self>) -> Result<()> {

@@ -834,9 +834,11 @@ mod machine_stop_tests {
     use futures_util::StreamExt;
     #[tokio::test]
     async fn stop_drains_interactive_sockets_with_4001_but_keeps_infrastructure() {
-        let mut options = Options::default();
-        options.listen = Some("127.0.0.1:0".parse().unwrap());
-        options.token = "fixture".into();
+        let options = Options {
+            listen: Some("127.0.0.1:0".parse().unwrap()),
+            token: "fixture".into(),
+            ..Options::default()
+        };
         let hub = Hub::start(options).unwrap();
         let address = hub.ready().await.unwrap().unwrap();
         let handle = hub.handle();
@@ -982,8 +984,10 @@ mod provider_context_tests {
     #[tokio::test]
     async fn cancellation_is_caller_owned_and_broker_deadline_notifies_only_negotiated_provider() {
         for negotiated in [false, true] {
-            let mut options = Options::default();
-            options.call_timeout = Duration::from_millis(300);
+            let options = Options {
+                call_timeout: Duration::from_millis(300),
+                ..Options::default()
+            };
             let hub = Hub::start(options).unwrap();
             hub.ready().await.unwrap();
             let handle = hub.handle();
@@ -1092,10 +1096,12 @@ mod provider_context_tests {
         let view = crate::auth::mint(&tokens, crate::auth::Scope::View, "viewer").unwrap();
         let operator =
             crate::auth::mint(&tokens, crate::auth::Scope::Operator, "session:manager").unwrap();
-        let mut options = Options::default();
-        options.token = "central-owner".into();
-        options.scoped_tokens = Some(tokens);
-        options.control_plane_only = true;
+        let options = Options {
+            token: "central-owner".into(),
+            scoped_tokens: Some(tokens),
+            control_plane_only: true,
+            ..Options::default()
+        };
         let central = Hub::start(options).unwrap();
         central.ready().await.unwrap();
         let handle = central.handle();
@@ -1633,21 +1639,20 @@ impl Core {
     // engine effect. Local owned handlers finish their bookkeeping normally.
     fn cancel_pending(&mut self, id: u64, error: Option<&str>) {
         if let Some(p) = self.pending.remove(&id) {
-            if let Some(provider) = p.provider {
-                if self
+            if let Some(provider) = p.provider
+                && self
                     .peers
                     .get(&provider)
                     .is_some_and(|peer| peer.wants_caller_context)
-                {
-                    self.send(
-                        provider,
-                        Frame {
-                            id: id.to_string(),
-                            caller_context_version: 1,
-                            ..Frame::op("cancel")
-                        },
-                    );
-                }
+            {
+                self.send(
+                    provider,
+                    Frame {
+                        id: id.to_string(),
+                        caller_context_version: 1,
+                        ..Frame::op("cancel")
+                    },
+                );
             }
             if let Some(error) = error {
                 self.send(p.caller, Frame::error(p.correlation, error));
@@ -1984,10 +1989,10 @@ impl Core {
         };
         let had_params = frame.params.is_some();
         let mut admission_identity = self.peers[&caller].identity.clone();
-        if self.peers[&caller].local_facade {
-            if let Kind::Scoped(record) = &mut admission_identity.kind {
-                record.facade_authority = true;
-            }
+        if self.peers[&caller].local_facade
+            && let Kind::Scoped(record) = &mut admission_identity.kind
+        {
+            record.facade_authority = true;
         }
         match crate::admission::sanitize(
             &admission_identity,
@@ -1995,10 +2000,10 @@ impl Core {
             frame.params.take().unwrap_or(Value::Null),
         ) {
             Ok(mut params) => {
-                if let Some(scrubbed) = upstream_scrubbed {
-                    if params.is_object() {
-                        params["escalationScrubbed"] = scrubbed;
-                    }
+                if let Some(scrubbed) = upstream_scrubbed
+                    && params.is_object()
+                {
+                    params["escalationScrubbed"] = scrubbed;
                 }
                 frame.params = (had_params || !params.is_null()).then_some(params);
             }
@@ -2030,12 +2035,11 @@ impl Core {
                     if scrubbed
                         .iter()
                         .any(|key| matches!(key.as_str(), "model" | "provider"))
+                        && let Some(params) = params.as_object_mut()
                     {
-                        if let Some(params) = params.as_object_mut() {
-                            for key in ["modelIdentity", "contextWindow"] {
-                                if params.remove(key).is_some() {
-                                    scrubbed.push(key.into());
-                                }
+                        for key in ["modelIdentity", "contextWindow"] {
+                            if params.remove(key).is_some() {
+                                scrubbed.push(key.into());
                             }
                         }
                     }
@@ -2322,10 +2326,10 @@ async fn run(
             wakes.run().await
         })
     });
-    if let Some(coordinator) = &services.spawn_coordinator {
-        if let Err(error) = coordinator.recover_tracking().await {
-            eprintln!("acknowledged launch bookkeeping remains pending: {error}");
-        }
+    if let Some(coordinator) = &services.spawn_coordinator
+        && let Err(error) = coordinator.recover_tracking().await
+    {
+        eprintln!("acknowledged launch bookkeeping remains pending: {error}");
     }
     let remote_receiver = remote.receiver.clone();
     let remote_sweeper = remote_receiver
@@ -3114,8 +3118,10 @@ mod conversation_overflow_tests {
     use super::*;
     #[tokio::test]
     async fn slow_peer_gets_ready_after_old_fragments_are_discarded_and_other_events_retained() {
-        let mut options = Options::default();
-        options.event_buffer = 3;
+        let options = Options {
+            event_buffer: 3,
+            ..Options::default()
+        };
         let hub = Hub::start(options).unwrap();
         hub.ready().await.unwrap();
         let handle = hub.handle();

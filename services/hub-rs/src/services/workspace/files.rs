@@ -884,7 +884,7 @@ wait
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let before: Vec<_> = claudemon::child_env::HOST_AUTHORITY_KEYS
             .iter()
-            .map(|key| std::env::var_os(key))
+            .map(std::env::var_os)
             .collect();
         let git: GitCommand = Arc::new(move || {
             let mut command = tokio::process::Command::new(&executable);
@@ -933,9 +933,8 @@ wait
                 let Ok(stat) = std::fs::read_to_string(format!("/proc/{descendant}/stat")) else {
                     return true;
                 };
-                return stat
-                    .rsplit_once(") ")
-                    .is_some_and(|(_, tail)| tail.starts_with('Z'));
+                stat.rsplit_once(") ")
+                    .is_some_and(|(_, tail)| tail.starts_with('Z'))
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -958,7 +957,7 @@ wait
             before
                 == claudemon::child_env::HOST_AUTHORITY_KEYS
                     .iter()
-                    .map(|key| std::env::var_os(key))
+                    .map(std::env::var_os)
                     .collect::<Vec<_>>(),
             "parent authority environment changed"
         );

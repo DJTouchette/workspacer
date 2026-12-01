@@ -77,10 +77,10 @@ impl Delivery for NativeDelivery {
                     format!("paired:{}:{}", record.dispatch_id, update.seq),
                 )
             });
-            if let (Some(state), Some((session, signature))) = (&self.replacements, &signature) {
-                if state.signature(session).as_deref() == Some(signature) {
-                    return Ok(());
-                }
+            if let (Some(state), Some((session, signature))) = (&self.replacements, &signature)
+                && state.signature(session).as_deref() == Some(signature)
+            {
+                return Ok(());
             }
             let kind = serde_json::to_value(update.kind)?;
             let mut text = crate::services::fleet::fleet_messages::build(
@@ -227,11 +227,12 @@ fn install_origin(
         loop {
             tokio::select! {biased;
                 _=stopping.changed()=>{client.close();return Ok(())}
-                event=events.recv()=>match event{Ok(event)=>{if event.topic=="sessions.snapshot"{if let Some(snapshot)=&event.data{if let Some(record)=origin.records().iter().find(|record|record.peer==event.hub&&record.session_id.as_ref().is_some_and(|id|crate::services::sessions::row::SessionRow::new(snapshot).id_wire()==Some(id.as_str()))){let _=super::paired::project_snapshot(record,snapshot,&proxies,workflow.as_deref(),&hub).await;}}}else {if let Err(error)=origin.update(&event).await{eprintln!("remote dispatch receipt retained: {error}");}if let Some(record)=origin.records().iter().find(|record|record.peer==event.hub&&event.data.as_ref().is_some_and(|data|data["dispatchId"]==record.dispatch_id)){let _=super::paired::project_retained(record,&proxies,workflow.as_deref(),&hub).await;}}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{},Err(_)=>anyhow::bail!("remote dispatch observer disconnected")},
+                event=events.recv()=>match event{Ok(event)=>{if event.topic=="sessions.snapshot"{if let Some(snapshot)=&event.data&& let Some(record)=origin.records().iter().find(|record|record.peer==event.hub&&record.session_id.as_ref().is_some_and(|id|crate::services::sessions::row::SessionRow::new(snapshot).id_wire()==Some(id.as_str()))){let _=super::paired::project_snapshot(record,snapshot,&proxies,workflow.as_deref(),&hub).await;}}else {if let Err(error)=origin.update(&event).await{eprintln!("remote dispatch receipt retained: {error}");}
+                if let Some(record)=origin.records().iter().find(|record|record.peer==event.hub&&event.data.as_ref().is_some_and(|data|data["dispatchId"]==record.dispatch_id)){let _=super::paired::project_retained(record,&proxies,workflow.as_deref(),&hub).await;}}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{},Err(_)=>anyhow::bail!("remote dispatch observer disconnected")},
                 _=tick.tick()=>{
                     let peers=routes.peers();let active:BTreeSet<String>=peers.into_iter().filter(|peer|peer.connected).map(|peer|peer.name).collect();
-                    for peer in &active{if !connected.contains(peer)||origin.records().iter().any(|record|record.peer==*peer&&record.state=="open"){if let Err(error)=origin.reconcile(peer).await{eprintln!("remote dispatch reconciliation deferred: {error}");}}}
-                    for peer in active.difference(&connected){for record in origin.records().iter().filter(|record|record.peer==*peer&&record.local_session_id.is_some()){if let Some(session)=&record.session_id{if let Ok(snapshot)=routes.forward(peer,methods::SESSIONS_SNAPSHOT,serde_json::json!({"sessionId":session})).await{let _=super::paired::project_snapshot(record,&snapshot,&proxies,workflow.as_deref(),&hub).await;}}}}
+                    for peer in &active{if (!connected.contains(peer)||origin.records().iter().any(|record|record.peer==*peer&&record.state=="open"))&& let Err(error)=origin.reconcile(peer).await{eprintln!("remote dispatch reconciliation deferred: {error}");}}
+                    for peer in active.difference(&connected){for record in origin.records().iter().filter(|record|record.peer==*peer&&record.local_session_id.is_some()){if let Some(session)=&record.session_id&& let Ok(snapshot)=routes.forward(peer,methods::SESSIONS_SNAPSHOT,serde_json::json!({"sessionId":session})).await{let _=super::paired::project_snapshot(record,&snapshot,&proxies,workflow.as_deref(),&hub).await;}}}
                 for peer in connected.difference(&active){for record in origin.records().iter().filter(|record|record.peer==*peer&&record.local_session_id.is_some()){let _=super::paired::mark_offline(record,&proxies,&hub).await;}}
                 connected=active;
                 }

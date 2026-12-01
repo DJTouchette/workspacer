@@ -354,7 +354,7 @@ async fn boot_priming_and_first_sightings_preserve_opposite_block_and_finish_rul
         row["ambientState"] = json!("waiting_input");
         row.clone()
     };
-    f.wakes.prime(&[row.clone()]);
+    f.wakes.prime(std::slice::from_ref(&row));
     f.wakes.observe(&row, 100);
     f.wakes.tick(20100).await?;
     f.wakes.tick(21600).await?;

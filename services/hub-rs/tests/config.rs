@@ -321,7 +321,7 @@ fn unreadable_existing_file_is_preserved_even_when_its_directory_is_writable() {
     // Directory replacement is possible, so a false successful read would
     // really overwrite recoverable data. Restrict only the original file.
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child
         .args([

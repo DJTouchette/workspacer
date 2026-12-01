@@ -74,14 +74,13 @@ async fn dispatch(input: Value, session: &str, call: Call, launch: Launch) -> Re
     let watch = input
         .get("watchContextUsedPct")
         .filter(|value| !value.is_null());
-    if let Some(watch) = watch {
-        if !execution.is_empty()
+    if let Some(watch) = watch
+        && (!execution.is_empty()
             || watch
                 .as_f64()
-                .is_none_or(|value| !value.is_finite() || value <= 0. || value > 100.)
-        {
-            bail!("watchContextUsedPct must be in (0,100] and is local-only");
-        }
+                .is_none_or(|value| !value.is_finite() || value <= 0. || value > 100.))
+    {
+        bail!("watchContextUsedPct must be in (0,100] and is local-only");
     }
     let choice = input.get("modelSelection").filter(|value| !value.is_null());
     if let Some(choice) = choice {

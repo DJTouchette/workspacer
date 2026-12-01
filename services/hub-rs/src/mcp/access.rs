@@ -91,10 +91,10 @@ impl Policy {
         };
         let hash: [u8; 32] = Sha256::digest(&bytes).into();
         let mut cached = self.cached.lock().unwrap();
-        if let Some((previous, mode)) = cached.as_ref() {
-            if *previous == hash {
-                return *mode;
-            }
+        if let Some((previous, mode)) = cached.as_ref()
+            && *previous == hash
+        {
+            return *mode;
         }
         let mode = serde_yaml::from_slice::<ConfigPolicy>(&bytes)
             .ok()

@@ -121,11 +121,11 @@ impl SpawnAudit<'_> {
             ]);
         }
         ceiling["denied"] = json!(result.is_err());
-        if result.is_err() {
-            if let Some(capability) = fresh {
-                ceiling["resumeRefused"] = json!(true);
-                ceiling["freshCapability"] = json!(capability);
-            }
+        if result.is_err()
+            && let Some(capability) = fresh
+        {
+            ceiling["resumeRefused"] = json!(true);
+            ceiling["freshCapability"] = json!(capability);
         }
         let mut spawn = safe_spawn(params);
         spawn["callerScope"] = json!(self.scope);
@@ -181,12 +181,11 @@ fn safe_spawn(params: &Value) -> Value {
             spawn[key] = json!(value);
         }
     }
-    if spawn.get("model").is_none() {
-        if let Ok(model) = requested_model(params) {
-            if !model.is_empty() {
-                spawn["model"] = json!(model);
-            }
-        }
+    if spawn.get("model").is_none()
+        && let Ok(model) = requested_model(params)
+        && !model.is_empty()
+    {
+        spawn["model"] = json!(model);
     }
     if let Some(cwd) = canonical(word(&params["cwd"])) {
         spawn["cwd"] = json!(cwd.to_string_lossy());

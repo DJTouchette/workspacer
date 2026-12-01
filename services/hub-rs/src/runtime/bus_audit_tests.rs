@@ -739,9 +739,11 @@ async fn hello_permission_passthrough_tracks_call_authority_not_provider_registr
     let operator = crate::auth::mint(&tokens, Scope::Operator, "operator").unwrap();
     let triage = crate::auth::mint(&tokens, Scope::Triage, "triage").unwrap();
     let provider = crate::auth::mint(&tokens, Scope::Provider, "provider").unwrap();
-    let mut options = Options::default();
-    options.token = "fixture-host".into();
-    options.scoped_tokens = Some(tokens);
+    let options = Options {
+        token: "fixture-host".into(),
+        scoped_tokens: Some(tokens),
+        ..Options::default()
+    };
     let hub = Hub::start(options).unwrap();
     hub.ready().await.unwrap();
     let handle = hub.handle();
@@ -797,8 +799,10 @@ async fn disk_revalidation_closes_revoked_downgraded_and_facade_or_provider_narr
         let mut record = crate::auth::mint(&path, scope, "fixture").unwrap();
         record.facade_authority = change == "facade-revoked";
         crate::auth::save(&path, &[record.clone()]).unwrap();
-        let mut options = Options::default();
-        options.scoped_tokens = Some(path.clone());
+        let options = Options {
+            scoped_tokens: Some(path.clone()),
+            ..Options::default()
+        };
         let mut core = Core::fixture(options);
         let mut mailbox = peer(
             &mut core,
@@ -870,9 +874,11 @@ async fn editing_legacy_profile_metadata_neither_disconnects_nor_narrows_spawn_s
         .insert("profilesAllowed".into(), json!(["work"]));
     record.metadata.insert("yoloAllowed".into(), true.into());
     crate::auth::save(&path, &[record.clone()]).unwrap();
-    let mut options = Options::default();
-    options.control_plane_only = true;
-    options.scoped_tokens = Some(path.clone());
+    let options = Options {
+        control_plane_only: true,
+        scoped_tokens: Some(path.clone()),
+        ..Options::default()
+    };
     let mut core = Core::fixture(options);
     let mut caller = peer(
         &mut core,

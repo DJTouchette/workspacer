@@ -95,27 +95,27 @@ impl Watcher {
         previous.ambient = ambient.into();
         previous.seen = now;
         let mut events = vec![];
-        if working(ambient) {
-            if let Some(since) = previous.since {
-                let elapsed = (now - since).max(0);
-                for (index, mark) in [600_000, 1_800_000]
-                    .iter()
-                    .enumerate()
-                    .skip(previous.checkpoints)
-                {
-                    if elapsed < *mark {
-                        break;
-                    }
-                    previous.checkpoints = index + 1;
-                    events.push(Notification {
-                        kind: Kind::Checkpoint,
-                        title: format!("{name} still in flight"),
-                        body: format!("{} so far", duration(elapsed)),
-                        detail: String::new(),
-                        session: id.into(),
-                        ran_for: elapsed,
-                    });
+        if working(ambient)
+            && let Some(since) = previous.since
+        {
+            let elapsed = (now - since).max(0);
+            for (index, mark) in [600_000, 1_800_000]
+                .iter()
+                .enumerate()
+                .skip(previous.checkpoints)
+            {
+                if elapsed < *mark {
+                    break;
                 }
+                previous.checkpoints = index + 1;
+                events.push(Notification {
+                    kind: Kind::Checkpoint,
+                    title: format!("{name} still in flight"),
+                    body: format!("{} so far", duration(elapsed)),
+                    detail: String::new(),
+                    session: id.into(),
+                    ran_for: elapsed,
+                });
             }
         }
         if blocked(ambient) && !blocked(&prior) {
@@ -152,40 +152,38 @@ impl Watcher {
                 session: id.into(),
                 ran_for: 0,
             });
-        } else if ambient == "idle" && (working(&prior) || blocked(&prior)) {
-            if let Some(since) = prior_since {
-                let elapsed = (now - since).max(0);
-                let detail = s["conversation"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .rev()
-                    .find(|row| {
-                        row["role"] == "assistant" && !text(row, "content").trim().is_empty()
-                    })
-                    .map(|row| clip(text(row, "content")))
-                    .unwrap_or_default();
-                events.push(Notification {
-                    kind: Kind::Finished,
-                    title: format!("{name} landed"),
-                    body: format!("Ran for {}", duration(elapsed)),
-                    detail,
-                    session: id.into(),
-                    ran_for: elapsed,
-                });
-                previous.since = None;
-                previous.checkpoints = 0;
-            }
+        } else if ambient == "idle"
+            && (working(&prior) || blocked(&prior))
+            && let Some(since) = prior_since
+        {
+            let elapsed = (now - since).max(0);
+            let detail = s["conversation"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .rev()
+                .find(|row| row["role"] == "assistant" && !text(row, "content").trim().is_empty())
+                .map(|row| clip(text(row, "content")))
+                .unwrap_or_default();
+            events.push(Notification {
+                kind: Kind::Finished,
+                title: format!("{name} landed"),
+                body: format!("Ran for {}", duration(elapsed)),
+                detail,
+                session: id.into(),
+                ran_for: elapsed,
+            });
+            previous.since = None;
+            previous.checkpoints = 0;
         }
-        if self.states.len() >= 10_000 {
-            if let Some(oldest) = self
+        if self.states.len() >= 10_000
+            && let Some(oldest) = self
                 .states
                 .iter()
                 .min_by_key(|(_, state)| state.seen)
                 .map(|(id, _)| id.clone())
-            {
-                self.states.remove(&oldest);
-            }
+        {
+            self.states.remove(&oldest);
         }
         self.states.insert(id.into(), previous);
         events
