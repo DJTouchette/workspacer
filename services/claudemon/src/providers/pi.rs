@@ -299,8 +299,8 @@ impl super::adapter::ProviderAdapter for PiAdapter {
         crate::session::state::Provider::Pi
     }
 
-    /// Pi has no system-prompt channel: its RPC mode (the only shape that
-    /// takes instructions) prepends them to the first `prompt`.
+    /// Pi has no system-prompt channel wired: its RPC mode (the only shape
+    /// that takes instructions) prepends them to the first `prompt`.
     fn prepends_instructions(&self) -> bool {
         true
     }
