@@ -249,6 +249,7 @@ pub fn session_adapter(state: &SessionState) -> &'static dyn ProviderAdapter {
 pub fn managed_adapter(provider: &Provider) -> Option<&'static dyn ProviderAdapter> {
     Some(match provider {
         Provider::Copilot => &super::copilot::ADAPTER,
+        Provider::Antigravity => &super::antigravity::ADAPTER,
         Provider::OpenCode => &super::opencode::ADAPTER,
         Provider::Pi => &super::pi::ADAPTER,
         _ => return None,

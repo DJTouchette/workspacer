@@ -1220,27 +1220,6 @@ pub(crate) fn start_native_managed(
                     },
                 )
             }
-            "antigravity" => {
-                store.set_transport(&session_id, crate::session::state::Transport::Stream);
-                crate::providers::antigravity::spawn_session(
-                    store.clone(),
-                    conv.clone(),
-                    crate::providers::antigravity::SpawnConfig {
-                        session_id: session_id.clone(),
-                        cwd: payload.cwd.clone(),
-                        bin,
-                        model: payload.model.clone(),
-                        effort: payload.effort.clone(),
-                        permission_mode: payload.permission_mode.clone(),
-                        resume: payload.resume.clone(),
-                        extra_args: payload.extra_args.clone(),
-                        skill_roots: payload.skill_roots.clone(),
-                        env: payload.env.clone(),
-                        yolo: payload.yolo,
-                        facade,
-                    },
-                );
-            }
             _ => crate::providers::adapter::managed_adapter(&payload.provider)
                 .expect("handle_managed admits only providers with a managed adapter")
                 .spawn(crate::providers::adapter::ManagedLaunch {
@@ -1357,7 +1336,6 @@ async fn provider_models(
     let cwd = q.cwd.unwrap_or_else(|| ".".to_string());
     let result = match provider.as_str() {
         "codex" => crate::providers::codex::list_models(&bin, &cwd).await,
-        "antigravity" => crate::providers::antigravity::list_models(&bin, &cwd).await,
         _ => {
             crate::providers::adapter::managed_adapter(&Provider::from(provider.as_str()))
                 .expect("validated above")

@@ -451,9 +451,12 @@ pub(super) async fn get_subagent_conversation(
         }
     }
     if state.provider == Provider::Antigravity {
-        match crate::providers::antigravity_artifacts::replay_subagent(&agent_id).await {
+        let replay = crate::providers::adapter::session_adapter(&state)
+            .subagent_conversation(&state, &agent_id)
+            .expect("Antigravity has subagent conversations");
+        match replay.await {
             Ok(replay) => return Json(json!({"session_id":id,"agent_id":agent_id,"seq":replay.seq,"first_seq":replay.first_seq,"items":replay.items})).into_response(),
-            Err(error) => return (StatusCode::NOT_FOUND, Json(json!({"ok":false,"error":error.to_string()}))).into_response(),
+            Err(error) => return (StatusCode::NOT_FOUND, Json(json!({"ok":false,"error":error}))).into_response(),
         }
     }
     let items = crate::providers::codex_rollout::rollout_for_thread(&agent_id)
