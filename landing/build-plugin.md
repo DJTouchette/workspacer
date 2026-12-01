@@ -90,8 +90,12 @@ window.workspacer.on('sessions.snapshot', (data) => {
 const agents = await window.workspacer.call('sessions.snapshots');
 document.body.textContent = `${agents.length} agent(s) running`;
 
-// publish an ordinary event (host-owned topics remain protected)
-window.workspacer.publish('command.focus_agent', { sessionId: agents[0]?.sessionId });
+// publish an event in your own namespace (host-owned topics are refused)
+window.workspacer.publish('example.hello.counted', { count: agents.length });
+
+// point the person at a session: the native app's notice opens it on click
+await window.workspacer.call('notifications.post',
+  { title: 'Look at this one', body: 'example.hello', sessionId: agents[0]?.sessionId });
 
 // typed settings, delivered live
 let settings = window.workspacer.settings;
@@ -406,9 +410,9 @@ Webviews should reach for the injected `window.workspacer` SDK (see your first p
 // subscribe to events (topics you declared in "consumes")
 ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.*', 'ui.*'] }));
 
-// publish an event (a type you declared in "emits")
+// publish an event (a type you declared in "emits", in your own namespace)
 ws.send(JSON.stringify({ op: 'publish',
-  event: { type: 'command.focus_agent', source: 'example.hello', data: { sessionId } } }));
+  event: { type: 'example.hello.tick', source: 'example.hello', data: { sessionId } } }));
 
 // call a capability (a method you declared in "capabilities"); reply comes back as op:'result'
 ws.send(JSON.stringify({ op: 'call', id: 'c1', method: 'sessions.snapshots', params: {} }));
@@ -499,9 +503,9 @@ Subscribing to a namespace (`sessions.*`, `ui.*`, `sidecar.*`) is the easy way t
 ### emit: events you publish
 
 - **Your own namespaced events**, anything under your plugin's namespace, e.g. `example.hello.tick`. Declare each type (or a `myplugin.*` wildcard) in `emits`. Other plugins can `consume` them.
-- `command.focus_agent` (`data: { sessionId }`), ask whichever window is open to focus an agent. The native app honours it, as does the Electron app. `command.open_spawn_dialog` opens the new-agent form for the person to confirm; `command.spawn_agent` is acted on by the Electron renderer only. The `command.*` namespace is the "ask the host to do something" channel: you publish, the client acts. A hotkey can fire one directly with `"command": "emit:<eventType>"`.
-- `command.run_action` (`data: { action, digit? }`) runs one keyboard action by registry id, the command layer's vocabulary as an event. In the Electron app that is its whole action registry: `zoom-pane`, `next-tab`, `toggle-sidebar`, `chat-scroll-down`, `jump-pinned` (+ `digit`), and so on. The native app applies the ones it has a screen for (session navigation, the new-agent form, settings, review) and says so when it has not. Navigation-grade only on both: the client validates the id and refuses the decision verbs (`approve-attention`/`deny-attention`), since approvals ride their own scoped facade tools.
+- Not `command.*` (`command.focus_agent`, `command.open_pane`, `command.open_spawn_dialog`, `command.run_action`, ...). Those are requests to the person's window, and the hub accepts them only from the host itself and from the MCP tools an agent calls with a triage or operator credential (`focus_agent`, `open_pane`, `open_browser`, `open_spawn_dialog`, `run_ui_action`). It refuses them from a plugin token, so a plugin cannot steer the window. To point the person at a session, call `notifications.post` with its `sessionId` (below): the native app shows the notice and opens that session when it is clicked. You can still `consume` `command.*` to see what others asked for.
 - Not `notifications.posted`: the hub publishes it (from `notifications.post` and its own job notices), and it refuses that topic from a plugin. Call the `notifications.post` capability instead; the hub turns it into the event every client receives.
+- Not a topic an earlier release published and this one retired (`sessions.stateChanged`, `agent.snapshot`, `agent.state_changed`, `notify.post`, ...): the hub refuses those from a plugin too, so nothing written against an older release can be fed a forged one.
 
 ## Settings
 

@@ -1,7 +1,7 @@
 # Rules Engine Plugin — Build Spec
 
 > A workspacer plugin: a tiny always-on **event → action interpreter** sitting on the
-> hub bus. "When an agent needs approval, ping me and jump to it." "When an agent
+> hub bus. "When an agent needs approval, ping me and let me click through to it." "When an agent
 > finishes, send my phone a push." The plugin is a **sidecar (the brain)** plus a
 > **webview (the rule editor)**.
 >
@@ -14,8 +14,8 @@
 
 - Build the plugin as its own GitHub repo (installable via “Install from GitHub…”).
 - **Sidecar** (Go recommended): connects to the hub bus, subscribes to events,
-  evaluates a rule list, and fires actions (call capabilities / publish commands /
-  hit webhooks). It also serves the webview + a small `/rules` HTTP API, and
+  evaluates a rule list, and fires actions (call capabilities / emit its own
+  events / hit webhooks). It also serves the webview + a small `/rules` HTTP API, and
   persists rules to a JSON file.
 - **Webview**: a rule editor (list / add / edit / enable / delete) that reads &
   writes rules via the sidecar's `/rules` API.
@@ -73,14 +73,14 @@ installed. The webview is only the config screen.
    │  • WS client → hub bus                             • lists / edits rules     │
    │  • subscribes sessions.* ui.* ...                  • GET/POST sidecar /rules │
    │  • evaluates rules on each event                   • served by the sidecar   │
-   │  • actions: call capability / publish command /                              │
-   │             HTTP webhook / emit event                                        │
+   │  • actions: call capability / emit its own event /                           │
+   │             HTTP webhook                                                     │
    │  • persists rules.json; polls sessions.snapshots (cost)                             │
    └──────────────────────────────────────────────────────────────────────────────┘
                  │ ws://127.0.0.1:7895/bus                  │ http://127.0.0.1:<port>/rules
                  ▼                                          ▼
               HUB BUS  ◀── sessions.snapshot (hub), ui.* (Electron app), ...
-                       ──▶ command.* / capability calls
+                       ──▶ capability calls / its own events
 ```
 
 The webhook action is a second reason the brain is the sidecar: a webview is
@@ -97,8 +97,8 @@ Open one WebSocket to `ws://127.0.0.1:7895/bus`. Exchange JSON frames.
 ```jsonc
 { "op": "subscribe",   "topics": ["sessions.*", "ui.*"] }
 { "op": "unsubscribe", "topics": ["ui.*"] }
-{ "op": "publish",     "event": { "type": "command.focus_agent", "source": "rules-engine", "data": { "sessionId": "…" } } }
-{ "op": "call",        "id": "c1", "method": "notifications.post", "params": { "title": "…", "body": "…" } }
+{ "op": "publish",     "event": { "type": "rules.fired", "source": "rules-engine", "data": { "rule": "…", "sessionId": "…" } } }
+{ "op": "call",        "id": "c1", "method": "notifications.post", "params": { "title": "…", "body": "…", "sessionId": "…" } }
 { "op": "register",    "methods": ["rules.list"] }   // only if the plugin provides capabilities (optional)
 ```
 
@@ -133,7 +133,7 @@ Open one WebSocket to `ws://127.0.0.1:7895/bus`. Exchange JSON frames.
 | `ui.tab.focused` / `ui.workspace.focused` | `workspacer.ui` | `tabId` / `workspaceId` | Focus changes (Electron app only) |
 | `plugin.loaded` / `plugin.unloaded` | `hub` | manifest / `{id}` | Plugins (un)installed |
 | `sidecar.running` / `sidecar.healthy` / `sidecar.crashed` / … | `supervisor` | `name`, `state`, `pid` | Plugin sidecar lifecycle |
-| `command.*` | various | — | Commands others publish (you can match these too) |
+| `command.*` | host / `mcp-facade` | per command | Window requests from the host or an agent's MCP UI tools. You can match them; you cannot publish them (below). |
 
 **`sessions.snapshot` decoding** (the workhorse):
 - `mode` ∈ `unknown` | `input` | `responding` | `approval` | `question` | `stopped`
@@ -155,13 +155,17 @@ Open one WebSocket to `ws://127.0.0.1:7895/bus`. Exchange JSON frames.
 |---|---|---|---|
 | `sessions.snapshots` | `{}` | `[{ sessionId, cwd, state, model, contextTokens, contextLimit, costUSD }]` | The roster + live cost/context. **Poll this** for cost-threshold rules (see below). |
 | `sessions.sendMessage` | `{ sessionId, text }` | `{ ok, mode? }` | Send a prompt to an agent (only succeeds when it's at an input prompt). |
-| `notifications.post` | `{ title, body }` | `{ ok }` | OS notification. |
+| `notifications.post` | `{ title, body, sessionId? }` | `{ ok }` | A notice in the native app's window, and an OS notification while the window is unfocused. With `sessionId`, clicking it opens that session. |
 
-### Commands you can publish (actions)
+### Window commands are not yours to publish
 
-Publish an event with `type: "command.<x>"`; workspacer obeys it:
-`command.focus_agent {agentId|sessionId}`, `command.spawn_agent {cwd,name,model}`,
-`command.open_pane {paneType}`, `command.open_plugin {type}`, `command.close_pane {paneId}`.
+`command.*` topics (`command.focus_agent`, `command.open_pane`,
+`command.open_spawn_dialog`, `command.run_action`, ...) ask the person's window to
+do something. The hub accepts them only from the host itself and from the MCP UI
+tools an agent calls with a triage or operator credential (`focus_agent`,
+`open_pane`, `open_browser`, `open_spawn_dialog`, `run_ui_action`); it refuses
+them from a plugin token, so a rule cannot steer the window. To bring the person
+to a session, `notify` with its `sessionId`: clicking the notice opens it.
 
 ### Cost/usage rides the session row
 
@@ -194,8 +198,7 @@ against the result, which also covers rows that have not changed lately.
 
   // ACTIONS (run in order)
   "do": [
-    { "type": "notify",  "title": "Needs approval", "body": "{{data.cwd}} ({{data.sessionId}})" },
-    { "type": "command", "command": "focus_agent", "params": { "sessionId": "{{data.sessionId}}" } }
+    { "type": "notify",  "title": "Needs approval", "body": "{{data.cwd}}", "sessionId": "{{data.sessionId}}" }
   ],
 
   // GUARDS
@@ -220,13 +223,13 @@ against the result, which also covers rows that have not changed lately.
 
 | `do[].type` | fields | sidecar does |
 |---|---|---|
-| `notify` | `title`, `body` | `call notifications.post {title, body}` |
+| `notify` | `title`, `body`, `sessionId?` | `call notifications.post {title, body, sessionId}` |
 | `sendMessage` | `sessionId`, `text` | `call sessions.sendMessage {sessionId, text}` |
-| `command` | `command`, `params` | `publish { type: "command."+command, data: params }` |
 | `emit` | `event` (type), `data` | `publish { type: event, source: "rules-engine", data }` |
 | `webhook` | `url`, `method?`, `headers?`, `body?` | HTTP request from the sidecar (ntfy/Slack/Pushover/…) |
 
-All string fields support `{{…}}` templating. `command`/`emit`/`webhook` are
+There is no `command` action: the hub refuses `command.*` from a plugin (§4).
+All string fields support `{{…}}` templating. `emit`/`webhook` are
 fire-and-forget; `notify`/`sendMessage` ignore the capability result (but log errors,
 e.g. `no provider` when the app side is down).
 
@@ -326,7 +329,7 @@ the engine `emit`s a `rules.fired` event per action.)
 
 **Milestones:**
 1. Sidecar connects + logs every event (prove subscription).
-2. Rule eval + `notify`/`command` actions, hardcoded rules.
+2. Rule eval + `notify`/`emit` actions, hardcoded rules.
 3. `/rules` API + persistence + webhook + sendMessage + poll/cost.
 4. Webview editor.
 5. Starter rules + README; publish to GitHub for install-from-URL.
@@ -337,10 +340,10 @@ the engine `emit`s a `rules.fired` event per action.)
 
 ```jsonc
 [
-  { "id": "needs-approval", "name": "Jump to agents needing approval", "enabled": true,
+  { "id": "needs-approval", "name": "Notify on approvals (click opens the session)", "enabled": true,
     "when": { "event": "sessions.snapshot", "match": { "mode": "approval" } },
-    "do": [ { "type": "notify", "title": "Agent needs approval", "body": "{{data.cwd}}" },
-            { "type": "command", "command": "focus_agent", "params": { "sessionId": "{{data.sessionId}}" } } ],
+    "do": [ { "type": "notify", "title": "Agent needs approval", "body": "{{data.cwd}}",
+              "sessionId": "{{data.sessionId}}" } ],
     "cooldownMs": 4000 },
 
   { "id": "needs-input", "name": "Notify on questions", "enabled": true,
@@ -387,7 +390,7 @@ The bus + a fake provider are enough to test the whole engine without the app:
    `mode`s, over a connection using the reported pairing token, since the topic
    is host-owned) and assert the
    sidecar fires the right actions (your fake provider records the `notifications.post`
-   calls; assert `command.focus_agent` was published by subscribing to `command.*`).
+   calls, and that the approval rule's call carries the row's `sessionId`).
 5. For cost rules, have the fake `sessions.snapshots` return an agent with `costUSD > 5`
    and assert one (not repeated) `notify`.
 
@@ -420,4 +423,4 @@ workspacer-plugins repos.
 - `sessions.stateChanged`, which older plugins consume, was bridged from claudemon's event stream by the hub-only link the Electron app used; that link was removed with the app and the event retired (`contracts/backend-capabilities.json`, `droppedEvents`). Each session's `sessions.snapshot` row carries the same `mode`, and `last_event` for the hook name.
 - `services/hub-rs/src/plugins/` — manifest schema (`manifest.rs`) and installer (`install.rs`).
 - Capability providers (what `sessions.snapshots` etc. return): `services/hub-rs/src/services/sessions/`.
-- Command listener (`command.*`) in the native app: `apps/native/src/shell/ui_requests.rs`. The `ui.*` emitter was the Electron renderer's, and its source left this repository with the app.
+- The native app's listener for window requests (`command.*`, from the host and the MCP UI tools) and for notices (`notifications.posted`): `apps/native/src/shell/ui_requests.rs`. Who may publish a topic: `Identity::may_publish` in `services/hub-rs/src/auth.rs`. The `ui.*` emitter was the Electron renderer's, and its source left this repository with the app.
