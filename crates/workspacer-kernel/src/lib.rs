@@ -7,10 +7,12 @@
 //! - **ids** ([`SessionId`], [`AgentId`], [`PendingRequestId`], [`JobId`],
 //!   [`HostName`], [`ProfileId`]): `#[serde(transparent)]` newtypes over
 //!   `String`, so adopting them never changes the wire;
-//! - **enums** ([`Provider`], [`Transport`], [`SessionMode`]): serialized as
-//!   the exact lowercase strings the engine and Hub already use, with a
-//!   fallback variant so a value from a newer peer still parses and
-//!   round-trips unchanged;
+//! - **enums** ([`Provider`], [`Transport`], [`SessionMode`],
+//!   [`SessionStatus`]): serialized as the exact lowercase strings the engine
+//!   and Hub already use, with a fallback variant so a value from a newer peer
+//!   still parses and round-trips unchanged. [`SessionMode`] is the engine's
+//!   fine state; [`SessionStatus`] is the Hub's coarse lifecycle stamp
+//!   (`active`/`ended`, ...) derived from it;
 //! - **bus vocabulary** ([`methods`], [`events`]): one const per method and
 //!   event topic, generated from `services/hub-rs/assets/hub-vocabulary.json`,
 //!   so a method string is written once.
@@ -38,6 +40,6 @@ pub mod vocabulary;
 
 pub use ids::{AgentId, HostName, JobId, PendingRequestId, ProfileId, SessionId};
 pub use provider::Provider;
-pub use session::SessionMode;
+pub use session::{SessionMode, SessionStatus};
 pub use transport::Transport;
 pub use vocabulary::{events, methods};
