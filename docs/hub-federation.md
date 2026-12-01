@@ -29,8 +29,6 @@ Current source and validation:
 - `services/hub-rs/src/federation.rs` and `src/federation/config.rs` — peer
   links, retained configuration, reconnect and forwarding.
 - `services/hub-rs/src/cli/serve.rs` — standalone peer configuration.
-- `apps/desktop/src/main/services/hubClient.ts` and `federationBridge.ts` —
-  desktop connection and remote session projection.
 
 ```sh
 cargo test --locked --manifest-path services/hub-rs/Cargo.toml --test federation

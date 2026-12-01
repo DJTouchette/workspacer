@@ -15,8 +15,6 @@ the current feature does not meet that bar.
 
 Relevant code:
 
-- `apps/desktop/src/main/services/hubDaemon.ts` — the remote-share toggle, bind
-  address, token, and `getRemoteShareInfo`.
 - `services/hub/cmd/hub/main.go` + `services/hub/internal/bus/bus.go` — the bus,
   token auth, and which routes are guarded.
 - `services/hub/internal/plugin/manager.go` — plugin identity, lifecycle, and

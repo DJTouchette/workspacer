@@ -1059,10 +1059,8 @@ and MCP integration targets cover actual spawn and tool boundaries. The optional
 `make test-routing-harness` retains the historical Go comparison under the
 pinned-checkout contract; it does not validate new Rust behavior by itself.
 
-The renderer retains the reviewed safe projection bytes at
-`apps/desktop/tests/fixtures/routing-preferences-view.json`; provenance is in
-`plugins/examples.provenance.json`. Do not regenerate this from a deleted local
-Go tree. A wire/default change needs a reviewed fixture update and current
+The renderer's copy of the reviewed safe projection bytes was deleted with the
+Electron app. Do not regenerate it from a deleted local Go tree. A wire/default change needs a reviewed fixture update and current
 Rust/renderer assertions, with historical comparison explicitly selected when
 needed.
 

@@ -77,8 +77,7 @@ a port the OS hands out, so against it the command finds no engine at the
 default address and skips every worktree; the automatic pass inside the app
 covers that case. Cleanup does not run on Windows, automatic or manual: the
 rules need a directory identity the hub records only on Unix, and the command
-reports each worktree as skipped there. The original TypeScript CLI in
-`apps/desktop` (`npm run cleanup:agents`) applies the same rules.
+reports each worktree as skipped there.
 
 Both commands honor the configured worktree root and minimum age. Override with
 `--root /absolute/path`, `--min-age-hours 24`, or `--daemon-url http://127.0.0.1:7891`.
@@ -95,6 +94,4 @@ state. No git branches or uncommitted source changes are removed.
 
 Tests: the Rust core and scheduler have unit tests using disposable fixtures
 (`services/hub-rs/src/services/workspace/worktrees/artifact_cleanup_tests.rs` and the
-tests in `artifact_cleanup_scheduler.rs`; run with `make test-hub`). In
-`apps/desktop`, `npm run test:cleanup-agents` covers the CLI's argument/config
-handling and the TypeScript core has focused Vitest tests.
+tests in `artifact_cleanup_scheduler.rs`; run with `make test-hub`).

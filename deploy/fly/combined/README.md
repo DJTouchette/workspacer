@@ -234,9 +234,6 @@ in-process permit and is not exposed as a replacement RPC. Readiness proves the
 owned launch components are available, not that a provider login or a particular
 plugin launch has completed. Local positive/negative fixtures run with
 `node --test deploy/fly/combined/web-capability-contract.test.cjs`.
- See the
-[web parity audit](../../../docs/web-parity-audit-2026-09-12.md) for the remaining
-functional gaps; browser and headless desktop parity is not complete.
 
 ### Desktop parity upgrade
 

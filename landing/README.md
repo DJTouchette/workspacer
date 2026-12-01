@@ -110,7 +110,7 @@ better-known page.
   one spawn rather than a copy of the app's chrome (the native app has no tab
   strip). The three panels tell one story: you ask Claude for something, it
   spawns a Codex child and ends its turn, and the child's result comes back as
-  a wake. The third tab quotes `apps/desktop/assets/skills/spawn-agent/SKILL.md`
+  a wake. The third tab quotes `services/hub-rs/assets/skills/spawn-agent/SKILL.md`
   **verbatim**. If the skill's wording changes, change the quotes.
 - **The tabs work.** It is a real ARIA tablist with roving tabindex and arrow
   keys, driven by an IIFE in the page script. All three panels stay mounted in
@@ -207,7 +207,7 @@ Claims map to things the native app ships today, and the sources are:
   deliberately no memory or CPU numbers: the only ones recorded
   (`apps/native/VALIDATION.md`) were taken on a software renderer. The
   "bounded" tile quotes `apps/native/README.md` → Performance boundaries.
-- **Spawn.** `apps/desktop/assets/skills/spawn-agent/SKILL.md`, the
+- **Spawn.** `services/hub-rs/assets/skills/spawn-agent/SKILL.md`, the
   `spawn_agent` tool in `services/hub-rs/assets/mcp-tools.json`, and
   `.rivet/context/domains/agent-spawn.md` (per-session skill delivery, nothing
   written into the project, wakes route to the direct parent).

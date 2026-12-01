@@ -112,7 +112,7 @@ responses. Fleet Manager and Spawn share the same presentation.
 Read `services/providerReadinessRuntime.ts`, `services/providerReadiness.ts`,
 `services/codexReadinessPing.ts`, `services/codexReadinessBinary.ts`,
 `services/directCompletion.ts` and `renderer/src/hooks/useProviderReadiness.ts`
-first (under `apps/desktop/src`).
+first (in the deleted Electron app's sources).
 
 The installed Codex loopback tests use a fresh temporary CODEX_HOME and no real
 credentials. They assert one request, no tools, only the fixed tiny instructions/

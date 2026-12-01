@@ -76,8 +76,9 @@ rest of the fleet; clear approvals and questions from your phone.
 
 Not all of the above is in the native app yet: its New Agent starts Claude
 and Codex sessions only, it lists only the connected hub's own sessions (not a
-federated peer's), and plugin panes and the Agent Overview belong to the web
-client (`/app`). For a feature-by-feature catalog with maturity levels, see
+federated peer's), and it has no plugin panes or Agent Overview yet (those
+lived in the deleted Electron app and its `/app` web client). For a
+feature-by-feature catalog with maturity levels, see
 [`docs/features.md`](docs/features.md); for what the native app does today, see
 [`apps/native/README.md`](apps/native/README.md).
 
@@ -101,9 +102,8 @@ dependencies to install first. `./dev` does the same and passes its arguments
 through. See [`apps/native/README.md`](apps/native/README.md) for build
 prerequisites and everything the app does.
 
-The Electron app in `apps/desktop` is deprecated; v0.170.0 was its last
-release. Its renderer still ships as the `/app` web client in the server
-bundle. To work on it, run `make install-desktop` and then `make dev-desktop`.
+The Electron app (last release v0.170.0) and its `/app` web client have been
+deleted from the repository.
 
 Claude sessions started from the app carry their hooks with each launch;
 nothing is merged into `~/.claude/settings.json` (entries an earlier version
@@ -113,9 +113,7 @@ native app's New Agent starts Claude and Codex sessions only. For a standalone
 to preview).
 
 Phone access is off until you turn it on in **Settings → Remote**, which
-shares the hub over Tailscale and creates pairing links. `make dev-share`
-starts the Electron dev loop with sharing forced on
-(`WORKSPACER_REMOTE_SHARE=1`); the native app does not read that variable.
+shares the hub over Tailscale and creates pairing links.
 
 ### Advanced clients and server mode
 
@@ -123,19 +121,16 @@ The normal product is the desktop app plus phone access. Power-user surfaces
 still exist when you need them:
 
 - `wks-tui` is a terminal client for the same hub bus.
-- `/remote` is the lightweight browser client.
-- `/app/` is the full web client (the former Electron renderer), served by
-  `workspacer serve` from the server bundle. The native app's packages do not
-  include it; its hub serves `/app` only when `WORKSPACER_WEBAPP_DIR` or a `web`
-  folder beside the binary holds a built web client.
+- `/remote` is the browser client and `/m` the phone client, both compiled
+  into the hub.
 - `workspacer serve` runs the control plane without the desktop app.
 
 #### Headless server
 
 Every release also ships a standalone server bundle
 (`workspacer-server-<os>-<arch>.tar.gz`, zip on Windows) — the Rust backend
-executable (`workspacer`, also present as `workspacer-rust`), `claudemon`,
-example plugins and the built web app. Two lines and the fleet is up:
+executable (`workspacer`, also present as `workspacer-rust`), `claudemon` and
+example plugins. Two lines and the fleet is up:
 
 ```bash
 tar xzf workspacer-server-linux-x64.tar.gz
@@ -144,9 +139,8 @@ tar xzf workspacer-server-linux-x64.tar.gz
 
 `workspacer serve` runs the session engine, the hub, the desktop services and
 the MCP facade in one process, and
-prints the client URLs + pairing token: the phone client at `/m`, the
-lightweight browser client at `/remote`, and the full web app at `/app`
-(served from the bundled `web/` directory). It binds loopback by default; `--host 0.0.0.0` (or a
+prints the client URLs + pairing token: the phone client at `/m` and the
+browser client at `/remote`. It binds loopback by default; `--host 0.0.0.0` (or a
 tailnet IP) is the explicit remote opt-in — pair it with Tailscale, never the
 open internet. It runs in the foreground by design (systemd/tmux friendly).
 
@@ -168,8 +162,6 @@ process:
 apps/
   native/      Rust/GPUI app (wks-native) with an embedded Rust backend — the
                standard client; what `make dev` and releases build
-  desktop/     Electron + React app — deprecated (final release v0.170.0);
-               its renderer is still built as the /app web client
   tui/         wks-tui — Rust terminal client over the hub bus
 services/
   claudemon/   Rust session daemon: owns sessions/PTYs, runs per-provider
@@ -186,12 +178,10 @@ The native GUI embeds the Rust backend and session
 engine; `workspacer-rust serve` runs the same services as a standalone process.
 The Go hub, `brain` and the Node companion are retired; the Go sources live
 only in the pinned historical checkout described by
-`scripts/reference/README.md`. Some hub tests, generators and contract
-fixtures still read files under `apps/desktop` (see
-[the migration gates](services/hub-rs/MIGRATION.md)).
+`scripts/reference/README.md`. The Electron app (final release v0.170.0) has
+been deleted; the native app imports what an Electron install left on disk.
 
-The advanced clients (`wks-tui`, `/remote`,
-`/app/`) and the phone client all connect to the same `hub` bus, so a session
+The advanced clients (`wks-tui`, `/remote`) and the phone client all connect to the same `hub` bus, so a session
 running on one client can be observed and driven from another.
 
 ## Common tasks (from the repo root)
@@ -201,8 +191,6 @@ running on one client can be observed and driven from another.
 | `make dev`             | Native app (debug) with its embedded Rust backend     |
 | `./dev`                | Same as `make dev`; arguments pass through to `wks-native` |
 | `make dev-native`      | Native app against an already running hub             |
-| `make dev-desktop`     | Deprecated Electron app in dev mode (needs `make install-desktop`) |
-| `make dev-share`       | Electron dev loop with remote sharing forced on       |
 | `make dev-tui`         | Run wks-tui (debug); builds the Rust services first |
 | `make run-tui`         | Run wks-tui (release); builds the Rust services and TUI first |
 | `make build`           | Build all components                             |
@@ -210,27 +198,25 @@ running on one client can be observed and driven from another.
 | `make build-cli`       | Build `workspacer-rust` (backend and administration CLI) |
 | `make build-claudemon` | `cargo build --release` for claudemon                 |
 | `make build-tui`       | `cargo build --release` for wks-tui                   |
-| `make test`            | Desktop + hub + claudemon + tui + native test suites  |
+| `make test`            | Hub + claudemon + tui + native + kernel test suites   |
 | `make install`         | Linux: build the native app and install it under `~/.local` |
 | `make package`         | Native download for this OS, into `apps/native/target/package/` |
-| `make package-desktop` | Deprecated Electron installers (not part of a release) |
-| `make check-version`   | `VERSION` and `apps/desktop/package.json` must agree  |
+| `make check-version`   | `VERSION` holds a single release version              |
 | `make clean`           | Remove build artifacts across all components          |
 
 Each component also builds independently from its own directory — see the
-per-component READMEs (`apps/native/README.md`, `apps/desktop/README.md`, `apps/tui/README.md`,
+per-component READMEs (`apps/native/README.md`, `apps/tui/README.md`,
 `services/claudemon/README.md`, `services/hub-rs/MIGRATION.md`).
 
 ## Toolchains
 
 Rust is via the standard `cargo`/`rustup` toolchain; the native app and the
 backend need nothing else. [`mise`](https://mise.jdx.dev) (`mise.toml`) pins
-Node 22 for repo scripts, native Windows packaging and the web client in
-`apps/desktop`, and Go 1.25 for the optional historical reference tooling only.
+Node 22 for repo scripts and native Windows packaging, and Go 1.25 for the
+optional historical reference tooling only.
 
-The release version is the root `VERSION` file. `apps/desktop/package.json`
-carries a copy for the web client, and `scripts/check-version.mjs` fails when
-the two differ.
+The release version is the root `VERSION` file; `scripts/check-version.mjs`
+checks its shape.
 
 ---
 

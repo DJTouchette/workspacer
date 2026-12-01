@@ -37,9 +37,8 @@ Concrete failures:
 ### 1. One roster policy (shared contract)
 
 `contracts/session-roster-cases.json` holds vector cases. hub-rs
-(`services/hub-rs/src/services/sessions/roster.rs`) and desktop TS
-(`apps/desktop/src/main/services/sessionRoster.ts`) implement the same pure
-function and both load the vectors in tests.
+(`services/hub-rs/src/services/sessions/roster.rs`) implements the pure function
+and loads the vectors in tests (the deleted Electron app had a TypeScript twin).
 
 ```
 listed(row, ctx) -> bool

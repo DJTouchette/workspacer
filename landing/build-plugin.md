@@ -476,7 +476,7 @@ The Workspacer MCP facade exposes the tool as `mcp__workspacer__myorg_jira_searc
 
 Rules, all enforced at load or serve time: the tool `name` is lowercase `[a-z0-9_]` starting with a letter; `description` is required; `inputSchema` must be a JSON Schema object; and `method` must be covered by the plugin's own-namespace `provides`. Return plain JSON-serializable data; a thrown error becomes the agent's error result verbatim.
 
-> **Source of truth.** The exact params/return shape of each host capability isn't a frozen public API yet. Treat the handlers in `services/hub-rs/src/services/` and `plugins/examples/` as authoritative for field names (`apps/desktop/src/main/services/hubCapabilities.ts` for the Electron app's own), and the MCP tool list (`services/hub-rs/assets/mcp-effective-tools.json`, implemented in `services/hub-rs/src/mcp.rs`) for the stable subset.
+> **Source of truth.** The exact params/return shape of each host capability isn't a frozen public API yet. Treat the handlers in `services/hub-rs/src/services/` and `plugins/examples/` as authoritative for field names, and the MCP tool list (`services/hub-rs/assets/mcp-effective-tools.json`, implemented in `services/hub-rs/src/mcp.rs`) for the stable subset.
 
 ## Events you can consume
 
