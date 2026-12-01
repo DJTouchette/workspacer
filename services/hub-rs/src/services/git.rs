@@ -14,7 +14,6 @@ pub(crate) fn install(mut options: Options) -> Options {
         "git.diff",
         "git.numstat",
         "git.commitDiff",
-        "git.commitNumstat",
         "git.stage",
         "git.unstage",
         "git.commit",
@@ -266,7 +265,6 @@ pub async fn call(method: &str, params: Value) -> Result<Value> {
     let strings: &[&str] = match method {
         "git.diff" | "git.stage" | "git.unstage" | "git.discard" => &["cwd", "path"],
         "git.commitDiff" => &["cwd", "hash", "path"],
-        "git.commitNumstat" => &["cwd", "hash"],
         "git.commit" => &["cwd", "message"],
         _ => &["cwd"],
     };
@@ -407,22 +405,13 @@ pub async fn call(method: &str, params: Value) -> Result<Value> {
                 Ok(json!({"diff":result.stdout}))
             }
         }
-        "git.commitDiff" | "git.commitNumstat" => {
+        "git.commitDiff" => {
             let hash = params["hash"].as_str().unwrap_or("").trim();
             if !(4..=40).contains(&hash.len()) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
                 bail!("not a commit hash");
             }
-            let mut argv = args(&[
-                "show",
-                "--format=",
-                if method == "git.commitDiff" {
-                    "--patch"
-                } else {
-                    "--numstat"
-                },
-                hash,
-            ]);
-            if method == "git.commitDiff" && !path.is_empty() {
+            let mut argv = args(&["show", "--format=", "--patch", hash]);
+            if !path.is_empty() {
                 argv.push("--".into());
                 argv.push(operand(&root, path)?);
             }
@@ -430,11 +419,7 @@ pub async fn call(method: &str, params: Value) -> Result<Value> {
             if !result.ok {
                 return Err(read_error(&result, "git show failed"));
             }
-            if method == "git.commitDiff" {
-                Ok(json!({"diff":result.stdout}))
-            } else {
-                Ok(json!({"files":numstat(&result.stdout)}))
-            }
+            Ok(json!({"diff":result.stdout}))
         }
         "git.discard" => {
             // One file's unstaged changes, never a folder or the whole tree:

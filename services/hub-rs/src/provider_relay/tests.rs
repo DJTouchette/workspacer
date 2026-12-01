@@ -656,9 +656,11 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     let overlaps: Value =
         serde_json::from_str(include_str!("../../assets/provider-scope-overlaps.json")).unwrap();
     let rows = overlaps["overlaps"].as_array().unwrap();
+    // 59 until app.supervisorHome and git.commitNumstat were deleted with
+    // their dropped Electron features (contracts/backend-capabilities.json).
     assert_eq!(
         rows.len(),
-        59,
+        57,
         "review the declared overlap contract, do not silently shrink it"
     );
     let allowed: BTreeSet<String> = rows

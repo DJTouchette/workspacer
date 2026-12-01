@@ -1,5 +1,6 @@
 //! Managed display assets are distinct from arbitrary filesystem reads: ui.* is
-//! view-scoped, whereas installation remains an authenticated owner operation.
+//! view-scoped, whereas downloading a project icon is an authenticated owner
+//! operation.
 use super::{config::atomic_bytes, files::bounded_bytes, paths};
 use crate::Options;
 use anyhow::{Result, anyhow, bail};
@@ -62,27 +63,6 @@ impl Assets {
     }
     pub fn call(&self, method: &str, params: Value) -> Result<Value> {
         match method {
-            "ui.fonts" => {
-                let entries = match std::fs::read_dir(&self.fonts) {
-                    Ok(entries) => entries,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!([])),
-                    Err(e) => return Err(e.into()),
-                };
-                let mut names = Vec::new();
-                for e in entries {
-                    let name = e?.file_name().to_string_lossy().into_owned();
-                    if font(&name) {
-                        names.push(name);
-                    }
-                }
-                names.sort();
-                Ok(json!(
-                    names
-                        .into_iter()
-                        .map(|file| json!({"family":family(&file),"file":file}))
-                        .collect::<Vec<_>>()
-                ))
-            }
             "ui.asset" => {
                 let name = basename(&params["file"])?;
                 let kind = params["kind"].as_str().unwrap_or("");
@@ -118,49 +98,6 @@ impl Assets {
                     out["family"] = json!(family(name));
                 }
                 Ok(out)
-            }
-            "desktop.installUiFont" => {
-                let file = basename(&params["name"])?;
-                let data = params["dataBase64"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("Choose a font file up to 12 MiB"))?;
-                if !font(file) || data.len() > FONT_LIMIT * 4 / 3 + 4 {
-                    bail!("Choose a font file up to 12 MiB");
-                }
-                let clean: Vec<_> = data
-                    .bytes()
-                    .filter_map(|b| match b {
-                        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => Some(b),
-                        b'-' => Some(b'+'),
-                        b'_' => Some(b'/'),
-                        _ => None,
-                    })
-                    .collect();
-                let decoder = base64::engine::general_purpose::GeneralPurpose::new(
-                    &base64::alphabet::STANDARD,
-                    base64::engine::general_purpose::GeneralPurposeConfig::new()
-                        .with_decode_allow_trailing_bits(true)
-                        .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
-                );
-                let bytes = decoder.decode(clean)?;
-                if bytes.len() > FONT_LIMIT
-                    || bytes.len() < 4
-                    || ![
-                        b"\0\x01\0\0".as_slice(),
-                        b"OTTO",
-                        b"true",
-                        b"typ1",
-                        b"wOFF",
-                        b"wOF2",
-                    ]
-                    .contains(&&bytes[..4])
-                {
-                    bail!("The file is not a supported font");
-                }
-                std::fs::create_dir_all(&self.fonts)?;
-                let target = paths::selected_path(&self.fonts, file)?;
-                atomic_bytes(&target, &bytes)?;
-                Ok(json!({"file":file,"family":family(file)}))
             }
             _ => bail!("unknown UI asset method"),
         }
@@ -238,12 +175,7 @@ impl Assets {
 }
 pub(crate) fn install(mut options: Options, home: PathBuf, config: PathBuf) -> Options {
     let service = Arc::new(Assets::new(home, config));
-    for method in [
-        "ui.fonts",
-        "ui.asset",
-        "desktop.installUiFont",
-        "desktop.downloadProjectIcon",
-    ] {
+    for method in ["ui.asset", "desktop.downloadProjectIcon"] {
         let service = service.clone();
         options = options.handler(method, move |_, params| {
             let service = service.clone();

@@ -97,7 +97,6 @@ const FULL: &[&str] = &[
     "providers.listModels",
     "providers.checkAll",
     "app.getCwd",
-    "app.supervisorHome",
     "fs.readImage",
     "fs.watch",
     "fs.unwatch",
@@ -107,7 +106,6 @@ const FULL: &[&str] = &[
     "git.diff",
     "git.numstat",
     "git.commitDiff",
-    "git.commitNumstat",
     "git.stage",
     "git.unstage",
     "git.commit",
@@ -129,7 +127,6 @@ const FULL: &[&str] = &[
     "notifications.post",
     "analytics.summary",
     "analytics.recent",
-    "ui.fonts",
     "ui.asset",
 ];
 pub(super) const TOPICS: &[&str] = &[

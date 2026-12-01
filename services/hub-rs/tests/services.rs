@@ -3,10 +3,7 @@ use std::time::Duration;
 use workspacer_hub::{
     Caller, Hub, Options,
     client::Client,
-    services::{
-        layout::{Layout, scrub_boot_document},
-        usage_prefs::UsagePrefs,
-    },
+    services::layout::{Layout, scrub_boot_document},
 };
 
 fn caller(trusted: bool) -> Caller {
@@ -52,13 +49,6 @@ async fn local_service_calls_events_and_persistence_survive_restart() {
         .unwrap();
     assert_eq!(event.topic, "layout.changed");
     assert_eq!(event.data, Some(saved.clone()));
-    assert_eq!(
-        client
-            .call("usage.setPacingSchedule", json!({"schedule":" FIVE_DAY "}))
-            .await
-            .unwrap()["schedule"],
-        "five_day"
-    );
     for params in [
         json!({"schedule":"seven_day"}),
         json!({"curve":"calendar"}),
@@ -100,13 +90,6 @@ async fn local_service_calls_events_and_persistence_survive_restart() {
     hub.ready().await.unwrap();
     let client = Client::connect(&hub.handle()).await.unwrap();
     assert_eq!(client.call("layout.get", json!({})).await.unwrap(), saved);
-    assert_eq!(
-        client
-            .call("usage.pacingSchedule", json!({}))
-            .await
-            .unwrap()["schedule"],
-        "five_day"
-    );
     assert_eq!(
         client.call("config.get", json!({})).await.unwrap()["ui"]["theme"],
         "persisted"
@@ -155,32 +138,4 @@ fn non_host_layout_scrubs_only_execution_bearing_agent_and_pane_fields() {
         json!(["skipPermissions", "launchIntegrationId", "pane", "pane"])
     );
     assert_eq!(data["title"], "shell");
-}
-
-#[test]
-fn preference_write_failure_does_not_adopt_a_value_that_will_disappear_after_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("usage-pacing.json");
-    let prefs = UsagePrefs::open(Some(path.clone()));
-    prefs
-        .set(&caller(true), json!({"schedule":"five_day"}))
-        .unwrap();
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    assert!(
-        prefs
-            .set(&caller(true), json!({"schedule":"seven_day"}))
-            .is_err()
-    );
-    assert_eq!(prefs.get(Value::Null).unwrap()["schedule"], "five_day");
-    assert!(
-        prefs
-            .set(&caller(false), json!({"schedule":"seven_day"}))
-            .is_err()
-    );
-    assert!(
-        prefs
-            .set(&caller(true), json!({"schedule":"nonsense"}))
-            .is_err()
-    );
 }

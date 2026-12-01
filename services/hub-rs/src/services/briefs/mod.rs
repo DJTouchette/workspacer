@@ -1,14 +1,10 @@
-//! Additive brief maintenance and the desktop board's line-preserving moves.
-pub mod cards;
+//! Additive brief maintenance: append, archive and the live-session check.
 pub mod document;
 pub mod report;
-use super::{
-    config::{Config, atomic_bytes},
-    paths,
-};
+use super::{config::atomic_bytes, paths};
 use crate::{Handle, Options};
 use anyhow::{Result, anyhow, bail};
-use document::{parse, stats, trim};
+use document::{stats, trim};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -109,115 +105,12 @@ impl Drop for Lock {
         }
     }
 }
-#[derive(Clone)]
-struct Lane {
-    dir: PathBuf,
-    label: String,
-    kind: &'static str,
-}
-pub struct Briefs {
-    config: Arc<Config>,
-    home: PathBuf,
-}
+/// The brief writer and checker. Stateless: every call names its project.
+#[derive(Default)]
+pub struct Briefs;
 impl Briefs {
-    pub fn new(config: Arc<Config>, home: PathBuf) -> Self {
-        Self { config, home }
-    }
-    fn lanes(&self, rows: &[Value]) -> Vec<Lane> {
-        let mut lanes = vec![Lane {
-            dir: self.home.clone(),
-            label: "Fleet".into(),
-            kind: "fleet",
-        }];
-        let mut seen = vec![self.home.clone()];
-        let mut add = |dir: &str, label: Option<&str>| {
-            if dir.is_empty() {
-                return;
-            }
-            let Ok(dir) = std::path::absolute(dir) else {
-                return;
-            };
-            if seen
-                .iter()
-                .any(|p| paths::contained(&dir, p) && paths::contained(p, &dir))
-            {
-                return;
-            }
-            seen.push(dir.clone());
-            lanes.push(Lane {
-                label: label
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| {
-                        dir.file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned()
-                    }),
-                dir,
-                kind: "project",
-            });
-        };
-        let config = self.config.get();
-        if let Some(projects) = config["projects"].as_object() {
-            for (dir, identity) in projects {
-                add(dir, identity["label"].as_str());
-            }
-        }
-        for key in ["favourites", "recent"] {
-            for dir in config["directories"][key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
-                add(dir, None);
-            }
-        }
-        for key in ["scripts", "widgets"] {
-            if let Some(map) = config[key].as_object() {
-                for dir in map.keys() {
-                    add(dir, None);
-                }
-            }
-        }
-        for row in rows.iter().take(300) {
-            let dir = text(row, "cwd");
-            if !dir.is_empty() && Path::new(dir).join(".workspacer/brief.md").is_file() {
-                add(dir, None);
-            }
-        }
-        lanes
-    }
-    fn load_lane(&self, lane: &Lane) -> Value {
-        let dir = &lane.dir;
-        let mut base = json!({"key":dir,"dir":dir,"label":lane.label,"kind":lane.kind,"briefPath":dir.join(".workspacer/brief.md"),"archivePath":dir.join(".workspacer/brief.archive.md"),"exists":false,"cards":[],"extras":[],"indexed":false});
-        let result = (|| -> Result<()> {
-            let path = confined(dir, "brief.md")?;
-            let Some(content) = read(&path)? else {
-                return Ok(());
-            };
-            let index = read(&confined(dir, "brief.index.json")?)?
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-            let (mut cards, extras) =
-                cards::cards(&content, index.as_ref().unwrap_or(&Value::Null), false);
-            if let Ok(path) = confined(dir, "brief.archive.md") {
-                if let Ok(Some(archive)) = read(&path) {
-                    cards.extend(
-                        cards::cards(&archive, index.as_ref().unwrap_or(&Value::Null), true).0,
-                    );
-                }
-            }
-            base["exists"] = json!(true);
-            base["indexed"] = json!(index.is_some());
-            base["cards"] = json!(cards);
-            base["extras"] = json!(extras);
-            Ok(())
-        })();
-        if let Err(e) = result {
-            base["error"] = json!(e.to_string());
-        }
-        base
+    pub fn new() -> Self {
+        Self
     }
     pub fn call(&self, method: &str, params: Value, rows: &[Value]) -> Result<Value> {
         self.call_observed(method, params, rows, |_| {})
@@ -229,33 +122,7 @@ impl Briefs {
         rows: &[Value],
         mut before_commit: impl FnMut(&Path),
     ) -> Result<Value> {
-        let params = if method == "desktop.moveBriefCard" {
-            params.get("request").cloned().unwrap_or(params)
-        } else {
-            params
-        };
-        if method == "desktop.loadBriefBoard" {
-            return Ok(
-                json!({"lanes":self.lanes(rows).iter().map(|l|self.load_lane(l)).collect::<Vec<_>>(),"columns":["Now","Direction","Recently","archive"]}),
-            );
-        }
-        let lane = if method == "desktop.moveBriefCard" {
-            let key = std::path::absolute(text(&params, "key"))?;
-            Some(
-                self.lanes(rows)
-                    .into_iter()
-                    .find(|l| paths::contained(&l.dir, &key) && paths::contained(&key, &l.dir))
-                    .ok_or_else(|| {
-                        anyhow!("brief board: requested lane is not one of this fleet's projects")
-                    })?,
-            )
-        } else {
-            None
-        };
-        let project = lane
-            .as_ref()
-            .map(|l| l.dir.clone())
-            .unwrap_or_else(|| PathBuf::from(text(&params, "project")));
+        let project = PathBuf::from(text(&params, "project"));
         let path = confined(&project, "brief.md")?;
         if method == "brief.check" {
             return Ok(report::check(
@@ -264,17 +131,13 @@ impl Briefs {
                 &path.to_string_lossy(),
             ));
         }
-        let section = if method == "desktop.moveBriefCard" {
-            String::new()
-        } else {
-            ["Now", "Direction", "Recently", "User"]
-                .into_iter()
-                .find(|s| s.eq_ignore_ascii_case(trim(text(&params, "section"))))
-                .ok_or_else(|| {
-                    anyhow!("brief.append: unknown section {:?} — expected one of Now, Direction, Recently, User", text(&params, "section"))
-                })?
-                .to_owned()
-        };
+        let section = ["Now", "Direction", "Recently", "User"]
+            .into_iter()
+            .find(|s| s.eq_ignore_ascii_case(trim(text(&params, "section"))))
+            .ok_or_else(|| {
+                anyhow!("brief.append: unknown section {:?} — expected one of Now, Direction, Recently, User", text(&params, "section"))
+            })?
+            .to_owned();
         let date = today();
         let line = if method == "brief.append" {
             let raw = params["line"]
@@ -354,37 +217,6 @@ impl Briefs {
                     }
                     next
                 }
-                "desktop.moveBriefCard" => {
-                    if before.is_none() {
-                        bail!("brief board: no brief at {}", path.display());
-                    }
-                    let to = text(&params, "to");
-                    if !["Now", "Direction", "Recently", "archive"].contains(&to) {
-                        bail!("brief board: unknown destination column");
-                    }
-                    if to == "archive" {
-                        let doc = parse(content);
-                        let entry = doc
-                            .entries
-                            .iter()
-                            .find(|e| e.id == text(&params, "entryId"))
-                            .ok_or_else(|| {
-                                anyhow!("brief board: entry moved or was edited; reload the board")
-                            })?;
-                        let old = read(&archive_path)?;
-                        let archive = document::append_archive(
-                            old.as_deref().unwrap_or(""),
-                            &entry.lines,
-                            &date,
-                        );
-                        archive_write = Some((old, archive));
-                        let mut lines = doc.lines.clone();
-                        lines.drain(entry.start..entry.end);
-                        lines.join("\n")
-                    } else {
-                        document::move_entry(content, text(&params, "entryId"), to)?
-                    }
-                }
                 _ => bail!("unknown brief method"),
             };
             before_commit(&path);
@@ -405,9 +237,6 @@ impl Briefs {
                 _lock.assert_owned()?;
                 atomic_bytes(&path, next.as_bytes())?;
             }
-            if let Some(lane) = &lane {
-                return Ok(self.load_lane(lane));
-            }
             let mut result = stats(&next, &section);
             result["path"] = json!(path);
             result["section"] = json!(section);
@@ -424,13 +253,8 @@ impl Briefs {
         bail!("brief changed during five write attempts; no brief update committed")
     }
 }
-pub(crate) fn install(
-    mut options: Options,
-    config: Arc<Config>,
-    home: PathBuf,
-    hub: Handle,
-) -> Options {
-    let service = Arc::new(Briefs::new(config, home));
+pub(crate) fn install(mut options: Options, hub: Handle) -> Options {
+    let service = Arc::new(Briefs::new());
     // Public snapshots hide unknown/spawning rows for display; a brief's live
     // dispatch check must retain those known rows, as the original store did.
     let owned_sessions = options.engine.clone().map(|engine| {
@@ -440,13 +264,7 @@ pub(crate) fn install(
             options.remote_proxy_snapshots.clone(),
         )
     });
-    for method in [
-        "brief.append",
-        "brief.archive",
-        "brief.check",
-        "desktop.loadBriefBoard",
-        "desktop.moveBriefCard",
-    ] {
+    for method in ["brief.append", "brief.archive", "brief.check"] {
         let service = service.clone();
         let hub = hub.clone();
         let owned_sessions = owned_sessions.clone();
@@ -474,37 +292,15 @@ pub(crate) fn install(
                             Vec::new()
                         };
                         (rows, available)
-                    } else if matches!(
-                        method,
-                        "brief.check" | "desktop.loadBriefBoard" | "desktop.moveBriefCard"
-                    ) {
+                    } else if method == "brief.check" {
                         let client = crate::client::Client::connect_service(&hub).await?;
-                        let mut result = if method == "brief.check" {
-                            client
-                                .call_with_timeout(
-                                    "sessions.snapshots",
-                                    json!({}),
-                                    std::time::Duration::from_secs(3),
-                                )
-                                .await
-                        } else {
-                            client
-                                .call_with_timeout(
-                                    "analytics.recent",
-                                    json!({"limit":300}),
-                                    std::time::Duration::from_secs(3),
-                                )
-                                .await
-                        };
-                        if result.is_err() && method != "brief.check" {
-                            result = client
-                                .call_with_timeout(
-                                    "sessions.snapshots",
-                                    json!({}),
-                                    std::time::Duration::from_secs(3),
-                                )
-                                .await;
-                        }
+                        let result = client
+                            .call_with_timeout(
+                                "sessions.snapshots",
+                                json!({}),
+                                std::time::Duration::from_secs(3),
+                            )
+                            .await;
                         client.close();
                         match result {
                             Ok(Value::Array(rows)) => (rows, true),
@@ -568,10 +364,7 @@ mod tests {
         let path = root.path().join(".workspacer/brief.md");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "## Now\n- oldest\n- newest\n").unwrap();
-        let service = Briefs::new(
-            Arc::new(Config::open(root.path().join("config.yaml"))),
-            root.path().into(),
-        );
+        let service = Briefs::new();
         let mut attempts = 0;
         let result = service
             .call_observed(

@@ -7,17 +7,15 @@ function healthy() {
   return {
     registeredMethods: [
       'git.stage', 'git.unstage', 'git.commit', 'git.push', 'git.commitDiff',
-      'git.commitNumstat', 'fs.watch', 'fs.unwatch', 'fleetWorkflows.request',
-      'desktop.managerReplacement', 'desktop.filePickerList', 'desktop.readFileBytes',
-      'desktop.sessionGrantReconcile', 'files.receiveUpload', 'agents.spawn',
-      'plugins.manifests', 'federation.peersConfig', 'remote.tailscaleServe', 'ui.asset',
+      'fs.watch', 'fs.unwatch', 'fleetWorkflows.request', 'files.receiveUpload',
+      'agents.spawn', 'plugins.manifests', 'federation.peers', 'remote.tailscaleServe',
+      'ui.asset',
     ],
     launchReady: true,
     probes: { 'providers.checkAll': { status: 'ok' }, 'sessions.snapshots': { status: 'ok' } },
     idle: { mode: 'stop', timeoutSeconds: 900 },
     http: { pluginsCount: 2, examplesCount: 2 },
     network: { available: true, serveActive: true, canServe: true },
-    runtime: { hub: 'ready', claudemon: 'ready', facade: 'ready' },
   };
 }
 
@@ -51,7 +49,6 @@ test('readiness alone cannot hide missing public spawn or plugin service', () =>
 test('public capability, daemon, probe, plugin and deployment checks remain effective', () => {
   const cases = [
     [value => { value.registeredMethods = value.registeredMethods.filter(m => m !== 'fs.watch'); }, 'missing fs.watch'],
-    [value => { value.runtime.facade = 'starting'; }, 'runtime not ready'],
     [value => { value.probes['providers.checkAll'].status = 'error'; }, 'providers.checkAll: error'],
     [value => { delete value.http.pluginsCount; }, 'bundled plugins unavailable'],
     [value => { value.network.serveActive = false; }, 'network adapter unavailable'],
@@ -93,7 +90,6 @@ runpy.run_path(script, run_name='__main__')
         const frame = JSON.parse(raw);
         const result = frame.method === 'machine.power'
           ? { idleMode: 'stop', idleTimeoutSeconds: 900 }
-          : frame.method === 'desktop.agentRuntimeStatus' ? inventory.runtime
           : frame.method === 'remote.tailscaleInfo' ? inventory.network : {};
         queueMicrotask(() => this.onmessage({ data: JSON.stringify({ op: 'result', id: frame.id, result }) }));
       }

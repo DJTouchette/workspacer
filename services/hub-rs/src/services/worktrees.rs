@@ -690,39 +690,6 @@ pub(crate) fn install(mut options: crate::Options, config: Arc<Config>) -> crate
     if let Some(review) = options.review_store.clone() {
         service.set_review_store(review);
     }
-    options.worktrees = Some(service.clone());
-    for method in [
-        "desktop.worktreeInfo",
-        "desktop.worktreeCreate",
-        "desktop.worktreeRemove",
-    ] {
-        let service = service.clone();
-        options = options.handler(method, move |caller, params| {
-            let service = service.clone();
-            async move {
-                if !caller.authenticated_host {
-                    bail!("desktop services require the authenticated server owner's connection");
-                }
-                match method {
-                    "desktop.worktreeInfo" => Ok(info(Path::new(
-                        params["cwd"]
-                            .as_str()
-                            .ok_or_else(|| anyhow!("cwd is required"))?,
-                    ))
-                    .await),
-                    "desktop.worktreeCreate" => service.create(params).await,
-                    _ => {
-                        service
-                            .remove(Path::new(
-                                params["cwd"]
-                                    .as_str()
-                                    .ok_or_else(|| anyhow!("cwd is required"))?,
-                            ))
-                            .await
-                    }
-                }
-            }
-        });
-    }
+    options.worktrees = Some(service);
     options
 }

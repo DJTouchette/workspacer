@@ -161,6 +161,77 @@ fn legacy_reference_checks_each_binding_and_source_digest() {
 }
 
 #[test]
+fn dropped_original_method_is_exempt_only_once_its_handler_is_gone() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let reference: Reference =
+        serde_json::from_slice(include_bytes!("../go-reference.json")).unwrap();
+    let mut r = Report::default();
+    for (method, b) in &reference.methods {
+        r.methods.insert(
+            method.clone(),
+            Bound {
+                fields: b.dangerous.iter().cloned().collect(),
+                ..Default::default()
+            },
+        );
+    }
+    let dropped = ["git.commitNumstat".to_string()].into();
+    // Still registered: the drop excuses nothing.
+    r.methods
+        .get_mut("git.commitNumstat")
+        .unwrap()
+        .fields
+        .clear();
+    assert!(
+        reference
+            .check_except(&root, &r, &dropped)
+            .iter()
+            .any(|s| s == "missing original Go caller binding git.commitNumstat.cwd")
+    );
+    r.methods.remove("git.commitNumstat");
+    let missing = |errors: Vec<String>| {
+        errors
+            .into_iter()
+            .filter(|s| s.starts_with("missing original Go caller binding"))
+            .collect::<Vec<_>>()
+    };
+    assert!(missing(reference.check_except(&root, &r, &dropped)).is_empty());
+    assert!(
+        reference
+            .check(&root, &r)
+            .iter()
+            .any(|s| s == "missing original Go caller binding git.commitNumstat.hash")
+    );
+    // A drop never covers a different original method.
+    r.methods.remove("sessions.terminalInput");
+    assert!(
+        reference
+            .check_except(&root, &r, &dropped)
+            .iter()
+            .any(|s| s.starts_with("missing original Go caller binding sessions.terminalInput."))
+    );
+}
+#[test]
+fn dropped_methods_need_a_reason_no_surface_entry_and_no_handler() {
+    let (p, mut s, v, mut r) = setup();
+    s.dropped_methods
+        .insert("gone.method".into(), json!({"reason":"feature dropped"}));
+    assert!(p.check(&r, &s, &v).errors.is_empty());
+    r.methods.insert("gone.method".into(), Bound::default());
+    s.dropped_methods.insert("actor.m0".into(), json!({}));
+    let errors = p.check(&r, &s, &v).errors;
+    for expected in [
+        "dropped method still has a handler gone.method",
+        "dropped method lacks a reason actor.m0",
+        "dropped method is still on the surface actor.m0",
+    ] {
+        assert!(
+            errors.iter().any(|e| e == expected),
+            "{expected}: {errors:?}"
+        );
+    }
+}
+#[test]
 fn source_specific_spellings_need_real_fields_and_valid_kinds() {
     let (mut p, s, v, mut r) = setup();
     p.source_parameter_decisions.insert(

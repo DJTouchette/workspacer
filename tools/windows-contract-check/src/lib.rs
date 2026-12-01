@@ -60,9 +60,6 @@ pub mod child_job;
 #[path = "../../../services/hub-rs/src/services/owned_process.rs"]
 mod owned_process;
 
-#[path = "../../../services/hub-rs/src/services/account_setup/platform.rs"]
-mod account_links;
-
 #[path = "../../../services/hub-rs/src/services/task_store/project.rs"]
 mod task_project;
 

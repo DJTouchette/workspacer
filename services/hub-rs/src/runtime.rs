@@ -284,18 +284,6 @@ pub struct Handle {
     status: watch::Receiver<Status>,
 }
 
-/// Reserved before a persisted peer update begins. Publication is synchronous
-/// inside the runtime-owned blocking transaction, even if its caller expires.
-pub(crate) struct PeerReplacementReservation {
-    permit: mpsc::OwnedPermit<Command>,
-    reply: oneshot::Sender<Result<()>>,
-}
-impl PeerReplacementReservation {
-    pub(crate) fn publish(self, peers: Vec<crate::federation::Peer>) {
-        self.permit.send(Command::ReplacePeers(peers, self.reply));
-    }
-}
-
 impl Hub {
     pub fn start(mut options: Options) -> Result<Self> {
         if options
@@ -555,18 +543,6 @@ impl Handle {
         result
             .await
             .map_err(|_| anyhow!("hub stopped during launch preparation"))?
-    }
-    pub(crate) async fn reserve_peer_replacement(
-        &self,
-    ) -> Result<(PeerReplacementReservation, oneshot::Receiver<Result<()>>)> {
-        let permit = self
-            .tx
-            .clone()
-            .reserve_owned()
-            .await
-            .map_err(|_| anyhow!("hub stopped before peer configuration commit"))?;
-        let (reply, result) = oneshot::channel();
-        Ok((PeerReplacementReservation { permit, reply }, result))
     }
     pub fn status(&self) -> watch::Receiver<Status> {
         self.status.clone()
@@ -1266,7 +1242,6 @@ enum Command {
         oneshot::Sender<Result<LaunchPermit>>,
     ),
     CheckLaunch(LaunchPermit, bool, oneshot::Sender<Result<()>>),
-    ReplacePeers(Vec<crate::federation::Peer>, oneshot::Sender<Result<()>>),
     PluginTokenMatches(String, String, oneshot::Sender<bool>),
     Plugin {
         token: String,
@@ -2404,8 +2379,7 @@ async fn run(
     if let Some(target) = &options.paired_target {
         options.federation_peers.push(target.peer.clone());
     }
-    let fixed_peers = std::mem::take(&mut options.federation_peers);
-    federation_peers.extend(fixed_peers.clone());
+    federation_peers.extend(std::mem::take(&mut options.federation_peers));
     let mut federation = crate::federation::Manager::start(handle.clone(), federation_peers)?;
     if let Some(queue) = &options.work_queue {
         queue.attach_federation(federation.routes());
@@ -2416,8 +2390,6 @@ async fn run(
         federation.routes(),
     )?;
     options = configured;
-    let peers_file = options.peers_file.clone();
-    options = crate::federation::config::install(options, handle.clone(), peers_file, fixed_peers);
     options = crate::federation::install_resume(options, federation.routes());
     let routes = federation.routes();
     options = options.handler("federation.peers", move |_, _| {
@@ -2681,7 +2653,6 @@ async fn run(
             Some(command) = commands.recv() => match command {
                 Command::BeginLaunch(caller,session,plugin,reply)=>{let _=reply.send(core.begin_launch(&caller,session,plugin));}
                 Command::CheckLaunch(permit,finish,reply)=>{let _=reply.send(core.check_launch(&permit,finish));}
-                Command::ReplacePeers(peers, reply) => { let _ = reply.send(federation.replace(peers)); }
                 Command::PluginTokenMatches(token,id,reply) => {
                     let matches=core.options.plugins.get(&token).is_some_and(|(plugin,_)| plugin==&id);
                     let _=reply.send(matches);

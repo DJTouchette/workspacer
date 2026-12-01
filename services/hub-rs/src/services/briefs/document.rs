@@ -1,5 +1,5 @@
 //! Byte-preserving brief model, matching shared/briefBoard.ts.
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -139,44 +139,6 @@ pub fn parse(text: &str) -> Document {
         sections,
         entries,
     }
-}
-pub fn insertion(doc: &Document, column: &str) -> Option<usize> {
-    let sec = doc
-        .sections
-        .iter()
-        .find(|s| s.level == 2 && s.title.eq_ignore_ascii_case(column))?;
-    let mut at = if column.eq_ignore_ascii_case("Recently") {
-        sec.body_start
-    } else {
-        sec.body_end
-    };
-    if column.eq_ignore_ascii_case("Recently") {
-        while at < sec.body_end && trim(&doc.lines[at]).is_empty() {
-            at += 1;
-        }
-    } else {
-        while at > sec.body_start && trim(&doc.lines[at - 1]).is_empty() {
-            at -= 1;
-        }
-    }
-    Some(at)
-}
-pub fn move_entry(text: &str, id: &str, column: &str) -> Result<String> {
-    let doc = parse(text);
-    let entry = doc
-        .entries
-        .iter()
-        .find(|e| e.id == id)
-        .ok_or_else(|| anyhow!("brief board: entry moved or was edited; reload the board"))?;
-    if entry.column.eq_ignore_ascii_case(column) && entry.group.is_none() {
-        return Ok(text.into());
-    }
-    let mut lines = doc.lines.clone();
-    lines.drain(entry.start..entry.end);
-    let at = insertion(&parse(&lines.join("\n")), column)
-        .ok_or_else(|| anyhow!("brief board: missing ## {column} section"))?;
-    lines.splice(at..at, entry.lines.clone());
-    Ok(lines.join("\n"))
 }
 pub fn append_archive(archive: &str, lines: &[String], date: &str) -> String {
     let base = if trim(archive).is_empty() {

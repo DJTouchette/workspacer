@@ -35,8 +35,9 @@ The hub must remain running to send notifications; the installed `/m` client
 can be closed because its service worker receives Web Push independently of
 the application's bus socket.
 
-`services/hub/cmd/hub/main.go` registers `push.key`, `push.subscribe`,
-`push.unsubscribe`, `push.test`, `push.list`, and `push.revoke`. Subscriptions
+The Rust hub (`services/hub-rs/src/services/push`) registers `push.key`,
+`push.subscribe`, `push.test`, `push.list`, and `push.revoke` (`push.unsubscribe`
+had no caller and was removed; `push.revoke` removes a subscription). Subscriptions
 record the bus caller's token fingerprint and scope through `RPCSubscribeAs`.
 The token validator suppresses delivery after that credential is revoked.
 `push.list` and `push.revoke` are not in view/triage allowlists. Keep those

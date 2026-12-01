@@ -490,108 +490,6 @@ impl ReviewStore {
         }
         Ok(())
     }
-    fn valid(request: &Value) -> bool {
-        let Some(fields) = request.as_object() else {
-            return false;
-        };
-        if fields.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "ownerSessionId" | "workerSessionId" | "evidenceId" | "file"
-            )
-        }) {
-            return false;
-        }
-        if ["ownerSessionId", "workerSessionId", "evidenceId"]
-            .iter()
-            .any(|key| {
-                request[*key]
-                    .as_str()
-                    .is_none_or(|value| value.is_empty() || value.encode_utf16().count() >= 200)
-            })
-        {
-            return false;
-        }
-        request.get("file").is_none_or(|file| {
-            file.as_str().is_some_and(|file| {
-                file.encode_utf16().count() <= 4096
-                    && !file.contains('\0')
-                    && !file.split(['/', '\\']).any(|part| part == "..")
-                    && !Path::new(file).is_absolute()
-            })
-        })
-    }
-    fn selected<'a>(state: &'a State, request: &Value) -> Option<&'a Value> {
-        state.records.iter().find(|row| {
-            row["id"] == request["evidenceId"]
-                && row["workerSessionId"] == request["workerSessionId"]
-                && (row["ownerSessionId"] == request["ownerSessionId"]
-                    || state.readers.get(text(row, "id")).is_some_and(|readers| {
-                        readers
-                            .iter()
-                            .any(|owner| owner == text(request, "ownerSessionId"))
-                    }))
-        })
-    }
-    pub fn read(&self, request: &Value) -> Value {
-        if !Self::valid(request) {
-            return json!({"ok":false,"error":"Invalid review request"});
-        }
-        let _lock = self.lock.lock().unwrap();
-        let state = self.load();
-        let Some(record) = Self::selected(&state, request) else {
-            return json!({"ok":false,"error":"Review data unavailable, revoked, or outside the owning manager result"});
-        };
-        let mut record = record.clone();
-        let file = request.get("file");
-        let files = record["files"].as_array().cloned().unwrap_or_default();
-        if file.is_some_and(|file| !files.iter().any(|row| &row["path"] == file)) {
-            return json!({"ok":false,"error":"File is not in this captured result"});
-        }
-        record["files"] = json!(
-            files
-                .into_iter()
-                .filter(|row| file.is_none_or(|file| &row["path"] == file))
-                .map(|mut row| {
-                    if file.is_none() {
-                        if let Some(row) = row.as_object_mut() {
-                            row.remove("diff");
-                        }
-                    }
-                    row
-                })
-                .collect::<Vec<_>>()
-        );
-        json!({"ok":true,"evidence":record})
-    }
-    pub fn forget(&self, request: &Value) -> Result<Value> {
-        if !Self::valid(request) {
-            return Ok(json!({"ok":false}));
-        }
-        let _lock = self.lock.lock().unwrap();
-        let mut state = self.load();
-        let Some(selected) = Self::selected(&state, request) else {
-            return Ok(json!({"ok":false}));
-        };
-        if request.get("file").is_some_and(|file| {
-            !selected["files"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|row| &row["path"] == file)
-        }) {
-            return Ok(json!({"ok":false}));
-        }
-        state
-            .records
-            .retain(|row| row["id"] != request["evidenceId"]);
-        state.allocations.retain(|row| {
-            row["ownerSessionId"] != request["ownerSessionId"]
-                || row["workerSessionId"] != request["workerSessionId"]
-        });
-        self.save(state)?;
-        Ok(json!({"ok":true}))
-    }
 }
 
 /// One store instance is shared by launch, cleanup, wakes and ownership transfer.
@@ -601,31 +499,7 @@ pub(crate) fn install(
     home: PathBuf,
 ) -> crate::Options {
     let store = ReviewStore::new(config, home);
-    options.review_store = Some(store.clone());
-    for method in ["desktop.fleetReviewRead", "desktop.fleetReviewForget"] {
-        let store = store.clone();
-        options = options.handler(method, move |caller, params| {
-            let store = store.clone();
-            async move {
-                if !caller.authenticated_host
-                    || !caller.trusted
-                    || caller.federated
-                    || caller.scope != "operator"
-                {
-                    bail!("Review history requires the server owner");
-                }
-                let request = params.get("request").cloned().unwrap_or(Value::Null);
-                tokio::task::spawn_blocking(move || {
-                    if method == "desktop.fleetReviewRead" {
-                        Ok(store.read(&request))
-                    } else {
-                        store.forget(&request)
-                    }
-                })
-                .await?
-            }
-        });
-    }
+    options.review_store = Some(store);
     options
 }
 

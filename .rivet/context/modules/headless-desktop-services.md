@@ -67,7 +67,7 @@ call/refusal tests.
 
 Public `desktop.*` methods require authenticated host provenance at the bus
 boundary; a scoped operator bearer alone does not acquire it. The manifest's
-owner methods and `ui.fonts`/`ui.asset` have distinct gates. Preserve those
+owner methods and `ui.asset` have distinct gates. Preserve those
 boundaries when adding a method to native services, Rust services and the
 renderer bus adapter in `renderer/src/backend/desktopServices.ts`.
 

@@ -3,7 +3,11 @@
 use crate::Report;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    process::Command,
+};
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Reference {
@@ -128,6 +132,18 @@ impl Reference {
     }
 
     pub fn check(&self, root: &Path, report: &Report) -> Vec<String> {
+        self.check_except(root, report, &BTreeSet::new())
+    }
+    /// `dropped` names original methods deleted together with their feature
+    /// (`droppedMethods` in the surface contract, which the policy check
+    /// requires to have no handler). Their bindings are no longer required;
+    /// the sealed capture, its population and every other binding still are.
+    pub fn check_except(
+        &self,
+        root: &Path,
+        report: &Report,
+        dropped: &BTreeSet<String>,
+    ) -> Vec<String> {
         let mut errors = Vec::new();
         let count: usize = self.methods.values().map(|b| b.dangerous.len()).sum();
         if count != 84 || self.dangerous_bindings != count || self.sources.is_empty() {
@@ -150,6 +166,9 @@ impl Reference {
             )),
         }
         for (method, binding) in &self.methods {
+            if dropped.contains(method) && !report.methods.contains_key(method) {
+                continue;
+            }
             for field in &binding.dangerous {
                 if !report.methods.get(method).is_some_and(|b| {
                     b.fields.iter().any(|p| {

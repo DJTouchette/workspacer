@@ -10,8 +10,7 @@
 //!
 //! The user's **Hide** is the shared archive: archiving removes the id from
 //! `open` and `ended`, and restoring adds it back (marked ended unless it is
-//! known to be live). `sessionOpen.set` is a low-level pin/unpin; UIs use the
-//! archive.
+//! known to be live).
 //!
 //! Like `sessionArchive` this is shared VIEW state: it never starts, stops or
 //! forgets a session. It replaces native's per-device `kept_open` settings,
@@ -423,24 +422,14 @@ impl SessionOpen {
         Ok((document.clone(), true))
     }
 
-    /// `{sessionId, open}`: low-level pin (true) or unpin (false, also clears
-    /// the ended mark). Idempotent; a no-op keeps the version and publishes
-    /// nothing. UIs hide through `sessionArchive` instead.
-    pub fn set(&self, params: Value) -> Result<Value> {
-        let Some(id) = params["sessionId"].as_str() else {
-            bail!("sessionOpen.set requires {{ sessionId, open }}");
+    /// Test fixture: pin a session open (true) or unpin it (false, also
+    /// clears the ended mark). No bus method changes membership this way.
+    #[cfg(test)]
+    pub(crate) fn set(&self, params: Value) -> Result<Value> {
+        let Some(id) = params["sessionId"].as_str().filter(|id| valid_id(id)) else {
+            bail!("sessionOpen.set requires a valid sessionId");
         };
-        let Some(open) = params["open"].as_bool() else {
-            bail!("sessionOpen.set requires a boolean open");
-        };
-        if !valid_id(id) {
-            bail!("sessionOpen.set: invalid sessionId");
-        }
-        if open && self.archived(id) {
-            bail!(
-                "sessionOpen.set: a hidden (archived) session cannot be pinned; restore it first"
-            );
-        }
+        let open = params["open"] == true;
         Ok(self
             .change(true, |doc| {
                 if open {
@@ -909,7 +898,6 @@ mod tests {
         assert!(!open.ids().contains("a"));
         assert!(ended(&open).is_empty());
         assert!(!open.observe(&live("a"), &none()), "hidden stays hidden");
-        assert!(open.set(json!({"sessionId":"a","open":true})).is_err());
         archive
             .set(json!({"sessionId":"a","archived":false}))
             .unwrap();
@@ -918,34 +906,6 @@ mod tests {
         assert_eq!(ended(&open), ["a".to_owned()].into());
         open.restore("b", true);
         assert!(open.ids().contains("b") && !ended(&open).contains("b"));
-    }
-
-    #[test]
-    fn explicit_set_is_idempotent_validated_and_unpin_clears_the_mark() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("session-open.json");
-        let open = SessionOpen::open(Some(path.clone()), None, None, None);
-        for params in [
-            Value::Null,
-            json!({}),
-            json!({"sessionId":"a"}),
-            json!({"sessionId":"a","open":"yes"}),
-            json!({"sessionId":"","open":true}),
-            json!({"sessionId":"a\nb","open":true}),
-            json!({"sessionId":"../x","open":true}),
-            json!({"sessionId":"x".repeat(MAX_ID_BYTES + 1),"open":true}),
-        ] {
-            assert!(open.set(params).is_err());
-        }
-        assert!(!path.exists());
-        let doc = open.set(json!({"sessionId":"a","open":true})).unwrap();
-        assert_eq!(doc["version"], 1);
-        assert_eq!(open.set(json!({"sessionId":"a","open":true})).unwrap(), doc);
-        open.observe(&live("a"), &none());
-        open.observe(&stopped("a"), &none());
-        let doc = open.set(json!({"sessionId":"a","open":false})).unwrap();
-        assert_eq!(doc["open"], json!({}));
-        assert_eq!(doc["ended"], json!({}));
     }
 
     #[test]

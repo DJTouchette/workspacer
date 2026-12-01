@@ -30,6 +30,9 @@ pub struct Surface {
     pub full: Vec<String>,
     pub catalog: Vec<String>,
     pub architectural_retirements: BTreeMap<String, serde_json::Value>,
+    /// Methods deleted with a dropped feature: no handler, no surface entry.
+    #[serde(default)]
+    pub dropped_methods: BTreeMap<String, serde_json::Value>,
 }
 #[derive(Debug, Serialize)]
 pub struct Check {
@@ -156,6 +159,23 @@ impl Policy {
         let methods: BTreeSet<_> = surface.full.iter().chain(&surface.catalog).collect();
         if methods.len() < 40 {
             out.errors.push("brain surface population collapsed".into())
+        }
+        for (method, evidence) in &surface.dropped_methods {
+            if !evidence["reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.trim().is_empty())
+            {
+                out.errors
+                    .push(format!("dropped method lacks a reason {method}"))
+            }
+            if methods.contains(method) {
+                out.errors
+                    .push(format!("dropped method is still on the surface {method}"))
+            }
+            if report.methods.contains_key(method) {
+                out.errors
+                    .push(format!("dropped method still has a handler {method}"))
+            }
         }
         for method in methods {
             if surface.architectural_retirements.contains_key(method) {

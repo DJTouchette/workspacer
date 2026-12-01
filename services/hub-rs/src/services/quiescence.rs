@@ -516,10 +516,6 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
     let parameter_read = || -> Result<bool, ()> {
         let params = params.ok_or(())?;
         match method {
-            "desktop.managerReplacement" => {
-                let request = activity_field(params, "request")?.unwrap_or(&Value::Null);
-                Ok(activity_string(activity_field(request, "action")?)? == "list")
-            }
             "desktop.providerReadiness" => match activity_field(params, "check")? {
                 None | Some(Value::Null) => Ok(true),
                 Some(Value::Bool(check)) => Ok(!check),
@@ -550,31 +546,14 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
     };
     if matches!(
         method,
-        "desktop.managerReplacement"
-            | "desktop.providerReadiness"
-            | "desktop.fleetWorkflowRequest"
-            | "fleetWorkflows.request"
+        "desktop.providerReadiness" | "desktop.fleetWorkflowRequest" | "fleetWorkflows.request"
     ) {
         return parameter_read().unwrap_or(false);
     }
     matches!(
         method,
-        "ui.fonts"
-            | "ui.asset"
-            | "desktop.worktreeInfo"
-            | "desktop.pricingGetRates"
-            | "desktop.claudeProfilesAccounts"
-            | "desktop.claudeProfilesLoginStatus"
-            | "desktop.toolsStatus"
-            | "desktop.fleetReviewRead"
-            | "desktop.dispatchHistoryRead"
+        "ui.asset"
             | "desktop.htmlCardReadDiff"
-            | "desktop.loadBriefBoard"
-            | "desktop.agentRuntimeStatus"
-            | "desktop.keepWarmHeartbeats"
-            | "desktop.workflowAgentTranscript"
-            | "desktop.workflowAgentConversation"
-            | "remote.sharingInfo"
             | "remote.tailscaleInfo"
             | "remote.pairingInfo"
             | "remote.tokensList"
@@ -601,7 +580,6 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "brain.info"
             | "app.getCwd"
             | "usage.report"
-            | "usage.pacingSchedule"
             | "analytics.summary"
             | "analytics.recent"
             | "providers.checkAll"
@@ -641,14 +619,12 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "fs.unwatch"
             | "search.project"
             | "git.log"
-            | "git.commitNumstat"
             | "pr.providers"
             | "pr.detect"
             | "pr.forBranch"
             | "pr.get"
             | "pr.threads"
             | "pr.session"
-            | "app.supervisorHome"
             | "fleet.tasks"
             | "fleet.workers"
             | "fleet.managers"

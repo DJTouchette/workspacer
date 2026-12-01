@@ -510,32 +510,18 @@ fn validate_intents(value: &Value) -> Result<Vec<Value>> {
 }
 
 pub fn install(mut options: crate::Options, service: Arc<ManagerRequests>) -> crate::Options {
-    let snapshots = options.session_snapshots.clone();
     for method in [
-        "desktop.managerRequestPrepare",
         "internal.beginDelivery",
         "internal.finishDelivery",
         "internal.requestReceipt",
-        "desktop.dispatchHistoryRead",
-        "desktop.taskInspectorEdit",
-        "desktop.taskInspectorOpen",
     ] {
         let service = service.clone();
-        let snapshots = snapshots.clone();
-        options=options.handler(method,move|caller,params|{let service=service.clone();let snapshots=snapshots.clone();async move{
+        options=options.handler(method,move|caller,params|{let service=service.clone();async move{
             if !caller.authenticated_host||!caller.trusted {bail!("{method} requires authenticated host authority");}
             tokio::task::spawn_blocking(move||match method{
-                "desktop.managerRequestPrepare"=>service.prepare(text(&params["sessionId"]),text(&params["text"]),params["bootstrap"]==true),
                 "internal.beginDelivery"=>Ok(service.begin_delivery(text(&params["sessionId"]),text(&params["requestId"]))?.unwrap_or(Value::Null)),
                 "internal.finishDelivery"=>{service.finish_delivery(text(&params["requestId"]),text(&params["deliveryId"]),text(&params["status"]))?;Ok(json!({"ok":true}))},
                 "internal.requestReceipt"=>{let request=service.host_request(text(&params["sessionId"]),text(&params["requestId"]))?;Ok(json!({"ok":matches!(text(&request["delivery"]),"accepted"|"pending"),"requestId":request["requestId"],"delivery":request["delivery"]}))},
-                "desktop.dispatchHistoryRead"=>{
-                    let ids:Vec<_>=snapshots.read().unwrap().keys().cloned().collect();
-                    let sessions:Vec<_>=ids.iter().filter_map(|id|(service.owner)(id)).collect();
-                    service.store.read_for_host(&sessions)
-                },
-                "desktop.taskInspectorEdit"=>Ok(service.store.edit_by_host(params["request"].clone(),&service.owner,|_|false)),
-                "desktop.taskInspectorOpen"=>{let mut result=service.store.open_target(&params["request"])?;result["ok"]=true.into();Ok(result)},
                 _=>bail!("Unknown manager service method"),
             }).await?
         }});

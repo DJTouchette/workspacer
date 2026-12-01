@@ -223,11 +223,11 @@ New `services/hub/internal/federation/`, wired in `cmd/hub/main.go`.
 
 The original Go component exposed a repeatable `-peer` development flag. The
 Rust server uses `workspacer serve --peers-file /absolute/path/peers.json`
-(default: the Workspacer configuration directory), or the owner-only
-`federation.peersConfig` / `federation.savePeersConfig` capabilities. The file is
-a JSON array of `{ "name": "work", "url": "ws://host:7895/bus", "token": "…",
-"dispatch": false }`; omitted `dispatch` means false. Saving through the owner
-API updates the live links; editing the file directly takes effect at startup.
+(default: the Workspacer configuration directory). The file is a JSON array of
+`{ "name": "work", "url": "ws://host:7895/bus", "token": "…", "dispatch": false }`;
+omitted `dispatch` means false. Edits take effect at the next hub start: the
+Electron-only peer editor (`federation.peersConfig` / `federation.savePeersConfig`)
+was dropped.
 The old credential-in-argv `-peer` parser is not part of the Rust CLI.
 
 In the original implementation plan, each peer gets a

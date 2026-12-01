@@ -58,17 +58,23 @@
     {
       "source": "services/hub/examples/transcript-timeline/README.md",
       "destination": "plugins/examples/transcript-timeline/README.md",
-      "sha256": "335bf6a17ac5a8fde8e512aa6192531035f52c5071e9ff259268ba3633e6f489"
+      "sha256": "335bf6a17ac5a8fde8e512aa6192531035f52c5071e9ff259268ba3633e6f489",
+      "destinationSha256": "6aeef6295a5d1cea6093bd97a8cf7929adaaf2a83bcf7d79b23e42c2f963a54b",
+      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app."
     },
     {
       "source": "services/hub/examples/transcript-timeline/plugin.json",
       "destination": "plugins/examples/transcript-timeline/plugin.json",
-      "sha256": "a9382e7d12aaf5c4a677095825a6b36a6318b76ff92c854e86f189a848b15576"
+      "sha256": "a9382e7d12aaf5c4a677095825a6b36a6318b76ff92c854e86f189a848b15576",
+      "destinationSha256": "77f6360427c227c541fb4c12c8700183e501aadc4c3568f893b559432b66dac6",
+      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app."
     },
     {
       "source": "services/hub/examples/transcript-timeline/ui/index.html",
       "destination": "plugins/examples/transcript-timeline/ui/index.html",
-      "sha256": "49f53e28798692673b2d34183bfd4600e927fff5a3958ac73b7e10b0a2b82092"
+      "sha256": "49f53e28798692673b2d34183bfd4600e927fff5a3958ac73b7e10b0a2b82092",
+      "destinationSha256": "6692c7539109ddf343e3ae322ce966f0063cd9596ca31b2f86b3b57eb57628d3",
+      "relocationReason": "Worktree replay (replay.open/seek/close) removed: the bus never served those methods and the feature was dropped with the Electron app."
     }
   ],
   "routingFixture": {

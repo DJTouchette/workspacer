@@ -59,17 +59,9 @@ contain name, URL, token and optional dispatch (default false). Dispatch is an
 explicit worker-execution opt-in, distinct from linking a peer to view its fleet.
 The configured peer credential limits operations at the destination.
 
-Two save paths currently differ:
-
-- Hub `federation.peersConfig` and `federation.savePeersConfig` require actual
-  authenticated-host ownership. They redact tokens on read, preserve an omitted
-  token, clear an explicitly empty token, validate/persist the new set, and call
-  `Controller.Replace` to replace live links without restarting the hub.
-- The legacy desktop IPC writer persists the file and restarts its app-owned hub;
-  it leaves an adopted external hub running. Remote-client mode does not start a
-  local hub just to reload a file for it.
-
-The web backend uses the hub methods; it is no longer a read-only null stub.
+The hub reads the peers file at startup only. The Electron-only owner editor
+(`federation.peersConfig` / `federation.savePeersConfig`, with live link
+replacement) was dropped with the desktop app; edit the file and restart.
 An operator-scoped credential alone is not the host credential required by these
 administrative handlers. Keep token secrecy, duplicate-name validation and
 keep-versus-clear semantics in parity when changing either path.

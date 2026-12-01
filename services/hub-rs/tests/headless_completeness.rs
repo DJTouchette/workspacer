@@ -103,13 +103,30 @@ async fn every_shipped_client_literal_has_a_registered_headless_provider() {
         missing_briefs.is_empty(),
         "agent-facing brief methods lack providers: {missing_briefs:?}"
     );
+    // The deprecated Electron renderer (`web`) still names methods deleted
+    // with their dropped features; those are recorded, not re-registered.
+    let dropped = dropped_methods();
     for (client, names) in clients {
-        let missing: Vec<_> = names.difference(&provided).collect();
+        let missing: Vec<_> = names
+            .difference(&provided)
+            .filter(|name| client != "web" || !dropped.contains(*name))
+            .collect();
         assert!(
             missing.is_empty(),
             "{client} calls unprovided capabilities: {missing:?}"
         );
     }
+}
+
+fn dropped_methods() -> BTreeSet<String> {
+    let contract: serde_json::Value =
+        serde_json::from_str(include_str!("../../../contracts/backend-capabilities.json")).unwrap();
+    contract["droppedMethods"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect()
 }
 
 fn declared_brief_methods() -> BTreeSet<String> {

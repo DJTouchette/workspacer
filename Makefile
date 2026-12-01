@@ -245,7 +245,6 @@ check-hub-rust-assets:
 	node scripts/generate-rust-fleet-assets.mjs --check
 	node scripts/generate-rust-brief-fixtures.cjs --check
 	node scripts/generate-rust-asset-fixtures.cjs --check
-	node scripts/generate-rust-workflow-artifact-fixtures.cjs --check
 	node scripts/generate-rust-workflow-watcher-fixtures.cjs --check
 	node scripts/generate-rust-brain-capabilities.cjs --check
 	python3 scripts/gen-mobile-tokens.py --check

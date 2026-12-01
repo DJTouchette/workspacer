@@ -436,24 +436,6 @@ impl Network {
         Ok(json!({"ok":true}))
     }
     async fn call(&self, caller: &Caller, method: &str, params: &Value) -> Result<Value> {
-        if method == "remote.sharingInfo" {
-            let mut result =
-                json!({"enabled":true,"canToggleSharing":self.socket.is_some()&&trusted(caller)});
-            if self.socket.is_some() {
-                match tokio::time::timeout(Duration::from_secs(10), self.info()).await {
-                    Ok(Ok(info)) => result["enabled"] = info["serveActive"].clone(),
-                    error => {
-                        result["canToggleSharing"] = false.into();
-                        result["error"] = match error {
-                            Ok(Err(error)) => error.to_string(),
-                            _ => "server network control unavailable".into(),
-                        }
-                        .into();
-                    }
-                }
-            }
-            return Ok(result);
-        }
         guard(caller, method, false)?;
         if method == "remote.tailscaleInfo" {
             return tokio::time::timeout(Duration::from_secs(10), self.info())
@@ -507,7 +489,6 @@ pub(crate) fn install(
     for method in [
         "remote.tailscaleInfo",
         "remote.tailscaleServe",
-        "remote.sharingInfo",
         "remote.setSharing",
     ] {
         let network = network.clone();

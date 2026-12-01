@@ -296,20 +296,17 @@ fn pricing_roundtrip_and_shared_cost_contract() {
             "{c}"
         );
     }
-    pricing.save(&json!({"fixture-model":{"input":1,"output":2,"cached_input":0.3,"context_limit":1234}})).unwrap();
-    assert_eq!(pricing.get()["overrides"]["fixture-model"]["output"], 2);
-    assert!(
-        pricing
-            .save(&json!({"bad":{"input":-1,"output":2}}))
-            .is_err()
-    );
-    assert!(pricing.save(&json!([])).is_err());
+    // A user's existing override file still prices its model prefix.
+    std::fs::create_dir_all(pricing.path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &pricing.path,
+        json!({"fixture-model":{"input":1,"output":2,"cached_input":0.3}}).to_string(),
+    )
+    .unwrap();
     assert_eq!(
         pricing.turn_cost(Some("fixture-model"), &json!({"input_tokens":1000000})),
         1.
     );
-    pricing.save(&json!({})).unwrap();
-    assert!(!pricing.path.exists());
 }
 
 #[tokio::test]

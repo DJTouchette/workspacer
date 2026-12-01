@@ -167,11 +167,11 @@ pub fn provider_timeout(method: &str, base: std::time::Duration) -> std::time::D
         method
     };
     let seconds = match method {
-        "agents.spawn" | "desktop.worktreeCreate" => 360,
+        "agents.spawn" => 360,
         "claude.handoffAgentBrief" => 180,
         "claude.handoffSummaryBrief" => 150,
         "desktop.diagnose" => 120,
-        "desktop.managerRequestSend" | "desktop.worktreeRemove" => 60,
+        "desktop.managerRequestSend" => 60,
         _ => 0,
     };
     base.max(Duration::from_secs(seconds))

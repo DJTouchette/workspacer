@@ -516,42 +516,10 @@ impl Service {
             },
         })
     }
-    async fn title(&self, request: &Value) -> Result<Value> {
-        anyhow::ensure!(request.is_object(), "title request must be an object");
-        if !self.titles_enabled() {
-            return Ok(Value::Null);
-        }
-        let user = request["userMessage"].as_str().unwrap_or("").trim();
-        if user.is_empty() {
-            return Ok(Value::Null);
-        }
-        let provider = request["provider"].as_str().unwrap_or("claude");
-        let outcome = self
-            .suggest(
-                provider,
-                user,
-                request["assistantReply"].as_str().unwrap_or(""),
-                false,
-            )
-            .await;
-        if outcome.source == "fallback" {
-            eprintln!(
-                "title: no {} title ({}); using the first line of the request",
-                outcome.provider,
-                outcome.reason.unwrap_or("failed")
-            );
-        }
-        Ok(json!(outcome.title))
-    }
 }
 pub(crate) fn install(mut options: Options, config: Arc<Config>, home: PathBuf) -> Options {
     let service = Service::new(config, home, options.engine.clone());
-    for method in [
-        "desktop.agentSuggestTitle",
-        "desktop.diagnose",
-        "desktop.providerReadiness",
-        "desktop.toolsStatus",
-    ] {
+    for method in ["desktop.diagnose", "desktop.providerReadiness"] {
         let service = service.clone();
         options = options.handler(method, move |caller, params| {
             let service = service.clone();
@@ -561,9 +529,8 @@ pub(crate) fn install(mut options: Options, config: Arc<Config>, home: PathBuf) 
                     "desktop services require the authenticated server owner's connection"
                 );
                 match method {
-                    "desktop.agentSuggestTitle" => service.title(&params["request"]).await,
                     "desktop.diagnose" => service.diagnose(&params).await,
-                    "desktop.providerReadiness" => {
+                    _ => {
                         let provider = params["provider"]
                             .as_str()
                             .filter(|s| !s.is_empty() && s.len() <= 64)
@@ -574,7 +541,6 @@ pub(crate) fn install(mut options: Options, config: Arc<Config>, home: PathBuf) 
                             service.read(provider)
                         })
                     }
-                    _ => Ok(tools::status()),
                 }
             }
         });
