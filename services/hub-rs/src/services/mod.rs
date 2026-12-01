@@ -14,6 +14,8 @@
 pub mod accounts;
 pub mod fleet;
 pub mod launch;
+#[cfg(test)]
+mod layering;
 pub mod namespaces;
 pub mod platform;
 pub mod scheduling;
