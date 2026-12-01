@@ -9,6 +9,7 @@
 #   apps/tui          wks-tui (Rust/cargo)      — the terminal client
 #   services/claudemon  Claude session daemon (Rust/cargo)
 #   services/hub-rs     shared Rust backend and standalone launcher
+#   crates/workspacer-kernel  shared kernel (ids, enums, bus consts) the Rust crates path-depend on
 #
 # The release version is the root VERSION file (see scripts/check-version.mjs).
 #
@@ -21,10 +22,11 @@ NATIVE    := apps/native
 CLAUDEMON := services/claudemon
 HUB       := services/hub
 HUB_RUST  := services/hub-rs
+KERNEL    := crates/workspacer-kernel
 
 .PHONY: dev dev-desktop dev-share dev-tui run-tui install install-native install-desktop \
         build build-desktop build-hub build-claudemon build-tui \
-        build-cli test test-desktop test-hub test-tui test-claudemon test-routing-harness \
+        build-cli test test-desktop test-hub test-tui test-claudemon test-kernel test-routing-harness \
         claudemon-routes docs-drift package package-native package-desktop clean \
         dev-native run-native build-native test-native \
         dev-native-local run-native-local build-native-local bench-native-switch \
@@ -266,7 +268,7 @@ build-tui:
 	cd $(TUI) && cargo build --release
 
 ## test: run all test suites
-test: test-desktop test-hub test-claudemon test-tui test-native
+test: test-desktop test-hub test-claudemon test-tui test-native test-kernel
 
 test-desktop:
 	cd $(DESKTOP) && npm test
@@ -284,6 +286,10 @@ test-claudemon:
 
 test-tui:
 	cd $(TUI) && cargo test
+
+## test-kernel: the shared kernel crate, including the bus-vocabulary drift check.
+test-kernel:
+	cargo test --locked --manifest-path $(KERNEL)/Cargo.toml
 
 ## test-routing-harness: real hub + fake claudemon runtime harness for
 ##                       limit-aware routing. Every assertion runs against the
