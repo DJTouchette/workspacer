@@ -642,6 +642,16 @@ pub(in crate::providers) async fn run_session(
         }
     };
 
+    // A successor claims the generation and then replaces this driver's input
+    // sender. If both have happened by the time the select wakes, it picks a
+    // ready branch at random: the closed input (InputClosed) or one whose
+    // generation check fails (Superseded). The closed channel is the more
+    // precise account, so report it whichever branch ran.
+    let reason = if reason == DriverExit::Superseded && rx.is_closed() && rx.is_empty() {
+        DriverExit::InputClosed
+    } else {
+        reason
+    };
     evidence.reason = reason;
     // Messages still waiting for a turn go to the rollout fallback as text,
     // their images as markers to the uploads; the daemon's copies go now.
