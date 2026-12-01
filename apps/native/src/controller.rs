@@ -1941,7 +1941,7 @@ impl ControllerLoop {
     }
 
     fn upsert(&mut self, data: &Value) {
-        let Some(id) = Session::id_of(data) else {
+        let Some(id) = crate::wire::dto::session_id(data) else {
             return;
         };
         if self.is_shell(id) {
@@ -1952,7 +1952,7 @@ impl ControllerLoop {
         }
         let session = self.sessions.entry(id.into()).or_default();
         let before = session.clone();
-        session.merge(data);
+        crate::wire::dto::merge_session_row(session, data);
         if *session != before {
             self.fleet_dirty = true;
         }
@@ -2141,7 +2141,7 @@ impl ControllerLoop {
     /// cannot roll this newer state back.
     fn overlay_snapshot(&mut self, data: &Value) {
         if self.fleet_pending
-            && let Some(id) = Session::id_of(data)
+            && let Some(id) = crate::wire::dto::session_id(data)
             && self.fleet_overlay.len() < MAX_SESSIONS
         {
             // Store the projection rather than retaining rich transcripts.

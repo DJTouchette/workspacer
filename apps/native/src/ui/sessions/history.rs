@@ -170,7 +170,7 @@ impl Workspace {
             .into_iter()
             .filter_map(|row| {
                 let mut session = Session::default();
-                session.merge(row);
+                wks_native::wire::dto::merge_session_row(&mut session, row);
                 if session.id.is_empty()
                     || self.extras.show_archived
                         && !self.history_hidden(session.id.as_str(), Some(row))

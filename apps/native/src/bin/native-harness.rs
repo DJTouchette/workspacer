@@ -132,10 +132,7 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::Probe { bus, token_file } => {
-            use wks_native::{
-                sessions::session::Session,
-                wire::bus::{Client, Config, Event},
-            };
+            use wks_native::wire::bus::{Client, Config, Event};
             let token = match token_file {
                 Some(path) => Some(std::fs::read_to_string(path)?.trim().to_owned()),
                 None => std::env::var("HUB_TOKEN").ok(),
@@ -167,7 +164,7 @@ async fn main() -> Result<()> {
                         .and_then(serde_json::Value::as_str)
                         .is_none_or(str::is_empty)
                 })
-                .find_map(Session::id_of)
+                .find_map(wks_native::wire::dto::session_id)
             {
                 let wire = client
                     .call(methods::SESSIONS_CONVERSATION, json!({"sessionId":id}))

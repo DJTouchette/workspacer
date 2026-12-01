@@ -27,3 +27,4 @@
 //!   serialize exactly as the strings they replace.
 pub mod backend;
 pub mod bus;
+pub mod dto;

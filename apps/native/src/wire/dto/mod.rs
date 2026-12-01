@@ -1,0 +1,7 @@
+//! Wire DTO parsing: the payload shapes of the Hub's published language,
+//! read into the contexts' typed read models. One file per context; each
+//! exposes plain entry points (`session_id`, `merge_session_row`, ...) so the
+//! read models never have to know a field alias.
+pub mod session;
+
+pub use session::{merge_session_row, session_id};
