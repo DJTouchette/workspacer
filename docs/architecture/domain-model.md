@@ -731,8 +731,16 @@ different phases can run in parallel unless they are marked *after*.
    is done: its app-level maps key on `SessionId`, `ProjectPath` and
    `HostName`, and its wire reads (spawn replies, status lines, the hub
    snapshot head, kept sets, provider rows) are serde structs over kernel
-   types. claudemon's `SessionSnapshot.cwd` is a `ProjectPath`. hub-rs and
-   native still hold status and paths as `String`.
+   types. claudemon's `SessionSnapshot.cwd` is a `ProjectPath`. hub-rs reads
+   status as a `SessionStatus`: `SessionRow::status` returns one,
+   `status_ended` and `ended` (status `ended` or mode `stopped`) replace
+   every string compare against `"ended"` on a session row, `compat` stamps
+   `SessionStatus::for_mode`, and tombstones and paired-dispatch stand-ins
+   write `Ended`, `Starting` and `Running`. Its paths are still mostly
+   `String`: only the `briefs.*` `project` parameter is a `ProjectPath`
+   (`SessionRow::cwd` stays a borrowed `&str`; `launch.spawn`'s `cwd`, the
+   library, remote dispatch readiness and the project registry still read
+   text). Native still holds status and paths as `String`.
 4. Adopt it in hub-rs at the boundaries (`Caller`, snapshot keys) and in
    claudemon (`SessionState.provider`, `transport`).
 
