@@ -3,9 +3,10 @@
 This isolated, source-only Rust tool parses production capability registrations
 and traces their caller payloads through local helpers, typed serde targets,
 receiver fields, closures and map reads. It runs no providers and changes no
-runtime permission policy. The shared decisions are in
-`apps/desktop/tests/fixtures/capability-parameter-policy.json`; the dangerous-name
-vocabulary golden remains independent.
+runtime permission policy. The decisions are in
+`capability-parameter-policy.json` beside this README; the dangerous-name
+vocabulary (`capability-parameter-vocabulary.json`) remains independent and
+carries its own reviewed seal (`VOCABULARY_SEAL` in `src/reference.rs`).
 
 From the repository root:
 
@@ -54,8 +55,11 @@ SHA256 of the unchanged capture. Its own digest is pinned in `reference.rs`.
 The Rust check verifies both seals and requires each original dangerous binding
 independently. Only historical source paths listed in that exact sealed capture
 may be absent; any originals still present must match their captured hashes.
-The current vocabulary, production Rust sources, desktop source guards and all
-84 original dangerous bindings remain required. This caught a hidden
+The current vocabulary, production Rust sources and all 84 original dangerous
+bindings remain required. The capture recorded the vocabulary at its old path in
+the retired Electron app's test fixtures; that path is read only by
+`--verify-go-reference`, from the pinned checkout. The live copy had already
+drifted from the captured digest when it moved here, so it is sealed separately. This caught a hidden
 MCP branch that an aggregate field-count check would have missed. Go is needed
 only to recapture this optional reference, never for routine checking:
 
@@ -80,7 +84,7 @@ choose and review the new immutable commit/tree, reproduce capture against that
 checkout, review all source/binding differences (never lower the84 floor), update
 the provenance capture hash and commit/tree, then update the explicit manifest
 seal constant in `reference.rs` after review. Preserve LF bytes. Run both strict
-historical verification and normal `--check`, mutation tests and desktop guards.
+historical verification and normal `--check` and the mutation tests.
 A missing/corrupt seal or an unknown source path never enables a fallback.
 This preparation does not authorize source deletion or satisfy release gates.
 
@@ -107,8 +111,9 @@ Spawn-key closure is checked separately from dangerous-parameter policy.
 `contracts/spawn-parameter-keys.json` is the runtime's authoritative spelling
 registry: it preserves all46 historical keys plus5 reviewed reservations and
 must cover every source-traced `launch.spawn` root. The historical Go vocabulary
-is unchanged. The desktop AST guard checks the same registry. Membership only
-reserves spelling; it does not authorize a parameter or enable an operation.
+is unchanged. Membership only reserves spelling; it does not authorize a
+parameter or enable an operation. `contracts/spawn-parameter-support.json`
+records each Rust root's reviewed disposition with production source anchors.
 
 Optional full historical Go suite, cross-stack parity, routing harness and
 vocabulary comparison commands now share `scripts/hub-reference.py` and require

@@ -16,7 +16,6 @@
         "why": "The positive ownership vocabulary that makes the Fleet Manager's per-provider model map safe without turning an evolving CLI catalog into a closed whitelist.",
         "required": ["name", "model", "owners", "note"],
         "loaders": [
-          "apps/desktop/src/main/shared/modelVocabulary.test.ts::model-vocabulary-ownership-cases.json",
           "services/hub-rs/tests/models.rs::manager_model_vocabulary_ownership_matches_shared_contract"
         ]
       }

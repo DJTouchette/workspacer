@@ -27,9 +27,6 @@
 !deploy/fly/combined/entrypoint.sh
 !deploy/fly/write-build-stamp.sh
 !deploy/fly/fetch-release.sh
-!apps
-!apps/desktop
-!apps/desktop/**
 **/target
 **/node_modules
 **/.git

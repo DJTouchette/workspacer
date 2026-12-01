@@ -8,7 +8,6 @@ import subprocess
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("app")
 parser.add_argument("machine")
-parser.add_argument("--expect-plugin-admin", action="store_true")
 parser.add_argument("--expect-parity", action="store_true")
 args = parser.parse_args()
 code = r'''
@@ -17,19 +16,9 @@ const token = fs.readFileSync('/data/hub/home/.config/workspacer/remote-token', 
 const base = 'http://127.0.0.1:7895';
 const output = { http: {}, probes: {} };
 const checks = [
-  ['health', '/health'], ['app', '/app/'], ['plugins', '/plugins'],
-  ['examples', '/plugins/examples'],
+  ['health', '/health'], ['plugins', '/plugins'], ['examples', '/plugins/examples'],
 ];
 (async () => {
-  if (expectPluginAdmin) {
-    const assets = '/usr/local/share/workspacer/web/assets';
-    const marker = 'The server returned an invalid build command';
-    const name = fs.readdirSync(assets).find(name => name.endsWith('.js') && fs.readFileSync(assets+'/'+name, 'utf8').includes(marker));
-    if (!name) throw new Error('Expected plugin administration bundle missing');
-    const response = await fetch(base+'/app/assets/'+encodeURIComponent(name), {headers:{Authorization:'Bearer '+token}, signal:AbortSignal.timeout(10000)});
-    output.pluginAdminBundle = {status:response.status, containsImplementation:(await response.text()).includes(marker)};
-    if (!response.ok || !output.pluginAdminBundle.containsImplementation) throw new Error('Expected plugin administration bundle not served');
-  }
   for (const [name, route] of checks) {
     const response = await fetch(base + route, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000) });
     output.http[name] = response.status;
@@ -78,6 +67,5 @@ const checks = [
 '''
 code = Path(__file__).with_name("web-capability-contract.cjs").read_text() + "\n" + code
 code = "const expectParity = " + ("true" if args.expect_parity else "false") + ";\n" + code
-code = "const expectPluginAdmin = " + ("true" if args.expect_plugin_admin else "false") + ";\n" + code
 subprocess.run(["flyctl", "ssh", "console", "-a", args.app, "--machine", args.machine,
                 "-C", shlex.join(["node", "-e", code])], check=True)

@@ -253,7 +253,7 @@ needs a per-ask channel, not an ownership rule.
 
 ### Known remaining asymmetries
 
-Both are in **`apps/desktop/src/main/services/sessionStore/hookEventRouter.ts`**
+Both were in the Electron app's **`sessionStore/hookEventRouter.ts`** (since deleted)
 and were re-verified as live on 2026-08-23. Neither has a claudemon analogue:
 the daemon's `ingest` returns early for managed/stream sessions before
 `SessionState::apply` runs, so no hook can reach a driver-owned pending slot

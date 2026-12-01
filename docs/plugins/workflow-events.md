@@ -68,5 +68,5 @@ workflowWatcher (fs poll)
         → broker.Publish()                 → rules-engine (subscribes "workflow.*")
 ```
 
-Source: `apps/desktop/src/main/services/hubTelemetry.ts`, emitted from
-`apps/desktop/src/main/services/claudeSessionStore.ts`.
+Source: `services/hub-rs/src/services/fleet/workflow_artifacts/telemetry.rs`
+(the deleted Electron app emitted them from `hubTelemetry.ts`).

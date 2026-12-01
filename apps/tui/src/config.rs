@@ -32,9 +32,8 @@ use std::path::PathBuf;
 /// `names.rs` writes — and on macOS this side was reading the bus token, the
 /// Claude profiles and the library out of a directory nothing else ever wrote.
 ///
-/// TWIN: `configDirFor` in services/hub/cmd/brain/profiles.go and `getConfigDir`
-/// in apps/desktop/src/main/services/configService.ts. Same order of precedence,
-/// same env var names, no filtering.
+/// Same order of precedence and env var names as the retired Go brain's
+/// `configDirFor` and the Electron app's `getConfigDir`, no filtering.
 pub fn config_dir() -> Option<PathBuf> {
     config_dir_for(std::env::consts::OS)
 }

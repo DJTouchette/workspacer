@@ -15,8 +15,6 @@ the current feature does not meet that bar.
 
 Relevant code:
 
-- `apps/desktop/src/main/services/hubDaemon.ts` — the remote-share toggle, bind
-  address, token, and `getRemoteShareInfo`.
 - `services/hub/cmd/hub/main.go` + `services/hub/internal/bus/bus.go` — the bus,
   token auth, and which routes are guarded.
 - `services/hub/internal/plugin/manager.go` — plugin identity, lifecycle, and
@@ -87,9 +85,8 @@ restarts the hub with three changes:
   off loopback is meaningless without auth, so the token becomes mandatory for
   any remote client.
 - **Serves the client pages**: `/m` (the mobile-first client, the default phone
-  entry) and `/remote` (lightweight client). When a built web bundle is present
-  (`--webapp-dir`), it also serves `/app/` — the *full* React renderer for true
-  remote parity.
+  entry) and `/remote` (lightweight client). (The full React renderer it once
+  served at `/app/` was deleted with the Electron app.)
 
 ### What is guarded vs. not
 

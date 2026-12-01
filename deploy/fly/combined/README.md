@@ -10,7 +10,7 @@ credential; their provider or owner token is never silently reused for it.
 
 
 This topology runs the hub, MCP facade and embedded engine in `workspacer-rust serve`.
-Fly Proxy stays available while the machine is stopped. Opening `/m`, `/app/`,
+Fly Proxy stays available while the machine is stopped. Opening `/m`, `/remote`,
 or a desktop connection to `https://<app>.fly.dev` wakes it via HTTP, including
 the WebSocket handshake. No separate hub or Fly token in the browser is needed.
 
@@ -67,7 +67,7 @@ also keep it running.
 
 ## Stop and Wake
 
-Operator clients get **Stop server** in desktop remote mode, `/app`, and `/m`.
+Operator clients get **Stop server** in desktop remote mode, `/remote`, and `/m`.
 Stop ends in-flight work; it is not suspend. The provider receives SIGTERM and a
 45-second drain window. Open clients disconnect with WebSocket code 4001 and
 pause reconnects until **Wake server** is selected. The main app is unmounted
@@ -128,7 +128,7 @@ makes `/run/workspacer-power-token` readable only by the hub UID; worker/agent
 environments receive no Fly credential. Resources and mounted volumes survive.
 
 This deployment uses `WKS_MACHINE_WAKE_URL=https://APP.fly.dev/health`: the public
-port 8080 serves only a wake doorbell, while `/m` and `/app` remain on Tailscale.
+port 8080 serves only a wake doorbell, while `/m` and `/remote` remain on Tailscale.
 A shared public IPv4 is required for that doorbell. Clients remember its URL
 while connected, issue a credential-free HTTP request on Wake, then reconnect to
 Tailscale. For a first visit while stopped, open the public wake URL first.
@@ -146,7 +146,7 @@ Tailscale. For a first visit while stopped, open the public wake URL first.
 - Hub and worker health checks returned 200. Power token is mode 0600, owner
   10002; hub UID can read it and worker UID 10001 cannot. Cloud state lookup
   with that token succeeded.
-- Existing private app: `https://workspacer-hub.tail65dbc5.ts.net/app/`; mobile:
+- Existing private app: `https://workspacer-hub.tail65dbc5.ts.net/remote`; mobile:
   `https://workspacer-hub.tail65dbc5.ts.net/m`.
 - Old separate `workspacer-hub` machine remains stopped.
 
@@ -169,7 +169,7 @@ in five minutes, so authenticate immediately before pushing.
 The subsequent `operator-pairing-20260911` image (digest
 `sha256:e3d76d305c5b196ea36da20295edac95c20d235b7315e79b0049c2742b9f497d`)
 adds owner-authorized pairing management to the web phone dialog, correct `/m`
-and `/app/` pairing URLs, and explicit token scope reporting. It preserves idle
+and `/remote` pairing URLs, and explicit token scope reporting. It preserves idle
 observation mode. `verify-pairing.py APP MACHINE` checks that the persisted owner
 credential reports operator scope and can manage pairings, without printing it.
 Scoped operator tokens retain full operator actions but cannot administer the
@@ -213,14 +213,11 @@ python3 deploy/fly/combined/build-idle-mode.py BASE_IMAGE NEW_IMAGE APP MACHINE 
 ```
 
 Use `observe` or `off` instead to change that policy. The builder verifies the
-app/machine identity and preserves timeout/wake configuration. For a web-only
-code update, `bash deploy/fly/combined/build-web-upgrade.sh BASE_IMAGE NEW_IMAGE`
-builds and replaces only the browser bundle. Publish the resulting image and
-use `deploy-upgrade.py ... --restart-idle` to apply it after the live-work guard.
+app/machine identity and preserves timeout/wake configuration.
 
-`verify-web-capabilities.py APP MACHINE --expect-plugin-admin` checks the served
-plugin bundle, reads actual method registrations, and runs an allowlist of
-read-only probes without printing credentials or application content.
+`verify-web-capabilities.py APP MACHINE` reads actual method registrations and
+the bundled plugin lists, and runs an allowlist of read-only probes without
+printing credentials or application content.
 The wrapper runs locally with Python 3 and `flyctl`, then executes a read-only
 Node program inside this image. The generated combined role inherits
 `node:22-trixie-slim`; `deploy/fly/rust/verify-image.sh` explicitly requires
@@ -237,9 +234,6 @@ in-process permit and is not exposed as a replacement RPC. Readiness proves the
 owned launch components are available, not that a provider login or a particular
 plugin launch has completed. Local positive/negative fixtures run with
 `node --test deploy/fly/combined/web-capability-contract.test.cjs`.
- See the
-[web parity audit](../../../docs/web-parity-audit-2026-09-12.md) for the remaining
-functional gaps; browser and headless desktop parity is not complete.
 
 ### Desktop parity upgrade
 
@@ -257,10 +251,9 @@ capability-dropping launcher; the parent sets socket ownership. Worker UID 10001
 cannot access it or the root Tailscale socket. The proxy's enabled state persists
 across idle stops. Shell-job administration now requires the actual owner token.
 
-Before deployment, run the disposable image/browser check:
+Before deployment, run the preflight:
 
 ```sh
-node apps/desktop/scripts/verify-parity-image.mjs OUTPUT_IMAGE
 python3 deploy/fly/combined/parity-preflight.py workspacer-node 1857645df24448
 ```
 

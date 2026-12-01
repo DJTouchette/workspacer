@@ -10,7 +10,6 @@ related_paths:
   - "services/hub-rs/tests/mcp.rs"
   - "apps/native/src/shell/ui_requests.rs"
   - "scripts/mcp-catalog.py"
-  - "apps/desktop/src/main/services/mcpFacadeDaemon.ts"
 owner: Damien Touchette
 last_reviewed: 2026-11-14
 ---

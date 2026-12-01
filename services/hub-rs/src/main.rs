@@ -44,8 +44,6 @@ struct Args {
     #[arg(long = "trusted-host", value_delimiter = ',')]
     trusted_hosts: Vec<String>,
     #[arg(long)]
-    webapp_dir: Option<PathBuf>,
-    #[arg(long)]
     push_dir: Option<PathBuf>,
 }
 
@@ -107,9 +105,6 @@ async fn main() -> anyhow::Result<()> {
     } else {
         args.trusted_hosts
     };
-    options.webapp_dir = args
-        .webapp_dir
-        .or_else(|| std::env::var_os("WORKSPACER_WEBAPP_DIR").map(PathBuf::from));
     options.push_dir = args.push_dir;
     options.plugin_examples_dir = args.plugin_examples_dir;
     options.plugins_dir = args

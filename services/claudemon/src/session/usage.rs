@@ -22,9 +22,8 @@ use super::transcript::Transcript;
 /// Absence means "not reported", never "zero". Clients must omit the readout
 /// rather than draw a session that cached nothing.
 ///
-/// TWIN: `CacheTokenSplit` in apps/desktop/src/main/services/modelUsage.ts. The
-/// field names are identical on the wire, so the hub's camelCase projection
-/// (cmd/brain/enrich.go) passes the object through unchanged.
+/// The field names are identical on the wire, so the hub's camelCase
+/// projection passes the object through unchanged.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheSplit {
     /// Prompt tokens processed fresh, at the full input rate.
@@ -203,9 +202,7 @@ pub fn usage_for_session(state: &super::state::SessionState) -> Usage {
 // cost is 1.6× what was shown. The transcript has carried the answer the whole
 // time, in `usage.cache_creation`, which tags each write with its TTL.
 //
-// TWIN: apps/desktop/src/main/services/modelUsage.ts (turnCostUSD). The two are
-// pinned to each other by contracts/model-pricing-cases.json's
-// `cacheMultiplierCases` block. Edit one side and the other's test goes red.
+// Pinned by contracts/model-pricing-cases.json's `cacheMultiplierCases` block.
 
 /// Cache writes held for 5 minutes bill at 1.25× the base input rate.
 pub const CACHE_WRITE_5M_MULTIPLIER: f64 = 1.25;

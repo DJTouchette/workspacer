@@ -1,27 +1,30 @@
 #!/usr/bin/env python3
-"""Generate/check Rust launch assets from authoritative desktop source assets.
+"""Generate/check services/hub-rs/assets/launch-instructions.json.
 
-The agent skill plugins mirror apps/desktop/scripts/gen-agent-skill-plugins.mjs
-byte for byte (same layout, sort order, hash and instruction templates); the
-desktop check-agent-skill-plugins.mjs asserts the two outputs are equal.
+Sources (edit these, then rerun this script):
+  services/hub-rs/assets/skills/        the agent skill plugins (plugins.json
+                                        names each plugin's skills)
+  services/hub-rs/assets/manager-doctrine.md
+                                        the Fleet Manager doctrine, verbatim
+The bundle version is a hash of the plugin files, so editing a skill gives it
+a new content-addressed directory under ~/.workspacer/agent-skills/.
 """
 import argparse
 import hashlib
 import json
 import pathlib
-import re
 
 root = pathlib.Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--check", action="store_true")
 args = parser.parse_args()
-desktop = root / "apps/desktop"
-# Match Node's readFileSync(..., 'utf8') exactly, including CRLF. Locale-default
-# text I/O can change both Unicode content and the immutable version on Windows.
+assets_dir = root / "services/hub-rs/assets"
+# Read exact UTF-8 bytes, including any CRLF. Locale-default text I/O can
+# change both Unicode content and the immutable version on Windows.
 def utf8(path):
     return path.read_bytes().decode("utf-8")
 
-skills_dir = desktop / "assets/skills"
+skills_dir = assets_dir / "skills"
 plugins = json.loads(utf8(skills_dir / "plugins.json"))
 files = {}
 members = {}
@@ -50,20 +53,19 @@ for plugin, spec in plugins.items():
     }
 files = {key: files[key] for key in sorted(files)}
 version = hashlib.sha256(json.dumps(files, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:16]
-doctrine = utf8(desktop / "src/main/shared/managerDoctrine.ts")
-match = re.search(r"const MANAGER_PREAMBLE = `([^`]+)`;", doctrine)
-if not match or "${" in match[1]:
-    raise SystemExit("Manager doctrine is no longer a static template; update the generator")
-workflow = utf8(desktop / "src/main/shared/fleetWorkflow.ts")
-policy = re.search(r"export const WORKFLOW_DISCOVERY =\s*'([^'\\]*)';", workflow)
-if not policy:
-    raise SystemExit("Workflow discovery is no longer a static string; update the generator")
+doctrine = utf8(assets_dir / "manager-doctrine.md")
+if doctrine.endswith("\r\n"):
+    doctrine = doctrine[:-2]
+elif doctrine.endswith("\n"):
+    doctrine = doctrine[:-1]
+if "SELECTED FLEET POLICY: " not in doctrine:
+    raise SystemExit("manager-doctrine.md must name the SELECTED FLEET POLICY")
 assets = {
     "version": version,
     "plugins": members,
     "instructions": instructions,
     "files": files,
-    "manager": match[1] + "\n\nSELECTED FLEET POLICY: " + policy[1],
+    "manager": doctrine,
 }
 target = root / "services/hub-rs/assets/launch-instructions.json"
 text = json.dumps(assets, ensure_ascii=False, indent=2) + "\n"

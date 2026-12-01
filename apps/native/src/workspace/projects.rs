@@ -1,12 +1,12 @@
 //! Projects as the connected hub knows them.
 //!
 //! The canonical registry is the hub's shared `config.yaml` `projects` map,
-//! the same one the desktop sidebar, Spawn dialog and Settings → Projects use
-//! (`apps/desktop/src/renderer/src/lib/projectRegistry.ts`). It is keyed by a
+//! the same one the retired Electron app's sidebar, Spawn dialog and Settings →
+//! Projects used. It is keyed by a
 //! normalized directory and carries identity (`label`, `color`, `icon`) plus
 //! `favourite` (pinned) and `lastOpened` (epoch ms). Older configs still list
 //! pins and recency in `directories.favourites` / `directories.recent`; those
-//! are read, never written, exactly as the desktop does.
+//! are read, never written, exactly as the Electron app did.
 //!
 //! Two other sources are folded in without becoming stores of their own:
 //! directories the live fleet is working in, and this device's older

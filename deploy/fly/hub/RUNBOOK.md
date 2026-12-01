@@ -20,7 +20,7 @@ wake it from.
 ## 0. What you are building
 
 ```
-        phone (/m)          browser (/app)          desktop
+        phone (/m)          browser (/remote)          desktop
              │                    │                    │
              └────────────── tailnet ──────────────────┘
                                 │  https://hub.<tailnet>.ts.net
@@ -169,7 +169,7 @@ billing. The premise the node's rule rests on is simply absent here.
 things, in order of how concrete they are:
 
 1. **The pairing token would be written into Fly's request logs.** Browsers cannot
-   set headers on a WebSocket handshake, so `/bus`, `/m` and `/app` all accept
+   set headers on a WebSocket handshake, so `/bus`, `/m` and `/remote` all accept
    `?token=<token>` — and `presentedToken` is built for exactly that. On a
    tailnet that query string traverses your own devices. Behind a public Fly IP it
    traverses Fly's proxy, which logs requests. That is the pairing credential for
@@ -196,7 +196,7 @@ endpoint would give you TLS too, but not for free in exposure.
 
 **So: tailnet-only.** The phone runs the Tailscale app (always-on, negligible
 battery), opens `https://hub.<tailnet>.ts.net/m?token=…`, installs it as a PWA,
-and receives push. The browser opens `/app` the same way.
+and receives push. The browser opens `/remote` the same way.
 
 **How it is enforced, rather than merely intended.** `fly.toml` sets
 `WKS_HUB_BIND = "127.0.0.1"` and has **no `[http_service]` block**. The Fly proxy
@@ -269,8 +269,8 @@ fly deploy \
   .
 ```
 
-The build context is the repo root deliberately: the image builds `hub` from
-`services/hub` and the `/app` bundle from `apps/desktop`. **It builds `FROM`
+The build context is the repo root deliberately: the image builds the Rust hub
+from `services/hub-rs`. **It builds `FROM`
 `workspacer-node-base:dev`, so `fly deploy` must use a builder that can see that
 image** — `--local-only` with the base built locally, or push the base to a
 registry first and pass `--build-arg WKS_BASE=…`. See `deploy/fly/node/BASE_IMAGE.md`
@@ -283,13 +283,6 @@ that fails loudly: the upload finishes, the build dies on
 `FROM workspacer-node-base:dev`, and you have lost minutes and nothing else. The
 node's runbook (§6) carries the same flag for a worse reason: its Dockerfile has
 no local `FROM`, so a remote build succeeds and ships an image nobody rehearsed.
-
-To skip the `/app` bundle (a smaller, faster image; `/m` still works, since it is
-compiled into the hub binary):
-
-```sh
-fly deploy … --build-arg WKS_WITH_WEBAPP=0
-```
 
 Set snapshot retention deliberately. **This volume is the fleet's single point of
 failure** — it holds the pairing credential every client is paired against, the
@@ -456,7 +449,7 @@ network confinement. Treat install/enable as granting user-level machine access
 and install only plugins you trust.
 
 `WKS_HUB_PLUGIN_ORIGIN_ENABLED=1` adds a second `tailscale serve` rule on **8443**
-and passes `--plugin-origin`. Without a second origin, `/app` must frame a
+and passes `--plugin-origin`. Without a second origin, `/remote` must frame a
 hub-served plugin same-origin, which the browser sandboxes opaque — the plugin
 paints and can talk to nothing. It is one of the three ports the ACL in §4 opens.
 
@@ -532,7 +525,7 @@ fly machine restart <machine_id> --app workspacer-hub
 | 7 | Registry still loaded | `fly logs` | `nodes: 1 node(s) … (1 wakeable)` |
 | 8 | Phone still paired | open `/m` on the phone | no re-pair prompt |
 | 9 | Push still works | trigger an agent-needs-you alert | phone receives it **without re-subscribing** |
-| 10 | `/app` still loads | browser | renders without a new token |
+| 10 | `/remote` still loads | browser | renders without a new token |
 | 11 | The node still attaches | wake it, watch `fly logs` | provider registers, `nodes.list` → `available` |
 | 12 | **The whole chain still answers** | `grep REACHABLE /data/logs/last-boot.log` | present, and the restart re-proved DNS + cert + serve + the Host pin |
 
@@ -577,7 +570,7 @@ client-side reports an error. If you skip it you will not find out for weeks.
 
 ## 11. Optional: a public endpoint, deliberately
 
-Only if you need `/m` or `/app` from a device that cannot join your tailnet, and
+Only if you need `/m` or `/remote` from a device that cannot join your tailnet, and
 only after reading §5.
 
 ```sh
@@ -606,7 +599,7 @@ fly ips allocate-v4 --shared --app workspacer-hub
 | Surface | Guard |
 |---|---|
 | `/bus` | `Server.Authorized` — the host token, or a scoped token whose grant is operator. Plus `originAllowed`. **This is the real boundary.** |
-| `/app/` entry | `Authorized`. View/triage scoped tokens are refused. |
+| `/remote` entry | `Authorized`. View/triage scoped tokens are refused. |
 | `nodes.wake` | `nodesTrusted` — **host authority**. A view-, triage- or provider-tier token is refused, so neither a leaked phone-tier token nor the credential living on a remote node can spend money. **An OPERATOR-tier scoped token is NOT refused**: `bus.go` marks operator-tier as `trusted`, and `nodesTrusted` asks `IsTrusted()`. Verified 2026-08-25 by calling `nodes.wake` with an operator-scoped token and watching the hub issue a real `POST /v1/apps/…/machines/…/start`. Mint operator tokens accordingly — and mint a **`provider`** token for a node (`--scope provider`), which registers capabilities without being trusted at all. |
 | `nodes.sleep` | `nodesTrusted`, the same gate — and refused for a reason of its own rather than by symmetry: a stop lands on a machine somebody may be typing at and ends the work in flight on it. "It only turns things off" is destructive, not smaller. An operator-tier scoped token is likewise **not** refused, for the same reason as `nodes.wake`; a provider-tier one is. |
 | `/plugins/install`, `/plugins/examples/install`, `/plugins/reload` | `hostOnlyRoute` — **the host token itself**, not merely `Authorized`. These three run code on this machine (the manifest's install argv; a reload starts a sidecar from a caller-named directory), and an operator-tier scoped token is answered 403. A node minted at `--scope provider` (B5 in `../RUNBOOK.md`) does not pass `Authorized` at all, so it never reaches this gate — but the gate stays, because operator-tier tokens still exist and are still `trusted` on the bus. |
@@ -647,11 +640,11 @@ Unusually for `deploy/fly/`, the first list is not empty.
 7. **The hub starts and serves**, as `wks`, with the exact flags `entrypoint.sh`
    passes. Confirmed from its own startup log: `--brain-scope off` (and **no**
    registry warning), `nodes: 1 node(s) registered … (1 wakeable)` resolving the
-   token from `$FLY_API_TOKEN`, `serving web app from … at /app/`,
+   token from `$FLY_API_TOKEN`,
    `layout document persisted at …`, `push: generated VAPID keypair at …`.
 8. **The auth and Host pins behave**, against the loopback socket that
    `tailscale serve` will actually produce: `/health` 200, `/m` 200 unguarded,
-   `/app/` **401 without a token and 200 with one**, `Host: hub.example.ts.net`
+   `/remote` **401 without a token and 200 with one**, `Host: hub.example.ts.net`
    (declared via `--trusted-host`) 200, `Host: evil.example.com` **403**.
 9. **`--brain-scope full` really does warn** — the requirement in §1 is quoted
    from an observed log line, not asserted.
@@ -719,7 +712,7 @@ Unusually for `deploy/fly/`, the first list is not empty.
    builder stage for it. If the base ever ships `hub`, that stage can be deleted.
 3. **The client wake and sleep buttons.** `nodes.list`, `nodes.wake`,
    `nodes.sleep` and `node.state_changed` are built and this hub serves them, and
-   the desktop, `/app` and `/m` buttons all exist. Note for anyone reading a
+   the desktop, `/remote` and `/m` buttons all exist. Note for anyone reading a
    `stopped` node: `sleptByHub` on the node view is IN-MEMORY ONLY, so a hub that
    has restarted honestly stops claiming it put the machine to sleep.
 4. **A leaner hub base.** See README.md — this image carries `claudemon`, `brain`

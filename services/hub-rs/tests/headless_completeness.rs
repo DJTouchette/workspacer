@@ -13,11 +13,6 @@ async fn every_shipped_client_literal_has_a_registered_headless_provider() {
     )
     .unwrap();
     let clients: Vec<_> = [
-        (
-            "web",
-            include_str!("../../../apps/desktop/src/renderer/src/backend/webBackend.ts"),
-            71,
-        ),
         ("mobile", include_str!("../assets/web/mobile.html"), 19),
         ("remote", include_str!("../assets/web/remote.html"), 8),
     ]
@@ -80,15 +75,8 @@ async fn every_shipped_client_literal_has_a_registered_headless_provider() {
         missing_briefs.is_empty(),
         "agent-facing brief methods lack providers: {missing_briefs:?}"
     );
-    // The deprecated Electron renderer (`web`) still names methods deleted
-    // with their dropped features and the old names of methods renamed on
-    // the bus; those are recorded, not re-registered.
-    let dropped = dropped_methods();
     for (client, names) in clients {
-        let missing: Vec<_> = names
-            .difference(&provided)
-            .filter(|name| client != "web" || !dropped.contains(*name))
-            .collect();
+        let missing: Vec<_> = names.difference(&provided).collect();
         assert!(
             missing.is_empty(),
             "{client} calls unprovided capabilities: {missing:?}"
@@ -213,17 +201,6 @@ async fn every_registered_method_belongs_to_the_context_that_installed_it() {
     );
 }
 
-/// The methods `droppedMethods` deletes and the old names `renamedMethods`
-/// replaces (contracts/backend-capabilities.json).
-fn dropped_methods() -> BTreeSet<String> {
-    let contract: serde_json::Value =
-        serde_json::from_str(include_str!("../../../contracts/backend-capabilities.json")).unwrap();
-    ["droppedMethods", "renamedMethods"]
-        .into_iter()
-        .flat_map(|key| contract[key].as_object().unwrap().keys().cloned())
-        .collect()
-}
-
 fn declared_brief_methods() -> BTreeSet<String> {
     let binding =
         regex::Regex::new(r#""(brief_[a-zA-Z_]+)"\s*=>\s*"(briefs\.[a-zA-Z.]+)""#).unwrap();
@@ -320,17 +297,6 @@ fn headless_port_keeps_explicit_scope_standing_and_shared_client_wire_markers() 
         assert!(
             mobile.contains(marker),
             "mobile lost escalation marker {marker}"
-        );
-    }
-    let progress = include_str!("../../../apps/desktop/src/main/services/progressReports.ts");
-    for declaration in [
-        "export const NOTE_MAX = 500",
-        "export const MIN_INTERVAL_MS = 60_000",
-        "export const MAX_REPORTS = 20",
-    ] {
-        assert!(
-            progress.contains(declaration),
-            "progress bounds drifted: {declaration}"
         );
     }
 }

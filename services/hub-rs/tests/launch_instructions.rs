@@ -3,11 +3,10 @@ use workspacer_hub::services::launch::launch_instructions::{
     prepare_skills, skill_version,
 };
 
-fn desktop_bundle() -> serde_json::Value {
-    serde_json::from_str(include_str!(
-        "../../../apps/desktop/src/main/services/agentSkillPlugins.generated.json"
-    ))
-    .unwrap()
+/// The bundled asset itself; `scripts/generate-rust-launch-assets.py --check`
+/// holds it to the skill sources under `assets/skills`.
+fn bundle() -> serde_json::Value {
+    serde_json::from_str(include_str!("../assets/launch-instructions.json")).unwrap()
 }
 
 fn quoted(path: &std::path::Path) -> String {
@@ -15,9 +14,9 @@ fn quoted(path: &std::path::Path) -> String {
 }
 
 #[test]
-fn bundle_matches_desktop_and_materializes_every_file_idempotently() {
+fn bundle_materializes_every_file_idempotently() {
     let home = tempfile::tempdir().unwrap();
-    let bundle = desktop_bundle();
+    let bundle = bundle();
     assert_eq!(skill_version(), bundle["version"].as_str().unwrap());
     let root = materialize(home.path()).unwrap();
     assert_eq!(root, bundle_root(home.path()));
@@ -133,7 +132,7 @@ fn pointer_harnesses_get_each_file_and_pi_gets_nothing() {
 
 #[test]
 fn legacy_cleanup_removes_only_exact_project_copies() {
-    let bundle = desktop_bundle();
+    let bundle = bundle();
     let body = |rel: &str| bundle["files"][rel].as_str().unwrap().to_owned();
     for manager in [false, true] {
         let cwd = tempfile::tempdir().unwrap();
@@ -206,7 +205,7 @@ fn symlinks_are_never_followed() {
     let outside = tempfile::tempdir().unwrap();
     let exact = outside.path().join("skills/spawn-agent/SKILL.md");
     std::fs::create_dir_all(exact.parent().unwrap()).unwrap();
-    let body = include_str!("../../../apps/desktop/assets/skills/spawn-agent/SKILL.md");
+    let body = include_str!("../assets/skills/spawn-agent/SKILL.md");
     std::fs::write(&exact, body).unwrap();
     symlink(outside.path(), cwd.path().join(".agents")).unwrap();
     let links = tempfile::tempdir().unwrap();
@@ -220,4 +219,24 @@ fn symlinks_are_never_followed() {
 #[test]
 fn manager_doctrine_carries_the_selected_fleet_policy() {
     assert!(manager_doctrine().contains("SELECTED FLEET POLICY:"));
+}
+
+#[test]
+fn launch_text_names_no_removed_mcp_tool() {
+    // Both tools left the catalog with their bus methods (fleet.dispatches,
+    // agents.summarizeStatus); a manager told to call them fails on its turn.
+    let bundle = bundle();
+    let mut texts = vec![manager_doctrine()];
+    texts.extend(
+        bundle["files"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|body| body.as_str().unwrap()),
+    );
+    for text in texts {
+        for removed in ["list_dispatches", "summarize_agent_status"] {
+            assert!(!text.contains(removed), "launch text still names {removed}");
+        }
+    }
 }

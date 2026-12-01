@@ -74,7 +74,7 @@ does not select which agent activity a still-authorized device may receive.
 
 ## Snapshot sources
 
-Desktop `apps/desktop/src/main/services/hubTelemetry.ts` emits compact background
+The deleted Electron app's `hubTelemetry.ts` emitted compact background
 snapshots, not whole conversations. Its `isRemoteShareEnabled` gate reads the
 cached effective sharing setting: an environment override or the persisted UI
 toggle. The full-scope brain also emits compatible snapshots with `ambientState`

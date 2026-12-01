@@ -1,8 +1,7 @@
 //! The session roster: which session rows a hub lists and publishes.
 //!
 //! This is the ONE membership rule for every client of this hub (native, web,
-//! `/m-next`, TUI peers, manager MCP tools). Desktop main implements the same
-//! function in `apps/desktop/src/main/services/sessionRoster.ts`; both load
+//! `/m-next`, TUI peers, manager MCP tools). It loads
 //! `contracts/session-roster-cases.json`. See `docs/session-roster.md`.
 //!
 //! A row is listed when it is live, when it is a recognisable agent still

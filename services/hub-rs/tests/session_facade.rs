@@ -632,10 +632,8 @@ async fn failed_launch_and_retrying_end_cleanup_use_real_generation_credentials(
 
 #[tokio::test]
 async fn worker_escalation_survives_facade_preparation_and_profile_prompt_forms() {
-    let captured: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../apps/desktop/tests/fixtures/worker-escalation-prompt.json"
-    ))
-    .unwrap();
+    let captured: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/worker-escalation-prompt.json")).unwrap();
     let expected = captured["prompt"].as_str().unwrap();
     assert!(expected.len() > 900);
     assert!(captured["literalCount"].as_u64().unwrap() > 5);

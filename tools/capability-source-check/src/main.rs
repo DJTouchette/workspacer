@@ -52,13 +52,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if check {
         let policy: workspacer_capability_source_check::policy::Policy =
             serde_json::from_slice(&std::fs::read(
-                root.join("apps/desktop/tests/fixtures/capability-parameter-policy.json"),
+                root.join("tools/capability-source-check/capability-parameter-policy.json"),
             )?)?;
         let surface: workspacer_capability_source_check::policy::Surface = serde_json::from_slice(
             &std::fs::read(root.join("contracts/backend-capabilities.json"))?,
         )?;
         let vocabulary = serde_json::from_slice(&std::fs::read(
-            root.join("apps/desktop/tests/fixtures/capability-parameter-vocabulary.json"),
+            root.join(workspacer_capability_source_check::reference::VOCABULARY),
         )?)?;
         let mut checked = policy.check(&report, &surface, &vocabulary);
         let original: workspacer_capability_source_check::reference::Reference =

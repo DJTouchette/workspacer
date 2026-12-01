@@ -5,7 +5,6 @@
 ARG WKS_ROLE=combined
 ARG WKS_INSTALL=source
 ARG WKS_BASE=
-ARG WKS_WITH_WEBAPP=1
 ARG RUST_IMAGE=rust:1-trixie
 FROM ${RUST_IMAGE} AS rustbuild
 WORKDIR /src
@@ -27,19 +26,6 @@ RUN case "${TARGETARCH}" in amd64) stamp_platform=linux-x64 ;; arm64) stamp_plat
     WKS_STAMP_COMMIT="${WKS_SOURCE_SHA}" WKS_STAMP_PLATFORM="$stamp_platform" \
     bash /usr/local/bin/write-build-stamp.sh /out/build-stamp
 
-# Frontend build tooling. Runtime Node is separately retained for external CLIs/plugins.
-FROM node:22-trixie-slim AS webbuild-1
-WORKDIR /src/desktop
-COPY apps/desktop/src/renderer/package.json apps/desktop/src/renderer/package-lock.json ./src/renderer/
-RUN npm ci --prefix src/renderer --no-audit --no-fund
-COPY apps/desktop/ ./
-WORKDIR /src/desktop/src/renderer
-RUN npx vite build --config vite.config.web.ts
-RUN test -f /src/desktop/dist/web/index.html && mkdir -p /out && cp -a /src/desktop/dist/web /out/web
-FROM debian:trixie-slim AS webbuild-0
-RUN mkdir -p /out/web
-FROM webbuild-${WKS_WITH_WEBAPP} AS webapp
-
 FROM rustbuild AS binaries-source
 FROM debian:trixie-slim AS binaries-artifact
 ARG WKS_RELEASE_TAG=nightly
@@ -54,15 +40,10 @@ RUN --mount=type=secret,id=gh_token,required=false \
     case "${TARGETARCH}" in amd64) release_arch=x64 ;; arm64) release_arch=arm64 ;; *) exit 1 ;; esac && \
     WKS_RELEASE_ASSET="${WKS_RELEASE_ASSET:-workspacer-server-linux-${release_arch}.tar.gz}" \
     WKS_RELEASE_TOKEN_FILE=/run/secrets/gh_token \
-    WKS_RELEASE_REQUIRE="workspacer-rust claudemon web/index.html build-stamp" \
+    WKS_RELEASE_REQUIRE="workspacer-rust claudemon build-stamp" \
     WKS_RELEASE_CHMOD="workspacer-rust claudemon" \
     bash /usr/local/bin/fetch-release.sh /out
 FROM binaries-${WKS_INSTALL} AS binaries
-FROM webapp AS webfiles-source
-FROM binaries-artifact AS webfiles-artifact
-ARG WKS_WITH_WEBAPP
-RUN if [ "${WKS_WITH_WEBAPP}" = 0 ]; then rm -rf /out/web && mkdir -p /out/web; fi
-FROM webfiles-${WKS_INSTALL} AS webfiles
 
 # Node/npm remain third-party provider/plugin runtimes, never our backend.
 FROM node:22-trixie-slim AS common
@@ -105,7 +86,6 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/lib/wks/entrypoint.sh"]
 FROM common AS runtime-hub
 ENV WKS_RUST_IMAGE_ROLE=hub
 LABEL dev.workspacer.node.role="rust-hub" org.opencontainers.image.title="workspacer-rust-hub"
-COPY --from=webfiles /out/web /usr/local/share/workspacer/web/
 COPY plugins/examples/ /usr/local/share/workspacer/examples/
 COPY deploy/fly/hub/entrypoint.sh deploy/fly/hub/bootstrap.sh deploy/fly/hub/test-bootstrap.sh /usr/local/lib/wks-hub/
 RUN chmod 0755 /usr/local/lib/wks-hub/*.sh
@@ -118,7 +98,6 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/lib/wks-hub/entrypoint.sh"]
 FROM runtime-node AS runtime-combined
 ENV WKS_RUST_IMAGE_ROLE=combined
 LABEL dev.workspacer.node.role="rust-combined" org.opencontainers.image.title="workspacer-rust-combined"
-COPY --from=webfiles /out/web /usr/local/share/workspacer/web/
 COPY plugins/examples/ /usr/local/share/workspacer/examples/
 COPY deploy/fly/combined/entrypoint.sh /usr/local/lib/wks-combined/entrypoint.sh
 RUN chmod 0755 /usr/local/lib/wks-combined/entrypoint.sh

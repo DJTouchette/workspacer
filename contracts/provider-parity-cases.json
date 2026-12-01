@@ -44,7 +44,7 @@
       "one cannot quietly stop being validated.",
       "",
       "Held by cmd/brain/corpusvocab_test.go and",
-      "apps/desktop/src/main/services/contractsVocabulary.test.ts. Before those, this",
+      "services/hub-rs/tests/corpus_vocabulary.rs. Before those, this",
       "kind of validation existed for exactly ONE block of ONE fixture."
     ],
     "blocks": {
@@ -57,8 +57,7 @@
           "why"
         ],
         "loaders": [
-          "services/hub-rs/tests/provider_parity.rs::shared_provider_order_scalar_and_suffix_contract",
-          "apps/desktop/src/main/lib/providerParity.test.ts::contracts/provider-parity-cases.json"
+          "services/hub-rs/tests/provider_parity.rs::shared_provider_order_scalar_and_suffix_contract"
         ],
         "referenceLoaders": [
           "services/hub/cmd/brain/parity_ordering_test.go::TestProviderParityFixtureCases("
@@ -73,8 +72,7 @@
         ],
         "loaders": [
           "services/hub-rs/tests/provider_parity.rs::shared_provider_order_scalar_and_suffix_contract",
-          "services/hub-rs/tests/provider_parity.rs::actual_store_listers_keep_non_timestamp_scalars_last_and_preserve_dates",
-          "apps/desktop/src/main/services/storeListerParity.test.ts::provider-parity-cases.json"
+          "services/hub-rs/tests/provider_parity.rs::actual_store_listers_keep_non_timestamp_scalars_last_and_preserve_dates"
         ],
         "referenceLoaders": [
           "services/hub/cmd/brain/parity_ordering_test.go::TestStoreListersSurviveANonStringScalar("
@@ -93,8 +91,7 @@
           "why"
         ],
         "loaders": [
-          "services/hub-rs/tests/provider_parity.rs::shared_provider_order_scalar_and_suffix_contract",
-          "apps/desktop/src/main/lib/providerParity.test.ts::contracts/provider-parity-cases.json"
+          "services/hub-rs/tests/provider_parity.rs::shared_provider_order_scalar_and_suffix_contract"
         ],
         "referenceLoaders": [
           "services/hub/cmd/brain/parity_ordering_test.go::TestProviderParityFixtureCases("

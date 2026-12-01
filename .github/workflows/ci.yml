@@ -1,9 +1,8 @@
 name: ci
 
-# Test + typecheck/lint on every PR and every push to main. Complements
-# release.yml (which only smoke-BUILDS the installers). Toolchain setup/versions
-# here mirror release.yml exactly (Node 22, Rust stable, the two
-# `npm ci`s, and the same caches).
+# Test + lint on every PR and every push to main. Complements release.yml
+# (which only smoke-BUILDS the installers). Toolchain setup/versions here mirror
+# release.yml (Rust stable, Node 22 for repo scripts, and the same caches).
 on:
   pull_request:
   push:
@@ -34,14 +33,14 @@ jobs:
         run: python3 -B -m unittest discover -s scripts -p 'test_finalize_nightly.py' -v
       - name: Electron nightly feed bridge regressions
         run: python3 -B -m unittest discover -s scripts -p 'test_electron_feed_bridge.py' -v
-      - name: VERSION and the browser app's version agree
+      - name: VERSION is a single release version
         run: node scripts/check-version.mjs
       - name: Native Windows payload and installer identity regressions
         run: node --test apps/native/scripts/windows-payload.test.mjs
 
   # ---------------------------------------------------------------------------
   # Repo-root guard: unresolved git conflict markers. Every other job in this
-  # file is directory-scoped (working-directory: apps/desktop, services/*) —
+  # file is directory-scoped (working-directory: apps/*, services/*) —
   # landing/docs.html shipped conflict markers to master in 31fde022 because
   # landing/ sits inside no job's blast radius. This job has no
   # working-directory override and no toolchain setup, so it stays cheap and
@@ -68,119 +67,18 @@ jobs:
           fi
 
   # ---------------------------------------------------------------------------
-  # Desktop: TypeScript typecheck (main + renderer) and the vitest suites.
-  # apps/desktop and apps/desktop/src/renderer each have their own
-  # package-lock.json, so both need their own `npm ci` (same as release.yml).
+  # Hub-owned assets: generated launch skills/doctrine, MCP catalog, capability
+  # reference and the compiled phone client. Plain Python/Node, no installs.
   # ---------------------------------------------------------------------------
-  desktop:
-    # Pinned: Playwright has no Chromium build for ubuntu-latest's 26.04 yet.
-    runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: apps/desktop
+  hub-assets:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: |
-            apps/desktop/package-lock.json
-            apps/desktop/src/renderer/package-lock.json
-
-      - name: Retained TypeScript store fixture provenance
-        working-directory: .
-        run: |
-          node --test scripts/capture-persisted-ts.test.mjs
-          node scripts/capture-persisted-ts.mjs --check
-
-      # apps/desktop's postinstall runs electron-rebuild (better-sqlite3 against
-      # Electron's ABI). It needs Electron's prebuilt binaries; on a headless
-      # Linux runner that's fine for the rebuild step.
-      - name: Install desktop deps
-        run: npm ci
-
-      - name: Install renderer deps
-        working-directory: apps/desktop/src/renderer
-        run: npm ci
-
-      # Codegen freshness. The two configDefaults.generated.ts files are
-      # generated from the Go-side source of truth
-      # (services/hub-rs/assets/config-defaults.json) by `gen:config-defaults`.
-      # Regenerate and fail if the tree moved — this catches both "edited a
-      # default / the JSON but forgot to regenerate" (value drift) and any
-      # formatting divergence, in one deterministic check. The generic
-      # format:check below only catches the latter, and only by accident.
-      - name: Config defaults are freshly generated
-        run: |
-          npm run gen:config-defaults
-          git diff --exit-code -- \
-            src/main/services/configDefaults.generated.ts \
-            src/renderer/src/hooks/configDefaults.generated.ts \
-          || { echo "::error::configDefaults.generated.ts is stale — run 'npm run gen:config-defaults' and commit the result"; exit 1; }
-
-      # The same freshness rule for the release notes: changelog.generated.ts is
-      # what the app renders (a packaged build has no CHANGELOG.md to read), so a
-      # commit that edits the markdown without regenerating ships stale notes.
-      # changelog.test.ts also compares the two, so this is belt-and-braces for a
-      # checkout nobody rebuilt.
-      - name: Changelog is freshly generated
-        run: |
-          npm run gen:changelog
-          git diff --exit-code -- src/renderer/src/lib/changelog.generated.ts \
-          || { echo "::error::changelog.generated.ts is stale — run 'npm run gen:changelog' and commit the result"; exit 1; }
-
-      # Prettier gate. `.prettierrc` pins the codebase style (singleQuote, semi,
-      # printWidth 100); --check fails if any tracked TS/TSX is unformatted.
-      - name: Format check
-        run: npm run format:check
-
-      # `npm run typecheck` => typecheck:main (tsc -p tsconfig.main.json
-      # --noEmit; the main config emits by default, so --noEmit forces a pure
-      # typecheck) + typecheck:renderer (tsc in src/renderer, whose tsconfig
-      # already has noEmit:true).
-      - name: Typecheck
-        run: npm run typecheck
-
-      # `npm test` => test:main (vitest run) + test:renderer (vitest run in
-      # src/renderer). Both already use `run`, so vitest does not watch.
-      - name: Test
-        env:
-          CI: 'true'
-        run: npm test
-
-      # Playwright e2e. `npm test` above is vitest only, and test:e2e used to be
-      # "build everything, then run every spec", so nothing here could ride a PR
-      # — mobileClient.test.ts sat red for two days for exactly that reason.
-      # playwright.config.ts now splits the specs into projects by what they
-      # NEED, and the three cheap ones run here:
-      #
-      #   app       /app (the full React renderer in a browser) against a real
-      #             hub binary on an ephemeral port with a scratch state dir.
-      #   mobile    the /m PWA, same shape.
-      #   renderer  the chat tail-pin, on its own Vite server.
-      #
-      # Browser and dispatch fixtures compile the real Rust backend in an
-      # isolated test-support process; no provider credentials are required.
-      - name: Set up Rust for backend fixtures
-        uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: services/hub-rs
-
-      - name: MCP to desktop dispatch provenance integration
-        run: npm run test:dispatch-chain
-
-      - name: Rust saved YAML preserves desktop timestamp types
-        run: make -C ../.. check-store-yaml-parity
-
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
-
-      - name: Web + mobile client e2e (Playwright)
-        run: npm run test:e2e:ci
+      - name: Generated hub assets are current
+        run: make check-hub-rust-assets
 
   # ---------------------------------------------------------------------------
   # claudemon (Rust): cargo test + clippy. Same Swatinem cache as release.yml.
@@ -346,8 +244,7 @@ jobs:
       - name: Verify portable MCP catalog and wire contracts
         run: make check-hub-mcp-catalog
 
-  # Exercise actual Windows filesystem/process branches, plus the same
-  # TypeScript boundary corpus used by the Electron client.
+  # Exercise actual Windows filesystem/process branches.
   containment-windows:
     runs-on: windows-latest
     steps:
@@ -359,13 +256,6 @@ jobs:
           workspaces: |
             services/hub-rs
             tools/windows-contract-check
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
 
       # Give symlink tests the required OS capability rather than skipping them.
       - name: Enable Developer Mode (unprivileged symlink creation)
@@ -399,18 +289,3 @@ jobs:
       - name: Windows process and path contracts
         working-directory: tools/windows-contract-check
         run: cargo test --locked --no-fail-fast
-
-      # --ignore-scripts skips apps/desktop's postinstall (electron-rebuild
-      # against better-sqlite3), which needs an Electron download and a native
-      # toolchain and is not on the path to pathConfinement.ts.
-      - name: Install desktop deps
-        working-directory: apps/desktop
-        run: npm ci --ignore-scripts
-
-      - name: Path confinement + guard sweeps (TypeScript)
-        working-directory: apps/desktop
-        run: npx vitest run src/main/lib/pathConfinement.test.ts src/main/services/contractsVocabulary.test.ts src/main/services/hubCapabilities.test.ts
-
-      - name: Manager handoff artifact paths and byte contract
-        working-directory: apps/desktop
-        run: npx vitest run --no-file-parallelism src/main/services/managerReplacementArtifact.test.ts src/main/services/managerReplacementArtifact.windows.test.ts

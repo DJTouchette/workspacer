@@ -110,11 +110,7 @@ python3 scripts/release-check.py --cwd services/claudemon -- \
 python3 scripts/release-check.py -- \
   cargo test --locked --manifest-path apps/native/Cargo.toml -j1
 python3 scripts/release-check.py -- node scripts/check-version.mjs
-python3 scripts/release-check.py --cwd apps/desktop -- npm run typecheck
 ```
-
-The last one covers the web client and the deprecated Electron app and needs
-`make install-desktop` first.
 
 On a memory-constrained host, full Rust debug symbols can make the linker spend
 minutes reclaiming memory at `MemoryHigh`. Keep the cap and use per-command

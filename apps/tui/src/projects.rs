@@ -12,11 +12,10 @@
 //! hub that never answers). `config.projects` only records the parts a human
 //! chose to override.
 //!
-//! TWIN: `apps/desktop/src/renderer/src/lib/projectIdentity.ts` and
-//! `projectKey.ts`. The palette, the FNV-1a hash and the initials rules are
-//! ported exactly, and the golden vectors in the tests below are pinned against
-//! that implementation — a change to either side that isn't made on both fails
-//! here. The one deliberate divergence is documented on [`resolve_project`].
+//! Ported from the retired Electron renderer's `projectIdentity.ts` and
+//! `projectKey.ts`. The palette, the FNV-1a hash and the initials rules were
+//! ported exactly, and the golden vectors in the tests below were pinned against
+//! that implementation. The one deliberate divergence is documented on [`resolve_project`].
 //!
 //! Icons are deliberately NOT rendered. `config.projects` can carry an emoji
 //! (`icon`) or a downloaded favicon (`favicon`/`iconFile`); a terminal can draw

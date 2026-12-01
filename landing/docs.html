@@ -282,7 +282,7 @@
 <li><strong>end its turn after spawning and not poll</strong>;</li>
 <li>check the child's reported outcome before presenting the work as done, and never widen the child's task or authority beyond what you asked for.</li>
 </ul>
-<p>The skill is a short markdown file, <code>apps/desktop/assets/skills/spawn-agent/SKILL.md</code> in the repository. It is handed to each session at launch. Nothing is written into your project.</p>
+<p>The skill is a short markdown file, <code>services/hub-rs/assets/skills/spawn-agent/SKILL.md</code> in the repository. It is handed to each session at launch. Nothing is written into your project.</p>
 <h3>what a child is</h3>
 <p>A child is a full session with its own conversation, on its own CLI. It nests under its parent in the sidebar. In the parent's transcript it shows as a compact card under the tool call that dispatched it, with its status, model, tools, tokens, estimated cost and elapsed time. Selecting the card or the sidebar row opens the child.</p>
 <p>Provider-native subagents (Claude's and Codex's own) appear the same way with a different icon. Selecting one opens a read-only transcript under its card, because they are not work{spacer} sessions.</p>
@@ -520,7 +520,7 @@ workspacer token revoke &lt;token-or-prefix&gt;</code></pre>
 <h3>more than one machine</h3>
 <p>A hub can link to another machine's hub, so agents can be started and queued on either from one place. Peers are named in a <code>peers.json</code> in the hub's config directory, each with a name, a URL and a token minted on the other machine:</p>
 <pre><code>[{ "name": "work-pc", "url": "ws://work-pc:7895/bus", "token": "&lt;that token&gt;" }]</code></pre>
-<p>The token you mint is the ceiling on everything the link can do. Use your tailnet hostname, as with everything else here. The <a href="docs-electron.html#remote">Electron app docs</a> go deeper on federation, on remote worker nodes that can be switched off between uses, and on the browser clients (<code>/remote</code> and <code>/app</code>) that the standalone server also serves.</p>
+<p>The token you mint is the ceiling on everything the link can do. Use your tailnet hostname, as with everything else here. The <a href="docs-electron.html#remote">Electron app docs</a> go deeper on federation, on remote worker nodes that can be switched off between uses, and on the browser client (<code>/remote</code>) that the standalone server also serves.</p>
 </section>
 
 <section id="settings" class="doc">

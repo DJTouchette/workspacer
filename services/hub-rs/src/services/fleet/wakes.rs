@@ -124,16 +124,6 @@ fn schedule_for(
     }
 }
 impl Wakes {
-    #[cfg(feature = "test-support")]
-    pub(crate) fn fixture_remote(
-        mut service: Arc<Self>,
-        receiver: Arc<crate::services::topology::remote_dispatch::Receiver>,
-    ) -> Arc<Self> {
-        Arc::get_mut(&mut service)
-            .expect("fresh fixture wake observer")
-            .remote = Some(receiver);
-        service
-    }
     pub fn new(
         lookup: OwnerLookup,
         list: Inventory,

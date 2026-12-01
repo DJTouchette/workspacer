@@ -8,12 +8,6 @@ related_paths:
   - "services/hub-rs/src/runtime/federation_routing_tests.rs"
   - "services/hub-rs/tests/federation.rs"
   - "services/hub-rs/assets/web/mobile.html"
-  - "apps/desktop/src/main/services/federationBridge.ts"
-  - "apps/desktop/src/main/ipcFederationRouting.test.ts"
-  - "apps/desktop/src/main/lib/snapshotLiveness.ts"
-  - "apps/desktop/src/renderer/src/lib/federation.ts"
-  - "apps/desktop/src/renderer/src/components/HubChip.tsx"
-  - "apps/desktop/src/renderer/src/backend/webBackend.ts"
   - "apps/tui/src/federation.rs"
   - "docs/hub-federation.md"
 owner: Damien Touchette

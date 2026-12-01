@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit historical Go oracle commands. Ordinary Rust/TS checks do not use this."""
+"""Explicit historical Go oracle commands. Ordinary Rust checks do not use this."""
 import argparse
 import hashlib
 import json
@@ -12,6 +12,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SEAL = "0b06d5507b2ab23d2bd63400e0921fbcaa76407029987607acb7bbe1137d4525"
 MANIFEST = "tools/capability-source-check/go-reference-provenance.json"
+# Where the pinned historical checkout keeps the captured vocabulary (the
+# retired Electron app's test fixtures); read from that checkout only.
 VOCABULARY = "apps/desktop/tests/fixtures/capability-parameter-vocabulary.json"
 GO_FIXTURES = [
     (["./cmd/brain"], "^Test(RustMigrationSnapshotFixtures|ContextHealthFormattingMatchesDesktopContract|ContextWatchRejectsUnsupportedProvidersWithoutUsingSlots|CumulativeCodexContractCannotFireContextWatch|TelemetryEpochKeepsAdjacentProductionValuesDistinct|ClaudeProjectDirNameContractCases|HeadlessFileWatch.*)$"),
@@ -20,10 +22,6 @@ GO_FIXTURES = [
     (["./internal/jobs"], "^TestRustMigrationJobFixtures$"),
     (["./internal/quiescence"], "^TestPortableFleetQuiescenceContract$"),
     (["./internal/routing", "./internal/limits"], "^TestPortableRust(Routing|Pacing)Contract$"),
-]
-TS_FIXTURES = [
-    "src/main/shared/structuredResult.test.ts", "src/main/shared/workerEscalation.test.ts",
-    "src/main/shared/fleetMessages.test.ts", "src/main/services/thresholdWatch.test.ts",
 ]
 
 
@@ -106,7 +104,6 @@ def invoke(command, root, checkout):
             run(cargo + ["--test", "compatibility", "shared_contracts_go_reference", "--", "--ignored"], root, env=test_env)
         for packages, pattern in GO_FIXTURES:
             run(["go", "test", "-mod=readonly", *packages, "-run", pattern, "-count=1"], hub, env=env)
-        run(["npm", "run", "test:main", "--", *TS_FIXTURES], root / "apps/desktop", env=env)
         invoke("vocabulary-check", root, checkout)
     else:
         raise ValueError(f"unknown reference command: {command}")

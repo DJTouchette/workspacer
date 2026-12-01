@@ -32,9 +32,8 @@ by default**:
   `workspacer serve`.
 - `services/claudemon` (Rust) — the agent session engine; REST + SSE when run
   as its own daemon.
-- `apps/desktop` — the deprecated Electron app (final release v0.170.0). Its
-  renderer is still built as the `/app` web client and displays untrusted agent
-  output; its main process is no longer part of a release.
+- The Electron app (final release v0.170.0) and its `/app` web client have been
+  deleted from the repository and are no longer maintained.
 
 The Go hub and `brain` are retired and are not in this tree.
 

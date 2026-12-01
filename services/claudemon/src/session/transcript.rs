@@ -159,8 +159,8 @@ fn under_a_claude_config_dir(path: &std::path::Path) -> bool {
 /// A TRAILING separator is dropped first: a real cwd never carries one, and
 /// keeping it would produce a second project folder for the same directory. That
 /// strip is not cosmetic here — this is the THIRD copy of an encoder whose two
-/// other owners (`claudeProjectDirName` in services/hub/cmd/brain/discovery.go
-/// and in apps/desktop/src/main/services/claudeSessionList.ts) both bind
+/// other owners (`claudeProjectDirName` in the retired Go brain's discovery.go
+/// and in the retired Electron app's claudeSessionList.ts) both bound
 /// themselves to *this* function by name in their comments, while this one had
 /// neither the strip nor the refusal they grew. It disagreed with them on 18 of
 /// 25 probe inputs. Held to the `projectDirNames` block of

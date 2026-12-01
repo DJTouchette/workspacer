@@ -35,7 +35,7 @@
       "one cannot quietly stop being validated.",
       "",
       "Held by cmd/brain/corpusvocab_test.go and",
-      "apps/desktop/src/main/services/contractsVocabulary.test.ts. Before those, this",
+      "services/hub-rs/tests/corpus_vocabulary.rs. Before those, this",
       "kind of validation existed for exactly ONE block of ONE fixture."
     ],
     "blocks": {
@@ -44,8 +44,7 @@
         "required": ["name", "config", "live", "expected", "why"],
         "optional": ["aliasRuns"],
         "loaders": [
-          "services/hub-rs/tests/models.rs::claude_model_catalog_matches_shared_contract",
-          "apps/desktop/src/main/services/claudeModelCatalogContract.test.ts::contracts/claude-model-catalog-cases.json"
+          "services/hub-rs/tests/models.rs::claude_model_catalog_matches_shared_contract"
         ]
       }
     }

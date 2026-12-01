@@ -1412,9 +1412,8 @@ fn apply_updates_current(
 /// One type for every harness because it IS one primitive wearing three names.
 /// `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` all say "read your
 /// config from here", and `codex -p <preset>` rides the same argv channel as
-/// Claude's `--settings`. The desktop resolves which name applies (see
-/// `PROFILE_CAPS` in apps/desktop/src/main/shared/agentProfiles.ts) and sends
-/// the resolved pair; the daemon does not need to know which harness it is
+/// Claude's `--settings`. The caller (the hub's profile store) resolves which
+/// name applies and sends the resolved pair; the daemon does not need to know which harness it is
 /// looking at in order to pass it on.
 ///
 /// It exists because passing it on is exactly what the daemon was NOT doing.
@@ -2162,11 +2161,12 @@ mod tests {
     ///
     /// There is no structured error field on the wire: an AgentUpdate::Error
     /// becomes an ordinary assistant turn prefixed with a marker (see the arm
-    /// in apply_updates for why). The desktop's workerFailure.ts reads that
+    /// in apply_updates for why). The hub's worker-failure reader reads that
     /// prefix to tell a worker that DIED from one that FINISHED — a manager
     /// that cannot tell those apart records a crash as a landed outcome — so
     /// the prefix is a cross-process contract, and this pins our side of it
-    /// against the same fixture the TypeScript reader's test loads.
+    /// against the same fixture the reader's test (services/hub-rs/tests/wakes.rs)
+    /// loads.
     #[test]
     fn error_marker_matches_the_cross_language_contract() {
         const FIXTURE: &str = include_str!("../../../../contracts/agent-error-marker-cases.json");
@@ -2193,7 +2193,7 @@ mod tests {
                     text.as_str(),
                     format!("{marker}Credit balance is too low.\n"),
                     "the error turn must be spelled exactly as the contract's marker + message; \
-                     changing it here silently blinds the desktop's finished-vs-failed check"
+                     changing it here silently blinds the hub's finished-vs-failed check"
                 );
                 // The trailing newline is the ONLY thing allowed past the
                 // message, and it must not disturb the reader: the fixture's

@@ -251,7 +251,7 @@ async fn run(root: PathBuf) {
     assert!(pointer.contains(&serde_json::to_string(&plugin.join("skills")).unwrap()));
     assert_eq!(
         std::fs::read_to_string(plugin.join("skills/spawn-agent/SKILL.md")).unwrap(),
-        include_str!("../../../apps/desktop/assets/skills/spawn-agent/SKILL.md")
+        include_str!("../assets/skills/spawn-agent/SKILL.md")
     );
     assert!(!project.join(".workspacer").exists());
     client

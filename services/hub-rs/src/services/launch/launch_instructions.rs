@@ -1,15 +1,14 @@
-//! Per-session agent skills and trusted manager doctrine, shared with desktop.
+//! Per-session agent skills and trusted manager doctrine.
 //!
-//! The skills are bundled from `apps/desktop/assets/skills` (see
-//! scripts/generate-rust-launch-assets.py) and written once to a
+//! The skills are bundled from `assets/skills` and the doctrine from
+//! `assets/manager-doctrine.md` (see scripts/generate-rust-launch-assets.py)
+//! and written once to a
 //! content-addressed `~/.workspacer/agent-skills/<version>/`, laid out as one
 //! Claude Code plugin per role (`workspacer`, `workspacer-fleet`). A launch then
 //! hands its role's plugin to that session only: Claude via `--plugin-dir`,
 //! Codex via claudemon's `skill_roots` (the app-server's `skills/extraRoots/set`),
 //! other harnesses through an instruction line naming each SKILL.md. Nothing is
 //! written into the project or a harness discovery root.
-//!
-//! Twin: apps/desktop/src/main/services/agentSkillPlugins.ts.
 use anyhow::{Result, bail};
 use serde::Deserialize;
 use std::{
@@ -150,7 +149,7 @@ fn quoted(path: &Path) -> String {
 }
 
 /// The instruction line for `plugin`, with `{dir}` / `{skill:<name>}` bound to
-/// JSON-quoted absolute paths (same substitution as the desktop twin).
+/// JSON-quoted absolute paths.
 pub fn skill_instruction(plugin_dir: &Path, plugin: &str, native: bool) -> String {
     let skills = plugin_dir.join("skills");
     let templates = &assets().instructions[plugin];
@@ -182,7 +181,7 @@ pub fn skill_instruction(plugin_dir: &Path, plugin: &str, native: bool) -> Strin
 
 /// Prepare one launch's role skills. Pi gets nothing (no MCP bridge, so the
 /// tool-driven skills would be decorative). A materialization failure omits
-/// the skills rather than blocking the launch, as desktop does.
+/// the skills rather than blocking the launch.
 pub fn prepare_skills(provider: &str, cwd: &Path, home: &Path, manager: bool) -> SkillLaunch {
     remove_legacy_skills(cwd, home);
     if provider == "pi" {

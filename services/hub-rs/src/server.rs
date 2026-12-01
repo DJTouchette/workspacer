@@ -205,17 +205,13 @@ pub(crate) async fn serve(
     token: String,
     scoped_tokens: Option<std::path::PathBuf>,
     plugins: Option<Router>,
-    webapp_dir: Option<std::path::PathBuf>,
     trusted_hosts: policy::TrustedHosts,
 ) -> anyhow::Result<()> {
     let policy = policy::Policy::shared(listener.local_addr()?.ip(), trusted_hosts);
-    let assets = web::router(
-        Credentials {
-            token: token.clone(),
-            scoped_tokens: scoped_tokens.clone(),
-        },
-        webapp_dir,
-    )?;
+    let assets = web::router(Credentials {
+        token: token.clone(),
+        scoped_tokens: scoped_tokens.clone(),
+    })?;
     let mut router = Router::new()
         .route("/health", get(health))
         .route("/bus", get(bus))

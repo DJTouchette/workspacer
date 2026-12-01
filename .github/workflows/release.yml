@@ -7,10 +7,10 @@ name: release
 # a standalone headless-server bundle (workspacer-server-<os>-<arch>) and a
 # claudemon-only bundle (workspacer-claudemon-<os>-<arch>) per platform; on
 # PRs / manual runs it's a build smoke-test that just uploads the artifacts.
-# v0.170.0 was the last release with an Electron app.
+# v0.170.0 was the last release with an Electron app; the app and its /app web
+# client have since been deleted from the repository.
 #
-# The release version is the root VERSION file. apps/desktop/package.json
-# carries a copy for the browser app; scripts/check-version.mjs keeps them equal.
+# The release version is the root VERSION file (scripts/check-version.mjs).
 on:
   push:
     tags: ['v*']
@@ -61,7 +61,7 @@ jobs:
       migration_preview: ${{ steps.decide.outputs.migration_preview }}
     steps:
       - uses: actions/checkout@v5
-      - name: VERSION and the browser app's version agree
+      - name: VERSION is a single release version
         run: node scripts/check-version.mjs
       - id: decide
         env:
@@ -103,9 +103,9 @@ jobs:
           echo "stamp=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
           echo "migration_preview=$migration_preview" >> "$GITHUB_OUTPUT"
 
-  # Shared Rust backend + browser app per OS: the headless-server and
-  # claudemon-only bundles, and (Windows) the backend the native installer
-  # embeds. The native client builds in its own jobs below.
+  # Shared Rust backend per OS: the headless-server and claudemon-only bundles,
+  # and (Windows) the backend the native installer embeds. The native client
+  # builds in its own jobs below.
   build:
     needs: gate
     if: needs.gate.outputs.build == 'true'
@@ -123,23 +123,17 @@ jobs:
           - os: ubuntu-22.04
             server: linux-x64
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: apps/desktop
 
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
 
+      # changelog-section.mjs (release notes) is plain Node with no dependencies.
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: |
-            apps/desktop/package-lock.json
-            apps/desktop/src/renderer/package-lock.json
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -154,43 +148,24 @@ jobs:
           cache-bin: false
           shared-key: release-backends-${{ matrix.server }}
 
-      # Build tooling only: no Electron app is packaged, so skip the
-      # postinstall that rebuilds better-sqlite3 against Electron's ABI.
-      - name: Install desktop build tools
-        run: npm ci --ignore-scripts
-
-      - name: Install renderer deps
-        working-directory: apps/desktop/src/renderer
-        run: npm ci
-
       - name: Stamp nightly version
         if: needs.gate.outputs.nightly == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          base=$(tr -d '[:space:]' < ../../VERSION)
-          v="$base-nightly.${{ needs.gate.outputs.stamp }}"
-          printf '%s\n' "$v" > ../../VERSION
-          # The browser app reports package.json's version; keep it in step.
-          npm version --no-git-tag-version "$v"
-          node ../../scripts/check-version.mjs
+          base=$(tr -d '[:space:]' < VERSION)
+          printf '%s\n' "$base-nightly.${{ needs.gate.outputs.stamp }}" > VERSION
+          node scripts/check-version.mjs
 
-      # The browser app `workspacer serve` hosts at /app, and the Rust hub and
-      # claudemon executables.
-      - name: Build browser app and Rust backends
+      - name: Build Rust backends
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/gen-desktop-services.mjs
-          node scripts/gen-agent-skill-plugins.mjs
-          node scripts/gen-config-defaults.mjs
-          node scripts/gen-changelog.mjs
-          npm run build:renderer:web
-          npm run build:hub
-          npm run build:claudemon
+          cargo build --locked --release --manifest-path services/hub-rs/Cargo.toml --bin workspacer-rust
+          cargo build --locked --release --manifest-path services/claudemon/Cargo.toml
 
       # Shared Rust backend: one standalone executable, plus the separately
-      # usable claudemon executable and browser/plugin assets.
+      # usable claudemon executable and the plugin examples.
       - name: Bundle standalone server
         shell: bash
         working-directory: ${{ github.workspace }}
@@ -208,9 +183,6 @@ jobs:
           cp "services/hub-rs/target/release/workspacer-rust$ext" \
              "services/claudemon/target/release/claudemon$ext" "$dir/"
           cp "$dir/workspacer-rust$ext" "$dir/workspacer$ext"
-          # The built web app: `workspacer serve` auto-serves a sibling web/
-          # at /app (the full renderer), no flag needed.
-          cp -r "apps/desktop/dist/web" "$dir/web"
           cp -r "plugins/examples" "$dir/examples"
           # Shared stamp writer gives artifact consumers the exact source revision.
           stamp_tag=""
@@ -236,9 +208,10 @@ jobs:
           2. Run `./workspacer serve`.
 
           The Rust executable owns the session engine, hub, desktop services,
-          and MCP facade in one process. The bundled web/ directory serves the
-          browser app; examples/ contains optional plugins. External provider
-          CLIs and plugin sidecars may need their own runtimes, including Node.
+          and MCP facade in one process, and serves the browser (/remote) and
+          phone (/m) clients. examples/ contains optional plugins. External
+          provider CLIs and plugin sidecars may need their own runtimes,
+          including Node.
 
               ./workspacer status
               ./workspacer install-cli
@@ -248,7 +221,7 @@ jobs:
 
           Docs: https://github.com/DJTouchette/workspacer
           EOF
-          out="$PWD/apps/desktop/release"
+          out="$PWD/release"
           mkdir -p "$out"
           name="workspacer-server-${{ matrix.server }}"
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -263,7 +236,7 @@ jobs:
 
       - name: Smoke extracted standalone server without Node
         working-directory: ${{ github.workspace }}
-        run: python scripts/smoke-server-bundle.py --release-dir apps/desktop/release --platform ${{ matrix.server }} --commit ${{ github.sha }}
+        run: python scripts/smoke-server-bundle.py --release-dir release --platform ${{ matrix.server }} --commit ${{ github.sha }}
 
       # Internal transfer only: its name intentionally does not match the
       # publisher's workspacer-* artifact selector.
@@ -327,7 +300,7 @@ jobs:
           Want the full fleet (bus, plugins, remote clients, MCP) instead? Grab
           workspacer-server-* from the same release.
           EOF
-          out="$PWD/apps/desktop/release"
+          out="$PWD/release"
           mkdir -p "$out"
           name="workspacer-claudemon-${{ matrix.server }}"
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -343,24 +316,18 @@ jobs:
           # Archives are already compressed; avoid recompressing them.
           compression-level: 0
           path: |
-            apps/desktop/release/workspacer-server-*
-            apps/desktop/release/workspacer-claudemon-*
+            release/workspacer-server-*
+            release/workspacer-claudemon-*
           if-no-files-found: error
 
       # The release body comes from CHANGELOG.md, cut by scripts/changelog-section.mjs.
       # That script EXITS NONZERO when the tagged version has no section, so tagging a
       # release nobody wrote notes for fails the build rather than publishing an empty
-      # release page. The app renders the same markdown in Settings → Updates (via
-      # changelog.generated.ts), so the two cannot drift.
+      # release page.
       - name: Release notes from CHANGELOG.md
         if: startsWith(github.ref, 'refs/tags/v')
         id: notes
         shell: bash
-        # The job builds from apps/desktop, but the script and the CHANGELOG.md
-        # it reads are at the repo root. This step only fires on a v* tag, so it
-        # had never actually run — it shipped broken with the feature and failed
-        # the first release that tried to use it.
-        working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
@@ -381,8 +348,8 @@ jobs:
           # The standalone headless-server + claudemon-only bundles; the native
           # downloads come from attach-native-release.
           files: |
-            apps/desktop/release/workspacer-server-*
-            apps/desktop/release/workspacer-claudemon-*
+            release/workspacer-server-*
+            release/workspacer-claudemon-*
           draft: true
           fail_on_unmatched_files: false
 
@@ -461,7 +428,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
       # The packaging scripts are plain Node with no dependencies: no npm
-      # install, and nothing from apps/desktop.
+      # install.
       - name: Set up packaging Node
         uses: actions/setup-node@v4
         with:
@@ -826,9 +793,8 @@ jobs:
       actions: read
     steps:
       # Only for CHANGELOG.md + scripts/changelog-section.mjs: the notes below
-      # are cut from the same file the app's Settings → Updates and every tagged
-      # release page read, so a nightly cannot describe itself differently from
-      # the release it becomes.
+      # are cut from the same file every tagged release page reads, so a
+      # nightly cannot describe itself differently from the release it becomes.
       - uses: actions/checkout@v5
 
       - name: Publication request and readback regressions (fake gh)
@@ -916,8 +882,7 @@ jobs:
 
           # The body is the [Unreleased] section — which is exactly what a
           # nightly IS: main since the last tagged release. Same file, same
-          # cutter as a tagged release page and the app's Settings → Updates, so
-          # the three cannot drift. An empty section is NOT fatal here (unlike
+          # cutter as a tagged release page, so the two cannot drift. An empty section is NOT fatal here (unlike
           # tagging a release with no notes): a nightly must still ship the day
           # someone lands a change nobody wrote a line for.
           notes_file="$RUNNER_TEMP/nightly-notes.md"

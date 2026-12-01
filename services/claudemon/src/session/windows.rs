@@ -8,10 +8,9 @@
 //! 272_000 through the provider status line and 200_000 through `usage`, at the
 //! same instant, for the same session, depending on which client asked.
 //!
-//! TWINS: `apps/desktop/src/main/services/modelContextWindows.ts` (TS) and
-//! `services/hub/cmd/brain/windows.go` (Go). All three are pinned to
-//! `contracts/model-context-windows.json` by the tests at the bottom of this
-//! file and their opposite numbers; edit one table and the others go red.
+//! The table is pinned to `contracts/model-context-windows.json` by the tests
+//! at the bottom of this file. (Its TypeScript and Go twins retired with the
+//! Electron app and the Go brain.)
 //!
 //! The second thing this module owns is the shape of NOT KNOWING. A window is
 //! `Option<u64>` and `None` means "we do not know", which is a different fact

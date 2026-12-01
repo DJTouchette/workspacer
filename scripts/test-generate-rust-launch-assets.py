@@ -18,8 +18,8 @@ class LaunchAssetsTest(unittest.TestCase):
             script = root / "scripts/generate-rust-launch-assets.py"
             script.parent.mkdir()
             shutil.copyfile(Path(__file__).with_name(script.name), script)
-            desktop = root / "apps/desktop"
-            skills = desktop / "assets/skills"
+            assets = root / "services/hub-rs/assets"
+            skills = assets / "skills"
             skills.mkdir(parents=True)
             (skills / "plugins.json").write_bytes(json.dumps({
                 "workspacer": {"description": "Ordinary \u00e9", "skills": {
@@ -35,12 +35,9 @@ class LaunchAssetsTest(unittest.TestCase):
                 path.write_bytes(body.encode("utf-8"))
             (skills / "spawn-agent/references").mkdir()
             (skills / "spawn-agent/references/more.md").write_bytes(b"more\n")
-            shared = desktop / "src/main/shared"
-            shared.mkdir(parents=True)
-            (shared / "managerDoctrine.ts").write_bytes(b"const MANAGER_PREAMBLE = `manager`;\r\n")
-            (shared / "fleetWorkflow.ts").write_bytes(b"export const WORKFLOW_DISCOVERY = 'workflow';\r\n")
-            target = root / "services/hub-rs/assets/launch-instructions.json"
-            target.parent.mkdir(parents=True)
+            (assets / "manager-doctrine.md").write_bytes(
+                b"manager\r\n\r\nSELECTED FLEET POLICY: workflow\r\n")
+            target = assets / "launch-instructions.json"
             env = dict(os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
             def run(*args):
                 return subprocess.run([sys.executable, str(script), *args], env=env, capture_output=True)
@@ -63,6 +60,7 @@ class LaunchAssetsTest(unittest.TestCase):
             self.assertIn("{dir}", data["instructions"]["workspacer"]["native"])
             packed = json.dumps(files, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             self.assertEqual(data["version"], hashlib.sha256(packed).hexdigest()[:16])
+            self.assertEqual(data["manager"], "manager\r\n\r\nSELECTED FLEET POLICY: workflow")
             self.assertEqual(run("--check").returncode, 0)
             target.write_bytes(raw.replace(b"manager", b"outdated", 1))
             self.assertNotEqual(run("--check").returncode, 0)

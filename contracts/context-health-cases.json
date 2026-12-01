@@ -8,7 +8,6 @@
           "expected"
         ],
         "loaders": [
-          "apps/desktop/src/main/services/thresholdWatch.test.ts::formatPctCases",
           "services/hub-rs/src/services/fleet/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"
         ],
         "referenceLoaders": [
@@ -21,7 +20,6 @@
           "provider"
         ],
         "loaders": [
-          "apps/desktop/src/main/services/thresholdWatch.test.ts::unsupportedProviders",
           "services/hub-rs/src/services/fleet/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"
         ],
         "referenceLoaders": [
@@ -38,7 +36,6 @@
         ],
         "loaders": [
           "services/claudemon/src/providers/codex.rs::cumulativeCodex",
-          "apps/desktop/src/main/services/thresholdWatch.test.ts::cumulativeCodex",
           "services/hub-rs/src/services/fleet/thresholds.rs::shared_context_contract_does_not_launder_cumulative_usage"
         ],
         "referenceLoaders": [

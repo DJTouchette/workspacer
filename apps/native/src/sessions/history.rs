@@ -2,9 +2,8 @@
 //!
 //! `sessions.recent` answers a flat list of every session the hub knows
 //! (newest first) with its folder but no lineage. Here each row is filed
-//! under the project it belongs to, the way the desktop History pane does
-//! (`apps/desktop/src/renderer/src/lib/sessionHistoryGroups.ts`), with two
-//! additions the native client can make from what it already holds:
+//! under the project it belongs to, the way the retired Electron app's History
+//! pane did, with two additions the native client can make from what it already holds:
 //!
 //! - a session started in a subfolder of a saved project counts toward that
 //!   project (the most specific saved project wins), and

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { once } from "node:events";
-import { WebSocketServer } from "../../../apps/desktop/node_modules/ws/wrapper.mjs";
+import { WebSocketServer } from "ws";
 import { prepareLaunch, proxyBaseURL, PREPARE_METHOD } from "./adapter.mjs";
 import { startAdapter, hubURL } from "./server.mjs";
 

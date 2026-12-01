@@ -2,9 +2,6 @@
 title: Host-side git service and review pane flows
 tags: [git, review-pane, ipc, hub-bus, diff, containment]
 related_paths:
-  - "apps/desktop/src/main/services/gitService.ts"
-  - "apps/desktop/src/renderer/src/lib/gitQueries.ts"
-  - "apps/desktop/src/renderer/src/panes/ReviewPane.tsx"
   - "services/hub/cmd/brain/git.go"
   - "services/hub/cmd/brain/gitactions.go"
 owner: Damien Touchette

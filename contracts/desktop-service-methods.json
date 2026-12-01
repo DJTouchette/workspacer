@@ -39,8 +39,7 @@
           "why"
         ],
         "loaders": [
-          "services/hub-rs/src/auth.rs::desktop_service_manifest_authority_cases",
-          "apps/desktop/src/main/shared/desktopServices.test.ts::authorityCases"
+          "services/hub-rs/src/auth.rs::desktop_service_manifest_authority_cases"
         ],
         "why": "Desktop method authority is independent of scoped operator promotion and provider registration."
       }

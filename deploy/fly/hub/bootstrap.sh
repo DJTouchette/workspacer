@@ -415,7 +415,7 @@ else
       bs_losses=$((bs_losses + 1))
       bs_refusals=$((bs_refusals + 1))
       bs_log "STATE LOSS: $bs_token_file is GONE, but this volume has held it before." >&2
-      bs_log "  That file is the pairing credential — the bearer secret on /bus, /remote, /m and /app, and the" >&2
+      bs_log "  That file is the pairing credential — the bearer secret on /bus, /remote and /m, and the" >&2
       bs_log "  value a federating peer presents to reach this hub. Minting a new one does not restore service, it" >&2
       bs_log "  REVOKES every existing pairing at once, and the hub then comes up looking perfectly healthy." >&2
       bs_log "  Restore it from a volume snapshot or your backup, or supply it with \`fly secrets set HUB_TOKEN=…\`." >&2

@@ -1,9 +1,9 @@
 # Contributing to Workspacer
 
 Thanks for wanting to help. Workspacer is a monorepo with a native Rust/GPUI
-app, a shared Rust backend, a Rust session daemon, a terminal client, and the
-deprecated Electron/React app whose renderer is still the `/app` web client — so this guide gets you from a clean checkout to a green build and a
-mergeable pull request.
+app, a shared Rust backend, a Rust session daemon and a terminal client, so this
+guide gets you from a clean checkout to a green build and a mergeable pull
+request. (The Electron app and its `/app` web client have been deleted.)
 
 By contributing, you agree to the terms in [Contributor terms](#contributor-terms)
 at the bottom of this file.
@@ -25,8 +25,7 @@ Toolchains are pinned with [`mise`](https://mise.jdx.dev) via `mise.toml`:
 - **Rust** (stable, via `rustup`) — the native app, the shared backend,
   `claudemon` and `wks-tui`. This is all the native app needs; its Linux build
   dependencies are listed in [`apps/native/README.md`](apps/native/README.md#run).
-- **Node 22** — repo scripts (`scripts/*.mjs`), native Windows packaging, and
-  the web client / deprecated Electron app in `apps/desktop`
+- **Node 22** — repo scripts (`scripts/*.mjs`) and native Windows packaging
 - **Go 1.25** — optional historical oracle tooling only; see
   [`scripts/reference/README.md`](scripts/reference/README.md)
 
@@ -45,18 +44,16 @@ The native app runs the Rust hub, the MCP facade and the `claudemon` engine in
 its own process; you don't start them by hand, and there is nothing to
 install first.
 
-To build everything, including the web client and the deprecated Electron app:
+To build everything:
 
 ```bash
-make install-desktop  # apps/desktop JS deps (root + renderer workspaces)
-make build            # Rust hub, claudemon, desktop, TUI and native app
-make dev-desktop      # only if you need the Electron dev loop
+make build            # Rust hub, claudemon, TUI and native app
 ```
 
-`make install` no longer installs JS dependencies: on Linux it builds the
+`make install` installs no JS dependencies: on Linux it builds the
 native app and installs it under `~/.local`. See the [README](README.md#common-tasks-from-the-repo-root)
 for the full `make` target list, and the per-component READMEs
-(`apps/desktop/`, `apps/tui/`, `apps/native/`, `services/claudemon/`) and
+(`apps/tui/`, `apps/native/`, `services/claudemon/`) and
 [`services/hub-rs/MIGRATION.md`](services/hub-rs/MIGRATION.md) for the shared backend.
 
 ## Where things live
@@ -64,7 +61,6 @@ for the full `make` target list, and the per-component READMEs
 | Path                 | What it is                                                        |
 | -------------------- | ---------------------------------------------------------------- |
 | `apps/native/`       | Native GPUI app (`wks-native`), the standard client; embeds the Rust backend |
-| `apps/desktop/`      | Electron + React app, deprecated (final release v0.170.0); its renderer is the `/app` web client |
 | `apps/tui/`          | `wks-tui`, the Rust terminal client                              |
 | `services/claudemon/`| Rust session daemon: sessions, PTYs, provider adapters, git      |
 | `services/hub-rs/`   | Shared Rust backend: event bus, services, plugins, MCP facade      |
@@ -82,7 +78,7 @@ then `landing/build.html` (the architecture and hub-bus protocol).
 2. **Write the change with tests.** Match the style and structure of the code
    around it. Add or update tests for anything with runtime behavior.
 3. **Format and lint** the components you touched (see below).
-4. **Run the tests:** `make test` runs desktop, Rust hub, claudemon, TUI and native suites.
+4. **Run the tests:** `make test` runs the Rust hub, claudemon, TUI, native and kernel suites.
 5. **Commit** in logical chunks with clear messages (see below).
 6. **Open a PR** against `main` describing what changed and why, with a note
    on how you verified it.
@@ -96,7 +92,6 @@ alone — that is not hypothetical, it has reddened `main`. There is no
 
 | Component | Check CI runs | Fix it with |
 | --- | --- | --- |
-| `apps/desktop` (TS/TSX) | `npm run format:check` (Prettier) | `npm run format` |
 | `services/claudemon` (Rust) | `cargo fmt --check` | `cargo fmt` |
 | `apps/tui` (Rust) | `cargo fmt --check` | `cargo fmt` |
 | `services/hub-rs` (Rust) | `cargo fmt --check` | `cargo fmt` |
@@ -107,19 +102,17 @@ workspaces; formatting one does not format the others.
 
 Also gated in CI, and also not covered by the tests:
 
-- `npm run typecheck` in `apps/desktop`.
 - `cargo clippy --locked --all-targets -- -D warnings` in `services/claudemon`
   and `apps/tui`; native CI adds `--features ui-tests`.
-- `node scripts/check-version.mjs` (`make check-version`): `VERSION` and
-  `apps/desktop/package.json` must agree.
+- `node scripts/check-version.mjs` (`make check-version`): `VERSION` holds a
+  single release version.
 - `make check-hub-capability-parameters` and `make check-hub-rust-assets` from
   the repository root. Historical Go checks are explicitly pinned optional
   commands, not the shipping backend's CI path.
-- **Generated files must be fresh.** `configDefaults.generated.ts` and
-  `changelog.generated.ts` are regenerated in CI and the job fails if the
-  tree moves. If you edited `services/hub-rs/assets/config-defaults.json` or
-  `CHANGELOG.md`, run `npm run gen:config-defaults` / `npm run gen:changelog`
-  in `apps/desktop` and commit the result.
+- **Generated files must be fresh.** `make check-hub-rust-assets` fails when
+  `services/hub-rs/assets/launch-instructions.json` no longer matches its
+  sources (`assets/skills/`, `assets/manager-doctrine.md`); rerun
+  `python3 scripts/generate-rust-launch-assets.py` and commit the result.
 - **No unresolved conflict markers**, anywhere in the tree. This job exists
   because `landing/` sits inside no other job's blast radius and once shipped
   conflict markers to the live site.
@@ -130,9 +123,7 @@ the commit hash to that file.
 
 ### Tests
 
-- `make test` runs the desktop, hub, claudemon, TUI and native suites. The
-  desktop suite needs `make install-desktop` first; several hub-rs tests and
-  generators also read files under `apps/desktop`.
+- `make test` runs the hub, claudemon, TUI, native and kernel suites.
 - Prefer testing behavior end-to-end where a change has a runtime surface, not
   just the happy path.
 - If you're changing a daemon or the hub bus, exercise the affected flow, not
@@ -167,14 +158,11 @@ is that version with a `v` prefix (`0.170.1` → `v0.170.1`), and
 `scripts/changelog-section.mjs` looks the version up in `CHANGELOG.md` by that
 number.
 
-`apps/desktop/package.json` carries a copy, because the web client built from
-it (served at `/app`) reports that version. `scripts/check-version.mjs` fails
-CI and the release gate when the two differ.
+`scripts/check-version.mjs` fails CI and the release gate when it is not a
+single release version.
 
 **Those are the only places the product version is declared**: `VERSION`,
-which you edit by hand; `apps/desktop/package.json` and its lockfile, which
-`npm version --no-git-tag-version X.Y.Z` in `apps/desktop` updates together;
-and the CHANGELOG heading you write by hand. Everything else derives it at
+which you edit by hand, and the CHANGELOG heading you write by hand. Everything else derives it at
 build time and needs no edit: the native packaging scripts and `release.yml`
 read `VERSION` (to name the downloads and stamp `WKS_STAMP_VERSION` into the
 bundles), and the nightly job appends its `-nightly.<stamp>` tail to it.
@@ -186,8 +174,7 @@ the life of the project — that is what `claudemon --version` prints, and
 exists. `services/hub-rs/Cargo.toml` and `apps/native/Cargo.toml` likewise
 have independent crate versions. Bumping any of them
 to match the release version would be a new claim, not a fix. Version strings in tests
-(`manualUpdates.test.tsx`, `useWhatsNew.test.tsx`, `updateService.test.ts`,
-`deploy/fly/test-fetch-release.sh`) are fixtures — arbitrary by design — and
+(for example `deploy/fly/test-fetch-release.sh`) are fixtures — arbitrary by design — and
 must not be swept along with a bump.
 
 **Do sweep the prose for a version somebody guessed at.** Docs written before
@@ -210,21 +197,10 @@ Everything derives from it and nothing else is hand-maintained:
 
 - the **GitHub release body**, cut at tag time by
   `scripts/changelog-section.mjs`;
-- the web client's **Settings → Updates** pane and its post-update "what's
-  new" notice, via `apps/desktop/src/renderer/src/lib/changelog.generated.ts`;
 - the **nightly** release body, which is the `[Unreleased]` section — because
   that is exactly what a nightly is.
 
-Write entries by what a *user* notices, not by commit. Then regenerate:
-
-```bash
-cd apps/desktop && npm run gen:changelog
-```
-
-and commit `changelog.generated.ts` alongside the markdown. CI fails the
-desktop job if you forget, and a drift test (`changelog.test.ts`) fails too.
-`gen-changelog.mjs` also **refuses a release heading with no entries under
-it** — an empty section renders as an empty card in the app — and
+Write entries by what a *user* notices, not by commit.
 `changelog-section.mjs` **exits nonzero when the tagged version has no
 section**, which fails the tag build rather than publishing an empty release
 page.
@@ -235,12 +211,9 @@ page.
    does not cover them.
 2. **Write the `[Unreleased]` section** in `CHANGELOG.md`, then promote it by
    renaming the heading to `## [X.Y.Z] - YYYY-MM-DD`. Do **not** leave an
-   empty `[Unreleased]` behind — the generator refuses a heading with nothing
-   under it. Start the next one when the first entry exists, directly below
+   empty `[Unreleased]` behind. Start the next one when the first entry exists, directly below
    the file's prose header.
-3. **Bump `VERSION`** to `X.Y.Z`, then `apps/desktop/package.json` (and its
-   lockfile) with `npm version --no-git-tag-version X.Y.Z` in `apps/desktop`.
-   Run `make check-version` and `npm run gen:changelog`, and commit them with
+3. **Bump `VERSION`** to `X.Y.Z`, run `make check-version`, and commit it with
    the CHANGELOG edit.
 4. **Tag and push the tag:** `git tag vX.Y.Z && git push origin vX.Y.Z`.
 5. **Wait for every job.** The `build` legs (Windows, macOS, Linux) attach
@@ -308,8 +281,6 @@ to the final Electron release.
   package; installing it is manual.
 - **Linux ships as a `.tar.gz` with a per-user installer.** There is no
   AppImage or `.deb`.
-- **The native packages do not bundle the `/app` web client.** It ships in the
-  server bundle.
 - `scripts/check-doc-drift.sh` is informational unless `WKS_DOC_DRIFT_STRICT=1`
   and is **not wired into CI** — it runs via `make docs-drift`. It only greps
   four component READMEs for maturity words; it does not look at `landing/` or

@@ -1,7 +1,7 @@
 # Always-on Fly hub
 
 The default image runs `workspacer-rust serve --hub-only`. It owns the node
-registry, pairing identity, plugins, `/m` and `/app`; execution comes from the
+registry, pairing identity, plugins, `/m` and `/remote`; execution comes from the
 separately authenticated worker provider. Scheduled jobs are disabled here and
 uploads go to the worker. The local service cannot masquerade as worker liveness.
 
@@ -16,10 +16,10 @@ docker build -f deploy/fly/hub/Dockerfile \
   --build-arg WKS_SOURCE_SHA=REVIEWED_COMMIT -t workspacer-hub:dev .
 ```
 
-`WKS_INSTALL=artifact` consumes `workspacer-rust`, `claudemon`, web assets and
-the build stamp from one Rust-only release archive. Set `WKS_RELEASE_TAG` and
-preferably `WKS_RELEASE_SHA`. `WKS_WITH_WEBAPP=0` omits `/app`, retaining the
-compiled mobile client. The generated Dockerfile's default role is `hub`.
+`WKS_INSTALL=artifact` consumes `workspacer-rust`, `claudemon` and the build
+stamp from one Rust-only release archive. Set `WKS_RELEASE_TAG` and preferably
+`WKS_RELEASE_SHA`. The browser and phone clients (`/remote`, `/m`) are compiled
+into the hub. The generated Dockerfile's default role is `hub`.
 
 The mounted HOME, pairing and VAPID keys, node registry, UID/GID 10001,
 Tailscale TLS, optional second plugin origin and watchdog remain intact.

@@ -1,8 +1,7 @@
 # Changelog
 
 All notable changes to Workspacer are recorded here. Versions are the release
-version in the root `VERSION` file (`apps/desktop/package.json` carries the same
-number for the web client); each `vX.Y.Z` tag builds the native app's downloads
+version in the root `VERSION` file; each `vX.Y.Z` tag builds the native app's downloads
 for macOS, Windows, and Linux plus a standalone headless-server bundle. The
 rolling `nightly` prerelease tracks `main` between tagged releases.
 
@@ -56,6 +55,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   `open_guide` and `open_plugin` tools are gone, as those panes do not exist
   in the native app). The descriptions of `open_pane`, `open_browser`,
   `run_ui_action` and `notify` now describe what the native app does.
+
+### Removed
+- The Electron app and its full web client (`/app`) are deleted from the
+  repository. Browsers use `/remote` and phones `/m`, both built into the hub.
+  `workspacer serve` no longer serves `/app` or accepts `--webapp-dir` (nor
+  reads `WORKSPACER_WEBAPP_DIR`), and the standalone server bundle no longer
+  carries a `web/` folder. An installed Electron 0.170.0 keeps working on its
+  own, and the native app still imports its data.
 
 ### Fixed
 - The update check reads the new version from any platform's package, so a

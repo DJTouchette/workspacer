@@ -148,13 +148,12 @@
     <section id="building" class="doc">
 <h2>building from source</h2>
 <p>This page is for people building work{spacer} from the repo or extending it. If you just want to <em>use</em> it, the <a href="docs.html">operational docs</a> are what you want.</p>
-<p>work{spacer} is a monorepo. Four Rust components are the product, and one older app sits beside them:</p>
+<p>work{spacer} is a monorepo. Four Rust components are the product:</p>
 <ul>
 <li><code>apps/native</code>: <strong>the native app</strong>, <code>wks-native</code>. A GPUI window with no webview in it. This is the product.</li>
 <li><code>services/hub-rs</code>: <strong>the hub</strong>. The event bus, the capability router, the shared services, the plugin system and the MCP facade. It builds as a library (the <code>workspacer-hub</code> crate) and as the <code>workspacer-rust</code> executable, installed under the name <code>workspacer</code>.</li>
 <li><code>services/claudemon</code>: <strong>the session engine</strong>. It owns agent sessions, PTYs and the per-provider adapters. Also a library and a <code>claudemon</code> executable.</li>
 <li><code>apps/tui</code>: <code>wks-tui</code>, a terminal client on the same bus.</li>
-<li><code>apps/desktop</code>: the Electron app. <strong>Deprecated</strong>: v0.170.0 was its final release and the release workflow no longer builds it, so new work goes into the native app. Everything about it lives in <a href="#electron">its own section</a> at the end of this page.</li>
 </ul>
 <p>The root <code>Makefile</code> is the single entry point; every target delegates into the right component directory.</p>
 <h3>toolchains</h3>
@@ -219,7 +218,7 @@ make clean                # remove build artifacts across all components</code><
 <li><strong><code>workspacer serve</code>.</strong> The same backend with no window: one process owning the engine, the bus, the services and the facade. <code>--hub-only</code> starts the control plane without an engine, and <code>--external-claudemon</code> lets a hub-only server borrow a daemon someone else owns. This is what runs on a box with no desktop.</li>
 <li><strong><code>wks-native</code> with no flag, or <code>--bus</code>.</strong> A client and nothing else. It attaches to a hub that already exists and leaves that hub running when it exits.</li>
 </ul>
-<div class="callout"><strong>If you remember three processes.</strong> Earlier versions of this page described an Electron app supervising two daemons, a Go hub, a separate <code>brain</code> provider and a private Node companion. The Go hub, the brain and the companion are gone from the tree: the Rust hub owns their jobs in one runtime. The Go source survives only as a pinned historical checkout used as a test oracle (<code>scripts/reference/README.md</code>). The Electron app is still here for one more release, and described <a href="#electron">below</a>.</div>
+<div class="callout"><strong>If you remember three processes.</strong> Earlier versions of this page described an Electron app supervising two daemons, a Go hub, a separate <code>brain</code> provider and a private Node companion. The Go hub, the brain and the companion are gone from the tree: the Rust hub owns their jobs in one runtime. The Go source survives only as a pinned historical checkout used as a test oracle (<code>scripts/reference/README.md</code>). The Electron app has been removed too; see <a href="#electron">below</a>.</div>
 <h3>the hub bus</h3>
 <p>Each client opens <strong>one</strong> bidirectional WebSocket to <code>ws://&lt;addr&gt;/bus</code> and exchanges JSON frames. Publish and subscribe share the same pipe, unlike the engine's SSE-down / POST-up split, because it keeps plugins simple. The frames and topic matching live in <code>src/protocol.rs</code>; the bus actor and the router in <code>src/runtime.rs</code>.</p>
 <p><strong>Pub/sub.</strong> Subscribe to topics, publish events:</p>
@@ -381,30 +380,7 @@ services/hub-rs/target/release/workspacer-rust serve
 
     <section id="electron" class="doc">
 <h2>the electron app</h2>
-<div class="callout legacy"><strong>Deprecated.</strong> The Electron app in <code>apps/desktop</code> is deprecated: v0.170.0 was its final release, and the release workflow no longer builds it. New work goes into the native app. This section is here so the code stays explainable, not as a recommendation.</div>
-<p>It is an Electron main process, a React renderer, and two child processes it supervises. Some things exist only here: tiled panes, the embedded browser, plugin panes and the Plugins Manager, the brief board, and the Fleet Manager launcher. The Fleet Manager is not being brought to the native app.</p>
-<h3>build and run</h3>
-<pre><code>make install      # cd apps/desktop &amp;&amp; npm install
-make dev          # the app in dev mode, with hot reload
-make dev-share    # the same loop with remote sharing forced on
-./dev             # thin wrapper around npm run dev
-make build-desktop
-make package      # electron-builder installers, into apps/desktop/release/
-make test-desktop # npm test</code></pre>
-<p><code>make install</code> also runs <code>electron-rebuild</code> against <code>better-sqlite3</code> so the native module matches your Electron version. <code>make dev</code> builds <code>workspacer-rust</code> and a release <code>claudemon</code>, builds the main process, starts the Vite renderer on <code>http://localhost:5173</code>, waits for it, then launches Electron. The Playwright suite (<code>npm run test:e2e</code>) is not part of <code>make test</code>.</p>
-<p><strong>GPU.</strong> Some Linux GPUs render the Chromium surface as speckled garbage, or crash Electron's GPU process on launch. <code>make dev</code> therefore sets <code>WORKSPACER_DISABLE_GPU=1</code> by default, which calls <code>disableHardwareAcceleration()</code> and adds <code>--disable-gpu-compositing</code>. Run <code>make dev WORKSPACER_DISABLE_GPU=0</code> to test real-GPU paths. None of this applies to the native app, which has no Chromium in it.</p>
-<h3>who spawns what</h3>
-<p>Electron main supervises two children:</p>
-<ul>
-<li><code>claudemonDaemon.ts</code> spawns <code>claudemon serve --hook-port 7890 --api-port 7891</code>.</li>
-<li><code>hubDaemon.ts</code> spawns <code>workspacer-rust … serve --hub-only --external-claudemon …</code>: the Rust hub as a control plane that borrows the engine Electron already started. Electron then registers its own desktop services with that hub.</li>
-</ul>
-<p>In dev the binaries come from <code>services/claudemon/target/release/claudemon</code> and <code>services/hub-rs/target/release/workspacer-rust</code>; packaged, from <code>&lt;resourcesPath&gt;/claudemon/</code> and <code>&lt;resourcesPath&gt;/hub/</code>. Before spawning, each supervisor probes the port's <code>/health</code>. A <em>healthy</em> service already there, such as a running <code>workspacer serve</code>, is <strong>adopted</strong>: no spawn, no supervision, never signaled on quit.</p>
-<p>Owned children restart with backoff (<code>RestartBackoff</code> in <code>lib/daemonUtils.ts</code>): one second, doubling to a thirty-second cap, giving up after ten consecutive failures, with the counter reset once a child has stayed up for a minute.</p>
-<h3>remote sharing</h3>
-<p>Sharing is a runtime toggle in the app. <code>WORKSPACER_REMOTE_SHARE=1</code> forces it on at launch (default bind <code>0.0.0.0:7895</code>), and <code>WORKSPACER_REMOTE_ADDR=host:port</code> overrides the bind address, which is worth pinning to a tailnet IP. Both variables are read by Electron's launcher, not by the hub. When the built web renderer is present the hub also serves it at <code>/app</code>, which is this same React interface in a browser.</p>
-<h3>one agent, one card</h3>
-<p>The Electron and web clients mirror their layout through a hub-owned shared document, last writer wins. Two helpers in <code>agentIdentity.ts</code> keep that from multiplying cards: <code>agentIdForSession(sessionId)</code> derives the card id from the session id, so every client produces the same one, and <code>dedupeBySessionId</code> collapses any cards that still share a session whenever a layout is taken in. The native app has no layout document and does not take part in this.</p>
+<div class="callout legacy"><strong>Removed.</strong> The Electron app (v0.170.0 was its final release) and its React renderer, which the hub also served as the <code>/app</code> browser client, have been deleted from the repository. Browsers use the hub's built-in <code>/remote</code> page and phones use <code>/m</code>. The native app imports what an Electron install left on disk. Docs for people still running the last Electron release are on the <a href="docs-electron.html">Electron app docs</a> page.</div>
     </section>
 
     <div class="foot">work{spacer} :: build &amp; internals :: <a href="docs.html">operational docs →</a> :: <a href="enterprise.html#pilot" data-contact-open>contact</a></div>

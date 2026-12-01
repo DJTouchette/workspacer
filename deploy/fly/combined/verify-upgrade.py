@@ -33,7 +33,7 @@ out = dict(hubHealth=status('http://127.0.0.1:7895/health'),
     workerHealth=status('http://127.0.0.1:7891/sessions'),
     cloudState=machine['state'], tokenOwner=s.st_uid, tokenMode=oct(stat.S_IMODE(s.st_mode)),
     hubCanReadPowerToken=can_read(10002), workerCanReadPowerToken=can_read(10001),
-    appUrl='https://'+approval['expectedDnsName']+'/app/',
+    remoteUrl='https://'+approval['expectedDnsName']+'/remote',
     mobileUrl='https://'+approval['expectedDnsName']+'/m', idle=json.loads(idle.stdout))
 print(json.dumps(out, indent=2))
 assert out['hubCanReadPowerToken'] and not out['workerCanReadPowerToken']

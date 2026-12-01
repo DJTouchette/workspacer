@@ -67,13 +67,5 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-[features]
-test-support = []
-
-[[example]]
-name = "hub_contract_fixture"
-path = "examples/hub_contract_fixture.rs"
-required-features = ["test-support"]
-
 [patch.crates-io]
 portable-pty = { path = "../../vendor/portable-pty" }

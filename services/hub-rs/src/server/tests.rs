@@ -5,13 +5,6 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 #[tokio::test]
 async fn browser_assets_preserve_public_shell_and_operator_entry_split() {
     let root = tempfile::tempdir().unwrap();
-    let web = root.path().join("web");
-    std::fs::create_dir(&web).unwrap();
-    std::fs::write(web.join("index.html"), "<main>full renderer</main>").unwrap();
-    std::fs::write(web.join("app.js"), "window.fixture=true").unwrap();
-    std::fs::write(root.path().join("private.txt"), "not public").unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(root.path().join("private.txt"), web.join("escape.txt")).unwrap();
     let tokens = root.path().join("tokens.json");
     let view = crate::auth::mint(&tokens, crate::auth::Scope::View, "viewer").unwrap();
     let operator = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "operator").unwrap();
@@ -30,7 +23,6 @@ async fn browser_assets_preserve_public_shell_and_operator_entry_split() {
             "owner-key".into(),
             Some(tokens),
             None,
-            Some(web),
             policy::TrustedHosts::default(),
         )
         .await
@@ -43,7 +35,7 @@ async fn browser_assets_preserve_public_shell_and_operator_entry_split() {
     let worker = client.get(format!("{base}/sw.js")).send().await.unwrap();
     assert_eq!(worker.headers()["service-worker-allowed"], "/");
     assert_eq!(worker.headers()["cache-control"], "no-cache");
-    for path in ["/remote", "/app/"] {
+    for path in ["/remote"] {
         assert_eq!(
             client
                 .get(format!("{base}{path}"))
@@ -84,34 +76,19 @@ async fn browser_assets_preserve_public_shell_and_operator_entry_split() {
             401
         );
     }
-    assert_eq!(
-        client
-            .get(format!("{base}/app/app.js"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
-    assert_eq!(
-        client
-            .get(format!("{base}/app/%2e%2e%2fprivate.txt"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        404
-    );
-    #[cfg(unix)]
-    assert_eq!(
-        client
-            .get(format!("{base}/app/escape.txt"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        404
-    );
+    // The full web client (/app) was removed with the Electron app.
+    for path in ["/app", "/app/", "/app/index.html"] {
+        assert_eq!(
+            client
+                .get(format!("{base}{path}"))
+                .bearer_auth(&operator.token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+    }
     assert_eq!(
         client
             .get(format!("{base}/m"))
@@ -140,7 +117,6 @@ async fn wildcard_listener_uses_actual_socket_for_rebinding_and_declared_proxy_e
             listener,
             handle,
             "owner-key".into(),
-            None,
             None,
             None,
             policy::TrustedHosts::parse(&["node.ts.net".into()]).unwrap(),

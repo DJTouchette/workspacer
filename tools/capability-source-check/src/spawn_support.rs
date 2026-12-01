@@ -19,28 +19,11 @@ pub struct Side {
 pub struct Row {
     pub name: String,
     pub rust: Side,
-    pub desktop: Side,
-}
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Difference {
-    pub rust: String,
-    pub desktop: String,
-    pub reason: String,
-}
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Differences {
-    pub rust_only: BTreeMap<String, String>,
-    pub desktop_only: BTreeMap<String, String>,
-    pub semantics: BTreeMap<String, Difference>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Policy {
     pub cases: Vec<Row>,
-    pub mirrored_supported: Vec<String>,
-    pub differences: Differences,
 }
 fn set(values: impl IntoIterator<Item = String>) -> BTreeSet<String> {
     values.into_iter().collect()
@@ -52,77 +35,23 @@ pub fn structure(policy: &Policy) -> Vec<String> {
         errors.push("support policy population collapsed or duplicated".into());
     }
     for row in &policy.cases {
-        if !row.rust.observed && !row.desktop.observed {
+        if !row.rust.observed {
             errors.push(format!("stale unobserved support row {}", row.name));
         }
-        for (label, side) in [("rust", &row.rust), ("desktop", &row.desktop)] {
-            let kind = match side.disposition.as_str() {
-                "supported" => "implementation",
-                "refused" => "refusal",
-                "host-derived" => "host-value",
-                "ignored" => "compatibility-policy",
-                _ => "invalid",
-            };
-            if kind == "invalid"
-                || side.evidence_kind != kind
-                || side.reason.trim().is_empty()
-                || side.evidence.is_empty()
-            {
-                errors.push(format!("unreviewed {label} disposition {}", row.name));
-            }
-        }
-    }
-    let mirrored = set(policy
-        .cases
-        .iter()
-        .filter(|r| r.rust.disposition == "supported" && r.desktop.disposition == "supported")
-        .map(|r| r.name.clone()));
-    if mirrored != set(policy.mirrored_supported.clone())
-        || policy.mirrored_supported.len() != mirrored.len()
-    {
-        errors.push("mirrored supported intersection drifted".into());
-    }
-    for (label, actual, declared) in [
-        (
-            "rust-only",
-            set(policy
-                .cases
-                .iter()
-                .filter(|r| r.rust.observed && !r.desktop.observed)
-                .map(|r| r.name.clone())),
-            &policy.differences.rust_only,
-        ),
-        (
-            "desktop-only",
-            set(policy
-                .cases
-                .iter()
-                .filter(|r| r.desktop.observed && !r.rust.observed)
-                .map(|r| r.name.clone())),
-            &policy.differences.desktop_only,
-        ),
-    ] {
-        if actual != set(declared.keys().cloned()) || declared.values().any(|r| r.trim().is_empty())
+        let side = &row.rust;
+        let kind = match side.disposition.as_str() {
+            "supported" => "implementation",
+            "refused" => "refusal",
+            "host-derived" => "host-value",
+            "ignored" => "compatibility-policy",
+            _ => "invalid",
+        };
+        if kind == "invalid"
+            || side.evidence_kind != kind
+            || side.reason.trim().is_empty()
+            || side.evidence.is_empty()
         {
-            errors.push(format!("stale or missing {label} support explanation"));
-        }
-    }
-    let mismatched = set(policy
-        .cases
-        .iter()
-        .filter(|r| r.rust.disposition != r.desktop.disposition)
-        .map(|r| r.name.clone()));
-    if mismatched != set(policy.differences.semantics.keys().cloned()) {
-        errors.push("stale or missing semantic support difference".into());
-    }
-    for row in &policy.cases {
-        if let Some(reason) = policy.differences.semantics.get(&row.name) {
-            if reason.rust != row.rust.disposition
-                || reason.desktop != row.desktop.disposition
-                || reason.reason.trim().is_empty()
-            {
-                errors.push(format!("contradictory support difference {}", row.name));
-            }
+            errors.push(format!("unreviewed rust disposition {}", row.name));
         }
     }
     errors

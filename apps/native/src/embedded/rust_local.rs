@@ -137,7 +137,6 @@ pub(super) async fn run(
         saved_mcp_port.or(options.preferred_mcp_port),
         "MCP",
     ));
-    hub_options.webapp_dir = webapp_directory();
     hub_options.trusted_hosts_file = Some(options.config_dir.join("hub-trusted-hosts"));
     hub_options.config_dir = Some(options.config_dir);
     hub_options.peers_file = hub_options
@@ -213,22 +212,6 @@ pub(super) async fn run(
 }
 
 /// The MCP facade's port in the desktop app and `workspacer serve`.
-/// The full web client (`/app`), when one is installed: the folder named by
-/// `WORKSPACER_WEBAPP_DIR`, else a `web` folder beside the app's binary. The
-/// app's own packages do not carry it; without it `/app` explains where to
-/// get it and `/m` keeps working.
-fn webapp_directory() -> Option<PathBuf> {
-    let has_entry = |dir: &PathBuf| dir.join("index.html").is_file();
-    std::env::var_os("WORKSPACER_WEBAPP_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            let binary = std::env::current_exe().ok()?.canonicalize().ok()?;
-            Some(binary.parent()?.join("web"))
-        })
-        .filter(has_entry)
-}
-
 pub const DEFAULT_MCP_PORT: u16 = 7897;
 pub const DEFAULT_HUB_PORT: u16 = 7895;
 

@@ -8,7 +8,6 @@ related_paths:
   - "services/hub/internal/capspec/composition.go"
   - "services/hub/internal/authtoken/authtoken.go"
   - "services/hub/cmd/brain/handlers.go"
-  - "apps/desktop/src/main/services/hubCapabilities.ts"
   - "contracts/README.md"
 owner: Damien Touchette
 last_reviewed: 2026-09-26
@@ -82,7 +81,7 @@ background events.
 ## Shared desktop/headless service
 
 Add owner-service methods to `contracts/desktop-service-methods.json`, then run
-`node scripts/gen-desktop-services.mjs` from `apps/desktop`. Keep the native
+the Rust owner checks that read it (`services/hub-rs/src/auth.rs`). Keep the native
 service, headless dispatcher and renderer mapping aligned, and run the
 companion integration checks described in
 [headless desktop services](../modules/headless-desktop-services.md). Generated

@@ -757,34 +757,7 @@ mod tests {
         assert!(log_rows("abc\0s\0notanumber\n\0empty hash\01700000000\n").is_empty());
     }
     #[test]
-    fn real_command_prefix_and_diff_family_match_desktop_twin() {
-        let source = include_str!("../../../../../apps/desktop/src/main/lib/gitExec.ts");
-        let strings = |start: &str, end: &str| -> std::collections::BTreeSet<String> {
-            source
-                .split_once(start)
-                .unwrap()
-                .1
-                .split_once(end)
-                .unwrap()
-                .0
-                .lines()
-                .filter_map(|line| {
-                    line.trim()
-                        .trim_end_matches(',')
-                        .strip_prefix('\'')
-                        .and_then(|s| s.strip_suffix('\''))
-                        .map(str::to_owned)
-                })
-                .collect()
-        };
-        assert_eq!(
-            strings("export const GIT_NO_EXEC_KEYS: readonly string[] = [", "]"),
-            GIT_NO_EXEC.iter().map(|s| s.to_string()).collect()
-        );
-        assert_eq!(
-            strings("const DIFF_FAMILY = new Set([", "])"),
-            DIFF_FAMILY.iter().map(|s| s.to_string()).collect()
-        );
+    fn real_command_prefix_applies_to_the_diff_family() {
         for subcommand in DIFF_FAMILY.iter().copied().chain(["status", "rev-parse"]) {
             let incoming = args(&["-c", "core.quotepath=false", subcommand, "fixture-argument"]);
             let cmd = command(Path::new("fixture-cwd"), &incoming);

@@ -2,11 +2,8 @@
 title: Configuration (two writer implementations)
 tags: [config, settings, defaults, concurrency, mtime-gate, config-lock, wholesale]
 related_paths:
-  - "apps/desktop/src/main/services/configService.ts"
   - "services/hub/cmd/brain/config.go"
   - "services/hub/cmd/brain/config_defaults.json"
-  - "apps/desktop/src/main/services/configDefaults.generated.ts"
-  - "apps/desktop/scripts/gen-config-defaults.mjs"
 owner: Damien Touchette
 last_reviewed: 2026-09-26
 ---
@@ -15,9 +12,11 @@ last_reviewed: 2026-09-26
 
 ## Sources and ownership
 
-`config.yaml` has two active writer implementations: TypeScript
-`apps/desktop/src/main/services/configService.ts` inside Electron and Rust
-`services/hub-rs/src/services/shell/config.rs` inside the standalone or embedded backend.
+`config.yaml` has one writer in this repository: Rust
+`services/hub-rs/src/services/shell/config.rs` inside the standalone or embedded
+backend. The deleted Electron app had a TypeScript writer (`configService.ts`);
+an installed Electron 0.170.0 can still write the same file, which is why the
+lock contract (`contracts/config-lock.json`) keeps its parameters.
 The private Node companion has been removed. Go
 `services/hub/cmd/brain/config.go` remains a reference during the retirement audit;
 it is no longer the default backend. “Two writers” does not mean exactly two
@@ -139,10 +138,9 @@ than synchronously writing YAML on every pointer movement.
 
 Generated defaults, keybinding presets, project identity and manager selections
 have distinct shared contracts. Run the relevant loaders rather than assuming
-one successful config-service test covers every mirror. From `apps/desktop`,
-`npx vitest run src/main/services/configService.test.ts` exercises the TS writer;
-from the repository root, `cargo test --manifest-path services/hub-rs/Cargo.toml
---test config` exercises its Rust counterpart, and the library's
+one successful config-service test covers every mirror. From the repository
+root, `cargo test --manifest-path services/hub-rs/Cargo.toml --test config`
+exercises the Rust writer, and the library's
 `services::shell::config` tests cover write failure and concurrent-save seams.
 Source-changing work also needs generator drift/type checks and
 renderer patch/save tests.

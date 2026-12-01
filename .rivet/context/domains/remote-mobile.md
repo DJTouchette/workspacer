@@ -20,19 +20,15 @@ last_reviewed: 2026-11-14
 ## Surfaces and authentication
 
 The Rust hub (`services/hub-rs/src/server.rs`, `server/web.rs`) serves
-authenticated `/bus`, HTTP-guarded `/remote`, public `/m` and PWA assets, and
-the separately built full web client at `/app` when a web directory is
-configured. `remote.html`, `mobile.html` and `sw.js` under
+authenticated `/bus`, HTTP-guarded `/remote`, public `/m` and PWA assets.
+`remote.html`, `mobile.html` and `sw.js` under
 `services/hub-rs/assets/web/` are compiled into the hub binary; rebuild the hub
 (or the native app, which embeds it) to update them. The Go hub that used to
 serve these is retired.
 
-`/app` availability differs by host. `workspacer serve` from the server bundle
-serves it from the bundled `web/` directory. The native app's packages do not
-include the web client: its embedded hub serves `/app` only when
-`WORKSPACER_WEBAPP_DIR` or a `web` folder beside the binary holds a built
-client (`webapp_directory` in `apps/native/src/embedded/rust_local.rs`). Without
-one, `/app` returns 404 with an explanation and `/m` still works.
+The full web client that used to be served at `/app` (the Electron renderer)
+has been deleted with the Electron app; `/app` is no longer a route, and the
+hub takes no web-directory option.
 
 In the native app, sharing is set up from Settings → Remote: Tailscale Serve
 in front of the hub's loopback port, plus pairing links per access level. The
@@ -116,19 +112,17 @@ is claimed by a mock/browser test.
 
 ## Desktop and test ownership
 
-This section describes the deprecated Electron app. Desktop full-client mode skips local daemon startup and uses a selected server;
-workers-only pairing preserves local ownership. Corrupt/missing sidecar input
-falls back to local mode at boot; a later connection failure does not authorize
-an unrelated local stack. See [desktop connection mode](desktop-remote-client-mode.md).
 
 Parentwatch is enabled through `WORKSPACER_PARENT_PID`; both parent liveness and
 stdin EOF paths matter. Scratch test launchers must set process ownership and
 isolate persistent paths deliberately. Shared layout uses its own revision
 contract, not config.yaml's writer locking.
 
-`apps/desktop/tests/e2e/mobileClient.test.ts` boots a newly built real hub and
-fake capability provider, then drives phone-sized Chromium. It verifies client
-UI/actions, not live provider behavior, real phone OS suspension or Web Push.
+The Playwright phone-client suite (`mobileClient.test.ts`, which booted a real
+hub and fake capability provider and drove phone-sized Chromium) was deleted
+with the Electron app; `/m` has no browser-driven test in the repository now.
+Such a suite verifies client UI/actions, not live provider behavior, real phone
+OS suspension or Web Push.
 Keep sparse/headless fixtures in scope; rich desktop rows alone cannot validate
 all conversation fallback behavior. Audit execution evidence lives in
 [the review ledger](../../../docs/reviews/workspacer-rivet-audit.md).
@@ -227,10 +221,9 @@ cache-first. `push.js` calls `registration.update()` whenever the socket opens
 days); the worker installs only if the whole shell precached, and `main.js`
 reloads into it the next time the page is hidden with no draft in progress.
 
-Tests: `apps/desktop/tests/e2e/mobileNext.test.ts` with
-`fixtures/mobileNextHub.ts` (real hub + fake provider shaped like the Rust
-hub's sparse rows; native-settings.json planted in the scratch config home).
-`WKS_MNEXT_SHOTS=<dir>` captures the 390×844@2x screenshot set.
+Tests: `scripts/check-mobile-next-assets.mjs`, `scripts/test-mobile-next-fleet.mjs`
+and `scripts/test-mobile-next-bus.mjs` (in `make check-hub-rust-assets`). The
+Playwright suite that drove it in a browser was deleted with the Electron app.
 
 Class-name hazard: the CSS is global; generic class names collide (a `.other`
 input rule once resized the island's `.mchip.other`). Prefer specific names.

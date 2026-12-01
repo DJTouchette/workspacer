@@ -1,5 +1,6 @@
-//! Independent Rust twin of contractsVocabulary.test.ts. Runtime reads deliberately
-//! discover new/deleted corpus files on every cargo test invocation.
+//! The corpus vocabulary guard (its TypeScript twin retired with the Electron
+//! app). Runtime reads deliberately discover new/deleted corpus files on every
+//! cargo test invocation.
 #[path = "support/repo.rs"]
 mod repo;
 use serde_json::{Value, json};
@@ -423,34 +424,13 @@ fn vocabulary_mutation_battery() {
     assert_eq!(exercised, CHECKS.iter().copied().collect());
 }
 #[test]
-fn independent_typescript_twin_and_active_path_loaders_exist() {
-    let source = fs::read_to_string(
-        root().join("apps/desktop/src/main/services/contractsVocabulary.test.ts"),
-    )
-    .unwrap();
-    for id in CHECKS {
-        assert!(
-            source.contains(&format!("[{id}]")),
-            "TypeScript twin lost {id}"
-        );
-    }
-    for (file, needle) in [
-        (
-            "services/hub-rs/tests/files.rs",
-            "fn shared_active_path_contract(",
-        ),
-        (
-            "apps/desktop/src/main/lib/pathConfinement.test.ts",
-            "describe('active path contract'",
-        ),
-    ] {
-        assert!(
-            fs::read_to_string(root().join(file))
-                .unwrap()
-                .contains(needle),
-            "missing active loader {file}::{needle}"
-        );
-    }
+fn active_path_loader_exists() {
+    assert!(
+        fs::read_to_string(root().join("services/hub-rs/tests/files.rs"))
+            .unwrap()
+            .contains("fn shared_active_path_contract("),
+        "missing active loader services/hub-rs/tests/files.rs::shared_active_path_contract"
+    );
 }
 #[test]
 fn declared_block_loaders_resolve_to_real_test_sources() {
@@ -557,15 +537,25 @@ fn retired_go_block_loaders_have_sealed_provenance_and_live_replacements() {
         assert!(!declared.contains(&loader));
         let retained = strings(&row["retainedLoaders"]);
         assert!(retained.len() >= 2);
+        let mut live = 0;
         for entry in retained {
-            assert!(declared.contains(&entry), "lost retained loader {entry}");
             let (path, needle) = entry.split_once("::").unwrap();
             assert!(!path.starts_with("services/hub/"));
+            // The TypeScript loaders retired with the Electron app; the sealed
+            // record keeps naming them, and they must not come back undeclared.
+            if path.starts_with("apps/desktop/") {
+                assert!(!declared.contains(&entry), "retired loader {entry}");
+                assert!(!root().join(path).exists(), "retired loader {entry}");
+                continue;
+            }
+            assert!(declared.contains(&entry), "lost retained loader {entry}");
             assert!(
                 fs::read_to_string(root().join(path))
                     .unwrap()
                     .contains(needle)
             );
+            live += 1;
         }
+        assert!(live >= 1, "{fixture}/{block} has no live retained loader");
     }
 }

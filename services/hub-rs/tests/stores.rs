@@ -545,16 +545,15 @@ fn saved_boot_documents_report_exact_removed_fields_and_keep_usable_records() {
 }
 
 #[test]
-fn restore_field_lists_stay_in_agreement_with_desktop_and_drive_real_scrubbing() {
+fn restore_field_lists_drive_real_scrubbing() {
     use workspacer_hub::services::shell::layout::scrub_saved_document;
-    let desktop = include_str!("../../../apps/desktop/src/main/lib/bootDocumentScrub.ts");
     let rust = include_str!("../src/services/shell/layout.rs")
         .split("#[cfg(test)]")
         .next()
         .unwrap();
     let arrays = regex::Regex::new(r"(?s)for key in \[(.*?)\]").unwrap();
     let quoted = regex::Regex::new(r#"["']([A-Za-z][A-Za-z0-9]*)["']"#).unwrap();
-    let rust_lists: Vec<Vec<String>> = arrays
+    let lists: Vec<Vec<String>> = arrays
         .captures_iter(rust)
         .map(|capture| {
             quoted
@@ -563,31 +562,9 @@ fn restore_field_lists_stay_in_agreement_with_desktop_and_drive_real_scrubbing()
                 .collect()
         })
         .collect();
-    assert_eq!(
-        rust_lists.len(),
-        2,
-        "review structural scrub field declarations"
-    );
-    let mut lists = Vec::new();
-    for (index, name, minimum) in [
-        (0, "SPAWN_ESCALATION_KEYS", 5),
-        (1, "PANE_ESCALATION_KEYS", 3),
-    ] {
-        let fields = desktop
-            .split_once(&format!("export const {name} = ["))
-            .unwrap()
-            .1
-            .split_once(']')
-            .unwrap()
-            .0;
-        let fields: Vec<String> = quoted
-            .captures_iter(fields)
-            .map(|field| field[1].to_owned())
-            .collect();
-        assert!(fields.len() >= minimum);
-        assert_eq!(rust_lists[index], fields, "{name}");
-        lists.push(fields);
-    }
+    assert_eq!(lists.len(), 2, "review structural scrub field declarations");
+    // Spawn escalation keys on the agent, pane escalation keys on its panes.
+    assert!(lists[0].len() >= 5 && lists[1].len() >= 3);
     let mut agent = json!({"id":"kept","tabs":[{"panes":[{"id":"pane"}]}]});
     for key in &lists[0] {
         agent[key] = Value::Null;

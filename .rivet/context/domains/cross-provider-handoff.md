@@ -2,17 +2,6 @@
 title: Cross-provider agent handoff (brief authoring + successor spawn)
 tags: [handoff, cross-provider, claudemon, tui, agent-spawn, session]
 related_paths:
-  - "apps/desktop/src/main/services/agentHandoff.ts"
-  - "apps/desktop/src/main/services/claudemonSessionClient.ts"
-  - "apps/desktop/src/main/ipc.ts"
-  - "apps/desktop/src/main/preload.ts"
-  - "apps/desktop/src/main/shared/ipcChannels.ts"
-  - "apps/desktop/src/main/services/hubCapabilities.ts"
-  - "apps/desktop/src/renderer/src/App.tsx"
-  - "apps/desktop/src/renderer/src/panes/ClaudePane.tsx"
-  - "apps/desktop/src/renderer/src/lib/watchBus.ts"
-  - "apps/desktop/src/renderer/src/components/claude/ConversationEmptyState.tsx"
-  - "apps/desktop/src/renderer/src/backend/webBackend.ts"
   - "services/hub-rs/src/services/sessions/live_controls/handoff.rs"
   - "services/hub-rs/src/services/sessions/live_controls/summary.rs"
   - "services/hub-rs/src/services/shell/provider_utilities/completion.rs"
@@ -21,7 +10,6 @@ related_paths:
   - "apps/native/src/controller.rs"
   - "apps/native/src/ui/launch/handoff.rs"
   - "apps/native/src/dev/fixture_hub.rs"
-  - "apps/desktop/src/renderer/src/components/claude/HandoffDialog.tsx"
   - "services/claudemon/src/session/handoff.rs"
   - "services/claudemon/src/daemon/api/handoff.rs"
   - "apps/tui/src/claudemon.rs"
@@ -78,7 +66,7 @@ another; do not treat these filenames as immutable request identities.
 
 ## Agent-authored brief
 
-Desktop `apps/desktop/src/main/services/agentHandoff.ts` and the Rust hub's
+The deleted Electron app's `agentHandoff.ts` and the Rust hub's
 `services/hub-rs/src/services/sessions/live_controls/handoff.rs` (dispatched from
 `live_controls.rs`; the Go `agenthandoff.go` is historical) both ask the source
 to write a six-part brief and poll for up to 150 seconds at one-second intervals. Sending failure

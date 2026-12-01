@@ -2,11 +2,7 @@
 title: Agent spawning and ordinary-agent collaboration
 tags: [spawn, agents, providers, ipc, hub-bus, federation, skills, facade]
 related_paths:
-  - "apps/desktop/src/main/services/managedSpawn.ts"
-  - "apps/desktop/src/main/services/claudeSpawn.ts"
-  - "apps/desktop/src/main/services/agentSkillPlugins.ts"
   - "services/hub-rs/src/services/launch/launch_instructions.rs"
-  - "apps/desktop/src/main/services/claudeSessionStore.ts"
   - "services/hub/cmd/brain/handlers.go"
   - "services/hub/cmd/brain/agent_collaboration_skills.go"
 owner: Damien Touchette
@@ -44,13 +40,14 @@ with duplicate stopped observations retrying a failed persistent revocation.
 ## Per-session agent skills (ordinary and manager)
 
 Workspacer's own skills ship as two Claude-Code-layout plugins generated from
-`apps/desktop/assets/skills` (membership and instruction phrases in
+`services/hub-rs/assets/skills` (membership and instruction phrases in
 `assets/skills/plugins.json`): `workspacer` (spawn-agent, project-brief,
 scheduled-jobs, workspacer-response-cards) for ordinary agents and
 `workspacer-fleet` (standup, checkpoint, handoff, response cards) for Fleet
-Managers. `gen-agent-skill-plugins.mjs` (desktop) and
-`scripts/generate-rust-launch-assets.py` (hub-rs) build byte-identical bundles;
-`check:agent-skill-plugins` pins TS/Rust parity and the compiled launcher.
+Managers. `scripts/generate-rust-launch-assets.py` bundles them, with the Fleet
+Manager doctrine from `services/hub-rs/assets/manager-doctrine.md`, into
+`services/hub-rs/assets/launch-instructions.json`; `make check-hub-rust-assets`
+fails when the bundle is stale.
 
 Each launch writes the bundle once to a content-addressed
 `~/.workspacer/agent-skills/<version>/` (atomic, symlink-refusing, restores

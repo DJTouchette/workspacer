@@ -8,6 +8,14 @@ TUI (`apps/tui`, which adopts the kernel early) and the wire contracts
 and its renderer (served as `/app`) are being retired. Nothing here keeps a
 bus name alive for them.
 
+> **Status update (2026-12):** the Electron app (`apps/desktop`, final release
+> v0.170.0) and its `/app` web client have been deleted. Browsers and phones use
+> the hub's built-in `/remote` and `/m` pages. The hub no longer serves `/app`
+> or takes `--webapp-dir`; the agent skills and the Fleet Manager doctrine now
+> live in `services/hub-rs/assets/` (`skills/`, `manager-doctrine.md`); and the
+> contracts lost their TypeScript loaders. References below to the Electron app
+> describe the plan as it was written.
+
 This is light DDD. We want two things:
 
 1. **One ubiquitous language.** Each concept has one name, used the same way
@@ -444,9 +452,11 @@ Decisions taken on the way:
 - The hub protocol is now versioned (`protocol::HUB_PROTOCOL`, 2): peers and
   Nodes of another protocol are refused with a logged, user-visible reason
   (`docs/hub-federation.md`, decision 4).
-- `assets/launch-instructions.json` is generated from the frozen Electron
-  app (`managerDoctrine.ts`) and still mentions `list_dispatches`; its
-  generator check was already stale.
+- `assets/launch-instructions.json` was generated from the frozen Electron
+  app (`managerDoctrine.ts`) and still mentioned `list_dispatches`. Since the
+  Electron deletion it is generated from `assets/skills/` and
+  `assets/manager-doctrine.md`, and the doctrine no longer names either
+  removed tool.
 
 ### 5b. Deletions (Electron-only)
 

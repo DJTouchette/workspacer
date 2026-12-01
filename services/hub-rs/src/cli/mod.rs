@@ -121,8 +121,6 @@ pub struct ServeArgs {
     #[arg(long, value_delimiter = ',')]
     pub trusted_host: Vec<String>,
     #[arg(long,value_parser=clap::builder::OsStringValueParser::new().map(PathBuf::from))]
-    pub webapp_dir: Option<PathBuf>,
-    #[arg(long,value_parser=clap::builder::OsStringValueParser::new().map(PathBuf::from))]
     pub push_dir: Option<PathBuf>,
     #[arg(long)]
     pub data_dir: Option<PathBuf>,
@@ -164,7 +162,6 @@ impl Default for ServeArgs {
             sidecar_node: None,
             plugin_origin: None,
             trusted_host: Vec::new(),
-            webapp_dir: None,
             push_dir: None,
             data_dir: None,
             home_dir: None,

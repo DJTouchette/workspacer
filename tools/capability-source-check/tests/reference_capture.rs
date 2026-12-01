@@ -17,7 +17,7 @@ impl Fixture {
         for file in [
             "tools/capability-source-check/go-reference.json",
             "tools/capability-source-check/go-reference-provenance.json",
-            "apps/desktop/tests/fixtures/capability-parameter-vocabulary.json",
+            "tools/capability-source-check/capability-parameter-vocabulary.json",
         ] {
             write(&path, file, &std::fs::read(actual.join(file)).unwrap());
         }
@@ -129,10 +129,21 @@ fn captured_mode_still_requires_live_vocabulary_and_current_rust_owners() {
     let fixture = Fixture::new();
     let reference = original();
     let report = report(&reference);
+    write(
+        &fixture.0,
+        "tools/capability-source-check/capability-parameter-vocabulary.json",
+        b"{}",
+    );
+    assert!(
+        reference
+            .check(&fixture.0, &report)
+            .iter()
+            .any(|e| e.contains("live vocabulary changed without review"))
+    );
     std::fs::remove_file(
         fixture
             .0
-            .join("apps/desktop/tests/fixtures/capability-parameter-vocabulary.json"),
+            .join("tools/capability-source-check/capability-parameter-vocabulary.json"),
     )
     .unwrap();
     assert!(
@@ -167,12 +178,8 @@ fn explicit_historical_verification_refuses_unpinned_or_incomplete_checkout() {
             .iter()
             .any(|e| e.contains("Go reference unavailable"))
     );
-    std::fs::remove_file(
-        fixture
-            .0
-            .join("apps/desktop/tests/fixtures/capability-parameter-vocabulary.json"),
-    )
-    .unwrap();
+    // The pinned checkout must carry the vocabulary at its captured (Electron
+    // fixture) path; the live copy does not stand in for it.
     assert!(
         reference
             .verify_historical(&fixture.0, &fixture.0)

@@ -2,10 +2,6 @@
 #
 #   apps/native       GPUI client (Rust/cargo)  — the app: what `make dev`,
 #                                                 `make package` and releases build
-#   apps/desktop      Electron app (npm)        — deprecated (last release
-#                                                 v0.170.0); its renderer is still
-#                                                 the /app web client. Reach it
-#                                                 through the *-desktop targets.
 #   apps/tui          wks-tui (Rust/cargo)      — the terminal client
 #   services/claudemon  Claude session daemon (Rust/cargo)
 #   services/hub-rs     shared Rust backend and standalone launcher
@@ -16,7 +12,6 @@
 # Each component also builds on its own from its directory; these targets just
 # delegate so you have one entry point from the repo root.
 
-DESKTOP   := apps/desktop
 TUI       := apps/tui
 NATIVE    := apps/native
 CLAUDEMON := services/claudemon
@@ -24,10 +19,10 @@ HUB       := services/hub
 HUB_RUST  := services/hub-rs
 KERNEL    := crates/workspacer-kernel
 
-.PHONY: dev dev-desktop dev-share dev-tui run-tui install install-native install-desktop \
-        build build-desktop build-hub build-claudemon build-tui \
-        build-cli test test-desktop test-hub test-tui test-claudemon test-kernel test-routing-harness \
-        claudemon-routes docs-drift package package-native package-desktop clean \
+.PHONY: dev dev-tui run-tui install install-native \
+        build build-hub build-claudemon build-tui \
+        build-cli test test-hub test-tui test-claudemon test-kernel test-routing-harness \
+        claudemon-routes docs-drift package package-native clean \
         dev-native run-native build-native test-native \
         dev-native-local run-native-local build-native-local bench-native-switch \
         package-native-linux package-native-macos package-native-windows check-version \
@@ -37,28 +32,6 @@ KERNEL    := crates/workspacer-kernel
 ##      Same as `make dev-native-local`; nothing else has to be running.
 ##      ARGS="--keep-running" minimizes the window on close.
 dev: dev-native-local
-
-## dev-desktop: run the deprecated Electron app in dev mode (Vite + Electron).
-##              Needs `make install-desktop` first. Remote sharing is a runtime
-##              toggle there (Remote control → Start sharing); use
-##              `make dev-share` to force it on at launch instead.
-##
-## GPU is disabled by default in dev: Electron's GPU process segfaults 3x per
-## launch in Mesa's libgallium (observed on Arch, Mesa 26.1.x, Wayland) before
-## Chromium falls back to SwiftShader anyway — the crash-loop plus coredump
-## processing is a big part of slow boots. This jumps straight to the fallback.
-## Re-enable with `make dev-desktop WORKSPACER_DISABLE_GPU=0` to test real-GPU paths.
-WORKSPACER_DISABLE_GPU ?= 1
-dev-desktop:
-	cd $(DESKTOP) && WORKSPACER_DISABLE_GPU=$(WORKSPACER_DISABLE_GPU) npm run dev
-
-## dev-share: launches the ELECTRON dev loop (`dev-desktop`), not the native
-##            app, with remote sharing forced on at launch, for testing the
-##            web/bridged client without flipping the UI toggle. It works by
-##            setting WORKSPACER_REMOTE_SHARE=1, which only the Electron host reads.
-dev-share:
-	@echo "dev-share: starting the Electron dev loop (apps/desktop) with remote sharing forced on"
-	cd $(DESKTOP) && WORKSPACER_DISABLE_GPU=$(WORKSPACER_DISABLE_GPU) npm run dev:share
 
 ## dev-tui: run wks-tui (debug); builds the Rust services first. The TUI
 ##          defaults to the hub bus (auto-starting the Rust backend); pass
@@ -102,7 +75,7 @@ build-native-local: build-native
 
 ## package: build the native app's download for this OS into
 ##          apps/native/target/package/ (Linux tar.gz, macOS .dmg, Windows
-##          installer). The Electron installers are `make package-desktop`.
+##          installer).
 package: package-native
 
 package-native:
@@ -128,7 +101,7 @@ package-native-macos:
 package-native-windows: build-native build-rust-backend
 	node $(NATIVE)/scripts/package-windows.mjs
 
-## check-version: VERSION and apps/desktop/package.json must agree.
+## check-version: VERSION must hold a single release version.
 check-version:
 	node scripts/check-version.mjs
 
@@ -178,16 +151,8 @@ install-native:
 	(cd $(INSTALL_STAGE)/workspacer-*-linux-* && ./install.sh); \
 	rm -rf $(INSTALL_STAGE)
 
-## install-desktop: install the Electron app's JS dependencies (needed by
-##          dev-desktop, build-desktop, test-desktop and package-desktop).
-install-desktop:
-	cd $(DESKTOP) && npm install
-
 ## build: build every component
-build: build-hub build-claudemon build-desktop build-tui build-native
-
-build-desktop:
-	cd $(DESKTOP) && npm run build
+build: build-hub build-claudemon build-tui build-native
 
 build-hub: build-rust-backend
 
@@ -226,26 +191,12 @@ check-hub-capability-parameters:
 check-hub-rust-windows-platform:
 	cargo check --manifest-path tools/windows-contract-check/Cargo.toml --target x86_64-pc-windows-gnu --tests
 
-.PHONY: check-store-yaml-parity
-check-store-yaml-parity:
-	@yaml_receipt=$$(mktemp); trap 'rm -f "$$yaml_receipt"' EXIT; \
-	if ! cargo test --locked --manifest-path $(HUB_RUST)/Cargo.toml --features test-support --test provider_parity actual_saved_timestamps_are_quoted_and_roundtrip -- --nocapture > "$$yaml_receipt"; then \
-	  cat "$$yaml_receipt"; exit 1; \
-	fi; \
-	node apps/desktop/scripts/check-store-yaml-parity.mjs "$$yaml_receipt"
-
 .PHONY: check-hub-rust-assets
 check-hub-rust-assets:
 	node scripts/check-retained-plugin-assets.mjs
 	python3 scripts/mcp-catalog.py --check
 	python3 scripts/generate-rust-launch-assets.py --check
 	python3 scripts/test-generate-rust-launch-assets.py
-	node scripts/generate-rust-library-assets.mjs --check
-	node scripts/generate-rust-workflow-assets.mjs --check
-	node scripts/generate-rust-fleet-assets.mjs --check
-	node scripts/generate-rust-brief-fixtures.cjs --check
-	node scripts/generate-rust-asset-fixtures.cjs --check
-	node scripts/generate-rust-workflow-watcher-fixtures.cjs --check
 	node scripts/generate-rust-brain-capabilities.cjs --check
 	python3 scripts/gen-mobile-tokens.py --check
 	python3 scripts/test-gen-mobile-tokens.py
@@ -267,10 +218,7 @@ build-tui:
 	cd $(TUI) && cargo build --release
 
 ## test: run all test suites
-test: test-desktop test-hub test-claudemon test-tui test-native test-kernel
-
-test-desktop:
-	cd $(DESKTOP) && npm test
+test: test-hub test-claudemon test-tui test-native test-kernel
 
 ## test-hub: shared Rust backend and standalone CLI.
 test-hub:
@@ -312,14 +260,9 @@ claudemon-routes:
 docs-drift:
 	bash scripts/check-doc-drift.sh
 
-## package-desktop: build daemons + produce the deprecated Electron installers
-##          (electron-builder, into apps/desktop/release/). Not part of a release.
-package-desktop:
-	cd $(DESKTOP) && npm run package
-
 ## clean: remove build artifacts across components
 clean:
-	rm -rf $(DESKTOP)/dist $(DESKTOP)/release
+	rm -rf release
 	rm -f $(HUB)/hub $(HUB)/hub.exe $(HUB)/mcp $(HUB)/mcp.exe $(HUB)/brain $(HUB)/brain.exe \
 	      $(HUB)/workspacer $(HUB)/workspacer.exe $(HUB)/claudemon $(HUB)/claudemon.exe
 	cd $(CLAUDEMON) && cargo clean
@@ -344,12 +287,6 @@ build-rust-backend:
 test-tui-rust-backend:
 	@test -n "$(WKS_RUST_BACKEND_BIN)" || (echo "Set WKS_RUST_BACKEND_BIN to an absolute built workspacer-rust executable" >&2; exit 1)
 	WKS_RUST_BACKEND_BIN="$(WKS_RUST_BACKEND_BIN)" cargo test --locked --manifest-path $(TUI)/Cargo.toml daemons::backend_smoke::real_rust_backend_calls_events_reconnect_and_owned_shutdown -- --ignored --exact --nocapture
-
-.PHONY: test-electron-ownership
-## test-electron-ownership: Linux/Xvfb ownership probe of an already-packaged Electron app.
-test-electron-ownership:
-	@test -n "$(WKS_ELECTRON_EXECUTABLE)" -a -n "$(WKS_ELECTRON_SMOKE_REPORT)" || (echo "Set absolute WKS_ELECTRON_EXECUTABLE and WKS_ELECTRON_SMOKE_REPORT paths" >&2; exit 1)
-	node apps/desktop/scripts/smoke-electron-ownership.mjs "$(WKS_ELECTRON_EXECUTABLE)" "$(WKS_ELECTRON_SMOKE_REPORT)"
 
 .PHONY: check-retained-plugin-assets
 check-retained-plugin-assets:

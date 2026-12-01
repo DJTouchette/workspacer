@@ -67,9 +67,7 @@ file and the icons from `packaging/icons/`.
 
 Node 22 is a packaging tool dependency. `scripts/resolve-nsis.mjs` finds the
 NSIS compiler: `MAKENSIS` if set, then `makensis` on `PATH`, then the standard
-install folders under Program Files, and only then the copy electron-builder
-downloads under `apps/desktop/node_modules`. GitHub's Windows runners ship
-NSIS, so CI needs no `node_modules`.
+install folders under Program Files. GitHub's Windows runners ship NSIS.
 The smoke test requires a disposable Windows user. It checks install/upgrade,
 payload hashes, the shortcut, installed standalone CLI, embedded backend readiness,
 joined shutdown and uninstall/data retention with Node absent from PATH. It does
@@ -446,14 +444,11 @@ Either way the current `config`, `hub` and `state.db` are first moved to a
 import in place fails, they are moved back and the app starts with the data it
 had. The backup folder is never deleted by the app.
 
-### The `/app` web client
+### Browser and phone clients
 
-The native packages do not include the full web client. The embedded hub
-serves it at `/app` only when `WORKSPACER_WEBAPP_DIR` names a folder with a
-built web client (`index.html`), or a `web` folder sits beside the binary.
-Without one, `/app` answers 404 with a short explanation of where to get it;
-the phone client at `/m` works either way. `workspacer serve` from the server
-bundle includes the web client.
+The embedded hub serves the browser client at `/remote` and the phone client at
+`/m`; both are compiled into it. The full `/app` web client was deleted with
+the Electron app.
 
 ## Remote access over Tailscale
 

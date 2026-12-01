@@ -825,7 +825,7 @@ fly machine status <machine_id> --app workspacer-node   # → stopped
 ```
 
 From here on the product path is the one to use: **Sleep** in the desktop app's
-remote-nodes strip, in `/app`, or in `/m`, which calls `nodes.sleep` on the hub.
+remote-nodes strip, in `/remote`, or in `/m`, which calls `nodes.sleep` on the hub.
 Both routes end the same way, and both leave the volume, so nothing on it is
 lost. Waking is a click; the machine boots in seconds.
 
@@ -1010,8 +1010,8 @@ Time it like a restart, not like a background task.
 
 ### D1b. The same deploy, from a release artifact instead of a compile
 
-Everything above compiles brain, workspacer, mcp, claudemon, `hub` and the /app
-web bundle on your laptop, every time. CI already built all of that — the
+Everything above compiles brain, workspacer, mcp, claudemon and `hub` on your
+laptop, every time. CI already built all of that — the
 `nightly` prerelease and every `v*` release carry
 `workspacer-server-linux-x64.tar.gz`, which holds exactly the files these two
 images install. `WKS_INSTALL=artifact` downloads that instead of rebuilding it.
@@ -1080,7 +1080,7 @@ source instead.
 
 **Mapping a box back to a commit, and a commit back to a release.** The stamp is
 installed at `/usr/local/share/workspacer/build-stamp` (the daemons) and, on the
-hub, `/usr/local/share/workspacer/build-stamp.hub` (`hub` + /app). Both are
+hub, `/usr/local/share/workspacer/build-stamp.hub` (`hub`). Both are
 printed by the entrypoint on **every boot**, so the usual case needs no shell on
 the machine at all:
 
@@ -1177,7 +1177,7 @@ tick.
 
 **The hub's pairing credential, `HUB_TOKEN`** (never expires). This is the
 expensive one, because every client is paired against it: the desktop app, the
-browser at `/app`, the phone at `/m`, every peer hub with a `peers.json` entry.
+browser at `/remote`, the phone at `/m`, every peer hub with a `peers.json` entry.
 Rotating it re-pairs all of them. Do it if the volume was exposed, or if you
 shared a volume snapshot, since the boot that minted the token also wrote it in
 cleartext into `/data/logs/boot.log` and snapshots copy that log.
@@ -1393,7 +1393,7 @@ end of this section.
   capabilities, the hub with `--brain-scope off`, and the health watchdog.
 - The doorbell answers `GET /health` with 200.
 - The hub's Host pins: 200 for the MagicDNS name, 200 for the name with a
-  `:8443` suffix, 403 for an unrelated host. `/m` is 200 unguarded, `/app/` is
+  `:8443` suffix, 403 for an unrelated host. `/m` is 200 unguarded, `/remote` is
   401 without a token and 200 with one, `/plugins/origin` advertises the 8443
   origin.
 - `nodes.json` loads and reports `1 node(s) registered … (1 wakeable)` with the
