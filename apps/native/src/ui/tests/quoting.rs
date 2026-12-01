@@ -151,7 +151,7 @@ fn a_reply_carries_its_quotes_and_shows_them_once_sent(cx: &mut TestAppContext) 
     // Accepted: the draft and the quotes it carried are spent, and the
     // message is in the transcript.
     let mut accepted = state("a");
-    accepted.receipt = Some(Receipt {
+    accepted.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::Send(sent.clone()),
@@ -210,7 +210,7 @@ fn a_refused_send_keeps_its_quotes(cx: &mut TestAppContext) {
         .expect("a quote alone is sent");
     assert_eq!(sent, "> beta\n\n");
     let mut refused = state("a");
-    refused.receipt = Some(Receipt {
+    refused.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::Send(sent),

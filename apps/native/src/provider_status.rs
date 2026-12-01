@@ -51,14 +51,14 @@ pub struct Hook {
 
 /// What the provider said about one message we sent, by its uuid.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Receipt {
+pub struct MessageReceipt {
     pub uuid: String,
     /// `queued`, `started`, `completed` or `cancelled`.
     pub state: String,
     pub at: Option<i64>,
 }
 
-impl Receipt {
+impl MessageReceipt {
     /// The words on the user's bubble.
     pub fn label(&self) -> Option<&'static str> {
         Some(match self.state.as_str() {
@@ -80,7 +80,7 @@ pub struct Status {
     /// The CLI's own `on`, `off` or `cooldown`.
     pub fast_mode: Option<String>,
     pub fast_mode_disabled_reason: Option<String>,
-    pub receipts: Vec<Receipt>,
+    pub receipts: Vec<MessageReceipt>,
 }
 
 fn text(value: &Value, names: &[&str]) -> Option<String> {
@@ -168,7 +168,7 @@ impl Status {
                     .into_iter()
                     .flatten()
                     .filter_map(|r| {
-                        Some(Receipt {
+                        Some(MessageReceipt {
                             uuid: text(r, &["uuid"])?,
                             state: text(r, &["state"])?,
                             at: r["at"].as_i64(),
@@ -183,7 +183,7 @@ impl Status {
     }
 
     /// The latest receipt for a message, by its uuid.
-    pub fn receipt(&self, uuid: &str) -> Option<&Receipt> {
+    pub fn receipt(&self, uuid: &str) -> Option<&MessageReceipt> {
         if uuid.is_empty() {
             return None;
         }

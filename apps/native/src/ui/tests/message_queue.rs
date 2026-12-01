@@ -300,7 +300,7 @@ fn answer(
     action: Action,
     error: Option<&str>,
 ) {
-    view.receipt = Some(Receipt {
+    view.receipt = Some(ActionReceipt {
         number,
         session: view.selected.clone().unwrap(),
         action,
@@ -650,7 +650,7 @@ fn a_refused_effort_switch_is_a_notice_and_the_chip_keeps_its_value(cx: &mut Tes
     let mut next = state("a");
     Arc::make_mut(&mut next.sessions)[0].effort = "medium".into();
     next.notice = "Effort change refused: the CLI rejected the effort switch".into();
-    next.receipt = Some(Receipt {
+    next.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::SetEffort("high".into()),

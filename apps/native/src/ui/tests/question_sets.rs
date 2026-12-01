@@ -174,7 +174,7 @@ fn question_picker_answers_by_click_and_keyboard_without_touching_the_draft(
     // Accepted: read-only (no second send) until the user edits or the
     // question set changes.
     let mut accepted = question_state();
-    accepted.receipt = Some(wks_native::controller::Receipt {
+    accepted.receipt = Some(wks_native::controller::ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::Answers(expected, None),
@@ -237,7 +237,7 @@ fn old_answer_receipt_does_not_lock_a_new_question_set(cx: &mut TestAppContext) 
         .questions
         .as_mut()
         .unwrap()[0]["question"] = serde_json::json!("A different request");
-    next.receipt = Some(wks_native::controller::Receipt {
+    next.receipt = Some(wks_native::controller::ActionReceipt {
         number: 1,
         session: "a".into(),
         action: sent[0].clone(),
@@ -401,7 +401,7 @@ fn secret_answers_are_sent_then_never_kept(cx: &mut TestAppContext) {
     let sent = sent_actions(&mut commands);
     assert!(matches!(&sent[..], [Action::Answers(a, _)] if a == &["s3cr3t", "eu-west"]));
     let mut accepted = pending;
-    accepted.receipt = Some(Receipt {
+    accepted.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: sent[0].clone(),
@@ -501,7 +501,7 @@ fn async_questions_answer_from_the_transcript_without_blocking_the_composer(
         ]
     );
     let mut accepted = async_view(Vec::new());
-    accepted.receipt = Some(Receipt {
+    accepted.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: sent[0].clone(),

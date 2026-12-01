@@ -632,7 +632,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext, size};
     use wks_native::{
         controller::SpawnReceipt,
-        handoff::{Receipt, Written},
+        handoff::{HandoffReceipt, Written},
         launch::Permission,
         model::Session,
     };
@@ -725,7 +725,7 @@ mod tests {
 
     #[test]
     fn handoff_outcomes_take_honest_notice_tones() {
-        let mut receipt = Receipt {
+        let mut receipt = HandoffReceipt {
             number: 1,
             source: "a".into(),
             provider: "codex".into(),
@@ -737,7 +737,7 @@ mod tests {
             }),
             error: None,
         };
-        let tone = |r: &Receipt| chrome::notice_tone(&r.summary());
+        let tone = |r: &HandoffReceipt| chrome::notice_tone(&r.summary());
         assert!(matches!(tone(&receipt), chrome::Tone::Success));
         receipt.brief.as_mut().unwrap().fallback = Some("deadline".into());
         assert!(matches!(tone(&receipt), chrome::Tone::Warning));
@@ -818,7 +818,7 @@ mod tests {
                     error: None,
                     unsent_message: Some(prompt.clone()),
                 });
-                next.handoff_receipt = Some(Receipt {
+                next.handoff_receipt = Some(HandoffReceipt {
                     number: 7,
                     source: "a".into(),
                     provider: "codex".into(),
@@ -887,7 +887,7 @@ mod tests {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 let mut next = (*this.view).clone();
-                next.handoff_receipt = Some(Receipt {
+                next.handoff_receipt = Some(HandoffReceipt {
                     number: 9,
                     source: "a".into(),
                     provider: "claude".into(),

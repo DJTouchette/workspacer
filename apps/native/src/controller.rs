@@ -387,7 +387,7 @@ pub struct ChildTarget {
 }
 
 #[derive(Clone, Debug)]
-pub struct Receipt {
+pub struct ActionReceipt {
     pub number: u64,
     pub session: String,
     pub action: Action,
@@ -482,13 +482,13 @@ pub struct View {
     pub sessions_loading: bool,
     pub busy: bool,
     pub notice: String,
-    pub receipt: Option<Receipt>,
+    pub receipt: Option<ActionReceipt>,
     pub creating: bool,
     pub spawn_receipt: Option<SpawnReceipt>,
     /// The handoff in flight (at most one per connection).
     pub handoff: Option<crate::handoff::Progress>,
     /// The latest finished handoff, including refusals and failures.
-    pub handoff_receipt: Option<crate::handoff::Receipt>,
+    pub handoff_receipt: Option<crate::handoff::HandoffReceipt>,
     /// Each agent's shell, by agent session id. Shell sessions themselves
     /// never appear in `sessions`.
     pub terminals: BTreeMap<String, crate::terminal::Terminal>,
@@ -2331,7 +2331,7 @@ impl ControllerLoop {
                     }
             });
         if !valid {
-            self.view.receipt = Some(Receipt {
+            self.view.receipt = Some(ActionReceipt {
                 number,
                 session,
                 action,
@@ -2342,7 +2342,7 @@ impl ControllerLoop {
         } else {
             if let Some(text) = action.sent_text() {
                 if self.view.pending_messages.len() >= 32 {
-                    self.view.receipt = Some(Receipt { number, session, action, error: Some("Too many unacknowledged messages; wait for delivery before sending more".into()) });
+                    self.view.receipt = Some(ActionReceipt { number, session, action, error: Some("Too many unacknowledged messages; wait for delivery before sending more".into()) });
                     self.dirty = true;
                     return;
                 }
@@ -2487,7 +2487,7 @@ impl ControllerLoop {
         {
             self.view.handoff = None;
         }
-        let receipt = crate::handoff::Receipt {
+        let receipt = crate::handoff::HandoffReceipt {
             number,
             source: source.to_owned(),
             provider: provider.to_owned(),
@@ -3177,7 +3177,7 @@ impl ControllerLoop {
                         }
                     }
                 });
-                self.view.receipt = Some(Receipt {
+                self.view.receipt = Some(ActionReceipt {
                     number,
                     session,
                     action,

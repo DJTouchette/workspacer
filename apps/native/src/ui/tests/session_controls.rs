@@ -619,7 +619,7 @@ fn an_mcp_link_opens_only_once_its_open_answer_is_accepted(cx: &mut TestAppConte
     );
     // A refusal opens nothing.
     let mut refused = view.clone();
-    refused.receipt = Some(Receipt {
+    refused.receipt = Some(ActionReceipt {
         number: 1,
         session: "a".into(),
         action: Action::Answers(vec!["Open".into()], Some("e-1".into())),
@@ -631,7 +631,7 @@ fn an_mcp_link_opens_only_once_its_open_answer_is_accepted(cx: &mut TestAppConte
     tap(&mut visual, "elicitation-open");
     effects(&mut commands);
     let mut accepted = view;
-    accepted.receipt = Some(Receipt {
+    accepted.receipt = Some(ActionReceipt {
         number: 2,
         session: "a".into(),
         action: Action::Answers(vec!["Open".into()], Some("e-1".into())),
@@ -668,7 +668,7 @@ fn a_look_alike_agent_question_is_never_an_mcp_elicitation(cx: &mut TestAppConte
         [Action::Answers(answers, Some(card))] if answers == &["Open"] && card == "q-1"));
     let accepted = {
         let mut view = asking("q-1", None, link_card());
-        view.receipt = Some(Receipt {
+        view.receipt = Some(ActionReceipt {
             number: 1,
             session: "a".into(),
             action: Action::Answers(vec!["Open".into()], Some("q-1".into())),

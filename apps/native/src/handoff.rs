@@ -248,7 +248,7 @@ pub struct Progress {
 
 /// A finished handoff, successful or not, for the window that asked.
 #[derive(Clone, Debug)]
-pub struct Receipt {
+pub struct HandoffReceipt {
     pub number: u64,
     pub source: String,
     pub provider: String,
@@ -257,7 +257,7 @@ pub struct Receipt {
     pub error: Option<String>,
 }
 
-impl Receipt {
+impl HandoffReceipt {
     /// What the user is told: honest about a fallback brief and about a
     /// brief left behind when the successor could not start.
     pub fn summary(&self) -> String {
@@ -480,7 +480,7 @@ mod tests {
             fallback: Some("Source agent could not accept the brief request".into()),
             kind: Brief::Agent,
         };
-        let done = Receipt {
+        let done = HandoffReceipt {
             number: 1,
             source: "src".into(),
             provider: "codex".into(),
@@ -492,7 +492,7 @@ mod tests {
         assert!(text.starts_with("Handoff ready with a fallback brief: Codex started"));
         assert!(text.contains("The source agent did not write the brief"));
         assert!(text.contains("mechanical summary"));
-        let summarized = Receipt {
+        let summarized = HandoffReceipt {
             brief: Some(Written {
                 fallback: Some("The summary model did not answer in time".into()),
                 kind: Brief::Summary,
@@ -503,7 +503,7 @@ mod tests {
         .summary();
         assert!(summarized.starts_with("Handoff ready with a fallback brief"));
         assert!(summarized.contains("The summary model did not write the brief"));
-        let clean = Receipt {
+        let clean = HandoffReceipt {
             brief: Some(Written {
                 fallback: None,
                 ..brief.clone()
@@ -514,14 +514,14 @@ mod tests {
         assert!(clean.starts_with("Handoff ready: Codex started"));
         // An authored brief takes a turn in the source: never claim it is untouched.
         assert!(text.contains("stays available with its history") && !text.contains("unchanged"));
-        let orphaned = Receipt {
+        let orphaned = HandoffReceipt {
             successor: None,
             error: Some("launch admission may have executed".into()),
             ..done.clone()
         };
         let text = orphaned.summary();
         assert!(text.contains("/h/a.md") && text.contains("Check your sessions"));
-        let unprepared = Receipt {
+        let unprepared = HandoffReceipt {
             brief: None,
             successor: None,
             error: Some("hub disconnected".into()),

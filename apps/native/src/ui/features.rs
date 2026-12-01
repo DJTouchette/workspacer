@@ -2214,7 +2214,7 @@ impl Workspace {
     }
     /// Move the Change model baseline to what the hub accepted, so a repeated
     /// Apply does not resend it; a refused change leaves it as it was.
-    pub(super) fn note_model_receipt(&mut self, receipt: &wks_native::controller::Receipt) {
+    pub(super) fn note_model_receipt(&mut self, receipt: &wks_native::controller::ActionReceipt) {
         if matches!(receipt.action, Action::SetPermission { .. }) {
             self.extras.access_switching = false;
         }
