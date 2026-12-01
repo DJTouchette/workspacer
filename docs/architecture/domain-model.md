@@ -82,7 +82,7 @@ dedicated rename PRs listed in §7.
 |---|---|---|
 | **Session mode** | What a Session is doing, as the engine reports it (`mode`): `unknown` (no hook yet), `input` (Idle, at the prompt), `responding`, `approval` (awaiting an Approval), `question` (awaiting an answer), `stopped`. Kernel `SessionMode`. The fine state clients render. | `state: String` |
 | **Session status** | The Hub's coarse lifecycle stamp beside the mode (`status`): `active` or `ended`, derived from the mode (`stopped` is ended, `SessionStatus::for_mode`), plus `starting`/`running` on a paired-hub dispatch's local stand-in. Kernel `SessionStatus`. A row is stopped when its mode is `stopped` *or* its status is `ended`. | `status` meaning the fine state; a string compare against `"ended"` |
-| **Display state** | What a client shows: the Session mode, overlaid with **Paused** (stopped and in the shared open set), **Starting** (the roster's `starting: true`) and **Archived** (`archived: true`). Composed at the call site from separate row facts; none of them is a mode or a status value. | inventing a status value for an overlay |
+| **Display state** | What a client shows: the Session mode (the Hub's `ambientState` spellings read as the mode they stand for), overlaid, in the order they win, by: stopped (mode `stopped` or status `ended`), which reads **Paused** (stopped and in the shared open set without an `ended` mark), else **Archived** (hidden by the archive), else Ended; a pending Approval or Question; **Starting** (the roster's `starting: true`, or mode `unknown`). Paused and Archived apply only to a stopped Session. Composed from separate row facts (native `Session::display_state`, the TUI's `Agent::display_state`); none of them is a mode or a status value. | inventing a status value for an overlay; folding the status into the mode |
 | **Spawn** | Create a new Session (`launch.spawn`). | `create`, `start`, `launch` for the act |
 | **Launch** | The UI flow and parameters that assemble a Spawn (provider, model, effort, permission, host). | |
 | **Resume** | Restart a Stopped Session. | `open` for this |
@@ -574,8 +574,48 @@ small PRs that keep tests green.
   indexing a `Value` (`decode::object`, `lenient`, `exactly_true`). The
   raw `["sessionId"]` reads left in native are the fixture hub's own row
   store (`dev/fixture_hub`); what remains in the context requests builds
-  outbound parameters. Skills and workflows are still raw inventories on
-  `Session`, and the approval card is still the hub's document.
+  outbound parameters. The skill and workflow inventories decode in
+  `wire::dto::session` into `sessions::inventory::{Skill, WorkflowRun}`
+  (a fleet overlay folds runs back through `workflow_rows`), and a pending
+  approval into a `sessions::approval::Approval` (the label, summary, plan,
+  details and session-scoped "Always allow" options its card shows, the
+  `requestId`, and a revision of the whole document so an unseen change
+  still reads as a new Approval).
+
+  *Status (Display state):* `Session` keeps the engine's `mode` and the
+  hub's `session_status` apart (an `ended` status no longer rewrites the
+  mode; a later row naming a mode without a status supersedes an `ended`
+  stamp). `sessions::display_state::DisplayState` is the glossary's
+  Display state, built only by `Session::display_state(Overlays)`:
+
+  | Row facts (first match wins) | Display state |
+  |---|---|
+  | stopped (mode `stopped`/`ended`, or status `ended`) and paused | `Paused` |
+  | stopped and archived | `Archived` (labelled Ended) |
+  | stopped | `Ended` |
+  | pending Approval / Question | `Approval` / `Question` |
+  | `starting: true`, or mode `unknown`/`starting` | `Starting` |
+  | mode `responding` (`streaming`, `working`, `thinking`, `running`) | `Responding` |
+  | mode `approval` (`waiting_approval`) / `question` (`waiting_input`) | `Approval` / `Question` |
+  | mode `background` | `Background` |
+  | mode `input` (`idle`) | `Input` |
+  | no mode | `Unreported` |
+  | any other mode | `Other(mode)`, shown as sent |
+
+  The UI passes `Overlays { paused, archived }` from the shared open set
+  (for a launchable provider) and its archive (`Workspace::display_state`).
+  Labels, colours and the status badge read it (`ui::state_label`), as does
+  the sidebar's clear lifting. Turn timing, finished-turn detection,
+  attention notices, child-session settling and delegation read the
+  session's typed predicates over the same mode reading (`stopped`,
+  `starting`, `working`, `busy`, `mid_turn`, `blocked`, `at_prompt`,
+  `at_rest`), since they follow the engine's turn rather than what is
+  shown. `Session::mode_str` is left for the one reader that wants the
+  wire text: a Workspacer child session reported in the subagent
+  vocabulary (`child_agents::ChildAgent::status`), which keeps its own
+  strings. Spellings no producer sends were normalized with the rest:
+  `done` reads as Input, `tool`/`executing` as Responding, `initializing`
+  as Starting.
 - **`features::Request`** (about 75 variants) becomes one enum per context
   (`workspace::Request`, `fleet::Request`, …), each with a `run(&Backend)`
   next to its own wire calls. `Command::Request` wraps a `ContextRequest`
@@ -774,11 +814,11 @@ different phases can run in parallel unless they are marked *after*.
    (`SessionRow::cwd` stays a borrowed `&str`; `launch.spawn`'s `cwd`, the
    library, remote dispatch readiness and the project registry still read
    text). Native holds a session's `cwd`, the navigation and registry
-   projects and project links as `ProjectPath`, and the hub's `status` as
-   `Session::session_status: Option<SessionStatus>` beside the mode (an
-   `ended` status still holds the mode at `stopped`, so the display reads
-   are unchanged; composing a Display state from mode, status and the
-   paused/starting flags is not done yet).
+   projects and project links as `ProjectPath` (a project group's mark is a
+   `ProjectMark` seeded by `Group::hue_key`, never a `group:<id>` path), and
+   the hub's `status` as `Session::session_status: Option<SessionStatus>`
+   beside the mode, never folded into it; `Session::display_state` composes
+   the Display state from them (see §6, Native).
 4. Adopt it in hub-rs at the boundaries (`Caller`, snapshot keys) and in
    claudemon (`SessionState.provider`, `transport`).
 

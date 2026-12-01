@@ -49,7 +49,7 @@ dedicated rename PRs listed in §7 of the plan.
 |---|---|---|
 | **Session mode** | What a Session is doing, as the engine reports it (`mode`): `unknown` (no hook yet), `input` (Idle, at the prompt), `responding`, `approval` (awaiting an Approval), `question` (awaiting an answer), `stopped`. Kernel `SessionMode`. The fine state clients render. | `state: String` |
 | **Session status** | The Hub's coarse lifecycle stamp beside the mode (`status`): `active` or `ended`, derived from the mode (`stopped` is ended, `SessionStatus::for_mode`), plus `starting`/`running` on a paired-hub dispatch's local stand-in. Kernel `SessionStatus`. A row is stopped when its mode is `stopped` *or* its status is `ended`. | `status` meaning the fine state; a string compare against `"ended"` |
-| **Display state** | What a client shows: the Session mode, overlaid with **Paused** (stopped and in the shared open set), **Starting** (the roster's `starting: true`) and **Archived** (`archived: true`). Composed at the call site from separate row facts; none of them is a mode or a status value. | inventing a status value for an overlay |
+| **Display state** | What a client shows: the Session mode (the Hub's `ambientState` spellings read as the mode they stand for), overlaid, in the order they win, by: stopped (mode `stopped` or status `ended`), which reads **Paused** (stopped and in the shared open set without an `ended` mark), else **Archived** (hidden by the archive), else Ended; a pending Approval or Question; **Starting** (the roster's `starting: true`, or mode `unknown`). Paused and Archived apply only to a stopped Session. Composed from separate row facts (native `Session::display_state`, the TUI's `Agent::display_state`); none of them is a mode or a status value. | inventing a status value for an overlay; folding the status into the mode |
 | **Spawn** | Create a new Session (`launch.spawn`). | `create`, `start`, `launch` for the act |
 | **Launch** | The UI flow and parameters that assemble a Spawn (provider, model, effort, permission, host). | |
 | **Resume** | Restart a Stopped Session. | `open` for this |
@@ -105,18 +105,20 @@ dedicated rename PRs listed in §7 of the plan.
 - The kernel's `SessionMode` mirrors the engine's wire values
   (`unknown`, `input`, `responding`, `approval`, `question`, `stopped`), and
   `SessionStatus` the Hub's `status` stamp (`active`, `ended`, `starting`,
-  `running`). Both keep an unknown wire value verbatim (`Other`). There is no
-  single enum with `Paused`/`Archived`: the display state is composed from
-  the mode, `status`, the shared open set, `starting` and `archived`, as the
-  TUI's `Agent::display_state` and native's session badge do.
+  `running`). Both keep an unknown wire value verbatim (`Other`). Neither
+  has `Paused`/`Archived`: the display state is composed from the mode,
+  `status`, the shared open set, `starting` and the archive. Native's is a
+  typed enum (`sessions::display_state::DisplayState`, built by
+  `Session::display_state`); the TUI's `Agent::display_state` is a string.
 - `ProjectPath` holds a Session's `cwd` (claudemon's published
   `SessionSnapshot.cwd`) and the project registry's keys. It is transparent
   over `String` and does no I/O; normalization (the TUI's
   `projects::project_key`, the Hub's registry lookups) stays at the call site.
 - The TUI keys its app state on kernel types (`SessionId`, `ProjectPath`,
   `HostName` for peer hubs and Nodes, `ProfileId`) and reads wire payloads
-  through serde structs over them, not `["sessionId"]`. hub-rs and native
-  still use `String` for status and paths; they adopt next.
+  through serde structs over them, not `["sessionId"]`. Native holds the
+  status as `SessionStatus` and paths as `ProjectPath`; hub-rs reads the
+  status as `SessionStatus` but still passes most paths as `String`.
 - `Transport` has `pty` and `stream` on the wire today. `Rpc` and the Codex
   hybrid are target variants, not wire values yet.
 - Bus method and event names come from `workspacer_kernel::vocabulary`, which
