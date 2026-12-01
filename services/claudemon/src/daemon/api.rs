@@ -144,10 +144,9 @@ fn is_loopback_origin(origin: &HeaderValue) -> bool {
 }
 
 /// CORS for the local API. No legitimate browser context calls this daemon
-/// directly (the desktop renderer reaches it through the Electron main process
-/// and the hub bus; the web client goes through the hub) — non-browser clients
-/// (Electron main, wks-tui, hub, brain) send no `Origin` and are unaffected by
-/// CORS. We therefore reflect only loopback origins so that a random website
+/// directly (the native app and the phone client reach it through the hub) —
+/// non-browser clients (the hub, wks-tui) send no `Origin` and are unaffected
+/// by CORS. We therefore reflect only loopback origins so that a random website
 /// cannot drive a preflighted cross-origin mutation (spawn/commit/push/signal).
 /// Credentials are never reflected (the API uses none).
 fn cors_layer() -> CorsLayer {
@@ -164,7 +163,7 @@ fn cors_layer() -> CorsLayer {
 /// `/wrapper/:id` calls this too (CORS never applies to a WebSocket upgrade).
 ///
 ///   - No `Origin` → allow. Every legitimate client of this daemon is a native
-///     one (Electron main, wks-tui, hub, brain, the wrapper) and sends none;
+///     one (the hub, wks-tui, the wrapper) and sends none;
 ///     only a browser's same-origin policy is being enforced here.
 ///   - Loopback origin, any port → allow. A local dev renderer served on another
 ///     localhost port is legitimate; an attacker's page is never served from the

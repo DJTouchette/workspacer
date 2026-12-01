@@ -97,7 +97,7 @@ Known scalar conversions stop JSON-key provenance. The helper depth limit
 still fails rather than silently declaring an input inert. Runtime boundary
 and behavior tests remain necessary.
 
-The surface contract (`contracts/backend-capabilities.json`) records two kinds
+The surface contract (`contracts/backend-capabilities.json`) records three kinds
 of intentional change. `droppedMethods` names original methods deleted with
 their feature: each needs a reason, no surface entry and no handler, and only
 then are its original bindings no longer required. A method merged into
@@ -106,6 +106,11 @@ bus name to its new one (domain model, section 5a): the old name has no handler
 and no surface entry, the new one is on the surface, two old names never share
 one new name, and the policy decisions and original Go bindings recorded under
 the old name are required of the new one. The policy file keeps the old names.
+`droppedEvents` names bus events retired with the only thing that published
+them: each needs a reason and must be gone from the topic registry in
+`services/hub-rs/assets/hub-vocabulary.json`, and a `mergedInto` must name a
+live topic there (`sessions.stateChanged` went this way into
+`sessions.snapshot`).
 
 Spawn-key closure is checked separately from dangerous-parameter policy.
 `contracts/spawn-parameter-keys.json` is the runtime's authoritative spelling

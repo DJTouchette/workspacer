@@ -1,4 +1,4 @@
-//! Claude profiles, read straight from the file the Electron app writes:
+//! Claude profiles, read straight from the file the hub's `profiles.*` writes:
 //! `~/.config/workspacer/claude-profiles.json`. A profile carries a custom
 //! `CLAUDE_CONFIG_DIR` and extra CLI args (which is where `--model` and
 //! `--dangerously-skip-permissions` live), so spawning only needs a cwd + a

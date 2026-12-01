@@ -2,7 +2,7 @@ use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf};
 use workspacer_capability_source_check::{
     Bound, Report,
-    policy::{Policy, Surface},
+    policy::{Policy, Surface, check_dropped_events},
     reference::Reference,
 };
 fn setup() -> (Policy, Surface, serde_json::Value, Report) {
@@ -242,6 +242,41 @@ fn dropped_methods_need_a_reason_no_surface_entry_and_no_handler() {
             "{expected}: {errors:?}"
         );
     }
+}
+#[test]
+fn dropped_events_need_a_reason_and_leave_the_live_topic_registry() {
+    let (_, mut s, _, _) = setup();
+    let topics = json!({"topics":[{"Pattern":"sessions.snapshot"},{"Pattern":"live.event"}]});
+    s.dropped_events.insert(
+        "gone.event".into(),
+        json!({"reason":"publisher removed","mergedInto":"sessions.snapshot"}),
+    );
+    assert!(check_dropped_events(&s, &topics).is_empty());
+    s.dropped_events.insert("live.event".into(), json!({}));
+    s.dropped_events.insert(
+        "misdirected.event".into(),
+        json!({"reason":"merged","mergedInto":"gone.event"}),
+    );
+    let errors = check_dropped_events(&s, &topics);
+    assert!(
+        !errors.iter().any(|e| e.contains("gone.event")),
+        "{errors:?}"
+    );
+    for expected in [
+        "dropped event lacks a reason live.event",
+        "dropped event is still a live topic live.event",
+        "merged event's target is not a live topic misdirected.event",
+    ] {
+        assert!(
+            errors.iter().any(|e| e == expected),
+            "{expected}: {errors:?}"
+        );
+    }
+    assert!(
+        check_dropped_events(&s, &json!({}))
+            .iter()
+            .any(|e| e == "hub vocabulary topic registry is empty")
+    );
 }
 #[test]
 fn source_specific_spellings_need_real_fields_and_valid_kinds() {

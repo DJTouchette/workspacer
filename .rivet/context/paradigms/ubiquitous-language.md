@@ -40,7 +40,7 @@ dedicated rename PRs listed in §7 of the plan.
 | **Hub** | The control plane: routes Capabilities, runs services, publishes Events. | `brain` (retired) |
 | **Backend** | Hub plus Session Engine in one process (`workspacer_hub::backend::Backend`). In native, the **Embedded Backend** when `--local`. | `host` for this (native `host.rs`) |
 | **Capability** | A bus method (`namespace.verb`) owned by exactly one Bounded Context. | |
-| **Event** | A published fact (`namespace.pastTense`, e.g. `sessions.stateChanged`). | snake_case `agent.state_changed` (now `sessions.stateChanged`); singular/plural mismatch with methods |
+| **Event** | A published fact (`namespace.pastTense`, e.g. `projectLinks.changed`). | snake_case `agent.state_changed` (later `sessions.stateChanged`, retired for `sessions.snapshot`); singular/plural mismatch with methods |
 | **Snapshot** | The Hub's published, client-facing projection of a Session. A wire type, not the engine's internal state. In hub-rs a stored row is read through `sessions::row::SessionRow`, never `row["…"]`. | |
 
 ### Session lifecycle and interaction
@@ -129,8 +129,9 @@ dedicated rename PRs listed in §7 of the plan.
 - Session controls are `sessions.*` (`sessions.sendMessage`,
   `sessions.approve`, ...), launching is `launch.*` (`launch.spawn`,
   `launch.models`, `launch.providers`), worker reports are `fleet.*`, and
-  the session feed is `sessions.snapshot`, `sessions.stateChanged`,
-  `sessions.statusline` and `sessions.conversation.<id>`. Saved presets are
+  the session feed is `sessions.snapshot`, `sessions.statusline` and
+  `sessions.conversation.<id>` (`sessions.stateChanged` is retired: its facts
+  are on the snapshot row). Saved presets are
   `layoutPresets.*`, profiles `profiles.*`, the workflow runtime
   `workflows.request`, briefs `briefs.*`, project links `projectLinks.*`,
   a host's resources `hosts.resources`, and in-app notices

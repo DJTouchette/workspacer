@@ -568,7 +568,7 @@ async fn automatic_titles_are_opt_in_generation_fenced_and_never_beat_a_user_lab
     )
     .unwrap();
     assert!(named.metadata.get("autoTitle").is_none());
-    // Without opt-in nothing is owed either (Electron/MCP launches).
+    // Without opt-in nothing is owed either (e.g. MCP launches).
     assert!(
         resolve(json!({"cwd":dir.path(),"message":"x"}), "plain")
             .unwrap()

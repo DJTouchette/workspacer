@@ -16,5 +16,5 @@
     "sessions.conversation",
     "sessions.transcript"
   ],
-  "consumes": ["sessions.stateChanged"]
+  "consumes": ["sessions.snapshot"]
 }
