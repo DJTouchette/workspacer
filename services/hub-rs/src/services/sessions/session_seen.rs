@@ -16,10 +16,20 @@
 //! accepted change bumps `version`, persists, and publishes the whole document
 //! as `sessionSeen.changed`, so a client converges from either the event or a
 //! `sessionSeen.get` after a reconnect.
-use crate::{Handle, protocol::Event};
+use crate::{Handle, protocol::Event, runtime::params::lenient};
 use anyhow::{Result, bail};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
+use workspacer_kernel::SessionId;
+
+/// `sessionSeen.mark` parameters.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Mark {
+    #[serde(deserialize_with = "lenient")]
+    pub session_id: Option<SessionId>,
+}
 
 /// Upper bound on marks; past it the oldest go first.
 pub const MAX_UNSEEN: usize = 10_000;
@@ -32,9 +42,8 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn row_id(row: &Value) -> Option<&str> {
-    row["sessionId"]
-        .as_str()
-        .or_else(|| row["session_id"].as_str())
+    crate::services::sessions::row::SessionRow::new(row)
+        .id_wire()
         .filter(|id| valid_id(id))
 }
 
@@ -159,8 +168,8 @@ impl SessionSeen {
 
     /// `{sessionId}`: the user looked at this session; clear its mark.
     /// Idempotent: an unmarked session keeps the version and publishes nothing.
-    pub fn mark(&self, params: Value) -> Result<Value> {
-        let Some(id) = params["sessionId"].as_str() else {
+    pub fn mark(&self, params: Mark) -> Result<Value> {
+        let Some(id) = params.session_id.as_ref().map(SessionId::as_str) else {
             bail!("sessionSeen.mark requires {{ sessionId }}");
         };
         if !valid_id(id) {
@@ -199,6 +208,7 @@ impl SessionSeen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::params::parse;
 
     fn row(id: &str, mode: &str) -> Value {
         json!({"sessionId": id, "mode": mode})
@@ -215,10 +225,16 @@ mod tests {
         assert_eq!(seen.get()["version"], 1);
         // Repeats of the same idle row change nothing.
         assert!(!seen.observe(&row("a", "input")));
-        let doc = seen.mark(json!({"sessionId": "a"})).unwrap();
+        let doc = seen
+            .mark(parse(json!({"sessionId": "a"})).unwrap())
+            .unwrap();
         assert_eq!(doc, json!({"version": 2, "unseen": {}}));
         // Marking again is a no-op.
-        assert_eq!(seen.mark(json!({"sessionId": "a"})).unwrap()["version"], 2);
+        assert_eq!(
+            seen.mark(parse(json!({"sessionId": "a"})).unwrap())
+                .unwrap()["version"],
+            2
+        );
     }
 
     #[test]
@@ -249,8 +265,12 @@ mod tests {
         seen.observe(&row("a", "done"));
         let reopened = SessionSeen::open(Some(path.clone()), None);
         assert_eq!(reopened.get(), seen.get());
-        assert!(reopened.mark(json!({})).is_err());
-        assert!(reopened.mark(json!({"sessionId": ""})).is_err());
+        assert!(reopened.mark(parse(json!({})).unwrap()).is_err());
+        assert!(
+            reopened
+                .mark(parse(json!({"sessionId": ""})).unwrap())
+                .is_err()
+        );
         std::fs::write(&path, br#"{"version":-3,"unseen":{"ok":5,"bad":"x","":1}}"#).unwrap();
         assert_eq!(
             SessionSeen::open(Some(path), None).get(),

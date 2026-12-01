@@ -50,9 +50,15 @@ impl<'a> SessionRow<'a> {
     /// `sessionId` (`snapshots::compat` sets both); empty when the row has
     /// neither.
     pub fn id_str(&self) -> &'a str {
-        self.text("session_id")
-            .or_else(|| self.text("sessionId"))
-            .unwrap_or("")
+        self.id_wire().unwrap_or("")
+    }
+
+    /// The session's id as the row carries it: the engine's `session_id`,
+    /// else the Hub's `sessionId`; `None` when the row has neither as text.
+    /// `snapshots::compat` stamps both with the same value on every projected
+    /// row, so readers that once indexed either spelling read this.
+    pub fn id_wire(&self) -> Option<&'a str> {
+        self.text("session_id").or_else(|| self.text("sessionId"))
     }
 
     /// [`SessionRow::id_str`] as a [`SessionId`].

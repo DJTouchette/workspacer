@@ -43,6 +43,10 @@ pub struct ReplacementState {
     active: Mutex<BTreeMap<SessionId, usize>>,
     manual: Mutex<BTreeSet<SessionId>>,
 }
+/// A metadata row's session, as the row carries it.
+fn session_of(row: &Value) -> Option<&str> {
+    SessionRow::new(row).id_wire()
+}
 pub fn metadata_only(value: &Value) -> Value {
     let mut out = json!({});
     for key in [
@@ -90,7 +94,7 @@ fn metadata(data: &Journal, id: &str) -> Option<Value> {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|m| m["sessionId"] == id)
+            .find(|m| session_of(m) == Some(id))
         {
             let mut m = m.clone();
             if m["parentSessionId"] == op["sourceSessionId"]
@@ -265,34 +269,33 @@ impl ReplacementState {
         }
         self.edit(|data| {
             let parent = text(&m["parentSessionId"]);
-            let op = related(data, text(&m["sessionId"]))
-                .or_else(|| related(data, parent))
-                .or_else(|| {
-                    data.operations
-                        .iter()
-                        .rev()
-                        .find(|o| {
-                            o["metadata"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .any(|row| row["sessionId"] == m["sessionId"])
-                        })
-                        .cloned()
-                })
-                .or_else(|| {
-                    data.operations
-                        .iter()
-                        .rev()
-                        .find(|o| {
-                            o["metadata"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .any(|m| m["sessionId"] == parent && m["isWakeTarget"] == true)
-                        })
-                        .cloned()
-                });
+            let op =
+                related(data, SessionRow::new(&m).id_str())
+                    .or_else(|| related(data, parent))
+                    .or_else(|| {
+                        data.operations
+                            .iter()
+                            .rev()
+                            .find(|o| {
+                                o["metadata"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .any(|row| session_of(row) == session_of(&m))
+                            })
+                            .cloned()
+                    })
+                    .or_else(|| {
+                        data.operations
+                            .iter()
+                            .rev()
+                            .find(|o| {
+                                o["metadata"].as_array().into_iter().flatten().any(|m| {
+                                    session_of(m) == Some(parent) && m["isWakeTarget"] == true
+                                })
+                            })
+                            .cloned()
+                    });
             let known = data
                 .launches
                 .get(parent)
@@ -304,7 +307,9 @@ impl ReplacementState {
             if op.is_none()
                 && m["isWakeTarget"] != true
                 && !known
-                && !data.pending_metadata.contains_key(text(&m["sessionId"]))
+                && !data
+                    .pending_metadata
+                    .contains_key(SessionRow::new(&m).id_str())
             {
                 return Ok(());
             }
@@ -315,14 +320,14 @@ impl ReplacementState {
                     .find(|r| r["operationId"] == op["operationId"])
                     .unwrap();
                 let rows = record["metadata"].as_array_mut().unwrap();
-                if let Some(row) = rows.iter_mut().find(|r| r["sessionId"] == m["sessionId"]) {
+                if let Some(row) = rows.iter_mut().find(|r| session_of(r) == session_of(&m)) {
                     *row = m;
                 } else {
                     rows.push(m);
                 }
             } else {
                 data.pending_metadata
-                    .insert(text(&m["sessionId"]).into(), m);
+                    .insert(SessionRow::new(&m).id_str().into(), m);
             }
             Ok(())
         })
@@ -337,13 +342,11 @@ impl ReplacementState {
         metadata(&self.data.lock().unwrap(), id)
     }
     pub fn enrich(&self, mut snapshot: Value) -> Value {
-        if SessionRow::new(&snapshot).is_remote() {
+        let view = SessionRow::new(&snapshot);
+        if view.is_remote() {
             return snapshot;
         }
-        let id = snapshot["sessionId"]
-            .as_str()
-            .or_else(|| snapshot["session_id"].as_str())
-            .unwrap_or("");
+        let id = view.id_str();
         if let Some(metadata) = self.metadata(id) {
             for key in [
                 "label",
@@ -515,7 +518,7 @@ impl ReplacementState {
                     .iter()
                     .any(|w| w == worker)
                     || o["metadata"].as_array().unwrap().iter().any(|m| {
-                        m["sessionId"] == worker && !text(&m["parentSessionId"]).is_empty()
+                        session_of(m) == Some(worker) && !text(&m["parentSessionId"]).is_empty()
                     })
             }) {
                 op["signatures"][worker] = signature.into();
@@ -547,7 +550,7 @@ impl ReplacementState {
                     .iter()
                     .any(|w| w == worker)
                     || o["metadata"].as_array().unwrap().iter().any(|m| {
-                        m["sessionId"] == worker && !text(&m["parentSessionId"]).is_empty()
+                        session_of(m) == Some(worker) && !text(&m["parentSessionId"]).is_empty()
                     })
             }) {
                 op["signatures"][worker] = signature.into();
@@ -589,11 +592,11 @@ impl ReplacementState {
             let mut workers: BTreeSet<_> = workers.iter().cloned().collect();
             for op in &data.operations {
                 for m in op["metadata"].as_array().unwrap() {
-                    if m["sessionId"] != new
-                        && metadata(data, text(&m["sessionId"]))
+                    if session_of(m) != Some(new)
+                        && metadata(data, SessionRow::new(&m).id_str())
                             .is_some_and(|m| m["parentSessionId"] == old)
                     {
-                        workers.insert(text(&m["sessionId"]).into());
+                        workers.insert(SessionRow::new(&m).id_str().into());
                     }
                 }
             }
@@ -603,7 +606,7 @@ impl ReplacementState {
                 .any(|m| m["parentSessionId"] == old);
             if pending {
                 for m in data.pending_metadata.values_mut() {
-                    if m["parentSessionId"] == old && m["sessionId"] != new {
+                    if m["parentSessionId"] == old && session_of(m) != Some(new) {
                         m["parentSessionId"] = new.into();
                     }
                 }
@@ -617,19 +620,19 @@ impl ReplacementState {
                 let affected = op["sourceSessionId"] == old
                     || op["successorSessionId"] == old
                     || op["metadata"].as_array().unwrap().iter().any(|m| {
-                        workers.contains(text(&m["sessionId"]))
-                            || m["isWakeTarget"] == true && m["sessionId"] == old
+                        workers.contains(SessionRow::new(&m).id_str())
+                            || m["isWakeTarget"] == true && session_of(m) == Some(old)
                     });
                 if !affected {
                     continue;
                 }
                 let rows = op["metadata"].as_array_mut().unwrap();
                 for m in rows.iter_mut() {
-                    if workers.contains(text(&m["sessionId"])) {
+                    if workers.contains(SessionRow::new(&m).id_str()) {
                         m["parentSessionId"] = new.into();
                     }
                 }
-                if !rows.iter().any(|m| m["sessionId"] == new) {
+                if !rows.iter().any(|m| session_of(m) == Some(new)) {
                     rows.push(destination.clone());
                 }
                 if !op["ownerRedirects"].is_object() {

@@ -358,12 +358,13 @@ impl Origin {
             let booked=if let Some(booking)=&booking { let booked=booking.prepare(&record,&prepared).await?;wire["message"]=booked["renderedMessage"].clone();Some(booked) }else{None};
             if let Some(schema)=&record.result_schema {let contract=crate::services::fleet::worker_results::result_contract(schema).map_err(|error|anyhow!(error))?;wire["message"]=format!("{}\n\n{contract}",wire["message"].as_str().unwrap_or("")).into();}
             let response=self.link.call(peer,methods::LAUNCH_SPAWN,wire.clone()).await?;
-            let session=response["sessionId"].as_str().filter(|session|!session.is_empty()).ok_or_else(||anyhow!("remote admission uncertain; do not repeat spawn"))?;
-            if (booking.is_some()||wire["message"].as_str().is_some_and(|message|!message.trim().is_empty()))&&response["messageQueued"]!=true{bail!("remote first-message delivery uncertain; do not repeat spawn or initial message")}
+            let receipt=crate::services::launch::receipt::SpawnReceipt::read(&response);
+            let session=receipt.session().ok_or_else(||anyhow!("remote admission uncertain; do not repeat spawn"))?;
+            if (booking.is_some()||wire["message"].as_str().is_some_and(|message|!message.trim().is_empty()))&&!receipt.message_queued(){bail!("remote first-message delivery uncertain; do not repeat spawn or initial message")}
             self.attach(&id,session)?;
             self.hub.publish_wait(Event::new("agent.dispatch.registered","federation",json!({"dispatchId":id,"peer":peer,"sessionId":session}))).await?;
             let mut response=response;response["remoteDispatchId"]=id.clone().into();response["dispatchId"]=id.clone().into();response["hub"]=peer.into();response["executionCwd"]=actual.into();
-            if let Some(booked)=booked {let remote_session=response["sessionId"].clone();response.as_object_mut().unwrap().extend(booked.as_object().unwrap().clone());response["sessionId"]=record.local_session_id.clone().unwrap().into();response["remoteSessionId"]=remote_session;response["executionTarget"]="paired".into();response.as_object_mut().unwrap().remove("hub");}
+            if let Some(booked)=booked {let remote_session=serde_json::Value::from(session);response.as_object_mut().unwrap().extend(booked.as_object().unwrap().clone());response["sessionId"]=record.local_session_id.clone().unwrap().into();response["remoteSessionId"]=remote_session;response["executionTarget"]="paired".into();response.as_object_mut().unwrap().remove("hub");}
             Ok(response)
         }.await;
         if let Err(error) = &result {

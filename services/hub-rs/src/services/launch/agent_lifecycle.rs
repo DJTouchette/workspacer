@@ -310,13 +310,11 @@ impl Lifecycle {
     /// Overlay attribution only. Persisted records never assert process liveness
     /// and never enrich a remote session with coincidentally identical identity.
     pub fn enrich(&self, mut snapshot: Value) -> Value {
-        if snapshot["hub"].as_str().is_some_and(|hub| !hub.is_empty()) {
+        let view = crate::services::sessions::row::SessionRow::new(&snapshot);
+        if view.is_remote() {
             return snapshot;
         }
-        let id = snapshot["sessionId"]
-            .as_str()
-            .or_else(|| snapshot["session_id"].as_str())
-            .unwrap_or("");
+        let id = view.id_str();
         if let Some(record) = self.rows.lock().unwrap().get(id) {
             for key in [
                 "label",

@@ -21,6 +21,7 @@ pub mod fleet_hooks;
 pub mod harness_binaries;
 pub mod launch_instructions;
 pub mod models;
+pub mod receipt;
 pub mod result_contracts;
 pub mod session_facade;
 pub mod spawn_plan;

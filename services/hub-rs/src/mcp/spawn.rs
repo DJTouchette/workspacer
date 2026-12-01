@@ -168,16 +168,21 @@ pub(super) async fn call(client: &Client, method: &str, mut params: Value) -> Re
         );
     }
     let message = params["message"].as_str().unwrap_or("");
-    if !message.trim().is_empty() && receipt["messageQueued"] != true {
-        if receipt.get("messageQueued").is_some() {
+    let read = crate::services::launch::receipt::SpawnReceipt::read(&receipt);
+    if !message.trim().is_empty() && !read.message_queued() {
+        if read.message_unconfirmed() {
             bail!(
                 "Spawn was accepted but its first message was not confirmed; do not repeat the spawn or blindly retry delivery. Receipt: {receipt}"
             );
         }
-        let Some(id) = receipt["sessionId"]
-            .as_str()
+        // An old provider's receipt can be the bare session id.
+        let Some(id) = read
+            .session_id
+            .as_ref()
+            .map(|id| id.as_str())
             .or_else(|| receipt.as_str())
             .filter(|id| !id.is_empty())
+            .map(str::to_owned)
         else {
             bail!(
                 "Spawn may have started but no session identity was returned; do not repeat it. Receipt: {receipt}"

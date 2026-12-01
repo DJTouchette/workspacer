@@ -440,7 +440,10 @@ impl Queues {
     /// queue are untouched; once a session has one, `queuedMessages` stays on
     /// its rows (empty when drained) so clients merging rows see it clear.
     pub fn enrich(&self, mut row: Value) -> Value {
-        let Some(id) = row["sessionId"].as_str().map(str::to_owned) else {
+        let Some(id) = crate::services::sessions::row::SessionRow::new(&row)
+            .id_wire()
+            .map(str::to_owned)
+        else {
             return row;
         };
         let state = self.state.lock().unwrap();
@@ -468,10 +471,7 @@ impl Queues {
     /// Feed an observed row into its session's turn watch and wake the flush
     /// worker when the head entry may now be sent.
     pub fn observe(&self, row: &Value) {
-        let Some(id) = row["sessionId"]
-            .as_str()
-            .or_else(|| row["session_id"].as_str())
-        else {
+        let Some(id) = crate::services::sessions::row::SessionRow::new(row).id_wire() else {
             return;
         };
         {

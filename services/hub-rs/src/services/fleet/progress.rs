@@ -50,7 +50,8 @@ pub(super) fn label(row: &Value) -> String {
         .into()
 }
 pub fn message(row: &Value, note: &str, decision: bool) -> String {
-    let entry = json!({"label":label(row),"sessionId":row["sessionId"],"cwd":row["cwd"],"note":note,"needsDecision":decision});
+    let view = crate::services::sessions::row::SessionRow::new(row);
+    let entry = json!({"label":label(row),"sessionId":view.id_wire(),"cwd":view.cwd(),"note":note,"needsDecision":decision});
     crate::services::fleet::fleet_messages::build("progress", &[entry], false)
         .expect("known progress message kind")
 }

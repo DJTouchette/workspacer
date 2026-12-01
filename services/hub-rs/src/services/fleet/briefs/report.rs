@@ -30,12 +30,7 @@ pub fn check(content: &str, rows: &[Value], path: &str) -> Value {
                 && !matches!(r["mode"].as_str(), Some("ended" | "stopped"))
                 && !matches!(r["status"].as_str(), Some("ended" | "stopped"))
         })
-        .filter_map(|r| {
-            r["sessionId"]
-                .as_str()
-                .filter(|id| !trim(id).is_empty())
-                .or_else(|| r["session_id"].as_str())
-        })
+        .filter_map(|r| crate::services::sessions::row::SessionRow::new(r).id_wire())
         .map(|s| trim(s).to_lowercase())
         .filter(|s| !s.is_empty())
         .collect();

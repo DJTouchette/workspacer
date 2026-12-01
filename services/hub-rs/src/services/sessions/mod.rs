@@ -38,7 +38,7 @@ use crate::{
     services::{Services, namespaces::Context},
 };
 use std::{path::Path, sync::Arc, time::Instant};
-use workspacer_kernel::methods;
+use workspacer_kernel::{SessionId, methods};
 
 /// The shared open, seen and archive sets of a hub with a data directory.
 /// Built with the shared services: the roster and the runtime read the open
@@ -144,10 +144,13 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
             let service = get_unseen.clone();
             async move { Ok(service.get()) }
         })
-        .handler(methods::SESSION_SEEN_MARK, move |_, params| {
-            let service = unseen.clone();
-            async move { tokio::task::spawn_blocking(move || service.mark(params)).await? }
-        });
+        .typed(
+            methods::SESSION_SEEN_MARK,
+            move |_, params: session_seen::Mark| {
+                let service = unseen.clone();
+                async move { tokio::task::spawn_blocking(move || service.mark(params)).await? }
+            },
+        );
     // Archive is shared view state, like the layout: every client of this hub
     // hides the same sessions. It never touches a session's lifecycle.
     // Archiving also lets the session go from the open set.
@@ -177,29 +180,32 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
             let service = get.clone();
             async move { Ok(service.get()) }
         })
-        .handler(methods::SESSION_ARCHIVE_SET, move |_, params| {
-            let service = set_archive.clone();
-            let open = set_open.clone();
-            let live = set_live.clone();
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    let before = service.get()["version"].clone();
-                    let document = service.set(params.clone())?;
-                    // Only an accepted change moves the sidebar.
-                    if document["version"] != before
-                        && let Some(id) = params["sessionId"].as_str()
-                    {
-                        if params["archived"] == true {
-                            open.forget(id);
-                        } else {
-                            open.restore(id, live(id));
+        .typed(
+            methods::SESSION_ARCHIVE_SET,
+            move |_, params: session_archive::Set| {
+                let service = set_archive.clone();
+                let open = set_open.clone();
+                let live = set_live.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let before = service.get()["version"].clone();
+                        let document = service.set(params.clone())?;
+                        // Only an accepted change moves the sidebar.
+                        if document["version"] != before
+                            && let Some(id) = params.session_id.as_ref().map(SessionId::as_str)
+                        {
+                            if params.archived == Some(true) {
+                                open.forget(id);
+                            } else {
+                                open.restore(id, live(id));
+                            }
                         }
-                    }
-                    Ok(document)
-                })
-                .await?
-            }
-        })
+                        Ok(document)
+                    })
+                    .await?
+                }
+            },
+        )
         // Bulk Hide/Unhide as ONE archive change (a cleanup's Undo).
         .handler(methods::SESSION_ARCHIVE_SET_MANY, move |_, params| {
             let service = many_archive.clone();

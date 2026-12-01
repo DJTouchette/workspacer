@@ -560,8 +560,9 @@ impl WorkQueue {
     }
     /// A watched session's snapshot row.
     fn observe(&self, row: &Value) {
-        let session = row["sessionId"].as_str().unwrap_or("");
-        if session.is_empty() || row["hub"].as_str().is_some_and(|hub| !hub.is_empty()) {
+        let view = crate::services::sessions::row::SessionRow::new(row);
+        let session = view.id_str();
+        if session.is_empty() || view.is_remote() {
             return;
         }
         let release = {
@@ -841,15 +842,15 @@ async fn start_spawn(item: &Item, client: &Client) -> Result<String> {
     let result = client
         .call_with_timeout("launch.spawn", params, Duration::from_secs(900))
         .await?;
-    let id = result["sessionId"]
-        .as_str()
-        .filter(|s| !s.is_empty())
+    let receipt = crate::services::launch::receipt::SpawnReceipt::read(&result);
+    let id = receipt
+        .session()
         .ok_or_else(|| anyhow!("launch.spawn returned no sessionId"))?
         .to_owned();
-    if result["messageQueued"] == true {
+    if receipt.message_queued() {
         return Ok(id);
     }
-    if result.get("messageQueued").is_some() {
+    if receipt.message_unconfirmed() {
         // The host tried and could not confirm delivery; a blind resend
         // could hand the agent its task twice.
         bail!("spawned {id} but the host did not confirm the prompt was queued");

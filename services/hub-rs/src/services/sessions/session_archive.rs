@@ -15,10 +15,32 @@
 //! accepted change bumps `version` and publishes the whole document as
 //! `sessionArchive.changed`, so a client converges from either the event or a
 //! `sessionArchive.get` after a reconnect.
-use crate::{Handle, protocol::Event};
+use crate::{Handle, protocol::Event, runtime::params::lenient};
 use anyhow::{Result, bail};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{path::PathBuf, sync::Mutex};
+use workspacer_kernel::SessionId;
+
+/// `sessionArchive.set` parameters.
+#[derive(Deserialize, Default, Clone)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Set {
+    #[serde(deserialize_with = "lenient")]
+    pub session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    pub archived: Option<bool>,
+}
+
+impl Set {
+    /// Archive (`true`) or restore (`false`) `session`.
+    pub fn new(session: impl Into<SessionId>, archived: bool) -> Self {
+        Self {
+            session_id: Some(session.into()),
+            archived: Some(archived),
+        }
+    }
+}
 
 /// Upper bound on archived ids, so a looping caller cannot grow the file
 /// without limit. Far above the daemon's retained history.
@@ -166,11 +188,11 @@ impl SessionArchive {
 
     /// `{sessionId, archived}`: archive (true) or restore (false) one session.
     /// Idempotent — a no-op change keeps the version and publishes nothing.
-    pub fn set(&self, params: Value) -> Result<Value> {
-        let Some(id) = params["sessionId"].as_str() else {
+    pub fn set(&self, params: Set) -> Result<Value> {
+        let Some(id) = params.session_id.as_ref().map(SessionId::as_str) else {
             bail!("sessionArchive.set requires {{ sessionId, archived }}");
         };
-        let Some(archived) = params["archived"].as_bool() else {
+        let Some(archived) = params.archived else {
             bail!("sessionArchive.set requires a boolean archived");
         };
         if !valid_id(id) {
@@ -217,6 +239,7 @@ impl SessionArchive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::params::parse;
 
     #[test]
     fn archive_and_restore_persist_across_reopen_and_keep_versions_monotonic() {
@@ -226,19 +249,19 @@ mod tests {
         assert_eq!(archive.get(), json!({"version":0,"archived":{}}));
 
         let doc = archive
-            .set(json!({"sessionId":"a","archived":true}))
+            .set(parse(json!({"sessionId":"a","archived":true})).unwrap())
             .unwrap();
         assert_eq!(doc["version"], 1);
         assert!(doc["archived"]["a"].as_i64().unwrap() > 0);
         // Idempotent: archiving again changes nothing.
         assert_eq!(
             archive
-                .set(json!({"sessionId":"a","archived":true}))
+                .set(parse(json!({"sessionId":"a","archived":true})).unwrap())
                 .unwrap(),
             doc
         );
         archive
-            .set(json!({"sessionId":"b","archived":true}))
+            .set(parse(json!({"sessionId":"b","archived":true})).unwrap())
             .unwrap();
 
         let reopened = SessionArchive::open(Some(path.clone()), None);
@@ -246,7 +269,7 @@ mod tests {
         assert_eq!(reopened.get()["version"], 2);
 
         let doc = reopened
-            .set(json!({"sessionId":"a","archived":false}))
+            .set(parse(json!({"sessionId":"a","archived":false})).unwrap())
             .unwrap();
         assert_eq!(doc["version"], 3);
         assert!(doc["archived"].get("a").is_none());
@@ -271,7 +294,7 @@ mod tests {
             json!({"sessionId":"a\nb","archived":true}),
             json!({"sessionId":"x".repeat(MAX_ID_BYTES + 1),"archived":true}),
         ] {
-            assert!(archive.set(params).is_err());
+            assert!(archive.set(parse(params).unwrap()).is_err());
         }
         assert!(!path.exists());
         assert_eq!(archive.get()["version"], 0);
@@ -296,7 +319,7 @@ mod tests {
     fn memory_only_archive_still_works_for_the_running_hub() {
         let archive = SessionArchive::open(None, None);
         let doc = archive
-            .set(json!({"sessionId":"live","archived":true}))
+            .set(parse(json!({"sessionId":"live","archived":true})).unwrap())
             .unwrap();
         assert_eq!(doc["version"], 1);
         assert!(archive.get()["archived"].get("live").is_some());
@@ -308,7 +331,7 @@ mod tests {
         let path = dir.path().join("session-archive.json");
         let archive = SessionArchive::open(Some(path.clone()), None);
         archive
-            .set(json!({"sessionId":"a","archived":true}))
+            .set(parse(json!({"sessionId":"a","archived":true})).unwrap())
             .unwrap();
         for params in [
             json!({"sessionIds":["b"]}),

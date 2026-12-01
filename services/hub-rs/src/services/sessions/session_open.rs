@@ -53,7 +53,7 @@ use std::{
     },
     time::Duration,
 };
-use workspacer_kernel::methods;
+use workspacer_kernel::{SessionId, methods};
 
 /// Upper bound on sidebar ids; past it the oldest ended entries go first,
 /// then the oldest overall.
@@ -127,10 +127,19 @@ fn cap(document: &mut Value) {
     }
 }
 
+/// One row of the legacy kept list (`kept_sessions`).
+#[derive(serde::Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct KeptRow {
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    since: Option<i64>,
+}
+
 fn row_id(row: &Value) -> Option<&str> {
-    row["sessionId"]
-        .as_str()
-        .or_else(|| row["session_id"].as_str())
+    crate::services::sessions::row::SessionRow::new(row)
+        .id_wire()
         .filter(|id| valid_id(id))
 }
 
@@ -229,7 +238,9 @@ impl SessionOpen {
             let kept = crate::services::sessions::kept_sessions::read(Some(&legacy));
             let mut open = Map::new();
             for row in kept["sessions"].as_array().into_iter().flatten() {
-                if let (Some(id), Some(since)) = (row["sessionId"].as_str(), row["since"].as_i64())
+                let row: KeptRow = crate::runtime::params::parse(row.clone()).unwrap_or_default();
+                if let (Some(id), Some(since)) =
+                    (row.session_id.as_ref().map(SessionId::as_str), row.since)
                     && valid_id(id)
                 {
                     open.insert(id.into(), json!(since));
@@ -381,7 +392,9 @@ impl SessionOpen {
         if let Some(archive) = &self.archive
             && self.archived(id)
         {
-            archive.set(json!({"sessionId": id, "archived": false}))?;
+            archive.set(crate::services::sessions::session_archive::Set::new(
+                id, false,
+            ))?;
         }
         Ok(())
     }
@@ -899,14 +912,18 @@ mod tests {
         open.observe(&live("a"), &none());
         open.observe(&stopped("a"), &none());
         archive
-            .set(json!({"sessionId":"a","archived":true}))
+            .set(crate::services::sessions::session_archive::Set::new(
+                "a", true,
+            ))
             .unwrap();
         open.forget("a");
         assert!(!open.ids().contains("a"));
         assert!(ended(&open).is_empty());
         assert!(!open.observe(&live("a"), &none()), "hidden stays hidden");
         archive
-            .set(json!({"sessionId":"a","archived":false}))
+            .set(crate::services::sessions::session_archive::Set::new(
+                "a", false,
+            ))
             .unwrap();
         open.restore("a", false);
         assert!(open.ids().contains("a"));
@@ -1029,7 +1046,9 @@ mod tests {
         assert_eq!(open.document.lock().unwrap()["cleanup"]["suggested"], true);
         // An archived id is not counted even before its sidebar entry goes.
         archive
-            .set(json!({"sessionId":"e0","archived":true}))
+            .set(crate::services::sessions::session_archive::Set::new(
+                "e0", true,
+            ))
             .unwrap();
         assert_eq!(cleanup(&open)["ended"], 19);
         assert_eq!(cleanup(&open)["suggested"], false);

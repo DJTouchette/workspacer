@@ -1,6 +1,7 @@
 //! Durable task/request history shared by workflow admission and manager inboxes.
 //! Caller parameters never establish ownership; authorization closures run again
 //! after the cross-process lock and reload, before any mutation commits.
+use crate::services::sessions::row::SessionRow;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -33,11 +34,23 @@ pub(crate) fn remove(v: &mut Value, key: &str) {
 pub fn revision(task: &Value) -> u64 {
     task["revision"].as_u64().unwrap_or(0)
 }
+/// The id of an owner row (a Fleet Manager's session row), as it carries it.
+pub(crate) fn owner_id(owner: &Value) -> Option<&str> {
+    SessionRow::new(owner).id_wire()
+}
+/// What an owner row names as its label: its `label`, else its id.
+pub(crate) fn owner_label(owner: &Value) -> Value {
+    owner
+        .get("label")
+        .cloned()
+        .unwrap_or_else(|| json!(owner_id(owner)))
+}
 pub fn manager(owner: &Value) -> Result<()> {
-    if owner["isWakeTarget"] != true
-        || !text(&owner["hub"]).is_empty()
-        || owner["status"] == "ended"
-        || text(&owner["sessionId"]).is_empty()
+    let row = SessionRow::new(owner);
+    if !row.is_wake_target()
+        || row.is_remote()
+        || row.status() == Some("ended")
+        || row.id_str().is_empty()
     {
         bail!("requires a live local manager");
     }
@@ -372,8 +385,8 @@ impl TaskStore {
     ) -> Result<Value> {
         manager(owner)?;
         let id = uuid::Uuid::new_v4().to_string();
-        self.transaction(|state|{if state.requests.iter().any(|r|r["ownerSessionId"]==owner["sessionId"]&&r.get("intents").is_some()){bail!("Resolve an inbox request to create new work; existing tasks keep their IDs");}
-            state.tasks.push(json!({"taskId":id,"ownerSessionId":owner["sessionId"],"ownerLabel":owner.get("label").unwrap_or(&owner["sessionId"]),"projectCwd":cwd,"title":title.chars().take(300).collect::<String>(),"createdAt":now(),"attempts":[],"workflow":workflow}));Ok(())})?;
+        self.transaction(|state|{if state.requests.iter().any(|r|r["ownerSessionId"].as_str()==owner_id(owner)&&r.get("intents").is_some()){bail!("Resolve an inbox request to create new work; existing tasks keep their IDs");}
+            state.tasks.push(json!({"taskId":id,"ownerSessionId":owner_id(owner),"ownerLabel":owner_label(owner),"projectCwd":cwd,"title":title.chars().take(300).collect::<String>(),"createdAt":now(),"attempts":[],"workflow":workflow}));Ok(())})?;
         self.task(&id)?.context("Task was removed")
     }
     pub fn reserve_workflow_dispatch(

@@ -1115,14 +1115,14 @@ async fn perform(job: &Job, client: &impl Runner) -> Result<String> {
                 params["message"] = json!(prompt);
             }
             let result = client.invoke("launch.spawn", params).await?;
-            let id = result["sessionId"]
-                .as_str()
-                .filter(|s| !s.is_empty())
+            let receipt = crate::services::launch::receipt::SpawnReceipt::read(&result);
+            let id = receipt
+                .session()
                 .ok_or_else(|| anyhow!("launch.spawn returned no sessionId"))?;
-            if prompt.trim().is_empty() || result["messageQueued"] == true {
+            if prompt.trim().is_empty() || receipt.message_queued() {
                 return Ok(format!("spawned {id}"));
             }
-            if result.get("messageQueued").is_some() {
+            if receipt.message_unconfirmed() {
                 // The host tried and could not confirm delivery; a blind
                 // resend could hand the agent its task twice.
                 bail!("spawned {id} but the host did not confirm the prompt was queued");
