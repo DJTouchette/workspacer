@@ -7,7 +7,6 @@ related_paths:
   - "services/hub-rs/src/services/platform/owned_process.rs"
   - "services/hub-rs/src/cli/parent.rs"
   - "services/hub-rs/src/backend.rs"
-  - "apps/desktop/src/main/lib/daemonUtils.ts"
 owner: Damien Touchette
 last_reviewed: 2026-09-30
 ---

@@ -116,19 +116,17 @@ is claimed by a mock/browser test.
 
 ## Desktop and test ownership
 
-This section describes the deprecated Electron app. Desktop full-client mode skips local daemon startup and uses a selected server;
-workers-only pairing preserves local ownership. Corrupt/missing sidecar input
-falls back to local mode at boot; a later connection failure does not authorize
-an unrelated local stack. See [desktop connection mode](desktop-remote-client-mode.md).
 
 Parentwatch is enabled through `WORKSPACER_PARENT_PID`; both parent liveness and
 stdin EOF paths matter. Scratch test launchers must set process ownership and
 isolate persistent paths deliberately. Shared layout uses its own revision
 contract, not config.yaml's writer locking.
 
-`apps/desktop/tests/e2e/mobileClient.test.ts` boots a newly built real hub and
-fake capability provider, then drives phone-sized Chromium. It verifies client
-UI/actions, not live provider behavior, real phone OS suspension or Web Push.
+The Playwright phone-client suite (`mobileClient.test.ts`, which booted a real
+hub and fake capability provider and drove phone-sized Chromium) was deleted
+with the Electron app; `/m` has no browser-driven test in the repository now.
+Such a suite verifies client UI/actions, not live provider behavior, real phone
+OS suspension or Web Push.
 Keep sparse/headless fixtures in scope; rich desktop rows alone cannot validate
 all conversation fallback behavior. Audit execution evidence lives in
 [the review ledger](../../../docs/reviews/workspacer-rivet-audit.md).
@@ -227,10 +225,9 @@ cache-first. `push.js` calls `registration.update()` whenever the socket opens
 days); the worker installs only if the whole shell precached, and `main.js`
 reloads into it the next time the page is hidden with no draft in progress.
 
-Tests: `apps/desktop/tests/e2e/mobileNext.test.ts` with
-`fixtures/mobileNextHub.ts` (real hub + fake provider shaped like the Rust
-hub's sparse rows; native-settings.json planted in the scratch config home).
-`WKS_MNEXT_SHOTS=<dir>` captures the 390×844@2x screenshot set.
+Tests: `scripts/check-mobile-next-assets.mjs`, `scripts/test-mobile-next-fleet.mjs`
+and `scripts/test-mobile-next-bus.mjs` (in `make check-hub-rust-assets`). The
+Playwright suite that drove it in a browser was deleted with the Electron app.
 
 Class-name hazard: the CSS is global; generic class names collide (a `.other`
 input rule once resized the island's `.mchip.other`). Prefer specific names.

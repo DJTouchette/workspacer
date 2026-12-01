@@ -2,20 +2,13 @@
 title: Session Lifecycle
 tags: [sessions, state, snapshot, lifecycle, clear, manager, providers, subagent, liveness]
 related_paths:
-  - "apps/desktop/src/main/services/claudeSessionStore.ts"
-  - "apps/desktop/src/renderer/src/types/claudeSession.ts"
-  - "apps/desktop/src/main/services/sessionStore/hookEventRouter.ts"
   - "services/claudemon/src/session/state.rs"
   - "services/claudemon/src/session/snapshot.rs"
   - "contracts/schemas/session-snapshot.schema.json"
   - "services/claudemon/src/session/store.rs"
   - "services/claudemon/src/session/store/*.rs"
-  - "apps/desktop/src/main/services/sessionStore/pendingSlot.ts"
-  - "apps/desktop/src/main/services/managerReplacementState.ts"
-  - "apps/desktop/src/renderer/src/lib/sessionHistoryGroups.ts"
   - "services/hub-rs/src/services/sessions/roster.rs"
   - "services/hub-rs/src/services/sessions/session_open.rs"
-  - "apps/desktop/src/main/services/sessionRoster.ts"
   - "services/claudemon/src/daemon/history.rs"
 owner: Damien Touchette
 last_reviewed: 2026-11-01
@@ -65,9 +58,7 @@ are different vocabularies; use their existing mapping functions.
 The desktop store’s `ClaudeSessionSnapshot = Omit<ClaudeSessionState, never>`
 omits no fields. Object spreading is not field redaction. Snapshot getters
 explicitly detach pending payloads; publication uses a compact background
-snapshot plus full detail for watched sessions. See
-[the IPC boundary](../modules/ipc-boundary.md) and
-[the backend seam](renderer-backend-seam.md).
+snapshot plus full detail for watched sessions.
 
 ## Spawn, resume, and teardown ownership
 

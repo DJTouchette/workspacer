@@ -28,11 +28,11 @@
 
 Structured context is available via MCP resources or `rivet context show <name>`.
 
-**Domains:** agent-spawn, auto-update-release-channel, chat-tool-rendering, claudemon-http-api, config, cross-provider-handoff, desktop-remote-client-mode, mission-control-attention, remote-mobile, renderer-backend-seam, session-lifecycle, tui-client, usage-accounting
+**Domains:** agent-spawn, auto-update-release-channel, claudemon-http-api, config, cross-provider-handoff, remote-mobile, session-lifecycle, tui-client, usage-accounting
 
-**Modules:** claude-asset-roots, claudemon-providers, claudemon-pty-wrapper, claudemon-sqlite-store, claudemon-watch-tui, filelink-openable-files, fleet-manager, fly-node-deploy, git-review, headless-desktop-services, hub-bus-control-plane, hub-federation, hub-jobs, hub-plugin-system, hub-process-supervision, hub-shared-cap-event-vocabulary, hub-web-push, ipc-boundary, limit-aware-routing, mcp-tool-facade, pane-system, theme-system, ui-modes-manifest, webview-security-hardening, workflow-subagent-watcher, workspacer-serve-cli, worktree-artifact-cleanup
+**Modules:** claude-asset-roots, claudemon-providers, claudemon-pty-wrapper, claudemon-sqlite-store, claudemon-watch-tui, fleet-manager, fly-node-deploy, git-review, headless-desktop-services, hub-bus-control-plane, hub-federation, hub-jobs, hub-plugin-system, hub-process-supervision, hub-shared-cap-event-vocabulary, hub-web-push, limit-aware-routing, mcp-tool-facade, workspacer-serve-cli, worktree-artifact-cleanup
 
-**Paradigms:** architecture-overview, hotspots, registration-checklists, renderer-event-buses, renderer-live-state-hooks
+**Paradigms:** architecture-overview, hotspots, registration-checklists
 
 ## Rivet Rules
 
@@ -116,24 +116,25 @@ When a caveat applies, say so rather than reporting the number as settled, and r
 
 # Using Rivet & Recon in this repo
 
-This is a polyglot monorepo. The shipping product is Rust: the native app
-(`apps/native`, binary `wks-native`) embeds the Rust hub (`services/hub-rs`) and
-the claudemon engine. `apps/desktop` is the deprecated Electron app (final
-release v0.170.0); its renderer still ships as the `/app` web client, and hub-rs
-tests, generators and contract fixtures still read files under it. Recon
-understands the Rust/TypeScript stacks and the optional Go reference tools:
+This is a Rust monorepo with some script tooling. The shipping product is
+Rust: the native app (`apps/native`, binary `wks-native`) embeds the Rust hub
+(`services/hub-rs`) and the claudemon engine; `apps/tui` is the terminal client.
+The Electron app (final release v0.170.0) and its React renderer, which was
+also the `/app` browser client, have been deleted. Browsers and phones use the
+hub's built-in `/remote` and `/m` pages (`services/hub-rs/assets/web/`). Recon
+understands the Rust stack, the JS/TS scripts and the optional Go reference tools:
 
 | Stack | Where | `symbols` / `callers` / `tests` |
 |-------|-------|--------------------------------|
 | Rust | `apps/native`, `services/hub-rs`, `services/claudemon`, `apps/tui` | ✅ enums, structs, methods, consts |
-| TypeScript / TSX | `apps/desktop` (web client, deprecated Electron host), plus some web | ✅ interfaces, functions, classes, methods |
+| JS / TS | `scripts/`, `apps/native/scripts/`, `plugins/examples`, the `/m` client | ✅ functions, classes, methods |
 | Go | Optional historical capture tools under `tools/go-*` | ✅ structs, interfaces, methods, consts |
 
 The retired Go `services/hub` implementation (hub, `brain`, and the Node
 companion that served it) is available only in the pinned historical checkout
 described by `scripts/reference/README.md`. It is not a current runtime owner.
-The release version is the root `VERSION` file; `scripts/check-version.mjs`
-keeps `apps/desktop/package.json` equal to it. HTML and CSS do not have language symbols to parse.
+The release version is the root `VERSION` file (`scripts/check-version.mjs`
+checks its shape). HTML and CSS do not have language symbols to parse.
 
 ## The one feature to reach for first here
 
@@ -141,11 +142,11 @@ keeps `apps/desktop/package.json` equal to it. HTML and CSS do not have language
 Start cross-cutting changes with a symbol search to find the current parallel
 owners, then inspect the concrete implementations.
 
-For configuration, review `services/hub-rs/src/services/shell/config.rs`,
-`apps/desktop/src/main/services/configService.ts` and the TUI config consumer.
-The shared config file has a Rust writer and, in the deprecated Electron app, a
-TypeScript writer; keep their locking, defaults and persistence semantics aligned. Historical Go symbols belong
-to the explicit reference checkout, not an expected missing production file.
+For configuration, review `services/hub-rs/src/services/shell/config.rs` and
+the TUI config consumer. An installed Electron 0.170.0 can still write the same
+config file, so keep the lock contract (`contracts/config-lock.json`) intact.
+Historical Go symbols belong to the explicit reference checkout, not an expected
+missing production file.
 
 ## Gotchas (learned by testing, not documented elsewhere)
 
@@ -170,16 +171,14 @@ to the explicit reference checkout, not an expected missing production file.
   `.rivet/context/paradigms/ubiquitous-language.md` and the contexts in
   `docs/architecture/domain-model.md`; shared ids, enums and bus method consts come from
   `crates/workspacer-kernel`.
-- **"Where is X across the stacks?"** → `recon.search X` (or `symbols X`) — hits Rust+TS (and the Go reference tools).
+- **"Where is X across the stacks?"** → `recon.search X` (or `symbols X`) — hits Rust and scripts (and the Go reference tools).
 - **About to change a hotspot** (see `paradigms/hotspots.md`) → `recon.related <file>` then
   `recon.context <file>` for fan-in/churn before editing; config + session-snapshot files
   ripple widely.
 - **Before committing** → `witness.select` (or `witness.since main`) to get the exact test
-  command for what changed — spans `cargo test` and the desktop test runner.
+  command for what changed — spans the crates' `cargo test` suites and the script tests.
 - **Found something non-obvious** → `rivet.learn` it, or promote into a context doc; keep
   hand-authored notes below the rivet markers, never inside them.
-- **Touching renderer (web client) UI** → follow `apps/desktop/DESIGN_LANGUAGE.md` (icon system, color
-  tokens, type scale, intentional exceptions) before styling anything.
 - **Touching native (GPUI) UI** → follow `apps/native/DESIGN_SYSTEM.md`: palette roles via
   `self.palette()`, sizes from `src/ui/kit/tokens.rs` (a test rejects raw literals), shared
   buttons/cards/notices from `chrome.rs`.

@@ -14,7 +14,6 @@ related_paths:
   - "services/claudemon/src/daemon/embedded.rs"
   - "services/claudemon/src/session/state.rs"
   - "apps/tui/src/main.rs"
-  - "apps/desktop/src/main/index.ts"
 owner: Damien Touchette
 last_reviewed: 2026-11-14
 ---
@@ -39,21 +38,18 @@ That backend runs in two hosts:
   the bus (`--bus`, default `ws://127.0.0.1:7895/bus`). See
   [native embedding](../modules/native-embedded-backend.md).
 - **`workspacer serve`** (`workspacer-rust serve`) runs the same backend
-  standalone, and serves the web clients: `/m`, `/remote`, and `/app` from the
-  bundled `web/` directory.
+  standalone, and serves the browser and phone clients compiled into it: `/remote`
+  and `/m`.
 
 The Go hub, the Go `brain` provider and the private Node companion that ran
 shared desktop TypeScript services are retired. Their sources exist only in
 the pinned historical checkout (`scripts/reference/README.md`). The native
 backend starts none of them.
 
-The Electron app (`apps/desktop`) is deprecated; v0.170.0 was its final
-release. Its renderer still ships as the `/app` web client, and its main
-process code remains in the tree (hub-rs tests, generators and contract
-fixtures read files under `apps/desktop`). The renderer documents
-([the backend seam](../domains/renderer-backend-seam.md),
-[IPC boundary](../modules/ipc-boundary.md)) describe that code, not the native
-app.
+The Electron app (v0.170.0 was its final release) and its React renderer,
+which also served as the `/app` browser client, have been deleted. The Rust hub
+still imports what Electron installs left on disk (persisted stores, config,
+see `apps/native/src/embedded/electron_import.rs`).
 
 Other clients share the same bus: the TUI defaults to the bus, with `--direct`
 for claudemon REST/SSE; the phone and browser clients connect with a pairing
@@ -84,7 +80,6 @@ connected hub's own sessions; a federated peer's sessions are not shown there.
 - `services/claudemon/src/session/state.rs` — SessionState enum machine driven by hook events; defines HookEventKind, SessionMode (Unknown/Input/Responding/Approval/Question/Stopped), Pending union, and Plan.
 - `services/claudemon/src/daemon/mod.rs` — Axum HTTP servers: hook POST ingress, REST session endpoints, SSE /events stream, PTY wrapper WebSocket.
 - `apps/tui/src/main.rs` — Terminal UI: connects to the hub bus (or claudemon REST+SSE), drives agents with vim-style keys.
-- `apps/desktop/src/main/index.ts` — deprecated Electron main process.
 
 ## Failure modes
 
@@ -104,19 +99,13 @@ showing an approval/question. Stopped sessions return 409. `/approve` and
 
 ## Gotchas
 
-**IPC registration (Electron/web client only):** New channels require aligned main handlers, shared payload
-shapes, preload methods, renderer declarations, and backend classification.
-Await spawn results before consuming their returned session identity. Runtime
-readiness remains the host launcher's responsibility, not something an awaited
-renderer IPC alone proves. See [IPC boundary](../modules/ipc-boundary.md).
-
 **SessionState transport field:** The transport enum (PTY vs Stream) is serialized onto every snapshot; clients must check it to hide PTY-only affordances (e.g. Term view) on stream sessions. It's back-compatible (defaults to PTY) but omission breaks stream-mode detection.
 
 **Capability ownership:** The router is single-owner per method. In the Rust hub the built-in services register their methods in process; there is no brain provider to delegate to. A native app attached to an existing hub (no `--local`) registers nothing and starts no local hub.
 
 **Subagent background-task bookkeeping:** live_subagents and parent_turn_ended are non-serialized internal state. They survive stop-then-resume ONLY if the SessionState object isn't reconstructed from disk; resuming a stopped session from SQLite must zero these fields to avoid idle false-negatives.
 
-**Config mtime gate + lock:** Both the Rust config service (`services/hub-rs/src/services/shell/config.rs`) and the deprecated Electron TS config service write config.yaml. Each mtime-gates its refresh, and since 2026-07-31 an O_EXCL cross-process lockfile (`config.yaml.lock`, held across refresh→merge→write by both writers; parameters pinned in `contracts/config-lock.json`) closes the interleaved-write window — see `domains/config.md`.
+**Config mtime gate + lock:** The Rust config service (`services/hub-rs/src/services/shell/config.rs`) writes config.yaml, and so can an installed Electron 0.170.0 (its TS config service; the app is deleted from this repository). Each mtime-gates its refresh, and since 2026-07-31 an O_EXCL cross-process lockfile (`config.yaml.lock`, held across refresh→merge→write by both writers; parameters pinned in `contracts/config-lock.json`) closes the interleaved-write window — see `domains/config.md`.
 
 **TUI bus token discovery:** Explicit CLI/environment credentials take precedence
 over configured/discovered tokens. The default discovery uses the shared

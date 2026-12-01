@@ -3,10 +3,6 @@ title: Shared desktop services in the Rust backend
 tags: [headless, desktop-host, services, parity, authentication, rust]
 related_paths:
   - "contracts/desktop-service-methods.json"
-  - "apps/desktop/scripts/gen-desktop-services.mjs"
-  - "apps/desktop/src/main/headless/desktopHost.ts"
-  - "apps/desktop/src/main/services/nativeDesktopServices.ts"
-  - "apps/desktop/src/renderer/src/backend/desktopServices.ts"
   - "services/hub-rs/src/backend.rs"
   - "services/hub-rs/src/services/mod.rs"
   - "services/hub-rs/src/services/shell/mod.rs"
@@ -29,10 +25,9 @@ native client. Its owned Rust services replace the private Node companion. No
 
 The native app (the standard client) and `workspacer serve` both install the
 Rust owners. The Electron app is deprecated (final release v0.170.0) but its
-code remains: `apps/desktop/src/main/services/nativeDesktopServices.ts`, the
-public dispatcher in `main/headless/desktopHost.ts`, and their shared JavaScript
-services. In Electron's local composition, Rust owns the control plane and
-Electron registers its desktop services. No release ships that composition. See [the companion retirement map](../../../services/hub-rs/COMPANION_RETIREMENT.md)
+code (`nativeDesktopServices.ts`, the public dispatcher in
+`main/headless/desktopHost.ts` and their shared JavaScript services) was deleted
+with the Electron app. See [the companion retirement map](../../../services/hub-rs/COMPANION_RETIREMENT.md)
 for the exact boundary.
 
 Enabled plugin sidecars and provider CLIs remain external programs. In particular,
@@ -59,10 +54,9 @@ the notification is only logged.
 
 ## Registry and authority
 
-`contracts/desktop-service-methods.json` is the shared declaration. The current
-`apps/desktop/scripts/gen-desktop-services.mjs` emits the TypeScript registry;
-Rust imports the portable declaration through its own service composition. The
-generator no longer edits Go capspec or bus sources. Declaration membership is
+`contracts/desktop-service-methods.json` is the shared declaration; Rust reads it
+for its owner-method gates (`services/hub-rs/src/auth.rs`). The TypeScript
+registry generator went with the Electron app. Declaration membership is
 not proof a runtime handler was installed: retain actual service inventory and
 call/refusal tests.
 
@@ -113,9 +107,6 @@ There is no automatic fallback to a current-tree Go service or private companion
 
 ## Validation
 
-From `apps/desktop`, `npm run test:desktop-services` runs the maintained Rust
-integration targets, Electron service tests and stale private-build-output guard.
-It uses both existing language owners; it does not build a private Node bundle.
 From the repository root, `make check-hub-rust-assets` checks portable generators
 and retained assets, and `make test-hub-rust` exercises the shared backend.
 

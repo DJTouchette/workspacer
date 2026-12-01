@@ -8,9 +8,6 @@ related_paths:
   - "services/hub-rs/src/cli/admin.rs"
   - "services/hub-rs/src/mcp.rs"
   - "services/hub-rs/tests/jobs.rs"
-  - "apps/desktop/src/renderer/src/components/settings/JobsSection.tsx"
-  - "apps/desktop/src/main/shared/ipcTypes.ts"
-  - "apps/desktop/src/renderer/src/backend/webBackend.ts"
   - "landing/docs.html"
 owner: Damien Touchette
 last_reviewed: 2026-09-30
@@ -178,7 +175,7 @@ method exists for it. `jobs.remove` of a job also drops proposals replacing it.
 
 Since 2026-10-06 there is NO job authoring UI in either app: jobs are written
 by agents via the app-owned `scheduled-jobs` collaboration skill
-(`apps/desktop/assets/skills/scheduled-jobs`, pointed at alongside spawn-agent
+(`services/hub-rs/assets/skills/scheduled-jobs`, pointed at alongside spawn-agent
 and project-brief by both installers) plus `propose_job`. The views only
 approve/reject, pause/resume, run and remove. The power-down template chip was
 removed with the editor; `contracts/job-preset-power-down.json` is still pinned

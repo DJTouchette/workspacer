@@ -2,30 +2,25 @@
 title: "Fleet Manager: the delegating manager agent, its wake loop, succession and briefs"
 tags: [fleet-manager, wake, supervisor-nudge, worker, parent, briefs, mcp-facade, succession, wire-format, codex, header, block]
 related_paths:
-  - "apps/desktop/src/main/services/supervisorNudge.ts"
-  - "apps/desktop/src/main/shared/fleetMessages.ts"
-  - "apps/desktop/src/main/services/claudeSessionStore.ts"
-  - "apps/desktop/src/main/services/managerSkills.ts"
-  - "apps/desktop/src/main/lib/roleModels.ts"
-  - "apps/desktop/src/main/lib/roleProviders.ts"
-  - "apps/desktop/src/main/lib/workspacerHome.ts"
-  - "apps/desktop/src/main/lib/managedSpawnOptions.ts"
-  - "apps/desktop/src/main/services/briefService.ts"
-  - "apps/desktop/src/main/services/thresholdWatch.ts"
-  - "apps/desktop/src/main/services/progressReports.ts"
-  - "apps/desktop/src/renderer/src/lib/fleetManager.ts"
-  - "apps/desktop/src/renderer/src/hooks/useAgentManager.ts"
-  - "apps/desktop/src/renderer/src/components/settings/SupervisorSection.tsx"
+  - "services/hub-rs/src/services/fleet/wakes.rs"
+  - "services/hub-rs/src/services/fleet/fleet_messages.rs"
+  - "services/hub-rs/src/services/fleet/progress.rs"
+  - "services/hub-rs/src/services/fleet/thresholds.rs"
+  - "services/hub-rs/src/services/fleet/manager_replacements.rs"
+  - "services/hub-rs/src/services/launch/launch_instructions.rs"
+  - "services/hub-rs/assets/manager-doctrine.md"
   - "services/hub/cmd/brain/handlers.go"
   - "services/hub/cmd/hub/mobile.html"
-  - "apps/desktop/src/main/shared/managerDoctrine.ts"
-  - "apps/desktop/src/main/services/managerReplacementService.ts"
-  - "apps/desktop/src/main/services/managerReplacementState.ts"
 owner: Damien Touchette
 last_reviewed: 2026-09-26
 ---
 
 # Fleet Manager: launch, wakes, ownership, and memory
+
+> The Electron app has been deleted. TypeScript file names below (for example
+> `supervisorNudge.ts`) describe how its implementation worked; the live owners
+> are the Rust hub's fleet services listed in `related_paths`, and the manager
+> doctrine is `services/hub-rs/assets/manager-doctrine.md`.
 
 ## Names and scope
 

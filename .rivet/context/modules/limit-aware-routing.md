@@ -10,8 +10,6 @@ related_paths:
   - "services/hub/cmd/hub/main.go"
   - "services/hub/cmd/hub/routingceiling.go"
   - "services/hub/cmd/mcp/main.go"
-  - "apps/desktop/src/renderer/src/lib/fleetManager.ts"
-  - "apps/desktop/src/renderer/src/components/settings/SupervisorSection.tsx"
   - "docs/limit-aware-routing.md"
 owner: Damien Touchette
 last_reviewed: 2026-09-26

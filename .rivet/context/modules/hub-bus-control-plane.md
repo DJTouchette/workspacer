@@ -8,7 +8,6 @@ related_paths:
   - "services/hub-rs/src/auth.rs"
   - "services/hub-rs/src/protocol.rs"
   - "services/hub-rs/src/server/policy.rs"
-  - "apps/desktop/src/main/services/hubCapabilities.ts"
 owner: Damien Touchette
 last_reviewed: 2026-09-30
 ---
