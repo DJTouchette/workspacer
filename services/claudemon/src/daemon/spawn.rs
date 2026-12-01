@@ -1016,8 +1016,22 @@ pub(crate) fn start_native_managed(
     let session_id = session_id.to_string();
     let adapter = crate::providers::adapter::managed_adapter(&payload.provider)
         .expect("handle_managed admits only providers with a managed adapter");
+    // Recorded before the driver can send them: a prepending adapter's
+    // instructions end up inside the provider transcript's first user
+    // message, and a fork's transcript copies its source's. Every replay
+    // takes them back off (`session::launch_preamble`).
+    let preambles = crate::session::launch_preamble::prepare_for_spawn(
+        db,
+        &session_id,
+        adapter.prepends_instructions(),
+        payload.instructions.as_deref(),
+        payload.resume.as_deref().filter(|_| payload.fork),
+    );
     let register_and_spawn = |generation: Option<u64>| {
         store.register_managed(&session_id, &payload.cwd, payload.provider.clone());
+        // After the row is (re)registered, so a previous life's teardown
+        // cannot drop them, and before any seed or prompt reaches the log.
+        conv.set_launch_preambles(&session_id, preambles.clone());
         // Same attribution stamp as the PTY path, and for the same reason. Only
         // Claude has per-config-root accounts, so recording it for a codex/copilot
         // session would assert something that has no meaning there.

@@ -188,7 +188,11 @@ impl HistoryRow {
             "ended_at": self.ended_at,
             "tool_calls": self.tool_calls,
             "user_prompts": self.user_prompts,
-            "first_prompt": self.first_prompt,
+            // An old Claude session recorded its launch preamble as its
+            // first prompt; show what the user typed, or nothing.
+            "first_prompt": self.first_prompt.as_deref().and_then(|prompt| {
+                crate::session::launch_preamble::visible_prompt(&self.id, prompt)
+            }),
             "transcript_copy": self.copy.as_ref().is_some_and(|c| Path::new(&c.copy).is_file()),
             "history": true,
         })
@@ -395,6 +399,7 @@ impl Db {
         if found.is_some() {
             tx.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
             tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+            tx.execute("DELETE FROM launch_preambles WHERE session_id = ?1", [id])?;
         }
         tx.commit()?;
         Ok(found)

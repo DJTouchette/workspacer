@@ -40,9 +40,9 @@ pub(super) async fn get_transcript(
         let Some(cwd) = q.cwd.filter(|c| !c.is_empty()) else {
             // No hint: permanent history may still know the session and hold
             // its transcript (the original, or the daemon's copy).
-            let owned = id.clone();
+            let (owned, history) = (id.clone(), db.clone());
             let result = tokio::task::spawn_blocking(move || {
-                crate::store::history::readable_transcript(&db, &owned)
+                crate::store::history::readable_transcript(&history, &owned)
                     .filter(|(_, row)| {
                         crate::providers::adapter::adapter_for(
                             &Provider::from(row.provider()),
@@ -54,7 +54,9 @@ pub(super) async fn get_transcript(
             })
             .await;
             return match result {
-                Ok(Some(Ok(t))) => Json(t).into_response(),
+                Ok(Some(Ok(t))) => {
+                    Json(without_launch_preambles(&db, &id, t).await).into_response()
+                }
                 Ok(Some(Err(err))) => {
                     tracing::warn!(?err, "history transcript read failed");
                     (StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed").into_response()
@@ -66,10 +68,11 @@ pub(super) async fn get_transcript(
                 }
             };
         };
+        let owned = id.clone();
         let result =
-            tokio::task::spawn_blocking(move || transcript::read_for_session(&cwd, &id)).await;
+            tokio::task::spawn_blocking(move || transcript::read_for_session(&cwd, &owned)).await;
         return match result {
-            Ok(Ok(t)) => Json(t).into_response(),
+            Ok(Ok(t)) => Json(without_launch_preambles(&db, &id, t).await).into_response(),
             Ok(Err(err)) => {
                 tracing::warn!(?err, "historical transcript read failed");
                 (StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed").into_response()
@@ -105,7 +108,9 @@ pub(super) async fn get_transcript(
     // runtime so a large transcript doesn't stall a worker + its SSE streams.
     let cwd = state.cwd.clone();
     let tp = state.transcript_path.clone();
+    let (owned, history) = (id.clone(), db.clone());
     let result = tokio::task::spawn_blocking(move || {
+        let (db, id) = (history, owned);
         // Authoritative path captured from the hook — read the exact file. Falls
         // through to cwd-based resolution only if it isn't known or is missing.
         if let Some(tp) = tp.as_deref() {
@@ -124,7 +129,7 @@ pub(super) async fn get_transcript(
     })
     .await;
     match result {
-        Ok(Ok(t)) => Json(t).into_response(),
+        Ok(Ok(t)) => Json(without_launch_preambles(&db, &id, t).await).into_response(),
         Ok(Err(err)) => {
             tracing::warn!(?err, "transcript read failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed").into_response()
@@ -134,6 +139,36 @@ pub(super) async fn get_transcript(
             (StatusCode::INTERNAL_SERVER_ERROR, "transcript read failed").into_response()
         }
     }
+}
+
+/// A Claude transcript's user messages without the launch preamble an
+/// older stream session prepended to them (`session::launch_preamble`): the
+/// recorded prefixes, else the guarded header for this session id. Both the
+/// parsed `content` and the raw row's copy lose it.
+async fn without_launch_preambles(
+    db: &Db,
+    id: &str,
+    mut transcript: transcript::Transcript,
+) -> transcript::Transcript {
+    let (db, owned) = (db.clone(), id.to_owned());
+    let known = tokio::task::spawn_blocking(move || db.launch_preambles(&owned))
+        .await
+        .unwrap_or_default();
+    for message in transcript
+        .messages
+        .iter_mut()
+        .filter(|message| message.role == "user")
+    {
+        known.strip_content(id, &mut message.content);
+        if let Some(content) = message
+            .raw
+            .get_mut("message")
+            .and_then(|m| m.get_mut("content"))
+        {
+            known.strip_content(id, content);
+        }
+    }
+    transcript
 }
 
 /// A session's permanent history row, read off the async runtime.
@@ -286,6 +321,13 @@ pub(super) async fn retained_conversation(
     db: &Db,
     id: &str,
 ) -> ConversationStore {
+    if conv.has_conversation(id) {
+        return conv.clone();
+    }
+    // Every replay below is a provider transcript, whose user messages may
+    // carry the launch preamble a driver prepended: take it back off with
+    // what the engine recorded for this session (`session::launch_preamble`).
+    let preambles = launch_preambles(conv, db, id).await;
     if !conv.has_conversation(id) {
         // Sidecar, rollout lookup and whole-rollout read are all blocking fs.
         let owned = id.to_owned();
@@ -299,6 +341,9 @@ pub(super) async fn retained_conversation(
         .flatten()
         .filter(|replayed| !replayed.is_empty())
         {
+            if conv.launch_preambles(id).is_none() {
+                conv.set_launch_preambles(id, preambles.clone());
+            }
             conv.push(id, replayed);
         }
     }
@@ -313,6 +358,7 @@ pub(super) async fn retained_conversation(
             if let Ok(items) = crate::session::conversation::replay_transcript(&path).await {
                 if !items.is_empty() {
                     let replay = ConversationStore::new();
+                    replay.set_launch_preambles(id, preambles.clone());
                     replay.push(id, items);
                     return replay;
                 }
@@ -337,12 +383,29 @@ pub(super) async fn retained_conversation(
             let items = adapter.replay_transcript(&path).await;
             if !items.is_empty() {
                 let replay = ConversationStore::new();
+                replay.set_launch_preambles(id, preambles);
                 replay.push(id, items);
                 return replay;
             }
         }
     }
     conv.clone()
+}
+
+/// The launch preambles known for `id`: the live registry's, else the
+/// store's (a stopped session's, or any after a daemon restart).
+pub(super) async fn launch_preambles(
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+) -> crate::session::launch_preamble::Preambles {
+    if let Some(known) = conv.launch_preambles(id) {
+        return known;
+    }
+    let (db, owned) = (db.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || db.launch_preambles(&owned))
+        .await
+        .unwrap_or_default()
 }
 
 /// Parsed conversation snapshot for one session: item history + the sequence
@@ -616,6 +679,108 @@ mod tests {
             .unwrap()
             .contains("Noted where we left off."));
         assert!(!state.conv.has_conversation("ended-1"));
+    }
+
+    fn hydrate_ended(state: &crate::daemon::api::ApiState, id: &str, path: String) {
+        state.store.hydrate(vec![crate::store::RestoredSession {
+            id: id.into(),
+            cwd: Some("/work".into()),
+            tool_calls: 0,
+            created_at: 1000,
+            last_event_at: 2000,
+            user_prompt_count: 1,
+            model: None,
+            requested_model: None,
+            requested_selection: None,
+            transcript_path: Some(path),
+            config_root: None,
+            provider: None,
+            transport: None,
+        }]);
+    }
+
+    fn user_texts(conversation: &Value) -> Vec<String> {
+        conversation["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["kind"] == "user_message")
+            .map(|item| item["text"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The reported bug, through every read a client makes: a restored
+    /// conversation shows only what the user typed, whether the engine
+    /// recorded the exact preamble (a manager doctrine full of blank lines,
+    /// prepended once per driver life) or the session predates the record
+    /// and only the guarded launch header for its own id can place it.
+    #[tokio::test]
+    async fn replayed_conversations_never_show_the_launch_preamble() {
+        let header = |id: &str| {
+            format!(
+                "You are running inside Workspacer session {id} with access to the local workspacer MCP facade.\nUse the workspacer MCP tools when they are relevant to the task. Your tool scope for this session is operator."
+            )
+        };
+        let skills = "Workspacer loads these skills into this session: standup (for a digest). If one is missing from your available skills, read its SKILL.md under \"/h/.workspacer/agent-skills/abc/workspacer-fleet/skills\".";
+        let row = |text: &str| json!({"type":"user","message":{"role":"user","content":text},"timestamp":"2026-10-07T10:00:00Z"});
+        let reply = json!({"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Hi!"}]},"timestamp":"2026-10-07T10:00:05Z"});
+
+        // Recorded: the exact prefix strips, blank lines and all.
+        let recorded = format!(
+            "{}\nYou are the Fleet Manager.\n\nTURN LOOP\n1. Check.\n\nRULES\n{skills}\n\nOwner note.\n\nwks-result contract",
+            header("ended-mgr")
+        );
+        let (_a, path) = crate::session::conversation::tests::transcript_fixture(&[
+            row(&format!("{recorded}\n\nsay hi")),
+            reply.clone(),
+            row(&format!("{recorded}\n\nresumed\n\nwith a gap")),
+        ]);
+        let state = test_state();
+        hydrate_ended(&state, "ended-mgr", path);
+        state.db.record_launch_preamble("ended-mgr", &recorded);
+        let (_, body) = request(state.clone(), get("/sessions/ended-mgr/conversation")).await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(user_texts(&v), ["say hi", "resumed\n\nwith a gap"]);
+        let (_, body) = request(state.clone(), get("/sessions/ended-mgr/transcript")).await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["messages"][0]["content"], "say hi");
+        assert_eq!(v["messages"][0]["raw"]["message"]["content"], "say hi");
+        let (_, body) = request(
+            state.clone(),
+            post_json("/sessions/ended-mgr/handoff", json!({ "no_persist": true })),
+        )
+        .await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        let brief = v["markdown"].as_str().unwrap();
+        assert!(brief.contains("say hi"), "{brief}");
+        assert!(!brief.contains("Workspacer session"), "{brief}");
+        let (_, body) = request(
+            state.clone(),
+            get("/sessions/ended-mgr/conversation?summary_source=1"),
+        )
+        .await;
+        assert!(!String::from_utf8_lossy(&body).contains("Workspacer session"));
+
+        // Unrecorded (launched before the record): the guarded header for
+        // this session id places it; a user's look-alike text stays.
+        let lookalike = "You are running inside Workspacer session ended-old, right? Explain.";
+        let (_b, path) = crate::session::conversation::tests::transcript_fixture(&[
+            row(&format!("{}\n{skills}\n\nsay hi", header("ended-old"))),
+            reply.clone(),
+            row(lookalike),
+            reply,
+            row(&format!(
+                "{}\n{skills}\n\nsomeone else's",
+                header("other-id")
+            )),
+        ]);
+        hydrate_ended(&state, "ended-old", path);
+        let (_, body) = request(state.clone(), get("/sessions/ended-old/conversation")).await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        let texts = user_texts(&v);
+        assert_eq!(texts[0], "say hi");
+        assert_eq!(texts[1], lookalike);
+        assert!(texts[2].starts_with("You are running inside Workspacer session other-id"));
     }
 
     #[tokio::test]
