@@ -598,7 +598,7 @@ async fn withheld_registration_recovers_after_other_owner_eviction_without_recon
 }
 
 #[test]
-fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
+fn declared_scope_partition_matches_the_portable_contract() {
     let reference: Value =
         serde_json::from_str(include_str!("../../assets/brain-capabilities.json")).unwrap();
     let names = |value: &Value| -> BTreeSet<String> {
@@ -633,67 +633,8 @@ fn declared_scope_partition_and_adopted_overlap_match_portable_contracts() {
     ] {
         assert!(!catalog.contains(method));
     }
-    let desktop = include_str!("../../../../apps/desktop/src/main/services/hubCapabilities.ts");
-    let declarations = |name: &str| -> BTreeSet<String> {
-        regex::Regex::new(&format!(r"(?m)^\s*{name}\(\s*'([A-Za-z][A-Za-z0-9_.]*)'"))
-            .unwrap()
-            .captures_iter(desktop)
-            .map(|c| c[1].to_owned())
-            .collect()
-    };
-    // The frozen Electron app keeps the old names of methods renamed on the
-    // bus; read its delegations under their current names.
-    let surface: Value = serde_json::from_str(include_str!(
-        "../../../../contracts/backend-capabilities.json"
-    ))
-    .unwrap();
-    let current = |name: String| -> String {
-        surface["renamedMethods"][&name]
-            .as_str()
-            .or_else(|| surface["droppedMethods"][&name]["mergedInto"].as_str())
-            .map_or(name, str::to_owned)
-    };
-    let delegated: BTreeSet<String> = declarations("cat").into_iter().map(current).collect();
-    let main = declarations("registerCapability");
-    assert!(
-        delegated.len() >= 20 && main.len() >= 50,
-        "desktop declarations were not read"
-    );
-    assert!(delegated.is_subset(&catalog));
-    assert!(main.is_disjoint(&catalog));
-    assert!(main.contains("fs.readImage") && !delegated.contains("fs.readImage"));
     for methods in [&full, &catalog] {
         assert!(methods.contains("brain.info"));
-    }
-    assert!(!main.contains("brain.info") && !delegated.contains("brain.info"));
-    let overlaps: Value =
-        serde_json::from_str(include_str!("../../assets/provider-scope-overlaps.json")).unwrap();
-    let rows = overlaps["overlaps"].as_array().unwrap();
-    // 59 until app.supervisorHome and git.commitNumstat were deleted with
-    // their dropped Electron features (contracts/backend-capabilities.json).
-    // A method renamed on the bus (renamedMethods there) leaves the overlap:
-    // the frozen Electron app still declares the old name.
-    assert_eq!(
-        rows.len(),
-        33,
-        "review the declared overlap contract, do not silently shrink it"
-    );
-    let allowed: BTreeSet<String> = rows
-        .iter()
-        .map(|r| r["method"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        full.intersection(&main).cloned().collect::<BTreeSet<_>>(),
-        allowed
-    );
-    for row in rows {
-        assert!(!row["rationale"].as_str().unwrap().trim().is_empty());
-    }
-    for row in rows.iter().filter(|r| r["requiresAdoptedNote"] == true) {
-        assert!(desktop.contains(&format!(
-            "ADOPTED-DEGRADED: {}",
-            row["method"].as_str().unwrap()
-        )));
     }
     // The public typed boundary deliberately rejects unknown scopes rather than
     // silently broadening a misspelled selection to full registration.

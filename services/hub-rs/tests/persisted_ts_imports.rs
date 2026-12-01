@@ -1,5 +1,6 @@
-//! Independent current TypeScript-writer bytes; not Rust-produced seed data and
-//! not a claim about every historical version or unknown root-envelope field.
+//! Bytes written by the retired Electron app's TypeScript stores, which the Rust
+//! stores still import from those installs; not Rust-produced seed data and not
+//! a claim about every historical version or unknown root-envelope field.
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -16,14 +17,18 @@ fn capture(name: &str) -> (Vec<u8>, Value) {
     assert_eq!(manifest["artifacts"].as_object().unwrap().len(), 3);
     assert_eq!(manifest["sources"].as_object().unwrap().len(), 6);
     for (source, expected) in manifest["sources"].as_object().unwrap() {
-        assert_eq!(
-            format!(
-                "{:x}",
-                Sha256::digest(std::fs::read(root.join(source)).unwrap())
-            ),
-            expected.as_str().unwrap(),
-            "writer source drift: {source}"
-        );
+        let expected = expected.as_str().unwrap();
+        assert!(expected.len() == 64 && expected.bytes().all(|c| c.is_ascii_hexdigit()));
+        // The writers and the capture script were deleted with the Electron
+        // app; the recorded hashes stay as provenance. A source that comes back
+        // must still be the captured one.
+        if let Ok(bytes) = std::fs::read(root.join(source)) {
+            assert_eq!(
+                format!("{:x}", Sha256::digest(bytes)),
+                expected,
+                "writer source drift: {source}"
+            );
+        }
     }
     let bytes = std::fs::read(directory.join(name)).unwrap();
     assert_eq!(
