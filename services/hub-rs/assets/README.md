@@ -10,7 +10,9 @@ Manager doctrine). Edit those sources, then rerun the script.
 
 `library-starters.json`, `workflow-starters.json` and `fleet-messages.json` were
 exported from the retired Electron app's TypeScript sources and are now
-maintained here directly (`library-starters.json` is a frozen record).
+maintained here directly. `library-starters.json` is seeded into a new user's
+Library (`services/workspace/library.rs`), so its prompts are live text that
+agents act on: keep the method names and paths they cite current.
 
 `persisted-ts/` holds files written by the retired Electron app's TypeScript
 stores, kept so the Rust stores keep importing what those installs left on disk.
