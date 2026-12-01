@@ -41,12 +41,12 @@ pub(super) fn status_confirms_selection(
 }
 
 /// Evidence-backed policies for adapters whose managed telemetry accumulator
-/// retains a displayable numerator/window pair across a live model switch.
+/// retains a displayable numerator/context-window pair across a live model switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PostSwitchContextConfirmation {
-    /// Codex marks a new `last` + runtime-window update explicitly; that fresh
+    /// Codex marks a new `last` + runtime context-window update explicitly; that fresh
     /// pair is successor evidence even when provider truth differs from the
-    /// requested/catalog window.
+    /// requested/catalog context window.
     AnyFreshPair,
     /// Claude stream-json can deliver a late predecessor `result`, so its fresh
     /// pair must also match the accepted successor selection.
@@ -71,7 +71,7 @@ pub(super) fn post_switch_context_confirmation_policy(
 
 /// Keep asynchronous provider telemetry on the epoch it can prove. A frame
 /// with no command id cannot overwrite an accepted owner selection merely by
-/// arriving later; incompatible model/window fields are withheld while cost,
+/// arriving later; incompatible model/context-window fields are withheld while cost,
 /// token totals and rate-limit readings continue to flow. A compatible frame
 /// advances telemetry to the accepted epoch and releases the fence, after
 /// which later provider-driven model changes remain truthful and visible.
@@ -88,9 +88,9 @@ pub(super) fn reconcile_model_telemetry(session: &mut SessionState, status: &mut
 
     // The frame is incompatible, so it may still have been emitted before the
     // accepted switch reached the provider. Suppress only the bounded stale
-    // budget. This frame still counts when model/window fields are absent:
+    // budget. This frame still counts when model/context-window fields are absent:
     // providers are not required to report a comparable display name or a
-    // window, and waiting for evidence they cannot produce recreates the
+    // context window, and waiting for evidence they cannot produce recreates the
     // permanent fence this bound exists to prevent.
     status.model_display = None;
     status.context_window_size = None;
@@ -145,7 +145,7 @@ pub(super) fn reconcile_context_health(session: &mut SessionState, status: &mut 
     }
     // The model confirmation fence is intentionally finite so an unmatchable
     // model label cannot hide provider truth forever. Context occupancy has a
-    // stricter provenance rule: the accumulator's cached numerator/window may
+    // stricter provenance rule: the accumulator's cached numerator/context window may
     // belong to the predecessor, so keep this display fence until a successor
     // runtime pair arrives. Billing counters remain untouched.
     if session.context_display_confirmation_pending {
@@ -222,9 +222,9 @@ impl SessionStore {
             if mode == SessionMode::Input {
                 // Turn boundary. A subagent row still `Running` now is stale by
                 // construction — see `SessionState::close_stale_subagents`. A
-                // dead child that keeps `background_tasks` above zero holds the
-                // parent "working" forever, so this is the one place the parent
-                // and its children get reconciled.
+                // dead subagent that keeps `background_tasks` above zero holds
+                // the parent "working" forever, so this is the one place the
+                // parent and its subagents get reconciled.
                 entry.close_stale_subagents();
             }
             entry.updated_at = OffsetDateTime::now_utc();
@@ -240,12 +240,12 @@ impl SessionStore {
 
     /// Record the model string this session was asked to run (see
     /// [`SessionState::requested_model`]). Called at spawn — before any
-    /// telemetry exists, which is the point: it is what makes a 1M window a
+    /// telemetry exists, which is the point: it is what makes a 1M context window a
     /// known fact from token zero rather than something inferred once the
     /// session has already overflowed 200k. Also called on a live `/model`
     /// switch, so a session that moves between 200k and 1M mid-flight tracks
     /// it. Blank strings are ignored (an absent `--model` means "the CLI's own
-    /// default", which says nothing about the window). No-op for unknown ids.
+    /// default", which says nothing about the context window). No-op for unknown ids.
     pub fn set_requested_model_selection(
         &self,
         session_id: &str,
@@ -261,7 +261,7 @@ impl SessionStore {
     ///
     /// Provider status is authoritative once it reports the *new* selection,
     /// but the last status frame belongs to the old selection. Clear only the
-    /// model/window fields at this ownership hand-off so stale telemetry cannot
+    /// model/context-window fields at this ownership hand-off so stale telemetry cannot
     /// undo the accepted canonical pair while cost and rate-limit readings stay
     /// available. No-op for unknown ids.
     pub fn accept_requested_model_selection(

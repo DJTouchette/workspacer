@@ -399,10 +399,10 @@ impl SessionStore {
     /// the whole point. A caller that spawns and then sends is racing a session
     /// that is registered but not yet driven: `register_managed` marks the row
     /// `Input` with no wrapper attached, so a `POST /message` landing in that
-    /// window resolves to [`MessageOutcome::NoWrapper`] (HTTP 404) — the
+    /// gap resolves to [`MessageOutcome::NoWrapper`] (HTTP 404) — the
     /// message is refused and the worker sits with no prompt. Enqueuing here
     /// happens-before the id is even visible to the caller, so there is no
-    /// window at all.
+    /// gap at all.
     ///
     /// Delivery differs by session kind and both routes already exist:
     ///   - PTY (`/sessions/spawn`): the existing cold-start ladder — the queue

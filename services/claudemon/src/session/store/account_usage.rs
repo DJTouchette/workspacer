@@ -12,7 +12,7 @@ pub(super) struct AccountUsageCache {
     /// (see `session::account_usage`), keyed by Claude config root (`""` = the
     /// daemon's default). One entry per logged-in account: a profile spawn
     /// with its own `CLAUDE_CONFIG_DIR` is a different login with different
-    /// windows, and a single global copy used to stamp the default account's
+    /// usage windows, and a single global copy used to stamp the default account's
     /// gauges onto its sessions. Patched into each Claude session's status
     /// line at ingest time from ITS root's entry — the stream transport's
     /// `rate_limit_event` rarely carries `utilization`, so without this a
@@ -44,11 +44,11 @@ pub struct AccountUsageFailure {
 impl SessionStore {
     /// Overlay the account-level rate-limit reading for one config root onto a
     /// status line. A fresh account reading wins field-wise over whatever the
-    /// session's own wire delivered: the windows are account-scoped so it
+    /// session's own wire delivered: usage windows are account-scoped so it
     /// can't disagree except by being newer, and the stream wire's rare
     /// `utilization` (it only rides warning events) would otherwise go stale
     /// and stick. The root MUST be the session's own (`claude_config_root`) —
-    /// a different root is a different login whose windows are unrelated.
+    /// a different root is a different login whose usage windows are unrelated.
     /// Absent / stale readings leave the line untouched.
     pub(super) fn patch_rate_limits(&self, status: &mut StatusLine, root: &str) {
         let guard = self.account_usage.readings.read().unwrap();
@@ -77,10 +77,11 @@ impl SessionStore {
         if status.monthly_resets_at.is_none() {
             status.monthly_resets_at = u.monthly_resets_at;
         }
-        // Window lengths: this reading is Claude's, whose windows are named by
+        // Usage-window lengths: this reading is Claude's, whose usage windows
+        // are named by
         // their length. Stamp each one that actually has a reading, so clients
         // can label "5 hours" / "7 days" instead of just "5h"/"7d". The monthly
-        // overage window has no fixed length, so it stays unreported.
+        // overage usage window has no fixed length, so it stays unreported.
         if status.five_hour_window_minutes.is_none()
             && (status.five_hour_pct.is_some() || status.five_hour_resets_at.is_some())
         {

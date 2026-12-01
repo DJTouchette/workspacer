@@ -18,12 +18,6 @@ impl SessionStore {
         self.heartbeat_ids.remove(session_id);
     }
 
-    /// Reap and forget a PTY child after its reader loop ended. Usually the reader
-    /// stopped because the child exited (EOF) and `wait()` returns immediately —
-    /// but the reader can also break on a transient read *error* while the child
-    /// is still alive. To avoid blocking a runtime worker on `wait()` in that case
-    /// (and starving `signal_child`/`has_exited`, which take the same mutex), reap
-    /// on the blocking pool and kill first if the child hasn't already exited.
     /// Claim the next spawn generation for a session id.
     ///
     /// Every spawn path calls this and hands the token to whatever will tear the
@@ -123,7 +117,7 @@ impl SessionStore {
                 st.mode = SessionMode::Stopped;
                 st.tool_calls = s.tool_calls;
                 st.user_prompts = s.user_prompt_count;
-                // The window signals. `hydrate` used to drop BOTH of these on
+                // The context-window signals. `hydrate` used to drop BOTH of these on
                 // the floor — `RestoredSession` carried neither, and the
                 // `sessions.model` column it could have read was ignored — so a
                 // restarted daemon rebuilt a 1M session with no idea it was
@@ -326,14 +320,7 @@ impl SessionStore {
             entry.clone()
         };
         self.pty.wrappers.insert(session_id.to_string(), handle);
-        self.pty
-            .buffers
-            .entry(session_id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(OutputBuffer::new(OUTPUT_BUFFER_CAP))));
-        self.pty
-            .bytes_tx
-            .entry(session_id.to_string())
-            .or_insert_with(|| broadcast::channel(BYTE_BROADCAST_CAPACITY).0);
+        self.pty.ensure_output(session_id);
         self.pending_spawns_by_cwd
             .insert(cwd.to_string(), session_id.to_string());
         // Fresh child — drop any paste-mode reading from a previous life of
@@ -433,8 +420,8 @@ impl SessionStore {
     /// Flip sessions whose process can no longer exist to `Stopped`.
     ///
     /// Every daemon-owned session has live plumbing while it runs — a PTY
-    /// wrapper (`wrappers`, in-daemon and `claudemon wrap` alike) or a managed
-    /// driver input (`managed_inputs`) — and its teardown path marks the row
+    /// wrapper (`pty.wrappers`, in-daemon and `claudemon wrap` alike) or a managed
+    /// driver input (`channels.inputs`) — and its teardown path marks the row
     /// Stopped. But teardowns have escape hatches (a superseded generation, a
     /// crash between spawn and register), and an escaped row then advertises
     /// `unknown`/`input`/`responding` forever for a process that is gone: a
@@ -605,9 +592,7 @@ impl SessionStore {
         {
             self.pending_spawns_by_cwd.remove(cwd);
         }
-        self.pty.wrappers.remove(session_id);
-        self.pty.buffers.remove(session_id);
-        self.pty.bytes_tx.remove(session_id);
+        self.pty.release_io(session_id);
         self.pending_messages.remove(session_id);
         self.input_since.remove(session_id);
         self.flush_epochs.remove(session_id);

@@ -190,7 +190,7 @@ impl SessionStore {
             (entry.clone(), became_input, became_stopped)
         };
         // Drain or drop any queued chat messages — done outside the `states`
-        // entry lock above (flush touches `wrappers`, not `states`).
+        // entry lock above (flush touches `pty.wrappers`, not `states`).
         if became_input {
             // Stamp the transition so the scheduled flush can settle relative
             // to it: a send into a long-idle prompt injects immediately, a send

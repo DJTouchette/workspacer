@@ -34,7 +34,7 @@ pub(super) struct ManagedChannels {
     /// falls back to the restart path.
     pub(super) model: Arc<DashMap<String, mpsc::UnboundedSender<ModelSwitch>>>,
     /// Drivers that confirm a model/effort switch before `/model` answers (see
-    /// [`ConfirmedModelSwitch`]); preferred over `managed_model` when present.
+    /// [`ConfirmedModelSwitch`]); preferred over `model` when present.
     pub(super) confirmed_model: Arc<DashMap<String, mpsc::UnboundedSender<ConfirmedModelSwitch>>>,
     /// Structural AskUserQuestion answers for managed sessions whose driver can
     /// resolve a parked question over its own protocol (the claude stream
@@ -66,7 +66,7 @@ pub(super) struct ManagedChannels {
     /// Structural permission-mode switches for managed sessions whose driver
     /// speaks Claude's own mode vocabulary (`set_permission_mode` on the
     /// stream control protocol). Present only for the stream driver — codex
-    /// keeps its ask/yolo flag in `managed_yolo`.
+    /// keeps its ask/yolo flag in `yolo`.
     pub(super) permission_modes:
         Arc<DashMap<String, mpsc::UnboundedSender<ManagedPermissionSwitch>>>,
     /// Interrupt channels for managed sessions with a structural
@@ -88,6 +88,30 @@ pub(super) struct ManagedChannels {
     /// [`crate::session::provider_status::StatusControl`].
     pub(super) status_controls:
         Arc<DashMap<String, mpsc::UnboundedSender<crate::session::provider_status::StatusControl>>>,
+}
+
+impl ManagedChannels {
+    /// Drop every channel a session's driver registered. Removing the prompt
+    /// sender drops it (submitters only hold transient clones), so the
+    /// driver's `rx.recv()` resolves to `None` and its loop exits. The ask
+    /// turn is kept: a caller holding it still has to give it back. Returns
+    /// whether a prompt channel was registered.
+    pub(super) fn release(&self, session_id: &str) -> bool {
+        let existed = self.inputs.remove(session_id).is_some();
+        self.decisions.remove(session_id);
+        self.model.remove(session_id);
+        self.confirmed_model.remove(session_id);
+        self.yolo.remove(session_id);
+        self.answers.remove(session_id);
+        self.ask_answers.remove(session_id);
+        self.permission_modes.remove(session_id);
+        self.interrupts.remove(session_id);
+        self.task_controls.remove(session_id);
+        self.session_controls.remove(session_id);
+        self.codex_controls.remove(session_id);
+        self.status_controls.remove(session_id);
+        existed
+    }
 }
 
 /// A live model/effort switch request for a managed adapter's driver loop.
@@ -334,7 +358,7 @@ impl SessionStore {
         // Ordering is what makes the first message race-free: the daemon
         // enqueues it while still inside the spawn handler, before the 200, and
         // this drain runs the instant the driver's channel is live. There is no
-        // window in between for the caller to have to guess at.
+        // gap in between for the caller to have to guess at.
         for (text, uuid) in self.take_pending_prompts(session_id) {
             if !tx.send(
                 text,

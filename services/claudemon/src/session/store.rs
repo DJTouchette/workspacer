@@ -60,8 +60,8 @@ pub use messages::{Delivery, MessageOutcome, MessageSender};
 use pending::{
     reconcile_context_health, reconcile_model_telemetry, MODEL_CONFIRMATION_MAX_SUPPRESSIONS,
 };
+use pty::PtyHub;
 pub use pty::{OutputBuffer, WrapperHandle};
-use pty::{PtyHub, BYTE_BROADCAST_CAPACITY, OUTPUT_BUFFER_CAP};
 
 const BROADCAST_CAPACITY: usize = 256;
 const HOOK_BROADCAST_CAPACITY: usize = 256;

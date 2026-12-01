@@ -32,6 +32,26 @@ pub(super) struct PtyHub {
     pub(super) term_sizes: Arc<DashMap<String, (u16, u16)>>,
 }
 
+impl PtyHub {
+    /// Make sure a session has an output ring and a byte channel, keeping
+    /// existing ones (a resume or a hybrid attach must not cut off viewers).
+    pub(super) fn ensure_output(&self, session_id: &str) {
+        self.buffers
+            .entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(OutputBuffer::new(OUTPUT_BUFFER_CAP))));
+        self.bytes_tx
+            .entry(session_id.to_string())
+            .or_insert_with(|| broadcast::channel(BYTE_BROADCAST_CAPACITY).0);
+    }
+
+    /// Drop a session's input wrapper, output ring and byte channel.
+    pub(super) fn release_io(&self, session_id: &str) {
+        self.wrappers.remove(session_id);
+        self.buffers.remove(session_id);
+        self.bytes_tx.remove(session_id);
+    }
+}
+
 pub(super) const OUTPUT_BUFFER_CAP: usize = 256 * 1024; // 256 KiB per session
 pub(super) const BYTE_BROADCAST_CAPACITY: usize = 1024;
 /// Shift+Tab presses a permission-mode switch may make before concluding the
@@ -164,6 +184,12 @@ impl SessionStore {
         self.reap_handle(mine.clone());
     }
 
+    /// Reap and forget a PTY child after its reader loop ended. Usually the reader
+    /// stopped because the child exited (EOF) and `wait()` returns immediately —
+    /// but the reader can also break on a transient read *error* while the child
+    /// is still alive. To avoid blocking a runtime worker on `wait()` in that case
+    /// (and starving `signal_child`/`has_exited`, which take the same mutex), reap
+    /// on the blocking pool and kill first if the child hasn't already exited.
     pub(super) fn reap_handle(&self, handle: Arc<crate::wrapper::pty::PtyHandle>) {
         tokio::task::spawn_blocking(move || {
             let mut child = handle.child.lock().expect("PTY child mutex poisoned");
@@ -249,9 +275,7 @@ impl SessionStore {
     }
 
     pub fn deregister_wrapper(&self, session_id: &str) {
-        self.pty.wrappers.remove(session_id);
-        self.pty.buffers.remove(session_id);
-        self.pty.bytes_tx.remove(session_id);
+        self.pty.release_io(session_id);
         let synthetic = HookEvent {
             event: "SessionEnd".to_string(),
             session_id: session_id.to_string(),
@@ -281,14 +305,7 @@ impl SessionStore {
     /// adds the input wrapper (and is defensive about the buffer/channel).
     pub fn attach_pty(&self, session_id: &str, handle: WrapperHandle) {
         self.pty.wrappers.insert(session_id.to_string(), handle);
-        self.pty
-            .buffers
-            .entry(session_id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(OutputBuffer::new(OUTPUT_BUFFER_CAP))));
-        self.pty
-            .bytes_tx
-            .entry(session_id.to_string())
-            .or_insert_with(|| broadcast::channel(BYTE_BROADCAST_CAPACITY).0);
+        self.pty.ensure_output(session_id);
     }
 
     pub fn wrapper(&self, session_id: &str) -> Option<WrapperHandle> {

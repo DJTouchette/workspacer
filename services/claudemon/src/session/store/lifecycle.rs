@@ -79,14 +79,7 @@ impl SessionStore {
             entry.status_line = None;
             entry.clone()
         };
-        self.pty
-            .buffers
-            .entry(session_id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(OutputBuffer::new(OUTPUT_BUFFER_CAP))));
-        self.pty
-            .bytes_tx
-            .entry(session_id.to_string())
-            .or_insert_with(|| broadcast::channel(BYTE_BROADCAST_CAPACITY).0);
+        self.pty.ensure_output(session_id);
         let _ = self.update_tx.send(SessionUpdate {
             session_id: session_id.to_string(),
             event: "Spawn".to_string(),
@@ -264,20 +257,7 @@ impl SessionStore {
     pub(crate) fn native_terminate_managed(&self, session_id: &str) -> bool {
         // Removing the sender drops it (submit_message only holds transient
         // clones), so the driver's `rx.recv()` resolves to None and the loop exits.
-        let existed = self.channels.inputs.remove(session_id).is_some();
-        self.channels.decisions.remove(session_id);
-        self.channels.model.remove(session_id);
-        self.channels.confirmed_model.remove(session_id);
-        self.channels.yolo.remove(session_id);
-        self.channels.answers.remove(session_id);
-        self.channels.ask_answers.remove(session_id);
-        self.channels.permission_modes.remove(session_id);
-        self.channels.interrupts.remove(session_id);
-        self.channels.task_controls.remove(session_id);
-        self.channels.session_controls.remove(session_id);
-        self.channels.codex_controls.remove(session_id);
-        self.channels.status_controls.remove(session_id);
-        existed
+        self.channels.release(session_id)
     }
 
     /// Tear down a managed session: drop its prompt + decision channels
@@ -327,26 +307,12 @@ impl SessionStore {
     }
 
     pub(super) fn deregister_managed_current(&self, session_id: &str) -> bool {
-        self.channels.inputs.remove(session_id);
-        self.channels.decisions.remove(session_id);
-        self.channels.model.remove(session_id);
-        self.channels.confirmed_model.remove(session_id);
-        self.channels.yolo.remove(session_id);
-        self.channels.answers.remove(session_id);
-        self.channels.ask_answers.remove(session_id);
-        self.channels.permission_modes.remove(session_id);
-        self.channels.interrupts.remove(session_id);
-        self.channels.task_controls.remove(session_id);
-        self.channels.session_controls.remove(session_id);
-        self.channels.codex_controls.remove(session_id);
-        self.channels.status_controls.remove(session_id);
+        self.channels.release(session_id);
         // Release the hybrid Term view's resources (attached by `attach_pty`).
         // The 256 KiB byte ring per session is the bulk of a managed session's
         // memory; leaving it (and the input wrapper + broadcast) around after the
         // session ends is a slow leak across spawn/stop churn.
-        self.pty.wrappers.remove(session_id);
-        self.pty.buffers.remove(session_id);
-        self.pty.bytes_tx.remove(session_id);
+        self.pty.release_io(session_id);
         // The rest of the per-id plumbing a PTY teardown clears too
         // (`release_spawn_plumbing`). A hybrid/fallback TUI populates these
         // for a managed id, and a resume of the same id must not inherit a
@@ -664,7 +630,7 @@ impl SessionStore {
         &self,
         observed: &SessionState,
         path: &str,
-        children: Vec<crate::session::state::SubagentInfo>,
+        subagents: Vec<crate::session::state::SubagentInfo>,
     ) {
         let session_id = &observed.session_id;
         let Some(mut state) = self.states.get_mut(session_id) else {
@@ -677,30 +643,30 @@ impl SessionStore {
         }
         let previous = state.subagents.clone();
         state.transcript_path.get_or_insert_with(|| path.to_owned());
-        for mut child in children {
-            if let Some(existing) = state.subagents.iter_mut().find(|s| s.id == child.id) {
-                if observed.subagents.iter().find(|s| s.id == child.id) != Some(&*existing) {
+        for mut subagent in subagents {
+            if let Some(existing) = state.subagents.iter_mut().find(|s| s.id == subagent.id) {
+                if observed.subagents.iter().find(|s| s.id == subagent.id) != Some(&*existing) {
                     // Direct metadata changed while IO was in flight. Retain
                     // that newer status/activity/identity, merging usage only.
-                    existing.tokens = child.tokens.or(existing.tokens);
-                    existing.cost_usd = child.cost_usd.or(existing.cost_usd);
-                    existing.tool_calls = child.tool_calls.or(existing.tool_calls);
+                    existing.tokens = subagent.tokens.or(existing.tokens);
+                    existing.cost_usd = subagent.cost_usd.or(existing.cost_usd);
+                    existing.tool_calls = subagent.tool_calls.or(existing.tool_calls);
                     continue;
                 }
                 // A stop/anchor hook may have arrived while the artifact reader
                 // awaited IO. Its direct evidence must survive this older scan.
                 if existing.status == crate::session::state::SubagentStatus::Complete {
-                    child.status = existing.status;
-                    child.completed_at = existing.completed_at.or(child.completed_at);
+                    subagent.status = existing.status;
+                    subagent.completed_at = existing.completed_at.or(subagent.completed_at);
                 }
-                child.tool_use_id = existing.tool_use_id.clone().or(child.tool_use_id);
-                child.model = existing.model.clone().or(child.model);
+                subagent.tool_use_id = existing.tool_use_id.clone().or(subagent.tool_use_id);
+                subagent.model = existing.model.clone().or(subagent.model);
                 if existing.agent_type != "Agent" {
-                    child.agent_type = existing.agent_type.clone();
+                    subagent.agent_type = existing.agent_type.clone();
                 }
-                *existing = child;
+                *existing = subagent;
             } else if state.subagents.len() < 128 {
-                state.subagents.push(child);
+                state.subagents.push(subagent);
             }
         }
         if previous != state.subagents {
