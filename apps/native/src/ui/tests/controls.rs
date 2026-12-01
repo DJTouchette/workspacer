@@ -265,7 +265,7 @@ fn switching_themes_preserves_session_and_draft(cx: &mut TestAppContext) {
             for appearance in Appearance::ALL {
                 this.set_appearance(appearance, window, cx);
                 assert_eq!(this.appearance, appearance);
-                assert_eq!(this.view.selected.as_deref(), Some("a"));
+                assert_eq!(this.view.selected_id(), Some("a"));
                 assert_eq!(this.composer.read(cx).value().as_ref(), "Keep my draft");
                 let theme = gpui_component::Theme::global(cx);
                 assert_eq!(theme.is_dark(), appearance.is_dark());

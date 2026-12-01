@@ -93,7 +93,7 @@ fn empty_sidebar_filters_can_be_cleared_without_switching_sessions(cx: &mut Test
         assert!(this.project_filter.is_none());
         assert!(this.search.read(cx).value().is_empty());
         assert_eq!(this.visible_sessions(cx), vec![0, 1]);
-        assert_eq!(this.view.selected.as_deref(), Some("a"));
+        assert_eq!(this.view.selected_id(), Some("a"));
     });
     assert!(commands.try_recv().is_err());
 }
@@ -223,7 +223,7 @@ fn sidebar_collapse_preserves_draft_filter_and_search_focus(cx: &mut TestAppCont
         assert_eq!(this.composer.read(cx).value().as_str(), "Keep this draft");
         assert_eq!(this.search.read(cx).value().as_str(), "Alpha");
         assert_eq!(this.visible_sessions(cx), vec![0]);
-        assert_eq!(this.view.selected.as_deref(), Some("a"));
+        assert_eq!(this.view.selected_id(), Some("a"));
     });
     assert!(commands.try_recv().is_err());
     let search = visual.debug_bounds("sidebar-search").unwrap();
@@ -415,7 +415,10 @@ fn ending_a_session_asks_first_and_cancel_sends_nothing(cx: &mut TestAppContext)
     };
     assert_eq!(confirming(&mut visual), None);
     click(&mut visual, "end-session");
-    assert_eq!(confirming(&mut visual).as_deref(), Some("a"));
+    assert_eq!(
+        confirming(&mut visual).as_ref().map(|id| id.as_str()),
+        Some("a")
+    );
     assert!(visual.debug_bounds("confirm-end-panel").is_some());
     click(&mut visual, "cancel-end");
     assert_eq!(confirming(&mut visual), None);
@@ -438,7 +441,7 @@ fn ending_a_session_asks_first_and_cancel_sends_nothing(cx: &mut TestAppContext)
 fn working_badges_understand_daemon_modes_and_pending_states() {
     let p = Appearance::Dark.palette();
     let mut session = Session {
-        state: "responding".into(),
+        mode: Some("responding".into()),
         ..Default::default()
     };
     assert_eq!(session_status(&session, p).0, "Working");
@@ -446,11 +449,11 @@ fn working_badges_understand_daemon_modes_and_pending_states() {
     session.approval = Some(serde_json::json!({"toolName":"Bash"}));
     assert_eq!(session_status(&session, p).0, "Needs approval");
     assert!(!session.working());
-    session.state = "stopped".into();
+    session.mode = Some("stopped".into());
     assert_eq!(session_status(&session, p).0, "Ended");
     assert!(!session.working());
     session.approval = None;
-    session.state = "input".into();
+    session.mode = Some("input".into());
     assert_eq!(session_status(&session, p).0, "Idle");
     assert!(!session.working());
 }

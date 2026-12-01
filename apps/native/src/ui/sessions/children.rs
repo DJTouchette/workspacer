@@ -295,8 +295,7 @@ impl Workspace {
                     d.cursor_pointer()
                         .hover(|s| s.bg(rgb(p.selected)))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.view.selected.as_deref() != Some(&owner) || !this.view.connected
-                            {
+                            if this.view.selected_id() != Some(&owner) || !this.view.connected {
                                 return;
                             }
                             if let Some(id) = &target {
@@ -312,8 +311,8 @@ impl Workspace {
                                 this.child_ui.closed = None;
                                 this.request(
                                     Request::SubagentHistory {
-                                        session: owner.clone(),
-                                        agent: child_id.clone(),
+                                        session: owner.as_str().into(),
+                                        agent: child_id.as_str().into(),
                                     },
                                     cx,
                                 );
@@ -479,8 +478,8 @@ impl Workspace {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 this.request(
                                     Request::SubagentHistory {
-                                        session: owner.clone(),
-                                        agent: target.clone(),
+                                        session: owner.as_str().into(),
+                                        agent: target.as_str().into(),
                                     },
                                     cx,
                                 )
@@ -600,7 +599,13 @@ impl Workspace {
                 .child(
                     chrome::chat_column()
                         .child("Child sessions")
-                        .child(self.render_children(&owner, "unanchored", &children, window, cx)),
+                        .child(self.render_children(
+                            owner.as_str(),
+                            "unanchored",
+                            &children,
+                            window,
+                            cx,
+                        )),
                 ),
         )
     }
@@ -720,7 +725,7 @@ impl Workspace {
                         .font_weight(FontWeight::MEDIUM)
                         .child(chrome::brand_badge(
                             wks_native::launch::model_catalog::model_provider(&model)
-                                .unwrap_or(&parent.provider),
+                                .unwrap_or(parent.provider.as_str()),
                             wks_native::launch::model_catalog::model_display_name(&model),
                             p,
                             12.,

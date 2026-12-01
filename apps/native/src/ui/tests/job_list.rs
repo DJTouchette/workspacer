@@ -179,7 +179,7 @@ fn job_sessions_are_marked_and_open_from_their_run(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = state("b");
     let mut sessions = (*view.sessions).clone();
-    sessions[0].job_id = "job".into();
+    sessions[0].job_id = Some("job".into());
     view.sessions = Arc::new(sessions);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

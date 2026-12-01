@@ -117,7 +117,7 @@ async fn unnamed_native_launch_is_titled_by_the_hub_with_the_configured_model() 
             .any(|s| s.id == id && s.label == "Fix the login redirect loop")
     })
     .await;
-    assert_eq!(titled.selected.as_deref(), Some(id.as_str()));
+    assert_eq!(titled.selected_id(), Some(id.as_str()));
     let calls: Vec<Value> = std::fs::read_to_string(root.join("titler-calls.jsonl"))
         .unwrap()
         .lines()

@@ -18,7 +18,7 @@ fn sidebar_archive_hides_session_and_ends_its_agent_without_selecting_it(cx: &mu
     visual.simulate_click(archive.center(), gpui::Modifiers::default());
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.visible_sessions(cx), vec![0]);
-        assert_eq!(this.view.selected.as_deref(), Some("a"));
+        assert_eq!(this.view.selected_id(), Some("a"));
         assert_eq!(this.composer.read(cx).value().as_ref(), "keep draft");
     });
     // The live agent is ended (the hub's `claude.signal`), nothing else:
@@ -108,7 +108,7 @@ fn sidebar_archive_is_shared_through_the_hub_and_ends_the_agent(cx: &mut TestApp
     // agent's end, then the hub archive request: no select or local copy.
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.visible_sessions(cx), vec![0]);
-        assert_eq!(this.view.selected.as_deref(), Some("a"));
+        assert_eq!(this.view.selected_id(), Some("a"));
         assert_eq!(this.composer.read(cx).value().as_ref(), "keep draft");
         assert!(this.settings.archived.get("test").is_none_or(Vec::is_empty));
     });
@@ -269,7 +269,7 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
             assert!(!this.archived("a"));
             assert!(this.extras.archive_pending.is_empty());
             assert_eq!(this.composer.read(cx).value().as_str(), "retain draft");
-            assert_eq!(this.view.selected.as_deref(), Some("a"));
+            assert_eq!(this.view.selected_id(), Some("a"));
         })
     });
     assert!(archive_effects(&mut commands).is_empty());
@@ -352,7 +352,7 @@ fn archiving_a_stopped_session_or_restoring_one_never_signals(cx: &mut TestAppCo
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut view = state("a");
-            Arc::make_mut(&mut view.sessions)[1].state = "stopped".into();
+            Arc::make_mut(&mut view.sessions)[1].mode = Some("stopped".into());
             view.session_archive = archive_doc(1, &[]);
             this.update_view(Arc::new(view), window, cx);
         })
@@ -370,7 +370,7 @@ fn archiving_a_stopped_session_or_restoring_one_never_signals(cx: &mut TestAppCo
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
             view.session_archive = archive_doc(2, &["b"]);
-            Arc::make_mut(&mut view.sessions)[1].state = "stopped".into();
+            Arc::make_mut(&mut view.sessions)[1].mode = Some("stopped".into());
             view.archive_receipts = vec![wks_native::controller::ArchiveReceipt {
                 number: 1,
                 session: "b".into(),

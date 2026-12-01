@@ -35,7 +35,7 @@ fn paused(tokens: u64) -> Session {
     Session {
         id: "a".into(),
         label: "Alpha".into(),
-        state: "stopped".into(),
+        mode: Some("stopped".into()),
         provider: "claude".into(),
         cwd: "/work/project".into(),
         model: "claude-opus-4-8".into(),
@@ -184,7 +184,7 @@ fn a_working_session_is_not_marked_cold(cx: &mut TestAppContext) {
     let _clock = Clock::at(T0 + 90 * MINUTE);
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut working = paused(624_000);
-    working.state = "responding".into();
+    working.mode = Some("responding".into());
     show(&workspace, &mut visual, working);
     assert_eq!(note(&workspace, &visual), None);
     assert!(visual.debug_bounds("sidebar-cold-0").is_none());

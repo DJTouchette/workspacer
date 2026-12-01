@@ -67,7 +67,7 @@ impl Workspace {
         let session = self.view.selected.clone().unwrap_or_default();
         match &self.view.child {
             Some(child) => format!("{session}/{}", child.agent),
-            None => session,
+            None => session.to_string(),
         }
     }
     /// Opening or switching to a conversation always lands on the latest message.
@@ -188,12 +188,12 @@ impl Workspace {
             let new = view.sessions.iter().find(|s| &s.id == id);
             if old.is_some_and(|s| {
                 !matches!(
-                    s.state.as_str(),
+                    s.mode_str(),
                     "idle" | "input" | "done" | "background" | "stopped"
                 )
-            }) && new.is_some_and(|s| {
-                matches!(s.state.as_str(), "idle" | "input" | "done" | "background")
-            }) {
+            }) && new
+                .is_some_and(|s| matches!(s.mode_str(), "idle" | "input" | "done" | "background"))
+            {
                 let rows = &view.transcript.rows;
                 let start = rows
                     .iter()
@@ -225,7 +225,7 @@ impl Workspace {
                         }
                         self.request(
                             Request::TurnChanges {
-                                session: id.clone(),
+                                session: id.to_string(),
                                 turn,
                                 cwd: new.unwrap().cwd.clone(),
                             },
@@ -440,13 +440,13 @@ impl Workspace {
             let session = session.clone();
             let row = row.clone();
             chrome::measure(entity, move |this: &mut Self, bounds, cx| {
-                this.resume_at_visible_tail(&session, &row, bounds, cx);
+                this.resume_at_visible_tail(session.as_str(), &row, bounds, cx);
                 false
             })
         });
         // Children with no spawning call in view, pinned where they started.
         if let Some(children) = self.child_ui.overview.get(&ix).cloned() {
-            body = body.child(self.render_overview(&session, &children, window, cx));
+            body = body.child(self.render_overview(session.as_str(), &children, window, cx));
         }
         let earlier = (ix == 0 && self.view.transcript.has_older).then(|| self.render_earlier(cx));
         // Sends the transcript has not echoed yet follow its last message.
@@ -860,7 +860,7 @@ impl Workspace {
             }
             if live && let Some(children) = self.child_ui.agents.by_tool.get(&tool.id).cloned() {
                 trail.push(
-                    self.render_children(&session, &key, &children, window, cx)
+                    self.render_children(session.as_str(), &key, &children, window, cx)
                         .into_any_element(),
                 );
             }
@@ -1054,7 +1054,7 @@ impl Workspace {
                             .debug_selector(|| "chat-image-thumbnail".into())
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_link(&owner, link.clone(), cx)
+                                this.open_link(owner.as_str(), link.clone(), cx)
                             }))
                             .child(
                                 gpui::img(image.clone())
@@ -1204,7 +1204,7 @@ impl Workspace {
                             .when(enabled, |d| {
                                 d.hover(|s| s.bg(rgb(p.selected))).on_click(cx.listener(
                                     move |this, _, window, cx| {
-                                        this.card_action(&owner, &action, window, cx)
+                                        this.card_action(owner.as_str(), &action, window, cx)
                                     },
                                 ))
                             })
@@ -1281,7 +1281,7 @@ impl Workspace {
                 .hover_text_style(|s| s.text_color(rgb(p.accent)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.open_link(&owner, link.clone(), cx);
+                    this.open_link(owner.as_str(), link.clone(), cx);
                 }))
         })
     }
@@ -1442,7 +1442,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.view.selected.as_deref() != Some(owner)
+        if self.view.selected_id() != Some(owner)
             || !self.view.connected
             || self.selected_session().is_none_or(|s| s.stopped())
         {
@@ -1457,7 +1457,7 @@ impl Workspace {
                     .iter()
                     .any(|s| s.id == *session_id && s.parent_session_id == owner && !s.stopped())
                 {
-                    self.command(Command::Select(session_id.clone()), cx);
+                    self.command(Command::Select(session_id.as_str().into()), cx);
                 } else {
                     self.local_notice =
                         "That session is not a live worker of this conversation.".into();
@@ -1565,7 +1565,7 @@ impl Workspace {
             .get("card-diff")
             .filter(|s| self.chat.dismissed.get("card-diff") != Some(&s.number))
             && let Request::CardDiff { session, .. } = &state.request
-            && Some(session) == self.view.selected.as_ref()
+            && self.view.is_selected(session)
         {
             body = body.child(self.close_preview("card-diff", state.number, cx));
             if let Some(error) = &state.error {

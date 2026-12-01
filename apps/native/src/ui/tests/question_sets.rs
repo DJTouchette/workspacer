@@ -421,7 +421,7 @@ fn async_view(extra: Vec<Item>) -> View {
     let mut next = state("a");
     let session = &mut Arc::make_mut(&mut next.sessions)[0];
     session.provider = "codex".into();
-    session.state = "responding".into();
+    session.mode = Some("responding".into());
     let mut items: Vec<Item> = serde_json::from_value(serde_json::json!([
         {"kind":"user_message","text":"Set up the database"},
         {"kind":"assistant_text","text":"Which database?\n- Postgres\n- SQLite","async":true,"item_id":"item-9",

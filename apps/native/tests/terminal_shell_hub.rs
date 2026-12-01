@@ -115,11 +115,11 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         .unwrap();
     let view = until(&controller, "live terminal", |v| {
         v.terminals
-            .get(&agent)
+            .get(agent.as_str())
             .is_some_and(|t| matches!(t.status, Status::Live | Status::Failed))
     })
     .await;
-    let state = view.terminals[&agent].clone();
+    let state = view.terminals[agent.as_str()].clone();
     assert_eq!(state.status, Status::Live, "{:?}", state.error);
     let shell = state.shell.clone().unwrap();
     let feed = view.terminal_feed.clone();
@@ -168,10 +168,13 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
         }))
         .unwrap();
     let refused = until(&controller, "refused restart", |v| {
-        v.terminals[&agent].status == Status::Failed
+        v.terminals[agent.as_str()].status == Status::Failed
     })
     .await;
-    let error = refused.terminals[&agent].error.clone().unwrap_or_default();
+    let error = refused.terminals[agent.as_str()]
+        .error
+        .clone()
+        .unwrap_or_default();
     assert!(error.contains("login shells"), "{error}");
 
     // The choice lives in the hub's shared config, so it outlasts the hub.
@@ -241,12 +244,12 @@ async fn bench_terminal_echo_latency() {
         .unwrap();
     let view = until(&controller, "live terminal", |v| {
         v.terminals
-            .get(&agent)
+            .get(agent.as_str())
             .is_some_and(|t| matches!(t.status, Status::Live | Status::Failed))
     })
     .await;
-    assert_eq!(view.terminals[&agent].status, Status::Live);
-    let shell = view.terminals[&agent].shell.clone().unwrap();
+    assert_eq!(view.terminals[agent.as_str()].status, Status::Live);
+    let shell = view.terminals[agent.as_str()].shell.clone().unwrap();
     let feed = view.terminal_feed.clone();
     // Let the prompt settle, then discard it.
     tokio::time::sleep(Duration::from_millis(1500)).await;

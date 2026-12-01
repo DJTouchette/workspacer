@@ -47,7 +47,7 @@ fn enter_sends_setting_swaps_send_and_newline_in_the_composer_only(cx: &mut Test
     use gpui::EntityInputHandler;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut working = state("a");
-    Arc::make_mut(&mut working.sessions)[0].state = "responding".into();
+    Arc::make_mut(&mut working.sessions)[0].mode = Some("responding".into());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.settings.enter_sends = true;
@@ -710,7 +710,7 @@ fn an_explicit_target_never_sends_to_the_default_session(cx: &mut TestAppContext
             this.update_view(Arc::new(disappeared), window, cx);
             this.send(&SendMessage, window, cx);
             assert!(!this.view.connected);
-            assert_eq!(this.view.selected.as_deref(), Some("b"));
+            assert_eq!(this.view.selected_id(), Some("b"));
         })
     });
     assert!(commands.try_recv().is_err());
@@ -985,7 +985,7 @@ fn image_sessions() -> View {
     let sessions = Arc::make_mut(&mut next.sessions);
     sessions[0].provider = "claude".into();
     sessions[0].transport = "stream".into();
-    sessions[0].state = "responding".into();
+    sessions[0].mode = Some("responding".into());
     sessions[1].provider = "claude".into();
     sessions[1].transport = "pty".into();
     next
@@ -1076,7 +1076,7 @@ fn slash_menu_filters_inserts_and_yields_its_keys_once_closed(cx: &mut TestAppCo
     let mut next = state("a");
     {
         let session = &mut Arc::make_mut(&mut next.sessions)[0];
-        session.state = "responding".into();
+        session.mode = Some("responding".into());
         session.slash_commands = vec![
             command("compact", "/compact"),
             command("code-review", "/code-review"),

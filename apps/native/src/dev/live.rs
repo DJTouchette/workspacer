@@ -35,14 +35,11 @@ async fn wait_for(controller: &Controller, predicate: impl Fn(&View) -> bool) ->
 async fn select(controller: &Controller, id: &str) -> Result<Arc<View>> {
     wait_for(controller, |v| v.sessions.iter().any(|s| s.id == id)).await?;
     controller.command(Command::Select(id.into()))?;
-    wait_for(controller, |v| {
-        v.selected.as_deref() == Some(id) && !v.loading
-    })
-    .await
+    wait_for(controller, |v| v.selected_id() == Some(id) && !v.loading).await
 }
 
 fn answered(view: &View, session: &str, marker: &str) -> bool {
-    view.selected.as_deref() == Some(session)
+    view.selected_id() == Some(session)
         && view
             .transcript
             .rows
@@ -96,7 +93,7 @@ pub async fn run(
             wait_for(&controller, |v| answered(v,&id,"NATIVE_TEST_READY")).await?;
         }
         let first_reply_ms = started.elapsed().as_millis();
-        controller.command(Command::Act {session:id.clone(),action:Action::Send(
+        controller.command(Command::Act {session:id.as_str().into(),action:Action::Send(
             "Do not use tools. Reply with exactly NATIVE_FOLLOWUP_OK.".into())})?;
         let reply = wait_for(&controller, |v| answered(v,&id,"NATIVE_FOLLOWUP_OK") && v.receipt.as_ref().is_some_and(|r| r.error.is_none() && r.session == id)).await?;
         let transcript_rows = reply.transcript.rows.len();

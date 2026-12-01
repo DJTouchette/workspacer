@@ -42,30 +42,35 @@ impl Workspace {
             && receipt.number > self.last_receipt
         {
             if receipt.error.is_none() && receipt.action.draft_text().is_some() {
-                if let Some(sent) = self.extras.sent_drafts.remove(&receipt.session) {
+                if let Some(sent) = self.extras.sent_drafts.remove(receipt.session.as_str()) {
                     if self.view.selected.as_ref() == Some(&receipt.session) {
                         if self.composer.read(cx).value().as_ref() == sent {
                             self.composer
                                 .update(cx, |i, cx| i.set_value("", window, cx));
                         }
-                    } else if self.drafts.get(&receipt.session) == Some(&sent) {
-                        self.drafts.remove(&receipt.session);
+                    } else if self.drafts.get(receipt.session.as_str()) == Some(&sent) {
+                        self.drafts.remove(receipt.session.as_str());
                     }
                 }
-                if let Some(sent) = self.extras.sent_attachments.remove(&receipt.session)
-                    && let Some(draft) = self.extras.attachments.get_mut(&receipt.session)
+                if let Some(sent) = self
+                    .extras
+                    .sent_attachments
+                    .remove(receipt.session.as_str())
+                    && let Some(draft) = self.extras.attachments.get_mut(receipt.session.as_str())
                 {
                     draft.retain(|item| !sent.contains(item));
                 }
-                if let Some(sent) = self.extras.sent_quotes.remove(&receipt.session)
-                    && let Some(draft) = self.extras.quotes.get_mut(&receipt.session)
+                if let Some(sent) = self.extras.sent_quotes.remove(receipt.session.as_str())
+                    && let Some(draft) = self.extras.quotes.get_mut(receipt.session.as_str())
                 {
                     draft.retain(|quote| !sent.contains(quote));
                 }
             } else {
-                self.extras.sent_attachments.remove(&receipt.session);
-                self.extras.sent_quotes.remove(&receipt.session);
-                self.extras.sent_drafts.remove(&receipt.session);
+                self.extras
+                    .sent_attachments
+                    .remove(receipt.session.as_str());
+                self.extras.sent_quotes.remove(receipt.session.as_str());
+                self.extras.sent_drafts.remove(receipt.session.as_str());
             }
         }
     }
@@ -90,7 +95,7 @@ impl Workspace {
                     if let Some(path) = paths.first() {
                         this.request(
                             Request::Upload {
-                                session,
+                                session: session.to_string(),
                                 source: AttachmentSource::File(path.clone()),
                             },
                             cx,
@@ -145,7 +150,7 @@ impl Workspace {
                     }
                     self.request(
                         Request::Upload {
-                            session,
+                            session: session.to_string(),
                             source: AttachmentSource::Image {
                                 name,
                                 bytes: Arc::new(image.bytes().to_vec()),
@@ -195,7 +200,7 @@ impl Workspace {
             .when(!busy, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(id) = &this.view.selected
-                        && let Some(files) = this.extras.attachments.get_mut(id)
+                        && let Some(files) = this.extras.attachments.get_mut(id.as_str())
                         && ix < files.len()
                     {
                         files.remove(ix);
@@ -207,7 +212,7 @@ impl Workspace {
         let uploading = self.uploading()
             && self.view.requests.get("upload").is_some_and(|state| {
                 matches!(&state.request, Request::Upload { session, .. }
-                    if Some(session) == self.view.selected.as_ref())
+                    if self.view.is_selected(session))
             });
         div()
             .flex()
@@ -247,7 +252,7 @@ impl Workspace {
                                                 }
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.open_link(&owner, link.clone(), cx)
+                                                this.open_link(owner.as_str(), link.clone(), cx)
                                             }))
                                             .child(
                                                 // A fixed tile: the decode is async, and

@@ -79,7 +79,7 @@ pub(in crate::ui) const CLAUDE_CLAY: u32 = 0xD97757;
 /// Provider mark and brand color, following desktop `agentLogos.tsx`: Claude
 /// keeps its clay; the OpenAI mark (Codex) takes the text color.
 pub(in crate::ui) fn model_badge(session: &Session, p: Palette, size: f32) -> Div {
-    brand_badge(&session.provider, session.display_model(), p, size)
+    brand_badge(session.provider.as_str(), session.display_model(), p, size)
 }
 
 /// A provider's brand mark on a rounded tile, for choosing or describing an

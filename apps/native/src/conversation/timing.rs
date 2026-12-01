@@ -158,7 +158,7 @@ impl TurnClock {
         let waiting = session.approval.is_some()
             || session.questions.is_some()
             || matches!(
-                session.state.as_str(),
+                session.mode_str(),
                 "approval" | "question" | "waiting_approval" | "waiting_input"
             );
         if session.working() || (waiting && !session.stopped()) {
@@ -203,8 +203,7 @@ impl TurnClock {
                 }
                 active.resolved_start = timestamp.is_some();
             }
-        } else if session.stopped()
-            || matches!(session.state.as_str(), "input" | "idle" | "background")
+        } else if session.stopped() || matches!(session.mode_str(), "input" | "idle" | "background")
         {
             if let Some(active) = self.active.take() {
                 self.uncertain_completion = active.uncertain;
@@ -332,7 +331,7 @@ mod tests {
         let mut t = transcript();
         let mut clock = TurnClock::default();
         let mut session = Session {
-            state: "responding".into(),
+            mode: Some("responding".into()),
             ..Default::default()
         };
         clock.update(&session, Some(&t), true, base + 20_000);
@@ -350,11 +349,11 @@ mod tests {
             },
             false,
         );
-        session.state = "approval".into();
+        session.mode = Some("approval".into());
         clock.update(&session, Some(&t), true, base + 30_000);
-        session.state = "responding".into();
+        session.mode = Some("responding".into());
         clock.update(&session, Some(&t), true, base + 40_000);
-        session.state = "input".into();
+        session.mode = Some("input".into());
         clock.update(&session, Some(&t), true, base + 73_000);
         clock.update(&session, Some(&t), true, base + 100_000);
         assert_eq!(clock.latest_completion().as_deref(), Some("Took 1m 13s"));
@@ -369,7 +368,7 @@ mod tests {
         std::sync::Arc::make_mut(&mut t.rows[0]).timestamp_ms = None;
         let mut clock = TurnClock::default();
         let session = Session {
-            state: "working".into(),
+            mode: Some("working".into()),
             ..Default::default()
         };
         clock.update(&session, None, true, base + 100_000);
@@ -422,16 +421,16 @@ mod tests {
         let t = transcript();
         let mut clock = TurnClock::default();
         let mut session = Session {
-            state: "input".into(),
+            mode: Some("input".into()),
             ..Default::default()
         };
         clock.update(&session, Some(&t), true, base + 100_000);
         assert!(clock.latest_completion().is_none());
-        session.state = "working".into();
+        session.mode = Some("working".into());
         clock.update(&session, Some(&t), true, base + 110_000);
         assert_eq!(clock.elapsed_label(base + 112_000).as_deref(), Some("2s"));
         clock.update(&session, None, false, base + 120_000);
-        session.state = "idle".into();
+        session.mode = Some("idle".into());
         clock.update(&session, Some(&t), true, base + 200_000);
         assert!(clock.latest_completion().is_none());
     }

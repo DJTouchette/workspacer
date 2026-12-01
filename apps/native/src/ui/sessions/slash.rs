@@ -84,7 +84,9 @@ impl Workspace {
             return Vec::new();
         };
         let draft = self.composer.read(cx).value();
-        if self.extras.slash_dismissed.as_ref() == Some(&(session.id.clone(), draft.to_string())) {
+        if self.extras.slash_dismissed.as_ref()
+            == Some(&(session.id.to_string(), draft.to_string()))
+        {
             return Vec::new();
         }
         slash_matches(&session.slash_commands, draft.as_ref())
@@ -110,7 +112,7 @@ impl Workspace {
         let session = self.view.selected.clone()?;
         let draft = self.composer.read(cx).value().to_string();
         let ix = self.extras.slash_cursor.as_ref().map_or(0, |c| c.2);
-        Some((session, draft, ix))
+        Some((session.to_string(), draft, ix))
     }
 
     /// An IME composition keeps its keys, as it keeps Enter and Tab.

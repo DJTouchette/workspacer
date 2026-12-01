@@ -233,8 +233,8 @@ pub enum Request {
         session: String,
     },
     SubagentHistory {
-        session: String,
-        agent: String,
+        session: crate::kernel::SessionId,
+        agent: crate::kernel::AgentId,
     },
     /// One read of a background task's log (`sessions.taskOutput`): from
     /// `offset` when following, else the tail. The daemon resolves the file
@@ -1955,9 +1955,9 @@ pub fn attention_transition(old: &Session, new: &Session) -> Option<&'static str
     } else if new.questions.is_some() && new.questions != old.questions {
         Some("Your answer is needed")
     } else if matches!(
-        old.state.as_str(),
+        old.mode_str(),
         "working" | "thinking" | "running" | "responding" | "tool" | "executing"
-    ) && matches!(new.state.as_str(), "idle" | "done" | "input")
+    ) && matches!(new.mode_str(), "idle" | "done" | "input")
     {
         Some("Work completed")
     } else {
@@ -2175,11 +2175,11 @@ mod tests {
     #[test]
     fn attention_only_notifies_new_decisions_and_completed_work() {
         let old = Session {
-            state: "working".into(),
+            mode: Some("working".into()),
             ..Default::default()
         };
         let new = Session {
-            state: "idle".into(),
+            mode: Some("idle".into()),
             ..Default::default()
         };
         assert_eq!(attention_transition(&old, &new), Some("Work completed"));

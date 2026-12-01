@@ -153,7 +153,7 @@ impl Workspace {
         self.pr.relinking = false;
         self.request(
             Request::PrLink {
-                session,
+                session: session.to_string(),
                 url: Some(url.clone()),
             },
             cx,
@@ -343,7 +343,13 @@ impl Workspace {
                         .when(connected, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(session) = this.view.selected.clone() {
-                                    this.request(Request::PrLink { session, url: None }, cx);
+                                    this.request(
+                                        Request::PrLink {
+                                            session: session.to_string(),
+                                            url: None,
+                                        },
+                                        cx,
+                                    );
                                 }
                             }))
                         }),

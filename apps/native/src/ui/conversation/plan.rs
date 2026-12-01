@@ -13,7 +13,11 @@ use wks_native::conversation::plan::{self as task_plan, Status, Step};
 
 /// What the pinned plan was worked out from: session, transcript (by its stamp)
 /// and the row's own plan.
-type PlanSource = (String, u64, Option<wks_native::conversation::plan::Plan>);
+type PlanSource = (
+    wks_native::kernel::SessionId,
+    u64,
+    Option<wks_native::conversation::plan::Plan>,
+);
 /// A worked-out pinned plan and what it came from.
 type PinnedPlan = (PlanSource, Option<Rc<Vec<Step>>>);
 
@@ -120,11 +124,13 @@ impl Workspace {
         let (Some(session), Some(steps)) = (self.view.selected.clone(), self.pinned_plan()) else {
             return;
         };
-        let open = !self.plan_open(&session, &steps, compact);
+        let open = !self.plan_open(session.as_str(), &steps, compact);
         if self.plan.open.len() > 256 {
             self.plan.open.clear();
         }
-        self.plan.open.insert(session, (signature(&steps), open));
+        self.plan
+            .open
+            .insert(session.to_string(), (signature(&steps), open));
         cx.notify();
     }
 
@@ -140,7 +146,7 @@ impl Workspace {
         let session = self.view.selected.clone()?;
         let p = self.palette();
         let (done, total) = task_plan::progress(&steps);
-        let open = self.plan_open(&session, &steps, compact);
+        let open = self.plan_open(session.as_str(), &steps, compact);
         let active = task_plan::active(&steps);
         let summary = if done == total {
             "All tasks done".to_owned()

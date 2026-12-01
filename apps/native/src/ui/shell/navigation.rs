@@ -116,7 +116,7 @@ impl Workspace {
             .or(self.view.selected.as_ref());
         let cleared = wks_native::shell::navigation::cleared_hidden(
             sessions,
-            |ix| !self.archived(&sessions[ix].id),
+            |ix| !self.archived(sessions[ix].id.as_str()),
             |ix| Some(&sessions[ix].id) != open && self.session_cleared(&sessions[ix]),
         );
         // Project and search each match a lineage, so workers in their own
@@ -124,7 +124,7 @@ impl Workspace {
         let groups = self.project_groups();
         let in_project = wks_native::shell::navigation::lineage_filter(
             sessions,
-            |ix| !self.archived(&sessions[ix].id) && !cleared[ix],
+            |ix| !self.archived(sessions[ix].id.as_str()) && !cleared[ix],
             |ix| self.filter_holds(&groups, ix),
         );
         let visible = wks_native::shell::navigation::lineage_filter(
@@ -643,7 +643,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        self.open_editor(&session.id, &session.cwd, window, cx);
+        self.open_editor(session.id.as_str(), &session.cwd, window, cx);
     }
 
     pub(in crate::ui) fn render_projects(&self, window: &Window, cx: &mut Context<Self>) -> Div {

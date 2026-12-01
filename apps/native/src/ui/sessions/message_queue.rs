@@ -54,7 +54,7 @@ pub(in crate::ui) struct QueueUi {
     /// Edits by session.
     pub(in crate::ui) edits: HashMap<String, Edit>,
     /// The session whose edit the editor holds now.
-    shown: Option<String>,
+    shown: Option<wks_native::kernel::SessionId>,
     /// Entries shown in full.
     expanded: std::collections::BTreeSet<String>,
 }
@@ -94,7 +94,7 @@ impl Workspace {
                 .queue
                 .shown
                 .as_ref()
-                .and_then(|s| self.queue.edits.get_mut(s))
+                .and_then(|s| self.queue.edits.get_mut(s.as_str()))
             {
                 edit.text = typed;
             }
@@ -102,7 +102,7 @@ impl Workspace {
             if let Some(text) = next
                 .selected
                 .as_ref()
-                .and_then(|s| self.queue.edits.get(s))
+                .and_then(|s| self.queue.edits.get(s.as_str()))
                 .map(|edit| edit.text.clone())
             {
                 self.queue
@@ -164,7 +164,7 @@ impl Workspace {
 
     /// The selected session's edit.
     pub(in crate::ui) fn queue_edit(&self) -> Option<&Edit> {
-        self.queue.edits.get(self.view.selected.as_ref()?)
+        self.queue.edits.get(self.view.selected_id()?)
     }
 
     fn start_queue_edit(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,7 +172,7 @@ impl Workspace {
             return;
         };
         self.queue.edits.insert(
-            session.clone(),
+            session.to_string(),
             Edit {
                 id: entry.id.clone(),
                 start: entry.text.clone(),
@@ -196,7 +196,7 @@ impl Workspace {
             .view
             .selected
             .clone()
-            .and_then(|s| self.queue.edits.get_mut(&s))
+            .and_then(|s| self.queue.edits.get_mut(s.as_str()))
         else {
             return;
         };
@@ -252,7 +252,7 @@ impl Workspace {
         let Some(session) = self.view.selected.clone() else {
             return;
         };
-        if let Some(edit) = self.queue.edits.get_mut(&session)
+        if let Some(edit) = self.queue.edits.get_mut(session.as_str())
             && let Some(Problem::Conflict(current)) = edit.problem.take()
         {
             edit.start = current;
@@ -280,7 +280,7 @@ impl Workspace {
     /// Cancel / Discard mine: the edit ends and nothing is sent.
     pub(in crate::ui) fn close_queue_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(session) = self.view.selected.clone() {
-            self.queue.edits.remove(&session);
+            self.queue.edits.remove(session.as_str());
         }
         self.composer
             .update(cx, |input, cx| input.focus(window, cx));

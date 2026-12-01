@@ -249,7 +249,7 @@ impl Workspace {
         for (index, entry) in fleet.entries.iter().enumerate() {
             let live = lookup(&entry.session_id);
             let (status, status_tone) = entry_status(fleet.kind, entry, live.as_ref(), p);
-            let openable = self.fleet_openable(&owner, &entry.session_id);
+            let openable = self.fleet_openable(owner.as_str(), &entry.session_id);
             let provider = live
                 .as_ref()
                 .map(|s| s.provider.clone())
@@ -288,7 +288,7 @@ impl Workspace {
                         .items_center()
                         .gap_2()
                         .min_w_0()
-                        .child(chrome::provider_mark(&provider, 20., p))
+                        .child(chrome::provider_mark(provider.as_str(), 20., p))
                         .child(
                             div()
                                 .flex_1()
@@ -367,10 +367,10 @@ impl Workspace {
                                 let owner = owner.clone();
                                 let id = id.clone();
                                 d.on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.view.selected.as_deref() == Some(owner.as_str())
-                                        && this.fleet_openable(&owner, &id)
+                                    if this.view.selected_id() == Some(owner.as_str())
+                                        && this.fleet_openable(owner.as_str(), &id)
                                     {
-                                        this.command(Command::Select(id.clone()), cx);
+                                        this.command(Command::Select(id.as_str().into()), cx);
                                     }
                                 }))
                             }),

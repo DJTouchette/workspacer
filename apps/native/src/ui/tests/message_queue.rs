@@ -8,7 +8,7 @@ use wks_native::sessions::message_queue::{Entry, Op, Queue, UNCERTAIN_PREVIEW_CH
 /// Session "a" mid-turn.
 fn working() -> View {
     let mut next = state("a");
-    Arc::make_mut(&mut next.sessions)[0].state = "responding".into();
+    Arc::make_mut(&mut next.sessions)[0].mode = Some("responding".into());
     next
 }
 
@@ -573,7 +573,7 @@ fn a_stopped_sessions_queue_can_still_be_tidied(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1200.), px(1000.)));
     let mut stopped = queued();
-    Arc::make_mut(&mut stopped.sessions)[0].state = "stopped".into();
+    Arc::make_mut(&mut stopped.sessions)[0].mode = Some("stopped".into());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(stopped), window, cx)

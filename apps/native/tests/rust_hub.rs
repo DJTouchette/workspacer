@@ -360,14 +360,14 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         .unwrap();
     let view = wait(&mut views, "live terminal", |v| {
         v.terminals
-            .get(&agent)
+            .get(agent.as_str())
             .is_some_and(|t| t.status == Status::Live)
             || v.terminals
-                .get(&agent)
+                .get(agent.as_str())
                 .is_some_and(|t| t.status == Status::Failed)
     })
     .await;
-    let state = view.terminals[&agent].clone();
+    let state = view.terminals[agent.as_str()].clone();
     assert_eq!(state.status, Status::Live, "{:?}", state.error);
     let shell = state.shell.clone().unwrap();
     let feed = view.terminal_feed.clone();
@@ -417,7 +417,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     wait(&mut views, "detached", |v| {
-        v.terminals[&agent].status == Status::Detached
+        v.terminals[agent.as_str()].status == Status::Detached
     })
     .await;
     controller
@@ -429,10 +429,11 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     let view = wait(&mut views, "re-attached", |v| {
-        v.terminals[&agent].status == Status::Live && v.terminals[&agent].attach > state.attach
+        v.terminals[agent.as_str()].status == Status::Live
+            && v.terminals[agent.as_str()].attach > state.attach
     })
     .await;
-    assert_eq!(view.terminals[&agent].shell.as_ref(), Some(&shell));
+    assert_eq!(view.terminals[agent.as_str()].shell.as_ref(), Some(&shell));
     let mut replay = terminal::Emulator::new(30, 100);
     read_until(&mut replay, &mut views, "wks-42").await;
 
@@ -483,7 +484,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     .unwrap();
     assert!(!second_screen.text().contains("wks-42"));
     assert_eq!(
-        views.borrow().terminals[&agent].shell.as_ref(),
+        views.borrow().terminals[agent.as_str()].shell.as_ref(),
         Some(&shell)
     );
 
@@ -497,14 +498,14 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         }))
         .unwrap();
     let view = wait(&mut views, "restarted", |v| {
-        v.terminals[&agent].status == Status::Live
-            && v.terminals[&agent]
+        v.terminals[agent.as_str()].status == Status::Live
+            && v.terminals[agent.as_str()]
                 .shell
                 .as_ref()
                 .is_some_and(|s| s != &shell)
     })
     .await;
-    assert_ne!(view.terminals[&agent].shell.as_ref(), Some(&shell));
+    assert_ne!(view.terminals[agent.as_str()].shell.as_ref(), Some(&shell));
 
     drop(views);
     drop(controller);

@@ -172,7 +172,8 @@ impl Workspace {
                 let mut session = Session::default();
                 session.merge(row);
                 if session.id.is_empty()
-                    || self.extras.show_archived && !self.history_hidden(&session.id, Some(row))
+                    || self.extras.show_archived
+                        && !self.history_hidden(session.id.as_str(), Some(row))
                 {
                     return None;
                 }
@@ -183,8 +184,8 @@ impl Workspace {
                 let mut home = None;
                 if let Some(ix) = at {
                     let known = &live[ix];
-                    if !known.state.is_empty() {
-                        session.state = known.state.clone();
+                    if known.mode.is_some() {
+                        session.mode = known.mode.clone();
                     }
                     if session.model.is_empty() {
                         session.model = known.model.clone();
@@ -299,7 +300,7 @@ impl Workspace {
         let groups = history::search_with(
             history::group(entries, &self.known_projects(), self.worktree_root()),
             &query,
-            |entry| matched.contains(&entry.session.id),
+            |entry| matched.contains(entry.session.id.as_str()),
         );
         let ui = &self.extras.recent;
         let mut rows = Vec::new();
@@ -893,7 +894,7 @@ impl Workspace {
         let place = recent_place(&s.cwd, group, self.worktree_root());
         let age = history::age(entry.updated_at, now);
         let dot = || div().flex_shrink_0().text_color(rgb(p.disabled)).child("·");
-        let hidden = self.history_hidden(&s.id, None);
+        let hidden = self.history_hidden(s.id.as_str(), None);
         let confirming = self.extras.recent.confirm_delete.as_deref() == Some(s.id.as_str());
         // Ended is what most of history is, so it goes unsaid; a live
         // session's state is worth reading.
@@ -903,7 +904,7 @@ impl Workspace {
         let mut actions: Vec<Stateful<Div>> = Vec::new();
         // A child cleared from the sidebar on this device comes back here;
         // that is not an archive restore.
-        if self.clear_marked(&s.id) {
+        if self.clear_marked(s.id.as_str()) {
             let id = s.id.clone();
             actions.push(
                 self.row_action("unclear-recent", "Show in sidebar", true, false)
@@ -912,7 +913,7 @@ impl Workspace {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.unclear_session(&id, cx)
+                        this.unclear_session(id.as_str(), cx)
                     })),
             );
         }
@@ -937,7 +938,7 @@ impl Workspace {
             .debug_selector(move || format!("recent-hide-{ix}"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.archive_from_ui(&id, window, cx)
+                this.archive_from_ui(id.as_str(), window, cx)
             })),
         );
         if self.history_available() {
@@ -1187,7 +1188,7 @@ impl Workspace {
                     .when(enabled, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.delete_from_history(&id, cx)
+                            this.delete_from_history(id.as_str(), cx)
                         }))
                     }),
             ]
@@ -1206,7 +1207,7 @@ impl Workspace {
                     .when(enabled, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.delete_from_history(&id, cx)
+                            this.delete_from_history(id.as_str(), cx)
                         }))
                     }),
             ]

@@ -57,7 +57,7 @@ pub(in crate::ui) struct Extras {
     pub deny_open: bool,
     /// The limit card the user closed: (session, window, reset). A different
     /// window or reset shows it again.
-    pub limit_dismissed: Option<(String, &'static str, Option<i64>)>,
+    pub limit_dismissed: Option<(wks_native::kernel::SessionId, &'static str, Option<i64>)>,
     _alert_clicks: Task<()>,
     pub return_launch: bool,
     pub approval_details: bool,
@@ -120,7 +120,7 @@ pub(in crate::ui) struct Extras {
     pub group_icon: Entity<InputState>,
     pub group_color: Entity<InputState>,
     pub group_folder: Entity<InputState>,
-    pub confirm_end: Option<String>,
+    pub confirm_end: Option<wks_native::kernel::SessionId>,
     pub resume: Option<String>,
     pub local_paths: bool,
     /// The data folder and whether an import is already recorded there, when
@@ -580,7 +580,7 @@ impl Workspace {
         self.settings
             .names
             .get(&self.project_scope)
-            .and_then(|m| m.get(&session.id))
+            .and_then(|m| m.get(session.id.as_str()))
             .cloned()
             .unwrap_or_else(|| session.title().into())
     }
@@ -624,7 +624,7 @@ impl Workspace {
                     self.extras.history_page = 0;
                     self.request(
                         Request::History {
-                            session: s.id.clone(),
+                            session: s.id.to_string(),
                         },
                         cx,
                     );
@@ -824,7 +824,7 @@ impl Workspace {
                 Some(Alert {
                     title: title.to_owned(),
                     body: self.session_title(s),
-                    session: s.id.clone(),
+                    session: s.id.to_string(),
                 })
             })
             .collect();
@@ -852,7 +852,7 @@ impl Workspace {
         }
         self.project_filter = None;
         self.show_screen(Screen::Conversation, window, cx);
-        self.command(Command::Select(id), cx);
+        self.command(Command::Select(id.into()), cx);
     }
     /// The request's loading or error line, toned; empty when settled.
     pub(in crate::ui) fn feature_message(&self, key: &str) -> Div {
@@ -1054,7 +1054,7 @@ impl Workspace {
             return;
         }
         self.show_new_session(window, cx);
-        self.extras.resume = Some(session.id.clone());
+        self.extras.resume = Some(session.id.to_string());
         self.choose_provider(
             match session.provider.as_str() {
                 "codex" => "codex",
@@ -1099,9 +1099,9 @@ impl Workspace {
                 .entry(self.project_scope.clone())
                 .or_default();
             if name.is_empty() {
-                names.remove(&id);
+                names.remove(id.as_str());
             } else {
-                names.insert(id, name.clone());
+                names.insert(id.to_string(), name.clone());
             }
             self.save_settings(cx);
             self.extras.notice = "Name saved".into();
@@ -1190,7 +1190,7 @@ impl Workspace {
         let end = id.clone();
         let resume = s.clone();
         let busy = self.view.busy || !self.view.connected;
-        let archived = self.archived(&s.id);
+        let archived = self.archived(s.id.as_str());
         let confirming = self.extras.confirm_end.as_ref() == Some(&s.id);
         // One rhythm for every fact: a fixed label column, the value, and an
         // optional action at the row's end. Rows share a height and divider.
@@ -1479,7 +1479,7 @@ impl Workspace {
                     )
                     .debug_selector(|| "archive-session".into())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.archive_from_ui(&archive, window, cx)
+                        this.archive_from_ui(archive.as_str(), window, cx)
                     }))
                     .into_any_element(),
                 )

@@ -26,7 +26,7 @@ impl Workspace {
                 .view
                 .session_open
                 .as_ref()
-                .is_some_and(|open| wks_native::features::open_paused(open, &session.id))
+                .is_some_and(|open| wks_native::features::open_paused(open, session.id.as_str()))
     }
 
     /// The composer's next message resumes this stopped session: it is
@@ -61,7 +61,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.extras.resume_open = Some(session.id.clone());
+        self.extras.resume_open = Some(session.id.to_string());
         self.show_screen(Screen::Conversation, window, cx);
         self.command(Command::Select(session.id.clone()), cx);
         self.composer
@@ -76,11 +76,9 @@ impl Workspace {
     pub(in crate::ui) fn finished_unseen(&self, session: &Session) -> bool {
         !session.busy()
             && !session.starting()
-            && self
-                .view
-                .session_unseen
-                .as_ref()
-                .is_some_and(|doc| wks_native::features::unseen_since(doc, &session.id).is_some())
+            && self.view.session_unseen.as_ref().is_some_and(|doc| {
+                wks_native::features::unseen_since(doc, session.id.as_str()).is_some()
+            })
     }
 
     pub(in crate::ui) fn status_of<'a>(&self, session: &'a Session, p: Palette) -> (&'a str, u32) {
@@ -154,13 +152,13 @@ impl Workspace {
             context_window: None,
             permission,
             effort: session.effort.clone(),
-            resume_session_id: Some(session.id.clone()),
+            resume_session_id: Some(session.id.to_string()),
         };
         match request
             .params()
             .and_then(|_| self.controller.command(Command::Create(request)))
         {
-            Ok(()) => self.resuming = Some(session.id.clone()),
+            Ok(()) => self.resuming = Some(session.id.to_string()),
             Err(error) => self.extras.notice = format!("{RESUME_FAILED}{error}"),
         }
         cx.notify();

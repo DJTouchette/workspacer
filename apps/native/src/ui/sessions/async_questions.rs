@@ -227,7 +227,7 @@ impl Workspace {
 
     /// The card's question row, by its key, from the selected transcript.
     fn async_row(&self, key: &str) -> Option<Arc<wks_native::conversation::transcript::Row>> {
-        let session = self.view.selected.as_deref()?;
+        let session = self.view.selected_id()?;
         self.view
             .transcript
             .rows
@@ -274,7 +274,7 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let session = self.view.selected.clone().unwrap_or_default();
-        let key = card_key(&session, &row.item_id);
+        let key = card_key(session.as_str(), &row.item_id);
         let live = live && !row.item_id.is_empty() && self.view.child.is_none();
         let answered = live
             .then(|| self.async_answers(&key, &row.item_id))

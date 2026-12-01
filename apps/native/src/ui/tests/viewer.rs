@@ -66,7 +66,7 @@ fn file_viewer_contains_keys_over_a_nonempty_draft(cx: &mut TestAppContext) {
             );
             assert_eq!(this.screen, Screen::Conversation, "{keys} navigated");
             assert!(!this.new_session, "{keys} started a session");
-            assert_eq!(this.view.selected.as_deref(), Some("a"));
+            assert_eq!(this.view.selected_id(), Some("a"));
         });
         visual.update(|window, cx| {
             assert!(
@@ -1802,7 +1802,7 @@ fn review_rereads_changes_when_the_reviewed_agent_finishes_a_turn(cx: &mut TestA
             workspace.update(cx, |this, cx| {
                 let mut view = (*this.view).clone();
                 let sessions = Arc::make_mut(&mut view.sessions);
-                sessions.iter_mut().find(|s| s.id == id).unwrap().state = value;
+                sessions.iter_mut().find(|s| s.id == id).unwrap().mode = Some(value.into());
                 this.update_view(Arc::new(view), window, cx);
             })
         });
@@ -1812,7 +1812,7 @@ fn review_rereads_changes_when_the_reviewed_agent_finishes_a_turn(cx: &mut TestA
         workspace.update(cx, |this, cx| {
             let mut view = state("a");
             Arc::make_mut(&mut view.sessions)[0].cwd = "/repo".into();
-            Arc::make_mut(&mut view.sessions)[0].state = "responding".into();
+            Arc::make_mut(&mut view.sessions)[0].mode = Some("responding".into());
             this.update_view(Arc::new(view), window, cx);
             this.open_feature(Screen::Changes, window, cx);
         })
@@ -1949,7 +1949,7 @@ fn agent_terminal_takes_keys_and_follows_the_selected_agent(cx: &mut TestAppCont
             workspace.update(cx, |this, cx| {
                 let mut view = (*this.view).clone();
                 view.terminals.insert(
-                    agent.clone(),
+                    agent.as_str().into(),
                     Terminal {
                         agent: agent.clone(),
                         cwd: format!("/work/{agent}"),
@@ -1989,7 +1989,7 @@ fn agent_terminal_takes_keys_and_follows_the_selected_agent(cx: &mut TestAppCont
     assert_eq!(sent, b"ls\r\x03\x0e\x1b\x1b[1;3B\t");
     workspace.read_with(&visual, |this, _| {
         assert!(!this.new_session, "Ctrl+N stayed in the shell");
-        assert_eq!(this.view.selected.as_deref(), Some("a"));
+        assert_eq!(this.view.selected_id(), Some("a"));
     });
     // Selecting another agent hides this shell; that agent has none yet.
     visual.update(|window, cx| {

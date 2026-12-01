@@ -53,7 +53,7 @@ fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
                 unsent_message: None,
             });
             this.update_view(Arc::new(created), window, cx);
-            assert_eq!(this.view.selected.as_deref(), Some("b"));
+            assert_eq!(this.view.selected_id(), Some("b"));
             assert!(!this.new_session);
             assert!(this.requested_session.is_none());
         })
@@ -1576,7 +1576,7 @@ fn fresh_forms_drop_resumed_context_and_stale_folder_checks(cx: &mut TestAppCont
                 label: "Old work".into(),
                 provider: "claude".into(),
                 cwd: "/work/beta".into(),
-                state: "stopped".into(),
+                mode: Some("stopped".into()),
                 ..Default::default()
             };
             this.resume_session(&old, window, cx);
@@ -1676,7 +1676,7 @@ fn setup_round_trip_preserves_resume_and_model_picker_tracks_actual_choice(
                 id: "past".into(),
                 provider: "codex".into(),
                 cwd: "/project".into(),
-                state: "stopped".into(),
+                mode: Some("stopped".into()),
                 ..Default::default()
             };
             this.resume_session(&old, window, cx);
@@ -1716,7 +1716,7 @@ fn unsupported_provider_is_never_silently_resumed_as_claude(cx: &mut TestAppCont
             let old = Session {
                 id: "other".into(),
                 provider: "pi".into(),
-                state: "stopped".into(),
+                mode: Some("stopped".into()),
                 ..Default::default()
             };
             this.resume_session(&old, window, cx);

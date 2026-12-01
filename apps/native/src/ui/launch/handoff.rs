@@ -44,8 +44,8 @@ impl Workspace {
         if self.spawn_pending || self.view.creating {
             return;
         }
-        if self.view.selected.as_ref() != Some(&session.id) {
-            self.extras.summary_pending = Some(session.id.clone());
+        if !self.view.is_selected(session.id.as_str()) {
+            self.extras.summary_pending = Some(session.id.to_string());
             self.command(Command::Select(session.id.clone()), cx);
             return;
         }
@@ -76,7 +76,7 @@ impl Workspace {
         let Some(id) = self.extras.summary_pending.clone() else {
             return;
         };
-        if self.view.selected.as_ref() != Some(&id) {
+        if !self.view.is_selected(&id) {
             if !self.view.sessions.iter().any(|s| s.id == id) {
                 self.extras.summary_pending = None;
             }
@@ -271,7 +271,7 @@ impl Workspace {
             }
         };
         let name = handoff::provider_name(target);
-        let source_name = handoff::provider_name(&source.provider);
+        let source_name = handoff::provider_name(source.provider.as_str());
         let fresh = self.extras.handoff_fresh;
         let busy = self.handoff_busy() || !self.view.connected;
         let (checking, found) = self.handoff_detection(target);
@@ -662,7 +662,7 @@ mod tests {
         let mut s = Session {
             id: "a".into(),
             label: "Alpha".into(),
-            state: "input".into(),
+            mode: Some("input".into()),
             cwd: "/work/repo-wt".into(),
             ..Default::default()
         };
@@ -812,7 +812,7 @@ mod tests {
                         id: "c".into(),
                         provider: "codex".into(),
                         cwd: "/work/repo-wt".into(),
-                        state: "idle".into(),
+                        mode: Some("idle".into()),
                         ..Default::default()
                     },
                 ]);
@@ -861,7 +861,7 @@ mod tests {
             workspace.update(cx, |this, cx| {
                 this.demo = false;
                 let mut stopped = source("codex");
-                stopped.state = "stopped".into();
+                stopped.mode = Some("stopped".into());
                 stopped.permission_mode = "yolo".into();
                 this.update_view(Arc::new(view(vec![stopped])), window, cx);
                 this.open_feature(Screen::Handoff, window, cx);
@@ -970,7 +970,7 @@ mod tests {
     fn stopped(id: &str) -> Session {
         let mut s = source("claude");
         s.id = id.into();
-        s.state = "stopped".into();
+        s.mode = Some("stopped".into());
         s
     }
 

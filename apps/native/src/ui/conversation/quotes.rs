@@ -109,7 +109,7 @@ impl Workspace {
         let Some(id) = self.view.selected.clone().filter(|_| self.can_quote()) else {
             return;
         };
-        let quotes = self.extras.quotes.entry(id).or_default();
+        let quotes = self.extras.quotes.entry(id.to_string()).or_default();
         if !quotes.contains(&text) {
             quotes.push(text);
         }
@@ -213,7 +213,7 @@ impl Workspace {
         self.view
             .selected
             .as_ref()
-            .and_then(|id| self.extras.quotes.get(id))
+            .and_then(|id| self.extras.quotes.get(id.as_str()))
             .map_or(&[], Vec::as_slice)
     }
 
@@ -250,7 +250,7 @@ impl Workspace {
                         .when(!busy, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(id) = &this.view.selected
-                                    && let Some(quotes) = this.extras.quotes.get_mut(id)
+                                    && let Some(quotes) = this.extras.quotes.get_mut(id.as_str())
                                     && ix < quotes.len()
                                 {
                                     quotes.remove(ix);

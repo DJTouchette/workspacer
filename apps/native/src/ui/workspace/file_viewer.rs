@@ -2116,7 +2116,7 @@ impl Workspace {
                 cx.notify();
             }
             Link::File(target) => {
-                if self.view.selected.as_deref() != Some(owner) {
+                if self.view.selected_id() != Some(owner) {
                     return;
                 }
                 if let Err(message) = self.request_preview(owner, target, cx) {
@@ -2125,7 +2125,7 @@ impl Workspace {
                 }
             }
             Link::Commit(hash) => {
-                if self.view.selected.as_deref() != Some(owner) {
+                if self.view.selected_id() != Some(owner) {
                     return;
                 }
                 // Changing screens needs the main window, which a link
@@ -2190,7 +2190,7 @@ impl Workspace {
                     .selected_session()
                     .map(|s| s.cwd.clone())
                     .unwrap_or_default();
-                this.open_link(&owner, links::classify(&cwd, url), cx);
+                this.open_link(owner.as_str(), links::classify(&cwd, url), cx);
             });
         })
     }
@@ -2748,7 +2748,7 @@ pub(in crate::ui) fn output_link_handler(
                     .map(|s| s.cwd.clone())
                     .unwrap_or_default()
             };
-            this.open_link(&owner, links::classify(&cwd, url), cx);
+            this.open_link(owner.as_str(), links::classify(&cwd, url), cx);
         });
     })
 }

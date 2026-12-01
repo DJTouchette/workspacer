@@ -133,7 +133,7 @@ impl Workspace {
             }
         }
         self.tasks.open = true;
-        self.tasks.session = id;
+        self.tasks.session = id.to_string();
         self.tasks.log = None;
         self.tasks.confirm_stop = None;
         self.tasks.notice = None;
@@ -248,7 +248,7 @@ impl Workspace {
                 return;
             }
             Some(id) if *id != self.tasks.session => {
-                self.tasks.session = id.clone();
+                self.tasks.session = id.to_string();
                 self.tasks.log = None;
                 self.tasks.confirm_stop = None;
                 self.tasks.notice = None;

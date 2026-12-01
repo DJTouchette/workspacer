@@ -213,7 +213,7 @@ fn a_notification_is_shown_in_a_pinned_window_and_a_quiet_one_posts_no_alert(
             this.update_view(Arc::new(next), window, cx);
             assert_eq!(this.ui_bus.notice, "Job failed: nightly: exit 2");
             assert_eq!(this.screen, screen);
-            assert_eq!(this.view.selected.as_deref(), Some("a"));
+            assert_eq!(this.view.selected_id(), Some("a"));
         })
     });
     visual.run_until_parked();

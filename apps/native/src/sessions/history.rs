@@ -343,7 +343,7 @@ mod tests {
         let shape = |entries: &[Entry]| -> Vec<(String, usize)> {
             entries
                 .iter()
-                .map(|e| (e.session.id.clone(), e.depth))
+                .map(|e| (e.session.id.to_string(), e.depth))
                 .collect()
         };
         let pairs = |list: &[(&str, usize)]| -> Vec<(String, usize)> {
@@ -570,7 +570,7 @@ mod tests {
         let hits = |q: &str| -> Vec<String> {
             search(groups.clone(), q)
                 .iter()
-                .flat_map(|g| g.entries.iter().map(|e| e.session.id.clone()))
+                .flat_map(|g| g.entries.iter().map(|e| e.session.id.to_string()))
                 .collect()
         };
         assert_eq!(hits("CHECKOUT"), ["x"]);

@@ -1,6 +1,6 @@
 //! A single background reducer owns network state. The UI receives coalesced,
 //! immutable views; it never parses JSON or waits for I/O during rendering.
-use crate::kernel::{events, methods};
+use crate::kernel::{AgentId, PendingRequestId, SessionId, events, methods};
 use anyhow::{Result, anyhow};
 use futures_util::{
     StreamExt,
@@ -57,22 +57,22 @@ pub enum Action {
     /// A change to the session's hub-owned message queue.
     Queue(crate::sessions::message_queue::Op),
     /// Allow once or deny, for the card the user saw (its `requestId`; see
-    /// [`PendingRequestId`]).
-    Approve(bool, PendingRequestId),
+    /// [`PendingRequestId`]; `None` when the card has none).
+    Approve(bool, Option<PendingRequestId>),
     /// Deny the pending tool with a note the agent reads, so it can change
     /// course instead of guessing why. Codex also gets the note as a user
     /// message ("Denied …: note").
-    DenyWithNote(String, PendingRequestId),
+    DenyWithNote(String, Option<PendingRequestId>),
     /// Allow, and grant exactly one of the card's session-scoped "Always
     /// allow" options (`alwaysOption`). `label` is what the button said.
     AlwaysAllow {
         option: String,
         label: String,
-        card: String,
+        card: PendingRequestId,
     },
     Stop,
-    Answer(String, PendingRequestId),
-    Answers(Vec<String>, PendingRequestId),
+    Answer(String, Option<PendingRequestId>),
+    Answers(Vec<String>, Option<PendingRequestId>),
     Terminate,
     /// Summarise the conversation out of the context window now
     /// (`claude.compact`), optionally steering what the summary keeps.
@@ -121,14 +121,11 @@ pub enum Action {
     },
 }
 
-/// The id of the card a decision or answer was made on (the session's
-/// `pendingRequestId` as the user saw it). `None` when the card has none
-/// (hook approvals, older daemons): the hub then binds it to the card shown
-/// when it arrives.
-pub type PendingRequestId = Option<String>;
-
-/// Stamp a card binding on decision and answer params.
-fn bound(mut params: Value, card: &PendingRequestId) -> Value {
+/// Stamp a card binding on decision and answer params. A card is the
+/// session's `pendingRequestId` as the user saw it; `None` when the card has
+/// none (hook approvals, older daemons): the hub then binds the decision to
+/// the card shown when it arrives.
+fn bound(mut params: Value, card: &Option<PendingRequestId>) -> Value {
     if let Some(card) = card {
         params["requestId"] = json!(card);
     }
@@ -264,8 +261,8 @@ impl Action {
             Self::Approve(_, card)
             | Self::DenyWithNote(_, card)
             | Self::Answer(_, card)
-            | Self::Answers(_, card) => card.as_deref(),
-            Self::AlwaysAllow { card, .. } => Some(card),
+            | Self::Answers(_, card) => card.as_ref().map(PendingRequestId::as_str),
+            Self::AlwaysAllow { card, .. } => Some(card.as_str()),
             _ => None,
         }
     }
@@ -360,7 +357,7 @@ impl NewSession {
 #[derive(Clone, Debug)]
 pub struct SpawnReceipt {
     pub number: u64,
-    pub session: Option<String>,
+    pub session: Option<SessionId>,
     pub error: Option<String>,
     pub unsent_message: Option<String>,
 }
@@ -370,11 +367,11 @@ pub enum Command {
     ConsumeUiRequest(u64),
     /// Bound to the pause the user actually saw, never a future stop episode.
     ResumePowerPause(u64),
-    Select(String),
+    Select(SessionId),
     OpenRecent(Box<Session>),
     Request(crate::features::Request),
     Act {
-        session: String,
+        session: SessionId,
         action: Action,
     },
     Refresh,
@@ -403,14 +400,14 @@ pub enum Command {
 /// A provider-native subagent of a session (Claude's Task/Agent children).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChildTarget {
-    pub parent: String,
-    pub agent: String,
+    pub parent: SessionId,
+    pub agent: AgentId,
 }
 
 #[derive(Clone, Debug)]
 pub struct ActionReceipt {
     pub number: u64,
-    pub session: String,
+    pub session: SessionId,
     pub action: Action,
     pub error: Option<String>,
 }
@@ -418,7 +415,7 @@ pub struct ActionReceipt {
 #[derive(Clone, Debug)]
 pub struct PendingMessage {
     pub number: u64,
-    pub session: String,
+    pub session: SessionId,
     pub text: String,
     /// Sent while the agent was busy: read inside the running turn, not
     /// held for its end.
@@ -484,7 +481,7 @@ pub struct View {
     pub power_pause_generation: u64,
     pub can_resume_power_pause: bool,
     pub sessions: Arc<Vec<Session>>,
-    pub selected: Option<String>,
+    pub selected: Option<SessionId>,
     pub transcript: Transcript,
     pub pending_messages: Vec<PendingMessage>,
     pub loading: bool,
@@ -512,7 +509,7 @@ pub struct View {
     pub handoff_receipt: Option<crate::launch::handoff::HandoffReceipt>,
     /// Each agent's shell, by agent session id. Shell sessions themselves
     /// never appear in `sessions`.
-    pub terminals: BTreeMap<String, crate::sessions::terminal::Terminal>,
+    pub terminals: BTreeMap<SessionId, crate::sessions::terminal::Terminal>,
     /// Shell output waiting for the window (shared, not snapshotted).
     pub terminal_feed: Arc<crate::sessions::terminal::Feed>,
     /// The bus methods this connection may call, as the hub's hello listed
@@ -526,6 +523,16 @@ pub struct View {
 }
 
 impl View {
+    /// The selected session's id as text.
+    pub fn selected_id(&self) -> Option<&str> {
+        self.selected.as_ref().map(SessionId::as_str)
+    }
+
+    /// Whether `id` is the selected session.
+    pub fn is_selected(&self, id: &str) -> bool {
+        self.selected_id() == Some(id)
+    }
+
     /// Whether this connection's access tier includes `method`: controls it
     /// cannot use are hidden rather than refused after a click.
     pub fn may_call(&self, method: &str) -> bool {
@@ -820,14 +827,14 @@ enum Completion {
     Installed(u64, Result<Value>),
     Child(u64, u64, Result<Value>),
     Conversation(u64, u64, Result<Value>),
-    Action(u64, String, Action, Result<Value>),
+    Action(u64, SessionId, Action, Result<Value>),
     /// (epoch, agent, shell generation, step)
     Terminal(u64, String, u64, ShellStep),
 }
 
 /// A successor launch's handoff: whose work it continues and its brief.
 struct HandoffSpawn {
-    source: String,
+    source: SessionId,
     brief: crate::launch::handoff::Written,
 }
 
@@ -878,7 +885,7 @@ const TERMINAL_KEEPALIVE: Duration = Duration::from_secs(8);
 struct ControllerLoop {
     backend: Backend,
     view: View,
-    sessions: BTreeMap<String, Session>,
+    sessions: BTreeMap<SessionId, Session>,
     in_flight: FuturesUnordered<BoxFuture<'static, Completion>>,
     epoch: u64,
     archive_resync: bool,
@@ -934,7 +941,7 @@ struct ControllerLoop {
     /// read the same one changes nothing and republishes nothing.
     child_seen: Option<(u64, usize)>,
     last_child: Instant,
-    held_parent: Option<(String, Held)>,
+    held_parent: Option<(SessionId, Held)>,
     held_children: VecDeque<(ChildTarget, Held)>,
     shells: BTreeMap<String, Shell>,
     /// Shell ids replaced or ended in this run; their rows stay hidden.
@@ -1735,7 +1742,7 @@ impl ControllerLoop {
                 selection,
                 before,
                 backend
-                    .conversation_before(&id, before, CONVERSATION_PAGE)
+                    .conversation_before(id.as_str(), before, CONVERSATION_PAGE)
                     .await,
             )
         }));
@@ -1761,11 +1768,15 @@ impl ControllerLoop {
         // whole retained log.
         let limit = Some(self.conversation_limit);
         self.push_in_flight(Box::pin(async move {
-            Completion::Conversation(epoch, selection, backend.conversation(&id, limit).await)
+            Completion::Conversation(
+                epoch,
+                selection,
+                backend.conversation(id.as_str(), limit).await,
+            )
         }));
     }
 
-    async fn select(&mut self, id: Option<String>) {
+    async fn select(&mut self, id: Option<SessionId>) {
         // Re-selecting the shown conversation (a reconnect, or an event-stream
         // lag reconciliation) re-reads it behind the rows already on screen
         // instead of blanking a reply mid-stream.
@@ -2258,10 +2269,10 @@ impl ControllerLoop {
             .selected
             .as_ref()
             .and_then(|id| self.sessions.get(id))
-            .is_some_and(|s| s.transport == "stream")
+            .is_some_and(|s| s.transport.is_stream())
     }
 
-    fn act(&mut self, session: String, action: Action) {
+    fn act(&mut self, session: SessionId, action: Action) {
         if self.view.busy {
             return;
         }
@@ -2404,9 +2415,9 @@ impl ControllerLoop {
             let stream = self
                 .sessions
                 .get(&session)
-                .is_some_and(|s| s.transport == "stream");
+                .is_some_and(|s| s.transport.is_stream());
             self.push_in_flight(Box::pin(async move {
-                let result = backend.action(&session, &action, stream).await;
+                let result = backend.action(session.as_str(), &action, stream).await;
                 Completion::Action(number, session, action, result)
             }));
         }
@@ -2492,7 +2503,9 @@ impl ControllerLoop {
         });
         let backend = self.backend.clone();
         self.push_in_flight(Box::pin(async move {
-            let result = backend.handoff_brief(&request.source, request.brief).await;
+            let result = backend
+                .handoff_brief(request.source.as_str(), request.brief)
+                .await;
             Completion::HandoffBrief(number, request, result)
         }));
         self.dirty = true;
@@ -2501,8 +2514,8 @@ impl ControllerLoop {
     fn finish_handoff(
         &mut self,
         number: u64,
-        (source, provider): (&str, &str),
-        successor: Option<String>,
+        (source, provider): (&SessionId, &str),
+        successor: Option<SessionId>,
         brief: Option<crate::launch::handoff::Written>,
         error: Option<String>,
     ) {
@@ -2516,7 +2529,7 @@ impl ControllerLoop {
         }
         let receipt = crate::launch::handoff::HandoffReceipt {
             number,
-            source: source.to_owned(),
+            source: source.clone(),
             provider: provider.to_owned(),
             successor,
             brief,
@@ -2599,9 +2612,13 @@ impl ControllerLoop {
                 // A fork opens as soon as the hub has made it.
                 if let crate::features::Request::Fork { session, label, .. } = &request
                     && error.is_none()
-                    && let Some(id) = value["sessionId"].as_str().map(str::to_owned)
+                    && let Some(id) = value["sessionId"].as_str().map(SessionId::from)
                 {
-                    let source = self.sessions.get(session).cloned().unwrap_or_default();
+                    let source = self
+                        .sessions
+                        .get(session.as_str())
+                        .cloned()
+                        .unwrap_or_default();
                     let row = json!({"sessionId":id,"cwd":source.cwd,"provider":source.provider,
                         "transport":"stream","mode":"unknown","model":source.model,
                         "label":label.clone().unwrap_or_default(),
@@ -2749,7 +2766,7 @@ impl ControllerLoop {
                 });
                 match result {
                     Ok(value) => {
-                        let id = value["sessionId"].as_str().unwrap().to_owned();
+                        let id = SessionId::from(value["sessionId"].as_str().unwrap());
                         // A handoff's takeover message is staged for review,
                         // never sent on the user's behalf.
                         let unsent_message = match &handoff {
@@ -3236,7 +3253,7 @@ impl ControllerLoop {
         Arc::new(
             self.sessions
                 .values()
-                .filter(|s| !self.is_shell(&s.id))
+                .filter(|s| !self.is_shell(s.id.as_str()))
                 .cloned()
                 .collect(),
         )
@@ -3285,14 +3302,12 @@ impl ControllerLoop {
         agent: &str,
         f: impl FnOnce(&mut crate::sessions::terminal::Terminal),
     ) {
-        let entry = self
-            .view
-            .terminals
-            .entry(agent.to_owned())
-            .or_insert_with(|| crate::sessions::terminal::Terminal {
+        let entry = self.view.terminals.entry(agent.into()).or_insert_with(|| {
+            crate::sessions::terminal::Terminal {
                 agent: agent.to_owned(),
                 ..Default::default()
-            });
+            }
+        });
         f(entry);
         self.dirty = true;
     }
@@ -3648,7 +3663,7 @@ impl ControllerLoop {
         if self.view.terminal_feed.push(id, &bytes) {
             // Only a status change republishes; the bytes wake the window
             // through the feed.
-            match self.view.terminals.get(&agent).map(|t| t.status) {
+            match self.view.terminals.get(agent.as_str()).map(|t| t.status) {
                 Some(crate::sessions::terminal::Status::Attaching) => self
                     .set_terminal(&agent, |t| {
                         t.status = crate::sessions::terminal::Status::Live
@@ -3760,7 +3775,7 @@ impl ControllerLoop {
                     self.set_terminal(&agent, |t| {
                         t.error = Some(format!("Input was not delivered: {error}"))
                     });
-                } else if self.view.terminals.get(&agent).is_some_and(|t| {
+                } else if self.view.terminals.get(agent.as_str()).is_some_and(|t| {
                     t.error
                         .as_deref()
                         .is_some_and(|e| e.starts_with("Input was not delivered"))
@@ -3797,7 +3812,7 @@ impl ControllerLoop {
             } else if self
                 .view
                 .terminals
-                .get(&agent)
+                .get(agent.as_str())
                 .is_none_or(|t| t.status != crate::sessions::terminal::Status::Exited)
             {
                 self.create_shell(&agent);

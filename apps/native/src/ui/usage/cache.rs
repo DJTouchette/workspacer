@@ -300,13 +300,13 @@ mod tests {
     #[test]
     fn a_working_session_is_never_cold() {
         let mut session = Session {
-            state: "input".into(),
+            mode: Some("input".into()),
             prompt_cache: Some(cache(false)),
             ..Default::default()
         };
         assert!(cold(&session, 3_599_999).is_none(), "still warm");
         assert!(cold(&session, 3_600_000).is_some());
-        session.state = "responding".into();
+        session.mode = Some("responding".into());
         assert!(cold(&session, 3_600_000).is_none());
     }
 }

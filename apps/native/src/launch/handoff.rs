@@ -14,6 +14,7 @@
 //! A handoff is a new agent reading a file: it does not move the provider
 //! session, its private context or a Fleet Manager's role, and it never stops
 //! or rewrites the source.
+use crate::kernel::SessionId;
 use crate::kernel::methods;
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
@@ -198,7 +199,7 @@ pub fn written(reply: &Value, kind: Brief) -> Result<Written> {
 /// One requested handoff: the source and the successor's launch settings.
 #[derive(Clone, Debug)]
 pub struct Request {
-    pub source: String,
+    pub source: SessionId,
     pub brief: Brief,
     pub successor: NewSession,
 }
@@ -242,7 +243,7 @@ pub enum Stage {
 #[derive(Clone, Debug)]
 pub struct Progress {
     pub number: u64,
-    pub source: String,
+    pub source: SessionId,
     pub provider: String,
     pub stage: Stage,
 }
@@ -251,9 +252,9 @@ pub struct Progress {
 #[derive(Clone, Debug)]
 pub struct HandoffReceipt {
     pub number: u64,
-    pub source: String,
+    pub source: SessionId,
     pub provider: String,
-    pub successor: Option<String>,
+    pub successor: Option<SessionId>,
     pub brief: Option<Written>,
     pub error: Option<String>,
 }
@@ -316,7 +317,7 @@ mod tests {
             id: "src".into(),
             provider: provider.into(),
             cwd: "/work/repo-wt".into(),
-            state: "idle".into(),
+            mode: Some("idle".into()),
             ..Default::default()
         }
     }
@@ -439,7 +440,7 @@ mod tests {
         sent.successor.message = "go".into();
         assert!(sent.validate(&source).is_err());
         let mut stopped = source.clone();
-        stopped.state = "stopped".into();
+        stopped.mode = Some("stopped".into());
         assert!(request(&stopped, "codex").validate(&stopped).is_err());
         let mut quick = request(&stopped, "codex");
         quick.brief = Brief::Mechanical;
@@ -461,7 +462,7 @@ mod tests {
         assert_eq!(Brief::Mechanical.method(), "claude.handoffBrief");
         assert_eq!(Brief::Agent.method(), "claude.handoffAgentBrief");
         let mut stopped = session("claude");
-        stopped.state = "stopped".into();
+        stopped.mode = Some("stopped".into());
         assert_eq!(targets(&stopped).unwrap(), ["codex", "claude"]);
         assert_eq!(targets(&session("codex")).unwrap(), ["claude", "codex"]);
         assert_eq!(targets(&session("")).unwrap(), ["codex", "claude"]);

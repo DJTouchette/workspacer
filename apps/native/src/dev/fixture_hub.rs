@@ -1633,8 +1633,8 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
         };
         move |view: &View| {
             view.connected
-                && view.selected.as_deref() == Some(PARENT)
-                && view.child.as_ref().map(|c| &c.agent) == child.as_ref()
+                && view.selected_id() == Some(PARENT)
+                && view.child.as_ref().map(|c| c.agent.as_str()) == child.as_deref()
                 && !view.loading
                 && view.transcript.rows.len() >= rows
         }
@@ -1659,7 +1659,7 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
             let started = Instant::now();
             controller.command(Command::ViewChild(child.clone().map(|agent| ChildTarget {
                 parent: PARENT.into(),
-                agent,
+                agent: agent.into(),
             })))?;
             let shown = until(&mut views, showing(child.clone())).await?;
             let shown_ms = started.elapsed().as_secs_f64() * 1000.;

@@ -758,7 +758,7 @@ mod sidebar_tests {
     }
     fn timed(id: &str, parent: &str, state: &str, created: i64, activity: i64) -> Session {
         let mut s = session(id, parent);
-        s.state = state.into();
+        s.mode = Some(state.into());
         s.telemetry.started_at_ms = Some(created);
         s.telemetry.last_activity_ms = Some(activity);
         s

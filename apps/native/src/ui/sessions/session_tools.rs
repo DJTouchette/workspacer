@@ -87,9 +87,9 @@ pub(in crate::ui) struct ToolsUi {
     pub message_action: Option<MessageAction>,
     /// The card id the question picker was built for (captured when the
     /// question set appeared), sent with its answers.
-    pub question_card: Option<String>,
+    pub question_card: Option<wks_native::kernel::PendingRequestId>,
     /// The card id a "Deny with note" box was opened on.
-    pub deny_card: Option<String>,
+    pub deny_card: Option<wks_native::kernel::PendingRequestId>,
     /// An MCP link to open once its Open answer is accepted:
     /// (question signature, URL).
     pub open_after: Option<(String, String)>,
@@ -319,7 +319,7 @@ impl Workspace {
             );
         };
         if !session.stopped()
-            && let Some(go) = GoBack::of(session.provider_id(), &session.transport)
+            && let Some(go) = GoBack::of(session.provider_id(), session.transport.as_str())
             && self.view.may_call(go.method())
         {
             match go {
@@ -364,7 +364,7 @@ impl Workspace {
             return;
         };
         self.tools.message_action = Some(MessageAction {
-            session,
+            session: session.to_string(),
             row,
             uuid,
             kind,
@@ -424,7 +424,7 @@ impl Workspace {
         let Some(action) = &self.tools.message_action else {
             return;
         };
-        let gone = next.selected.as_ref() != Some(&action.session)
+        let gone = !next.is_selected(&action.session)
             || next.child.is_some()
             || !next
                 .transcript
@@ -460,7 +460,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let action = self.tools.message_action.as_ref()?;
-        if action.row != row.key || self.view.selected.as_ref() != Some(&action.session) {
+        if action.row != row.key || !self.view.is_selected(&action.session) {
             return None;
         }
         let p = self.palette();
@@ -818,7 +818,7 @@ impl Workspace {
                                         d.on_click(cx.listener(move |this, _, _, cx| {
                                             this.request(
                                                 Request::Fork {
-                                                    session: id.clone(),
+                                                    session: id.to_string(),
                                                     at: None,
                                                     label: None,
                                                 },

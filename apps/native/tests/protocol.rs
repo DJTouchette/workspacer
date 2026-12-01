@@ -610,7 +610,7 @@ async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
     assert_eq!(changed.value["params"]["sessionId"], "b");
     changed.result(snapshot(2, "Session B")).await;
     view(&controller, |v| {
-        v.selected.as_deref() == Some("b") && v.transcript.seq == Some(2)
+        v.selected_id() == Some("b") && v.transcript.seq == Some(2)
     })
     .await;
     resync.result(snapshot(13, "Stale session A")).await;
@@ -709,7 +709,7 @@ async fn decisions_carry_their_card_and_a_stale_card_is_reread_not_retried() {
     conversation.result(snapshot(1, "Start")).await;
     let v = view(&controller, |v| v.transcript.seq == Some(1)).await;
     let card = v.sessions[0].card();
-    assert_eq!(card.as_deref(), Some("req-1"));
+    assert_eq!(card.as_ref().map(|id| id.as_str()), Some("req-1"));
     controller
         .command(Command::Act {
             session: "a".into(),
@@ -745,7 +745,7 @@ async fn decisions_carry_their_card_and_a_stale_card_is_reread_not_retried() {
     row["pendingApproval"] = json!({"toolName":"Write","requestId":"req-2"});
     reread.result(json!([row])).await;
     let v = view(&controller, |v| {
-        v.sessions[0].card().as_deref() == Some("req-2")
+        v.sessions[0].card().as_ref().map(|id| id.as_str()) == Some("req-2")
     })
     .await;
     assert_eq!(
@@ -1116,7 +1116,7 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
         .result(json!({"sessionId":"new","messageQueued":true}))
         .await;
     let created = view(&controller, |v| v.spawn_receipt.is_some()).await;
-    assert_eq!(created.selected.as_deref(), Some("new"));
+    assert_eq!(created.selected_id(), Some("new"));
     assert!(!created.creating);
     assert!(
         created
@@ -1130,7 +1130,7 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     let conversation = hub.frame("call", Some("sessions.conversation")).await;
     conversation.result(snapshot(1, "Ready")).await;
     let ready = view(&controller, |v| !v.loading && !v.transcript.rows.is_empty()).await;
-    assert_eq!(ready.selected.as_deref(), Some("new"));
+    assert_eq!(ready.selected_id(), Some("new"));
     assert!(ready.sessions.iter().any(|s| s.id == "new"));
     while let Ok(frame) = hub.frames.try_recv() {
         assert_ne!(frame.value["method"], "agents.spawn", "duplicate launch");
@@ -1208,7 +1208,7 @@ async fn create_session_retains_unconfirmed_prompt_without_resending() {
         receipt.unsent_message.as_deref(),
         Some("Please inspect the project")
     );
-    assert_eq!(receipt.session.as_deref(), Some("new"));
+    assert_eq!(receipt.session.as_ref().map(|id| id.as_str()), Some("new"));
     assert!(receipt.error.is_none());
     assert!(created.notice.contains("not confirmed"));
 }
@@ -1461,10 +1461,7 @@ async fn secondary_reads_are_superseded_and_never_cross_sessions() {
         .await
         .result(snapshot(1, "a"))
         .await;
-    view(&controller, |v| {
-        v.selected.as_deref() == Some("a") && !v.loading
-    })
-    .await;
+    view(&controller, |v| v.selected_id() == Some("a") && !v.loading).await;
     controller
         .command(Command::Request(Request::Diff {
             cwd: "/test".into(),
@@ -1493,7 +1490,7 @@ async fn secondary_reads_are_superseded_and_never_cross_sessions() {
     })
     .await;
     controller.command(Command::Select("b".into())).unwrap();
-    let selected = view(&controller, |v| v.selected.as_deref() == Some("b")).await;
+    let selected = view(&controller, |v| v.selected_id() == Some("b")).await;
     assert!(!selected.requests.contains_key("diff"));
 }
 
@@ -1509,10 +1506,7 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
         .await
         .result(snapshot(1, "parent"))
         .await;
-    view(&controller, |v| {
-        v.selected.as_deref() == Some("a") && !v.loading
-    })
-    .await;
+    view(&controller, |v| v.selected_id() == Some("a") && !v.loading).await;
     let request = |agent: &str| {
         Command::Request(Request::SubagentHistory {
             session: "a".into(),
@@ -1548,7 +1542,7 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
             .is_some_and(|state| !state.loading && state.value["agent_id"] == "native-child")
     })
     .await;
-    assert_eq!(loaded.selected.as_deref(), Some("a"));
+    assert_eq!(loaded.selected_id(), Some("a"));
     assert_eq!(loaded.transcript.rows[0].text, "parent");
     let rows = loaded.requests["subagent-history"].value["rows"]
         .as_array()
@@ -1573,17 +1567,14 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
         .frame("call", Some("sessions.subagentConversation"))
         .await;
     controller.command(Command::Select("b".into())).unwrap();
-    let selected = view(&controller, |v| v.selected.as_deref() == Some("b")).await;
+    let selected = view(&controller, |v| v.selected_id() == Some("b")).await;
     assert!(!selected.requests.contains_key("subagent-history"));
     pending.result(snapshot(1, "stale after switch")).await;
     hub.frame("call", Some("sessions.conversation"))
         .await
         .result(snapshot(1, "other parent"))
         .await;
-    let switched = view(&controller, |v| {
-        v.selected.as_deref() == Some("b") && !v.loading
-    })
-    .await;
+    let switched = view(&controller, |v| v.selected_id() == Some("b") && !v.loading).await;
     assert!(!switched.requests.contains_key("subagent-history"));
     assert_eq!(switched.transcript.rows[0].text, "other parent");
 }
@@ -1602,7 +1593,7 @@ async fn recent_session_can_be_read_without_launching_and_resume_is_explicit() {
             wks_native::sessions::session::Session {
                 id: "ended".into(),
                 cwd: "/project".into(),
-                state: "stopped".into(),
+                mode: Some("stopped".into()),
                 provider: "codex".into(),
                 ..Default::default()
             },
@@ -1612,7 +1603,7 @@ async fn recent_session_can_be_read_without_launching_and_resume_is_explicit() {
     assert_eq!(history.value["params"]["sessionId"], "ended");
     history.result(snapshot(1, "old work")).await;
     view(&controller, |v| {
-        v.selected.as_deref() == Some("ended") && !v.loading
+        v.selected_id() == Some("ended") && !v.loading
     })
     .await;
     controller
@@ -1645,10 +1636,7 @@ async fn end_model_and_question_controls_use_structured_contracts() {
         .await
         .result(snapshot(1, "a"))
         .await;
-    view(&controller, |v| {
-        v.selected.as_deref() == Some("a") && !v.loading
-    })
-    .await;
+    view(&controller, |v| v.selected_id() == Some("a") && !v.loading).await;
     controller
         .command(Command::Act {
             session: "a".into(),
@@ -1745,10 +1733,7 @@ async fn attachment_upload_is_bound_to_original_session_and_checks_limits() {
         .await
         .result(snapshot(1, "a"))
         .await;
-    view(&controller, |v| {
-        v.selected.as_deref() == Some("a") && !v.loading
-    })
-    .await;
+    view(&controller, |v| v.selected_id() == Some("a") && !v.loading).await;
     controller
         .command(Command::Request(Request::Upload {
             session: "a".into(),
@@ -1761,7 +1746,7 @@ async fn attachment_upload_is_bound_to_original_session_and_checks_limits() {
     let upload = hub.frame("call", Some("files.upload")).await;
     assert_eq!(upload.value["params"]["dataBase64"], "AQID");
     controller.command(Command::Select("b".into())).unwrap();
-    view(&controller, |v| v.selected.as_deref() == Some("b")).await;
+    view(&controller, |v| v.selected_id() == Some("b")).await;
     upload
         .result(json!({"path":"/remote/uploads/abc.png"}))
         .await;
@@ -3183,9 +3168,12 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
     })
     .await;
     assert!(done.handoff.is_none() && !done.creating);
-    assert_eq!(done.selected.as_deref(), Some("succ"));
+    assert_eq!(done.selected_id(), Some("succ"));
     let launched = done.spawn_receipt.as_ref().unwrap();
-    assert_eq!(launched.session.as_deref(), Some("succ"));
+    assert_eq!(
+        launched.session.as_ref().map(|id| id.as_str()),
+        Some("succ")
+    );
     assert_eq!(
         launched.unsent_message.as_deref(),
         Some(wks_native::launch::handoff::successor_prompt(path).as_str())
@@ -3241,7 +3229,7 @@ async fn summary_handoff_starts_a_fresh_same_provider_agent_without_resuming_the
             .is_some_and(|r| r.successor.is_some())
     })
     .await;
-    assert_eq!(done.selected.as_deref(), Some("fresh"));
+    assert_eq!(done.selected_id(), Some("fresh"));
     assert_eq!(
         done.spawn_receipt
             .as_ref()
@@ -3337,7 +3325,7 @@ async fn handoff_failure_of_brief_or_launch_is_reported_and_never_a_false_succes
     assert!(failed.spawn_receipt.is_none());
     assert!(failed.notice.contains("/home/u/.workspacer/handoffs/b.md"));
     assert!(failed.notice.contains("codex is not installed"));
-    assert_eq!(failed.selected.as_deref(), Some("src"));
+    assert_eq!(failed.selected_id(), Some("src"));
     assert_no_side_effects(&mut hub);
 }
 
@@ -3469,10 +3457,7 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
         .await
         .result(snapshot(1, "a"))
         .await;
-    let ready = view(&controller, |v| {
-        v.selected.as_deref() == Some("a") && !v.loading
-    })
-    .await;
+    let ready = view(&controller, |v| v.selected_id() == Some("a") && !v.loading).await;
     let tasks = &ready.sessions.iter().find(|s| s.id == "a").unwrap().tasks;
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].pid, Some(77));
@@ -3587,7 +3572,7 @@ async fn a_fleet_read_omitting_the_selected_session_never_moves_selection() {
     )
     .await;
     view(&controller, |v| {
-        v.sessions.len() == 2 && v.selected.as_deref() == Some("a")
+        v.sessions.len() == 2 && v.selected_id() == Some("a")
     })
     .await;
     for row in [
@@ -3600,7 +3585,7 @@ async fn a_fleet_read_omitting_the_selected_session_never_moves_selection() {
         controller.command(Command::Select("b".into())).unwrap();
         sender.send(event("agent.snapshot", row)).await.unwrap();
         view(&controller, |v| {
-            v.selected.as_deref() == Some("b")
+            v.selected_id() == Some("b")
                 && v.sessions
                     .iter()
                     .any(|s| s.id == "b" && s.starting() == starting)
@@ -3615,7 +3600,7 @@ async fn a_fleet_read_omitting_the_selected_session_never_moves_selection() {
         )
         .await;
         let after = view(&controller, |v| v.sessions.iter().any(|s| s.id == "c")).await;
-        assert_eq!(after.selected.as_deref(), Some("b"), "selection moved");
+        assert_eq!(after.selected_id(), Some("b"), "selection moved");
         let held = after.sessions.iter().find(|s| s.id == "b");
         assert!(held.is_some(), "the open session left the list");
         assert_eq!(held.unwrap().starting(), starting);

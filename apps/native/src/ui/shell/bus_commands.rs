@@ -130,7 +130,7 @@ impl Workspace {
                     if self.view.sessions.iter().any(|s| s.id == id) {
                         self.project_filter = None;
                         self.show_screen(Screen::Conversation, window, cx);
-                        self.command(Command::Select(id), cx);
+                        self.command(Command::Select(id.into()), cx);
                     } else {
                         // The full ID stays in the copyable request payload.
                         self.ui_bus.notice = format!(
@@ -237,9 +237,9 @@ impl Workspace {
         self.ui_bus.payload = None;
         let known = |id: &str| self.view.sessions.iter().any(|s| s.id == id);
         let target = if known(&request.parent_session_id) {
-            Some(request.parent_session_id.clone())
+            Some(request.parent_session_id.as_str().into())
         } else {
-            self.view.selected.clone().filter(|id| known(id))
+            self.view.selected.clone().filter(|id| known(id.as_str()))
         };
         let Some(target) = target else {
             self.ui_bus.notice =
@@ -258,11 +258,11 @@ impl Workspace {
             return;
         }
         self.ui_bus.notice.clear();
-        if self.view.selected.as_ref() != Some(&target) {
+        if !self.view.is_selected(target.as_str()) {
             self.project_filter = None;
             self.command(Command::Select(target.clone()), cx);
         }
-        self.ui_bus.pending_run = Some((target, request));
+        self.ui_bus.pending_run = Some((target.to_string(), request));
         self.run_pending_command(window, cx);
         cx.notify();
     }
@@ -278,7 +278,7 @@ impl Workspace {
             self.ui_bus.notice = "The session the command was for is gone; nothing was run.".into();
             return;
         }
-        if self.view.selected.as_ref() != Some(target) {
+        if !self.view.is_selected(target) {
             return;
         }
         let Some((target, request)) = self.ui_bus.pending_run.take() else {

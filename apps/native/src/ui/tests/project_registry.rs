@@ -58,7 +58,7 @@ fn projects_with_running_agents_can_start_another(cx: &mut TestAppContext) {
             let mut view = state("a");
             let rows = Arc::make_mut(&mut view.sessions);
             rows[0].cwd = "/one/app".into();
-            rows[0].state = "responding".into();
+            rows[0].mode = Some("responding".into());
             rows[1].cwd = "/one/app".into();
             this.demo = false;
             this.update_view(Arc::new(view), window, cx);

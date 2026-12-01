@@ -1306,7 +1306,7 @@ impl Workspace {
         self.view
             .selected
             .as_ref()
-            .and_then(|id| self.extras.attachments.get(id))
+            .and_then(|id| self.extras.attachments.get(id.as_str()))
             .cloned()
             .unwrap_or_default()
             .into_iter()
@@ -1331,7 +1331,7 @@ impl Workspace {
             .view
             .selected
             .as_ref()
-            .and_then(|id| self.turn_clocks.get(id));
+            .and_then(|id| self.turn_clocks.get(id.as_str()));
         let animate = (!self.view.connected && self.connection_copy().animated)
             || self.view.loading
             || self.view.busy

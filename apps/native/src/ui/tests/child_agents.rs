@@ -209,7 +209,7 @@ fn native_child_state(
 ) -> View {
     let mut next = state(selected);
     let parent = &mut Arc::make_mut(&mut next.sessions)[0];
-    parent.state = parent_state.into();
+    parent.mode = Some(parent_state.into());
     parent.merge(&serde_json::json!({"subagents":[{
         "id":"t1","description":"Audit","status":child_status,
         "startedAt":1000,"completedAt":completed_at
@@ -325,11 +325,7 @@ fn clearing_a_finished_native_child_is_stable_until_it_works_again(cx: &mut Test
     visual.run_until_parked();
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(provider_rows(this, cx), 0);
-        assert_eq!(
-            this.view.selected.as_deref(),
-            Some("b"),
-            "selection unchanged"
-        );
+        assert_eq!(this.view.selected_id(), Some("b"), "selection unchanged");
         assert!(!this.archived("a"), "clearing is not archiving");
     });
     assert!(
@@ -428,7 +424,7 @@ fn finished_workspacer_children_offer_clear_in_place_of_archive(cx: &mut TestApp
             id: "c".into(),
             label: "Worker".into(),
             parent_session_id: "a".into(),
-            state: child_state.into(),
+            mode: Some(child_state.into()),
             ..Default::default()
         });
         Arc::new(next)
@@ -436,7 +432,7 @@ fn finished_workspacer_children_offer_clear_in_place_of_archive(cx: &mut TestApp
     let ids = |this: &Workspace, cx: &App| -> Vec<String> {
         this.visible_sessions(cx)
             .into_iter()
-            .map(|ix| this.view.sessions[ix].id.clone())
+            .map(|ix| this.view.sessions[ix].id.to_string())
             .collect()
     };
     // Debug bounds outlive their frame, so absence is checked on a
@@ -574,7 +570,7 @@ fn active_workspacer_children_keep_archive_and_offer_no_clear(cx: &mut TestAppCo
             Arc::make_mut(&mut next.sessions).push(Session {
                 id: "c".into(),
                 parent_session_id: "a".into(),
-                state: "responding".into(),
+                mode: Some("responding".into()),
                 ..Default::default()
             });
             this.update_view(Arc::new(next), window, cx);
@@ -601,19 +597,19 @@ fn clear_finished_on_the_parent_leaves_running_children(cx: &mut TestAppContext)
             sessions.push(Session {
                 id: "w1".into(),
                 parent_session_id: "a".into(),
-                state: "input".into(),
+                mode: Some("input".into()),
                 ..Default::default()
             });
             sessions.push(Session {
                 id: "w2".into(),
                 parent_session_id: "a".into(),
-                state: "responding".into(),
+                mode: Some("responding".into()),
                 ..Default::default()
             });
             sessions.push(Session {
                 id: "g".into(),
                 parent_session_id: "w1".into(),
-                state: "responding".into(),
+                mode: Some("responding".into()),
                 ..Default::default()
             });
             this.update_view(Arc::new(next), window, cx);
@@ -632,7 +628,7 @@ fn clear_finished_on_the_parent_leaves_running_children(cx: &mut TestAppContext)
             .filter_map(|row| match row {
                 sidebar::SidebarRow::Header { .. } => None,
                 sidebar::SidebarRow::Session { index, .. } => {
-                    Some(this.view.sessions[*index].id.clone())
+                    Some(this.view.sessions[*index].id.to_string())
                 }
                 sidebar::SidebarRow::Provider { child, .. } => Some(format!("native:{}", child.id)),
             })
@@ -797,7 +793,7 @@ fn inline_children_update_and_open_parent_scoped_transcripts_without_losing_draf
     );
     assert!(visual.debug_bounds("child-only-list").is_some());
     workspace.read_with(&visual, |this,_| {
-        assert_eq!(this.view.selected.as_deref(),Some("b"));
+        assert_eq!(this.view.selected_id(),Some("b"));
         assert!(matches!(&this.view.requests["subagent-history"].request,wks_native::features::Request::SubagentHistory{session,..} if session!="b"));
         assert!(this.child_ui.agents.by_tool.is_empty());
     });
