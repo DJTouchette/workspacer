@@ -85,7 +85,6 @@ a hub-owned document modelled on `sessionArchive`
 ```
 { version, open: { sessionId: sinceMs }, ended: { sessionId: endedAtMs } }
 sessionOpen.get  -> document
-sessionOpen.set { sessionId, open: bool } -> document   (idempotent, persist-then-publish; low-level)
 event sessionOpen.changed (whole document)
 ```
 
@@ -107,8 +106,6 @@ The hub maintains it itself, so every client agrees:
 - **Hide = archive.** `sessionArchive` archiving an id removes it from `open`
   and `ended`. Restoring it adds it back to `open`, with an `ended` mark if
   the row is stopped. Every client's Hide/Close calls `sessionArchive.set`.
-- `sessionOpen.set` is a low-level escape hatch (pin, or unpin without
-  archiving). UIs use the archive.
 - Capped at `MAX_OPEN = 10_000`. Past the cap, the oldest *ended* entries are
   evicted first, then the oldest overall. Ids are validated like the archive's.
 

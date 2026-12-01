@@ -111,9 +111,9 @@ and forwards them. Disconnects produce offline tombstones, not proof of process
 termination. Current `withPeerFleets` skips sparse peer seed rows; do not infer
 full headless-peer discovery parity merely from sparse snapshot folding.
 
-For workflow transcript/conversation calls, non-null `runId` now routes through
-`desktop.workflowAgentTranscript` / `desktop.workflowAgentConversation` on web.
-Null `runId` selects provider-native `sessions.subagentConversation`. Bridged
+For workflow transcript/conversation calls, the hub no longer serves the
+Electron-only `desktop.workflowAgentTranscript` / `desktop.workflowAgentConversation`
+(dropped); provider-native `sessions.subagentConversation` remains. Bridged
 desktop prefers IPC for a workflow run; for native subagents it tries bus then
 falls back to IPC on an empty answer. A rejected bus call is not automatically
 that empty-answer fallback. The provider folders in main and renderer must
