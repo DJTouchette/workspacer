@@ -2,6 +2,10 @@
 
 Status: in implementation (2026-11-01; amended the same day: no sidebar time window, Hide = archive, permanent history)
 
+The Electron app and its `/app` web client have since been deleted. The
+"desktop" rows and the Desktop main / Desktop renderer steps below describe
+that removed client; there is no external-claudemon provider any more.
+
 ## Problem
 
 Native drops sessions that are still around, and every client lists a
@@ -266,7 +270,7 @@ approval does. The hub keeps that as shared view state too, in
   under the sidebar's Needs you heading. Once seen, an idle session reads
   **Idle**. A decision or a new turn outranks the mark. Native marks the open
   conversation seen when its window is focused, once per finished turn.
-  Desktop, web and the CLI do not read the marks yet.
+  Web and the CLI do not read the marks yet.
 
 ### Clients in scope
 
@@ -274,9 +278,7 @@ Every surface renders the same roster, Paused/Ended/Starting, Hide = archive
 and the cleanup prompt:
 
 - **native:** `apps/native`
-- **web:** `/app` (the desktop renderer built for the browser, `webBackend.ts`),
-  `/m-next`, `/m` and `/remote` (`services/hub-rs/assets/web/remote.html`)
-- **desktop:** the Electron app
+- **web:** `/m-next`, `/m` and `/remote` (`services/hub-rs/assets/web/remote.html`)
 - **CLI:** `apps/tui`
 
 claudemon's built-in `watch` TUI reads claudemon directly, with no hub, and
