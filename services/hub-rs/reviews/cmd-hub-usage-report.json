@@ -26,7 +26,7 @@
           "Existing pacing/window currency corpus tests and schedule-is-not-routing-policy tests retain quota uncertainty and preference semantics. This pair does not certify the larger usageWatcher polling/cancellation machinery or routing preference/select adapters.",
           "The existing raw sampler regression now forces a failed refresh on the same sampler and requires cache.report to be absent plus another cached-policy read to fail, proving old observations cannot be revived after known failure. Older waiters still receive their own immutable fetch result, and generation checks prevent an old flight from overwriting newer cache state."
         ],
-        "validation": "Exact current compiled-library services::routing::sampler filter passed3 tests with0 failed and376 filtered (/tmp/workspacer-usage-report-scoped.log). Covers actual twelve-reader view handler, known-failure cache invalidation, and catalog decoding. The same three tests passed in the earlier broader checkpoint that had an unrelated library_watch failure; no full-suite green claim is inferred. Subsequent independent-flight/preview changes remain a separate pending batch."
+        "validation": "Exact current compiled-library services::usage::routing::sampler filter passed3 tests with0 failed and376 filtered (/tmp/workspacer-usage-report-scoped.log). Covers actual twelve-reader view handler, known-failure cache invalidation, and catalog decoding. The same three tests passed in the earlier broader checkpoint that had an unrelated library_watch failure; no full-suite green claim is inferred. Subsequent independent-flight/preview changes remain a separate pending batch."
       }
     },
     "services/hub/cmd/hub/usagereport_test.go": {
@@ -59,7 +59,7 @@
           "Existing pacing/window currency corpus tests and schedule-is-not-routing-policy tests retain quota uncertainty and preference semantics. This pair does not certify the larger usageWatcher polling/cancellation machinery or routing preference/select adapters.",
           "The existing raw sampler regression now forces a failed refresh on the same sampler and requires cache.report to be absent plus another cached-policy read to fail, proving old observations cannot be revived after known failure. Older waiters still receive their own immutable fetch result, and generation checks prevent an old flight from overwriting newer cache state."
         ],
-        "validation": "Exact current compiled-library services::routing::sampler filter passed3 tests with0 failed and376 filtered (/tmp/workspacer-usage-report-scoped.log). Covers actual twelve-reader view handler, known-failure cache invalidation, and catalog decoding. The same three tests passed in the earlier broader checkpoint that had an unrelated library_watch failure; no full-suite green claim is inferred. Subsequent independent-flight/preview changes remain a separate pending batch."
+        "validation": "Exact current compiled-library services::usage::routing::sampler filter passed3 tests with0 failed and376 filtered (/tmp/workspacer-usage-report-scoped.log). Covers actual twelve-reader view handler, known-failure cache invalidation, and catalog decoding. The same three tests passed in the earlier broader checkpoint that had an unrelated library_watch failure; no full-suite green claim is inferred. Subsequent independent-flight/preview changes remain a separate pending batch."
       }
     }
   }
