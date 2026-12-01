@@ -958,8 +958,13 @@ pub struct OutputChunk {
 pub enum OutputError {
     /// No output file is known for the task (agents, or not yet announced).
     NoOutput,
-    /// The file is absent, not a regular file, or a symlink.
+    /// The file is not there (yet), or could not be read this time. While
+    /// the task runs this is a wait: the next read may succeed.
     Unavailable(String),
+    /// The path holds something this module never reads: a symlink, a
+    /// directory or another non-regular file. Final, running or not; it will
+    /// not turn into the task's log by waiting.
+    Refused(String),
 }
 
 /// Read up to `max` bytes of `path` from `offset` (None = the tail). Refuses
@@ -971,9 +976,7 @@ pub fn read_output(path: &Path, offset: Option<u64>, max: u64) -> Result<OutputC
     let meta = std::fs::symlink_metadata(path)
         .map_err(|e| OutputError::Unavailable(format!("output file: {e}")))?;
     if !meta.file_type().is_file() {
-        return Err(OutputError::Unavailable(
-            "output is not a regular file".into(),
-        ));
+        return Err(OutputError::Refused("output is not a regular file".into()));
     }
     let mut file =
         open_no_follow(path).map_err(|e| OutputError::Unavailable(format!("output file: {e}")))?;
@@ -1809,12 +1812,12 @@ mod tests {
             std::os::unix::fs::symlink(&secret, &link).unwrap();
             assert!(matches!(
                 read_output(&link, None, 10),
-                Err(OutputError::Unavailable(_))
+                Err(OutputError::Refused(_))
             ));
         }
         assert!(matches!(
             read_output(&dir.0, None, 10),
-            Err(OutputError::Unavailable(_))
+            Err(OutputError::Refused(_))
         ));
         assert!(matches!(
             read_output(&dir.join("missing.output"), None, 10),

@@ -65,7 +65,9 @@ pub(super) async fn get_task_output(
     // A shell's log that is not there YET (not announced, not created, the
     // redirect target not written) is a wait, not a failure, while the task
     // runs: the reply says why and the client keeps reading. Once the task
-    // has ended the same condition is final and answers 404.
+    // has ended the same condition is final and answers 404. A path holding
+    // a symlink or other non-regular file is refused (404) at once: waiting
+    // never turns it into the task's log.
     let waiting = |task: &bg::BackgroundTask, reason: &str| -> Response {
         if !task.is_running() {
             return task_not_found(reason);
@@ -99,6 +101,7 @@ pub(super) async fn get_task_output(
                 return task_not_found("this task's command redirects its output nowhere known")
             }
             Ok(Err(bg::OutputError::Unavailable(error))) => return waiting(&task, &error),
+            Ok(Err(bg::OutputError::Refused(error))) => return task_not_found(&error),
             Err(error) => {
                 return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
             }
@@ -147,6 +150,7 @@ pub(super) async fn get_task_output(
     {
         Ok(Ok(chunk)) => chunk,
         Ok(Err(bg::OutputError::NoOutput)) => return task_not_found("no log for this task"),
+        Ok(Err(bg::OutputError::Refused(error))) => return task_not_found(&error),
         Ok(Err(bg::OutputError::Unavailable(error))) => {
             return waiting(
                 &task,
