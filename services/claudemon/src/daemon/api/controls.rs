@@ -83,7 +83,7 @@ pub(super) const INTERRUPT_RECEIPT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) async fn interrupt_with_receipt(store: &SessionStore, id: &str) -> Option<Response> {
     use crate::session::provider_status::StatusControl;
     let claude_stream = store.get(id).is_some_and(|state| {
-        state.provider == "claude" && state.transport == crate::session::Transport::Stream
+        state.provider.is_claude() && state.transport == crate::session::Transport::Stream
     });
     if !claude_stream || !store.has_status_control(id) {
         return None;
@@ -456,7 +456,7 @@ pub(super) async fn post_model(
     };
     let provider = state.provider;
     let persisted_selection = match crate::session::windows::normalize_model_input(
-        &provider,
+        provider.as_str(),
         payload.model.as_deref(),
         payload.model_identity.as_deref(),
         payload.context_window,
@@ -507,9 +507,7 @@ pub(super) async fn post_model(
             .set_managed_model(&id, switch)
             .map(|()| false)
             .map_err(|err| (StatusCode::CONFLICT, err.to_string()))
-    } else if state.transport != crate::session::Transport::Pty
-        || !provider.eq_ignore_ascii_case("claude")
-    {
+    } else if state.transport != crate::session::Transport::Pty || !provider.is_claude() {
         Err((
             StatusCode::CONFLICT,
             "only Claude PTY sessions support compatibility model switching".to_string(),

@@ -277,14 +277,9 @@ impl SessionStore {
         ) {
             return ImageUse::Markers;
         }
-        match self
-            .states
-            .get(session_id)
-            .map(|s| s.provider.clone())
-            .as_deref()
-        {
-            Some("claude") | Some("antigravity") => ImageUse::Inline,
-            Some("codex") => ImageUse::Copy,
+        match self.states.get(session_id).map(|s| s.provider.clone()) {
+            Some(Provider::Claude | Provider::Antigravity) => ImageUse::Inline,
+            Some(Provider::Codex) => ImageUse::Copy,
             _ => ImageUse::Markers,
         }
     }

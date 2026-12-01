@@ -764,7 +764,7 @@ mod tests {
             _: Option<PersistedModelSelection>,
         ) -> bool {
             let generation = store.claim_generation(id);
-            store.register_managed(id, &request.cwd, &request.provider);
+            store.register_managed(id, &request.cwd, request.provider.clone());
             self.lives
                 .lock()
                 .unwrap()

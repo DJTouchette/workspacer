@@ -852,7 +852,8 @@ impl UsageAcc {
                     window_source: "runtime".to_string(),
                     observed_at: OffsetDateTime::now_utc(),
                     epoch: 0,
-                    provider: String::new(),
+                    // Unstamped: the store stamps the session's provider.
+                    provider: crate::session::state::Provider::Unknown(String::new()),
                 }),
                 // A newer partial/invalid occupancy update makes the prior
                 // correlated pair no longer current. Wait for the next full

@@ -29,7 +29,7 @@ use super::account_usage::{AccountUsage, UsageError, UsageFailure};
 use super::conversation::{ConversationItem, ConversationStore};
 use super::permission_mode::{classify_screen, PermissionMode, PermissionSwitchError};
 use super::state::{
-    ContextUsageState, HookEvent, Pending, PendingOwner, PendingWrite, Plan, SessionMode,
+    ContextUsageState, HookEvent, Pending, PendingOwner, PendingWrite, Plan, Provider, SessionMode,
     SessionState, StatusLine, SubagentInfo, SubagentStatus, SubagentUpdate, Transport,
     CLAUDE_FIVE_HOUR_WINDOW_MINUTES, CLAUDE_SEVEN_DAY_WINDOW_MINUTES,
 };

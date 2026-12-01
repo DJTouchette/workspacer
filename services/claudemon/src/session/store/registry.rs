@@ -185,7 +185,7 @@ impl SessionStore {
                 // (`store::history`). Without these a restarted daemon would
                 // rebuild a Codex session as a Claude PTY row.
                 if let Some(provider) = &s.provider {
-                    st.provider = provider.clone();
+                    st.provider = Provider::from(provider.as_str());
                 }
                 if s.transport.as_deref() == Some("stream") {
                     st.transport = Transport::Stream;
@@ -613,7 +613,7 @@ impl SessionStore {
             // Non-claude providers drive state from native events, not hooks,
             // so the prompt/tool counters mean nothing for them — never gate on
             // them there.
-            st.provider != "claude"
+            !st.provider.is_claude()
                 || st.user_prompts > 0
                 || st.tool_calls > 0
                 || st.transcript_path.is_some()

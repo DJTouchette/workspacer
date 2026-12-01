@@ -46,7 +46,7 @@ pub struct HistoryFacts {
     pub id: String,
     pub cwd: String,
     pub provider: String,
-    pub transport: &'static str,
+    pub transport: String,
     pub title: Option<String>,
     pub transcript_path: Option<String>,
     pub config_root: Option<String>,
@@ -63,11 +63,8 @@ impl HistoryFacts {
         Self {
             id: state.session_id.clone(),
             cwd: state.cwd.clone().unwrap_or_default(),
-            provider: state.provider.clone(),
-            transport: match state.transport {
-                crate::session::Transport::Pty => "pty",
-                crate::session::Transport::Stream => "stream",
-            },
+            provider: state.provider.to_string(),
+            transport: state.transport.to_string(),
             title: state
                 .thread_name
                 .as_deref()

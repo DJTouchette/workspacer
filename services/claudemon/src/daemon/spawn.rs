@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::protocol::WrapperMessage;
 use crate::session::store::WrapperHandle;
-use crate::session::{windows::normalize_model_input, ConversationStore, SessionStore};
+use crate::session::{windows::normalize_model_input, ConversationStore, Provider, SessionStore};
 use crate::wrapper::pty;
 
 #[cfg(any(windows, test))]
@@ -612,7 +612,8 @@ pub(crate) fn start_native_pty(
 pub struct SpawnManagedPayload {
     /// Provider backend: `opencode`, `codex`, `pi`, or `claude` (the headless
     /// stream-json transport — the PTY path stays on `/sessions/spawn`).
-    pub provider: String,
+    /// Any string parses; one with no managed adapter is refused with 400.
+    pub provider: crate::session::state::Provider,
     /// Working directory for the agent.
     pub cwd: String,
     /// Optional model override (provider-specific id).
@@ -777,7 +778,7 @@ pub async fn handle_managed(
     // Default before normalization/persistence so direct, model-less managed
     // Codex callers receive the same request as desktop and hub callers.
     // `normalize_model_input` permits this Codex-only model-less pair.
-    if payload.provider == "codex" {
+    if payload.provider == Provider::Codex {
         payload.context_window = managed_codex_context_window_for_spawn(
             payload.context_window,
             None,
@@ -785,7 +786,7 @@ pub async fn handle_managed(
         );
     }
     let persisted_selection = match normalize_model_input(
-        &payload.provider,
+        payload.provider.as_str(),
         payload.model.as_deref(),
         payload.model_identity.as_deref(),
         payload.context_window,
@@ -836,7 +837,7 @@ pub async fn handle_managed(
         .clone()
         // The hub always sends the launcher it resolved; a caller that omits
         // it gets the same rule the hub would have used.
-        .unwrap_or_else(|| resolve_provider_bin(&payload.provider));
+        .unwrap_or_else(|| resolve_provider_bin(payload.provider.as_str()));
     // Same as the PTY path: a profile config dir relocates the transcript root.
     crate::session::transcript::allow_spawn_env(&payload.env);
 
@@ -1074,13 +1075,13 @@ pub(crate) fn start_native_managed(
     let session_id = session_id.to_string();
     // Codex row publication and driver ownership are one transaction. Other
     // providers retain their existing claim points and lifecycle behavior.
-    let is_codex = payload.provider == "codex";
+    let is_codex = payload.provider == Provider::Codex;
     let register_and_spawn = |codex_generation: Option<u64>| {
-        store.register_managed(&session_id, &payload.cwd, &payload.provider);
+        store.register_managed(&session_id, &payload.cwd, payload.provider.clone());
         // Same attribution stamp as the PTY path, and for the same reason. Only
         // Claude has per-config-root accounts, so recording it for a codex/copilot
         // session would assert something that has no meaning there.
-        if payload.provider == "claude" {
+        if payload.provider.is_claude() {
             store.set_config_root(
                 &session_id,
                 &crate::session::account_usage::root_from_spawn_env(&payload.env),

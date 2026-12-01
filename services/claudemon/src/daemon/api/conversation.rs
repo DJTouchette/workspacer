@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::*;
-use crate::session::{transcript, SessionMode};
+use crate::session::{transcript, Provider, SessionMode};
 
 #[derive(Debug, Deserialize)]
 pub(super) struct TranscriptQuery {
@@ -81,7 +81,7 @@ pub(super) async fn get_transcript(
     // session has nothing to show": point the caller at get_conversation,
     // which is provider-aware (and even replays the codex rollout for a
     // restarted daemon).
-    if state.provider != "claude" {
+    if !state.provider.is_claude() {
         return Json(transcript::Transcript {
             unsupported: true,
             note: Some(format!(
@@ -298,7 +298,7 @@ pub(super) async fn retained_conversation(
     if !conv.has_conversation(id) {
         if let Some(path) = store
             .get(id)
-            .filter(|s| s.provider == "claude" && s.mode == SessionMode::Stopped)
+            .filter(|s| s.provider.is_claude() && s.mode == SessionMode::Stopped)
             .and_then(|s| s.transcript_path)
         {
             if let Ok(items) = crate::session::conversation::replay_transcript(&path).await {
@@ -444,13 +444,13 @@ pub(super) async fn get_subagent_conversation(
         )
             .into_response();
     }
-    if state.provider == "claude" {
+    if state.provider.is_claude() {
         match crate::session::claude_subagents::replay(&state, &agent_id).await {
             Ok(replay) => return Json(json!({"session_id":id,"agent_id":agent_id,"seq":replay.seq,"first_seq":replay.first_seq,"items":replay.items})).into_response(),
             Err(error) => return (StatusCode::NOT_FOUND, Json(json!({"ok":false,"error":error.to_string()}))).into_response(),
         }
     }
-    if state.provider == "antigravity" {
+    if state.provider == Provider::Antigravity {
         match crate::providers::antigravity_artifacts::replay_subagent(&agent_id).await {
             Ok(replay) => return Json(json!({"session_id":id,"agent_id":agent_id,"seq":replay.seq,"first_seq":replay.first_seq,"items":replay.items})).into_response(),
             Err(error) => return (StatusCode::NOT_FOUND, Json(json!({"ok":false,"error":error.to_string()}))).into_response(),

@@ -118,7 +118,7 @@ impl SessionStore {
             .states
             .iter()
             .filter(|e| {
-                e.provider == "claude"
+                e.provider.is_claude()
                     && e.mode != SessionMode::Stopped
                     && e.claude_config_root() == root
             })
@@ -199,7 +199,7 @@ impl SessionStore {
     pub fn has_live_claude_session(&self) -> bool {
         self.states
             .iter()
-            .any(|e| e.provider == "claude" && e.mode != SessionMode::Stopped)
+            .any(|e| e.provider.is_claude() && e.mode != SessionMode::Stopped)
     }
 
     /// Distinct Claude config roots among live Claude sessions (`""` = the
@@ -209,7 +209,7 @@ impl SessionStore {
         let mut roots: Vec<String> = self
             .states
             .iter()
-            .filter(|e| e.provider == "claude" && e.mode != SessionMode::Stopped)
+            .filter(|e| e.provider.is_claude() && e.mode != SessionMode::Stopped)
             .map(|e| e.claude_config_root())
             .collect();
         roots.sort();

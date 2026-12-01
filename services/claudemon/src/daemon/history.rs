@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 
-use crate::session::{SessionMode, SessionState, SessionStore};
+use crate::session::{Provider, SessionMode, SessionState, SessionStore};
 use crate::store::history::{self, HistoryFacts};
 use crate::store::Db;
 
@@ -161,8 +161,8 @@ async fn copy_worker(db: Db, mut rx: mpsc::Receiver<SessionState>) {
 /// The provider's transcript for a session, confined to where that provider
 /// writes. `None` for providers without a file transcript.
 pub(crate) async fn source_transcript(state: &SessionState) -> Option<PathBuf> {
-    match state.provider.as_str() {
-        "claude" => {
+    match state.provider {
+        Provider::Claude => {
             let path = match state.transcript_path.clone() {
                 Some(path) => path,
                 None => crate::session::claude_subagents::discover_parent(state).await?,
@@ -170,7 +170,7 @@ pub(crate) async fn source_transcript(state: &SessionState) -> Option<PathBuf> {
             let path = PathBuf::from(path);
             crate::session::transcript::path_is_allowed(&path).then_some(path)
         }
-        "codex" => {
+        Provider::Codex => {
             let id = state.session_id.clone();
             tokio::task::spawn_blocking(move || {
                 let thread = crate::providers::codex_rollout::thread_for(&id)?;
@@ -193,12 +193,12 @@ async fn copy_one(db: &Db, state: &SessionState) -> anyhow::Result<()> {
     let db = db.clone();
     let id = state.session_id.clone();
     let provider = state.provider.clone();
-    let learned = state.transcript_path.is_none() && provider == "claude";
+    let learned = state.transcript_path.is_none() && provider.is_claude();
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         if learned {
             db.note_transcript_path(&id, &path.to_string_lossy())?;
         }
-        history::copy_transcript(&db, &id, &provider, &path)?;
+        history::copy_transcript(&db, &id, provider.as_str(), &path)?;
         Ok(())
     })
     .await??;

@@ -148,6 +148,42 @@ pub enum SessionMode {
     Stopped,
 }
 
+/// The engine's mode at the boundary: the kernel's
+/// [`workspacer_kernel::SessionMode`] carries the same six wire strings plus an
+/// `Other` fallback for clients. Claudemon keeps its own closed, `Copy` enum
+/// internally (it is the only producer, so it never needs the fallback).
+impl From<SessionMode> for workspacer_kernel::SessionMode {
+    fn from(mode: SessionMode) -> Self {
+        match mode {
+            SessionMode::Unknown => Self::Unknown,
+            SessionMode::Input => Self::Input,
+            SessionMode::Responding => Self::Responding,
+            SessionMode::Approval => Self::Approval,
+            SessionMode::Question => Self::Question,
+            SessionMode::Stopped => Self::Stopped,
+        }
+    }
+}
+
+/// The inverse of the `From` above; a kernel `Other(_)` mode (a newer peer's)
+/// has no engine equivalent and comes back as the error.
+impl TryFrom<workspacer_kernel::SessionMode> for SessionMode {
+    type Error = workspacer_kernel::SessionMode;
+
+    fn try_from(mode: workspacer_kernel::SessionMode) -> Result<Self, Self::Error> {
+        use workspacer_kernel::SessionMode as Kernel;
+        Ok(match mode {
+            Kernel::Unknown => Self::Unknown,
+            Kernel::Input => Self::Input,
+            Kernel::Responding => Self::Responding,
+            Kernel::Approval => Self::Approval,
+            Kernel::Question => Self::Question,
+            Kernel::Stopped => Self::Stopped,
+            other @ Kernel::Other(_) => return Err(other),
+        })
+    }
+}
+
 /// One question Claude is asking the user (mirrors the `AskUserQuestion`
 /// tool input).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -653,7 +689,7 @@ pub struct ContextHealth {
     #[serde(with = "u64_decimal_string")]
     pub epoch: u64,
     /// Provider that owned this sample (for example `codex` or `claude`).
-    pub provider: String,
+    pub provider: Provider,
 }
 
 /// Explicit display state for a context window whose current occupancy is not
@@ -749,7 +785,9 @@ impl StatusLine {
                             window_source: "runtime".to_string(),
                             observed_at: OffsetDateTime::now_utc(),
                             epoch: 0,
-                            provider: String::new(),
+                            // Unstamped (wire `""`): the store stamps the
+                            // owning session's provider before publishing.
+                            provider: Provider::Unknown(String::new()),
                         })
                     }
                     _ => None,
@@ -806,21 +844,23 @@ impl StatusLine {
     }
 }
 
-/// How the daemon talks to a session's agent process.
+/// How the daemon talks to a session's agent process: the shared kernel's
+/// [`workspacer_kernel::Transport`], wire-identical to the enum that lived
+/// here (`"pty"` / `"stream"`, default `Pty`).
 ///
 /// `Pty` is the classic path: the agent's own TUI in a pseudo-terminal, state
 /// reconstructed from hooks + screen scraping. `Stream` is the headless
 /// stream-json path (`claude --print --input-format stream-json …`), where the
 /// managed driver in `providers::claude_stream` owns the state machine via the
 /// CLI's control protocol and hooks are enrichment-only (see
-/// `SessionStore::ingest`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum Transport {
-    #[default]
-    Pty,
-    Stream,
-}
+/// `SessionStore::ingest`). The engine never produces the kernel's `Unknown`
+/// fallback; it only exists so a row from a newer peer still parses.
+pub use workspacer_kernel::Transport;
+
+/// Which agent backend drives a session: the shared kernel's
+/// [`workspacer_kernel::Provider`] (`"claude"`, `"codex"`, …, default
+/// Claude). Re-exported so engine code names one type.
+pub use workspacer_kernel::Provider;
 
 /// How long a stopped session may sit idle before it's archived (hidden from
 /// the default list but kept on disk and resumable). Seven days covers any
@@ -895,8 +935,8 @@ pub struct SessionState {
     /// Which agent backend drives this session: `"claude"` for the default
     /// hook + PTY sessions, or a managed adapter's name (`"codex"`, `"opencode"`,
     /// `"pi"`). Clients read this instead of guessing from spawn provenance.
-    #[serde(default = "default_provider")]
-    pub provider: String,
+    #[serde(default)]
+    pub provider: Provider,
     /// Which transport drives this session: `"pty"` (default — every
     /// pre-existing row and the classic wrapper path) or `"stream"` (the
     /// headless stream-json driver). Additive and back-compatible like
@@ -1055,12 +1095,6 @@ pub struct SessionState {
     pub provider_status: super::provider_status::ProviderStatus,
 }
 
-/// Serde default for [`SessionState::provider`] — the un-managed PTY path is
-/// always Claude, and old persisted rows predate the field.
-fn default_provider() -> String {
-    "claude".to_string()
-}
-
 impl SessionState {
     pub fn new(session_id: String, cwd: Option<String>) -> Self {
         let now = OffsetDateTime::now_utc();
@@ -1080,7 +1114,9 @@ impl SessionState {
             transcript_path: None,
             config_root: None,
             status_line: None,
-            provider: default_provider(),
+            // The un-managed PTY path is always Claude, and old persisted
+            // rows predate the field: both read as the kernel default.
+            provider: Provider::default(),
             transport: Transport::default(),
             permission_mode: None,
             stop_reason: None,
@@ -1349,7 +1385,7 @@ impl SessionState {
     /// Their own stop hook/artifact closes them, and their hook/stream counters
     /// also include background shells; neither is derived from parent Input.
     pub fn close_stale_subagents(&mut self) -> bool {
-        if self.subagents.is_empty() || self.provider == "claude" {
+        if self.subagents.is_empty() || self.provider.is_claude() {
             return false;
         }
         let completed_at = OffsetDateTime::now_utc().unix_timestamp() * 1000;
@@ -1361,7 +1397,7 @@ impl SessionState {
                 changed = true;
             }
         }
-        if changed && self.provider != "claude" {
+        if changed && !self.provider.is_claude() {
             // Same derivation `apply_subagent_update` uses, so the wire count
             // and the rows can never disagree.
             self.background_tasks = self.managed_background_count();
@@ -1463,7 +1499,7 @@ impl SessionState {
     /// events were dropped by a lagging persistence broadcast.
     pub fn is_empty_stopped(&self) -> bool {
         self.mode == SessionMode::Stopped
-            && self.provider == "claude"
+            && self.provider.is_claude()
             && self.user_prompts == 0
             && self.tool_calls == 0
     }
@@ -1652,6 +1688,49 @@ pub struct HookEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kernel types adopted here must leave the snapshot wire exactly as
+    /// it was: same strings, same defaults for rows that omit the fields.
+    #[test]
+    fn kernel_provider_transport_and_mode_keep_the_wire() {
+        let mut state = SessionState::new("s".into(), None);
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["provider"], "claude");
+        assert_eq!(json["transport"], "pty");
+        assert_eq!(json["mode"], "unknown");
+
+        state.provider = Provider::OpenCode;
+        state.transport = Transport::Stream;
+        let mut json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["provider"], "opencode");
+        assert_eq!(json["transport"], "stream");
+
+        // Old rows predate both fields: Claude over a PTY.
+        let fields = json.as_object_mut().unwrap();
+        fields.remove("provider");
+        fields.remove("transport");
+        let old: SessionState = serde_json::from_value(json).unwrap();
+        assert_eq!(old.provider, Provider::Claude);
+        assert_eq!(old.transport, Transport::Pty);
+
+        for mode in [
+            SessionMode::Unknown,
+            SessionMode::Input,
+            SessionMode::Responding,
+            SessionMode::Approval,
+            SessionMode::Question,
+            SessionMode::Stopped,
+        ] {
+            let kernel = workspacer_kernel::SessionMode::from(mode);
+            assert_eq!(
+                serde_json::to_value(mode).unwrap(),
+                serde_json::to_value(&kernel).unwrap()
+            );
+            assert_eq!(SessionMode::try_from(kernel), Ok(mode));
+        }
+        let newer = workspacer_kernel::SessionMode::from("compacting");
+        assert_eq!(SessionMode::try_from(newer.clone()), Err(newer));
+    }
 
     /// ABSURD NUMBERS, at the producer.
     ///
