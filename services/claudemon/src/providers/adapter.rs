@@ -145,6 +145,27 @@ pub trait ProviderAdapter: Send + Sync {
         None
     }
 
+    // ---- PTY launch (`/sessions/spawn`) --------------------------------
+
+    /// The model a PTY argv selects, in this provider's own flag spelling.
+    /// The fallback when a caller sends only a command line.
+    fn pty_argv_model(&self, _argv: &[String]) -> Option<String> {
+        None
+    }
+
+    /// Rewrite a PTY argv to select `model`. The default leaves an opaque
+    /// provider's argv alone: never inject another provider's flag.
+    fn set_pty_argv_model(&self, _argv: &mut Vec<String>, _model: &str) {}
+
+    /// Rewrite a PTY argv's spawn-time context-window override.
+    fn set_pty_argv_context_window(&self, _argv: &mut Vec<String>, _window: Option<u64>) {}
+
+    /// A PTY running this provider's own TUI also tails its rollout, so the
+    /// conversation view is populated from the same live session.
+    fn tails_pty_rollout(&self) -> bool {
+        false
+    }
+
     // ---- live controls ------------------------------------------------
 
     /// An interrupt answers with the CLI's receipt naming our queued and

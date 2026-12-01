@@ -91,44 +91,16 @@ pub struct SpawnPayload {
 /// whether this session runs a 1M window (`opus[1m]`), so read it off argv
 /// rather than lose it.
 fn model_from_argv(argv: &[String], provider: &str) -> Option<String> {
-    let mut model = None;
-    match provider.to_ascii_lowercase().as_str() {
-        "claude" => {
-            for (index, arg) in argv.iter().enumerate() {
-                if let Some(value) = arg.strip_prefix("--model=") {
-                    let value = value.trim();
-                    if !value.is_empty() {
-                        model = Some(value.to_string());
-                    }
-                } else if arg == "--model" {
-                    let value = argv.get(index + 1).map(String::as_str).unwrap_or("");
-                    let value = value.trim();
-                    if !value.is_empty() && !value.starts_with('-') {
-                        model = Some(value.to_string());
-                    }
-                }
-            }
-        }
-        "codex" => {
-            for pair in argv.windows(2) {
-                if pair[0] != "-c" {
-                    continue;
-                }
-                let Some(value) = pair[1].trim().strip_prefix("model=") else {
-                    continue;
-                };
-                let value = value.trim();
-                if value.is_empty() {
-                    continue;
-                }
-                model = serde_json::from_str::<String>(value)
-                    .ok()
-                    .or_else(|| Some(value.to_string()));
-            }
-        }
-        _ => {}
-    }
-    model
+    pty_adapter(provider).pty_argv_model(argv)
+}
+
+/// The adapter for a PTY spawn's provider spelling (`rollout_provider`, or
+/// Claude), matched case-insensitively as the argv helpers always were.
+fn pty_adapter(provider: &str) -> &'static dyn crate::providers::adapter::ProviderAdapter {
+    crate::providers::adapter::adapter_for(
+        &Provider::from(provider.to_ascii_lowercase()),
+        &crate::session::Transport::Pty,
+    )
 }
 
 /// Make the executable argv agree with the validated wire. This is required
@@ -136,79 +108,13 @@ fn model_from_argv(argv: &[String], provider: &str) -> Option<String> {
 /// provider process still consumes its own executable spelling (`--model` for
 /// Claude, `-c model=...` for the Codex rollout TUI).
 fn set_model_in_argv(argv: &mut Vec<String>, provider: &str, model: &str) {
-    let mut out = Vec::with_capacity(argv.len() + 2);
-    let mut index = 0;
-    match provider.to_ascii_lowercase().as_str() {
-        "claude" => {
-            while index < argv.len() {
-                let arg = &argv[index];
-                if arg == "--model" {
-                    // Remove its value only when it really has one. A malformed
-                    // `--model --verbose` must not eat the unrelated flag.
-                    if argv
-                        .get(index + 1)
-                        .is_some_and(|value| !value.starts_with('-'))
-                    {
-                        index += 1;
-                    }
-                } else if !arg.starts_with("--model=") {
-                    out.push(arg.clone());
-                }
-                index += 1;
-            }
-            out.extend(["--model".to_string(), model.to_string()]);
-        }
-        "codex" => {
-            while index < argv.len() {
-                if argv[index] == "-c"
-                    && argv
-                        .get(index + 1)
-                        .is_some_and(|value| value.trim().starts_with("model="))
-                {
-                    index += 2;
-                    continue;
-                }
-                out.push(argv[index].clone());
-                index += 1;
-            }
-            out.extend([
-                "-c".to_string(),
-                format!(
-                    "model={}",
-                    serde_json::to_string(model).expect("serializing a string cannot fail")
-                ),
-            ]);
-        }
-        // No other provider currently uses the PTY rollout route. Most
-        // importantly, never inject Claude's flag into an opaque provider.
-        _ => return,
-    }
-    *argv = out;
+    // An opaque provider's argv is left alone: never inject Claude's flag.
+    pty_adapter(provider).set_pty_argv_model(argv, model);
 }
 
 /// Make Codex's documented spawn-time context override agree with the wire.
 fn set_context_window_in_argv(argv: &mut Vec<String>, provider: &str, window: Option<u64>) {
-    if !provider.eq_ignore_ascii_case("codex") {
-        return;
-    }
-    let mut out = Vec::with_capacity(argv.len() + usize::from(window.is_some()) * 2);
-    let mut index = 0;
-    while index < argv.len() {
-        if argv[index] == "-c"
-            && argv
-                .get(index + 1)
-                .is_some_and(|value| value.trim().starts_with("model_context_window="))
-        {
-            index += 2;
-            continue;
-        }
-        out.push(argv[index].clone());
-        index += 1;
-    }
-    if let Some(window) = window {
-        out.extend(["-c".to_string(), format!("model_context_window={window}")]);
-    }
-    *argv = out;
+    pty_adapter(provider).set_pty_argv_context_window(argv, window);
 }
 
 fn context_window_for_spawn(requested: Option<u64>, persisted: Option<u64>) -> Option<u64> {
@@ -286,7 +192,10 @@ pub async fn handle(
         Err(err) => return (StatusCode::CONFLICT, format!("Worktree maintenance or another launch is in progress, or its admission lock is unavailable; retry the spawn after it finishes: {err}")).into_response(),
     };
 
-    let input_provider = payload.rollout_provider.as_deref().unwrap_or("claude");
+    let input_provider = payload
+        .rollout_provider
+        .as_deref()
+        .unwrap_or(Provider::Claude.as_str());
     let argv_model = model_from_argv(&payload.argv, input_provider);
     let legacy_model = payload
         .model
@@ -580,7 +489,15 @@ pub(crate) fn start_native_pty(
     // Hybrid agents (e.g. Codex): the PTY above is the agent's own TUI (the Term
     // view); additionally tail its rollout transcript so the GUI conversation
     // view is populated from the same live session.
-    if payload.rollout_provider.as_deref() == Some("codex") {
+    if payload
+        .rollout_provider
+        .as_deref()
+        .map(Provider::from)
+        .is_some_and(|provider| {
+            crate::providers::adapter::adapter_for(&provider, &crate::session::Transport::Pty)
+                .tails_pty_rollout()
+        })
+    {
         crate::providers::codex_rollout::spawn_tailer(
             store.clone(),
             conv.clone(),

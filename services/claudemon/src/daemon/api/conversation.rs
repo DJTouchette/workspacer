@@ -43,7 +43,13 @@ pub(super) async fn get_transcript(
             let owned = id.clone();
             let result = tokio::task::spawn_blocking(move || {
                 crate::store::history::readable_transcript(&db, &owned)
-                    .filter(|(_, row)| row.provider() == "claude")
+                    .filter(|(_, row)| {
+                        crate::providers::adapter::adapter_for(
+                            &Provider::from(row.provider()),
+                            &Transport::from(row.transport()),
+                        )
+                        .writes_claude_transcript()
+                    })
                     .map(|(path, _)| transcript::read_at(&path.to_string_lossy()))
             })
             .await;

@@ -131,6 +131,79 @@ impl ProviderAdapter for CodexAdapter {
         true
     }
 
+    /// `-c model=<toml string>`; the last one wins.
+    fn pty_argv_model(&self, argv: &[String]) -> Option<String> {
+        let mut model = None;
+        for pair in argv.windows(2) {
+            if pair[0] != "-c" {
+                continue;
+            }
+            let Some(value) = pair[1].trim().strip_prefix("model=") else {
+                continue;
+            };
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            model = serde_json::from_str::<String>(value)
+                .ok()
+                .or_else(|| Some(value.to_string()));
+        }
+        model
+    }
+
+    fn set_pty_argv_model(&self, argv: &mut Vec<String>, model: &str) {
+        let mut out = Vec::with_capacity(argv.len() + 2);
+        let mut index = 0;
+        while index < argv.len() {
+            if argv[index] == "-c"
+                && argv
+                    .get(index + 1)
+                    .is_some_and(|value| value.trim().starts_with("model="))
+            {
+                index += 2;
+                continue;
+            }
+            out.push(argv[index].clone());
+            index += 1;
+        }
+        out.extend([
+            "-c".to_string(),
+            format!(
+                "model={}",
+                serde_json::to_string(model).expect("serializing a string cannot fail")
+            ),
+        ]);
+        *argv = out;
+    }
+
+    /// Codex's documented spawn-time override, `-c model_context_window=N`.
+    fn set_pty_argv_context_window(&self, argv: &mut Vec<String>, window: Option<u64>) {
+        let mut out = Vec::with_capacity(argv.len() + usize::from(window.is_some()) * 2);
+        let mut index = 0;
+        while index < argv.len() {
+            if argv[index] == "-c"
+                && argv
+                    .get(index + 1)
+                    .is_some_and(|value| value.trim().starts_with("model_context_window="))
+            {
+                index += 2;
+                continue;
+            }
+            out.push(argv[index].clone());
+            index += 1;
+        }
+        if let Some(window) = window {
+            out.extend(["-c".to_string(), format!("model_context_window={window}")]);
+        }
+        *argv = out;
+    }
+
+    /// The hybrid: the PTY is Codex's own TUI, the GUI tails its rollout.
+    fn tails_pty_rollout(&self) -> bool {
+        true
+    }
+
     fn honours_spawn_env(&self) -> bool {
         true
     }

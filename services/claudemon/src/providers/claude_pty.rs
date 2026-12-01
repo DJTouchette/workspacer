@@ -44,6 +44,49 @@ impl ProviderAdapter for ClaudePtyAdapter {
         true
     }
 
+    /// `--model x` / `--model=x`; the last one wins.
+    fn pty_argv_model(&self, argv: &[String]) -> Option<String> {
+        let mut model = None;
+        for (index, arg) in argv.iter().enumerate() {
+            if let Some(value) = arg.strip_prefix("--model=") {
+                let value = value.trim();
+                if !value.is_empty() {
+                    model = Some(value.to_string());
+                }
+            } else if arg == "--model" {
+                let value = argv.get(index + 1).map(String::as_str).unwrap_or("");
+                let value = value.trim();
+                if !value.is_empty() && !value.starts_with('-') {
+                    model = Some(value.to_string());
+                }
+            }
+        }
+        model
+    }
+
+    fn set_pty_argv_model(&self, argv: &mut Vec<String>, model: &str) {
+        let mut out = Vec::with_capacity(argv.len() + 2);
+        let mut index = 0;
+        while index < argv.len() {
+            let arg = &argv[index];
+            if arg == "--model" {
+                // Remove its value only when it really has one. A malformed
+                // `--model --verbose` must not eat the unrelated flag.
+                if argv
+                    .get(index + 1)
+                    .is_some_and(|value| !value.starts_with('-'))
+                {
+                    index += 1;
+                }
+            } else if !arg.starts_with("--model=") {
+                out.push(arg.clone());
+            }
+            index += 1;
+        }
+        out.extend(["--model".to_string(), model.to_string()]);
+        *argv = out;
+    }
+
     /// Claude takes inline image blocks. A PTY session never gets that far:
     /// it has no managed prompt channel, so the store sends it `[Image:
     /// <path>]` markers before asking the adapter. Answered as Claude anyway,
