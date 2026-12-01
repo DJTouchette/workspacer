@@ -1053,6 +1053,64 @@ pub fn missing_mcp_servers(expected: &[String], event_data: &Value) -> Vec<Strin
         .collect()
 }
 
+// ── Provider port ───────────────────────────────────────────────────────────
+
+/// Copilot's [`ProviderAdapter`](super::adapter::ProviderAdapter): one
+/// `copilot -p` process per turn, launched with the spawn's profile env.
+pub struct CopilotAdapter;
+
+/// The one Copilot adapter, returned by [`super::adapter::managed_adapter`].
+pub static ADAPTER: CopilotAdapter = CopilotAdapter;
+
+impl super::adapter::ProviderAdapter for CopilotAdapter {
+    fn provider(&self) -> crate::session::state::Provider {
+        crate::session::state::Provider::Copilot
+    }
+
+    // GitHub Copilot CLI. One `copilot -p` process per TURN (not per
+    // session): `--session-id <uuid>` both creates and resumes, so the
+    // conversation survives across processes and across daemon restarts
+    // without a sidecar. See the module docs for why `-p` over `--acp`.
+    fn spawn(&self, launch: super::adapter::ManagedLaunch<'_>) {
+        let payload = launch.payload;
+        spawn_session(
+            launch.store.clone(),
+            launch.conv.clone(),
+            SpawnConfig {
+                session_id: launch.session_id.to_string(),
+                cwd: payload.cwd.clone(),
+                bin: launch.bin,
+                model: payload.model.clone(),
+                effort: payload.effort.clone(),
+                yolo: payload.yolo,
+                facade: launch.facade,
+                extras: SpawnExtras {
+                    env: payload.env.clone(),
+                    extra_args: payload.extra_args.clone(),
+                    skill_roots: payload.skill_roots.clone(),
+                    ..Default::default()
+                },
+            },
+        )
+    }
+
+    fn honours_spawn_env(&self) -> bool {
+        true
+    }
+
+    fn lists_models(&self) -> bool {
+        true
+    }
+
+    fn list_models<'a>(
+        &self,
+        bin: &'a str,
+        cwd: &'a str,
+    ) -> super::adapter::BoxFuture<'a, anyhow::Result<Vec<ModelInfo>>> {
+        Box::pin(list_models(bin, cwd))
+    }
+}
+
 // ── Live driver ─────────────────────────────────────────────────────────────
 
 /// Everything `spawn_session` needs. A struct rather than eight positional

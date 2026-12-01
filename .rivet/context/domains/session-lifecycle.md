@@ -173,7 +173,8 @@ or a progress fingerprint for process liveness.
 ## Idle shutdown and provider teardown
 
 Hosts that embed the engine (native, `workspacer-rust serve`) stop quiet Claude
-stream and Codex sessions after `sessions.idleShutdownMinutes` (default 30, 0
+stream and Codex sessions (the adapters whose `ProviderAdapter::stops_when_idle`
+is true, see `providers/adapter.rs`) after `sessions.idleShutdownMinutes` (default 30, 0
 off; read live from hub config on each one-minute sweep through
 `EmbeddedClient::set_idle_shutdown_source`). `SessionStore::stop_idle_sessions`
 only takes a session at its prompt with no card, compaction, running subagent

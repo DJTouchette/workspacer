@@ -28,6 +28,7 @@
 //! The pure `translate(method, params)` is unit-tested; the live ws client
 //! needs a real `codex` binary to validate end-to-end.
 
+mod adapter;
 mod client;
 mod models;
 mod prompt;
@@ -49,6 +50,7 @@ use translate::*;
 use tui::*;
 use turns::*;
 
+pub use adapter::{CodexAdapter, ADAPTER};
 pub(super) use client::DriverEvidence;
 pub use models::list_models;
 pub(super) use prompt::run_session;

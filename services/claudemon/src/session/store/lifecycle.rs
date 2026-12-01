@@ -62,7 +62,13 @@ impl SessionStore {
     /// output buffer + byte channel so the renderer's viewer-attach path
     /// (`/sessions/:id/stream`) works uniformly — it simply never receives any
     /// bytes; the conversation/state/status streams carry the real telemetry.
-    pub fn register_managed(&self, session_id: &str, cwd: &str, provider: &str) -> SessionState {
+    pub fn register_managed(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        provider: impl Into<Provider>,
+    ) -> SessionState {
+        let provider = provider.into();
         let fresh_epoch = self.fresh_context_telemetry_epoch();
         let state = {
             let mut entry = self
@@ -73,7 +79,7 @@ impl SessionStore {
                 });
             entry.mode = SessionMode::Input;
             entry.stop_reason = None;
-            entry.provider = provider.to_string();
+            entry.provider = provider;
             entry.execution_engine = self.engines.metadata(session_id);
             entry.context_telemetry_epoch = fresh_epoch;
             entry.status_line = None;
@@ -636,7 +642,7 @@ impl SessionStore {
         let Some(mut state) = self.states.get_mut(session_id) else {
             return;
         };
-        if state.provider != "claude"
+        if !state.provider.is_claude()
             || state.context_telemetry_epoch != observed.context_telemetry_epoch
         {
             return;
@@ -733,11 +739,7 @@ impl SessionStore {
                 .subagents
                 .iter()
                 .any(|sub| sub.status == SubagentStatus::Running)
-            && match state.provider.as_str() {
-                "claude" => state.transport == Transport::Stream,
-                "codex" => true,
-                _ => false,
-            }
+            && crate::providers::adapter::session_adapter(state).stops_when_idle()
     }
 
     /// Shut down managed sessions that have been idle for `max_idle`.

@@ -832,7 +832,7 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
                     }
                 }
                 let scan_children = conv.logs.get(&state.session_id).is_none_or(|log| log.side_scanned_at.is_none_or(|at| at.elapsed() >= SIDE_SCAN_INTERVAL));
-                if scan_children && state.provider == "claude" {
+                if scan_children && state.provider.is_claude() {
                     // `state` is this pass's own copy: nothing below reads its
                     // transcript path, and the enrich reads only its id, epoch
                     // and children — so no second clone of the whole session.
@@ -937,7 +937,7 @@ async fn tail_one(
     let ingest_tasks = marking == ApiErrorMarking::Tailer
         && store
             .get(session_id)
-            .is_some_and(|s| s.provider == "claude");
+            .is_some_and(|s| s.provider.is_claude());
     for line in complete.lines() {
         if line.trim().is_empty() {
             continue;

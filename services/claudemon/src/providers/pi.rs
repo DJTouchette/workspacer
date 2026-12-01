@@ -285,6 +285,46 @@ fn dialog_summary(req: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+// ── Provider port ───────────────────────────────────────────────────────────
+
+/// Pi's [`ProviderAdapter`](super::adapter::ProviderAdapter): a managed
+/// driver with a live model catalog and nothing else the engine branches on.
+pub struct PiAdapter;
+
+/// The one Pi adapter, returned by [`super::adapter::managed_adapter`].
+pub static ADAPTER: PiAdapter = PiAdapter;
+
+impl super::adapter::ProviderAdapter for PiAdapter {
+    fn provider(&self) -> crate::session::state::Provider {
+        crate::session::state::Provider::Pi
+    }
+
+    fn spawn(&self, launch: super::adapter::ManagedLaunch<'_>) {
+        spawn_session(
+            launch.store.clone(),
+            launch.conv.clone(),
+            launch.session_id.to_string(),
+            launch.payload.cwd.clone(),
+            launch.payload.model.clone(),
+            launch.bin,
+            launch.payload.yolo,
+            launch.facade,
+        )
+    }
+
+    fn lists_models(&self) -> bool {
+        true
+    }
+
+    fn list_models<'a>(
+        &self,
+        bin: &'a str,
+        cwd: &'a str,
+    ) -> super::adapter::BoxFuture<'a, anyhow::Result<Vec<ModelInfo>>> {
+        Box::pin(list_models(bin, cwd))
+    }
+}
+
 // ── Live client ─────────────────────────────────────────────────────────────
 
 /// Spawn and drive a Pi-managed session in the background. Returns immediately;

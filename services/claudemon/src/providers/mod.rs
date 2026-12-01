@@ -13,9 +13,11 @@
 //! that drives the stores. The live process/transport clients live in each
 //! provider module.
 
+pub mod adapter;
 pub mod antigravity;
 pub mod antigravity_artifacts;
 pub mod antigravity_usage;
+pub mod claude_pty;
 pub(crate) mod claude_status;
 pub mod claude_stream;
 pub mod codex;
@@ -852,7 +854,8 @@ impl UsageAcc {
                     window_source: "runtime".to_string(),
                     observed_at: OffsetDateTime::now_utc(),
                     epoch: 0,
-                    provider: String::new(),
+                    // Unstamped: the store stamps the session's provider.
+                    provider: crate::session::state::Provider::Unknown(String::new()),
                 }),
                 // A newer partial/invalid occupancy update makes the prior
                 // correlated pair no longer current. Wait for the next full

@@ -91,21 +91,22 @@ fn a_managed_prompt_carries_the_callers_uuid_and_its_images_together() {
 #[test]
 fn post_switch_context_confirmation_policy_is_evidence_backed() {
     assert_eq!(
-        post_switch_context_confirmation_policy("codex", Transport::Stream),
+        post_switch_context_confirmation_policy(&Provider::from("codex"), &Transport::Stream),
         Some(PostSwitchContextConfirmation::AnyFreshPair)
     );
     assert_eq!(
-        post_switch_context_confirmation_policy("claude", Transport::Stream),
+        post_switch_context_confirmation_policy(&Provider::from("claude"), &Transport::Stream),
         Some(PostSwitchContextConfirmation::SelectionCompatiblePair)
     );
     assert_eq!(
-        post_switch_context_confirmation_policy("claude", Transport::Pty),
+        post_switch_context_confirmation_policy(&Provider::from("claude"), &Transport::Pty),
         None,
         "Claude PTY has no UsageAcc cached-pair ingress"
     );
     for provider in ["copilot", "opencode", "pi", "future-provider"] {
         assert!(
-            post_switch_context_confirmation_policy(provider, Transport::Stream).is_none(),
+            post_switch_context_confirmation_policy(&Provider::from(provider), &Transport::Stream)
+                .is_none(),
             "{provider} was blanket-fenced without a demonstrated cached-pair ingress"
         );
     }
@@ -1284,7 +1285,7 @@ fn context_health_is_stamped_latest_received_and_cleared_at_a_new_life() {
             window_source: "runtime".into(),
             observed_at: at,
             epoch: 0,
-            provider: String::new(),
+            provider: Provider::Unknown(String::new()),
         }),
         context_health_updated: true,
         ..Default::default()
@@ -1349,7 +1350,7 @@ fn contextless_ticks_cannot_republish_cached_health_after_a_model_fence() {
         window_source: "runtime".into(),
         observed_at: OffsetDateTime::now_utc(),
         epoch: 0,
-        provider: String::new(),
+        provider: Provider::Unknown(String::new()),
     };
     let before = store
         .apply_status_line(

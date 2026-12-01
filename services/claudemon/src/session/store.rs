@@ -29,7 +29,7 @@ use super::account_usage::{AccountUsage, UsageError, UsageFailure};
 use super::conversation::{ConversationItem, ConversationStore};
 use super::permission_mode::{classify_screen, PermissionMode, PermissionSwitchError};
 use super::state::{
-    ContextUsageState, HookEvent, Pending, PendingOwner, PendingWrite, Plan, SessionMode,
+    ContextUsageState, HookEvent, Pending, PendingOwner, PendingWrite, Plan, Provider, SessionMode,
     SessionState, StatusLine, SubagentInfo, SubagentStatus, SubagentUpdate, Transport,
     CLAUDE_FIVE_HOUR_WINDOW_MINUTES, CLAUDE_SEVEN_DAY_WINDOW_MINUTES,
 };
@@ -57,6 +57,7 @@ use channels::{ManagedChannels, ManagedInput};
 pub use lifecycle::{IdleShutdownSource, STATUS_PUBLISH_DEBOUNCE};
 use messages::PendingMessage;
 pub use messages::{Delivery, MessageOutcome, MessageSender};
+pub use pending::PostSwitchContextConfirmation;
 use pending::{
     reconcile_context_health, reconcile_model_telemetry, MODEL_CONFIRMATION_MAX_SUPPRESSIONS,
 };

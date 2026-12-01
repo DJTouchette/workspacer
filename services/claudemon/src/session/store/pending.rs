@@ -43,7 +43,7 @@ pub(super) fn status_confirms_selection(
 /// Evidence-backed policies for adapters whose managed telemetry accumulator
 /// retains a displayable numerator/context-window pair across a live model switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PostSwitchContextConfirmation {
+pub enum PostSwitchContextConfirmation {
     /// Codex marks a new `last` + runtime context-window update explicitly; that fresh
     /// pair is successor evidence even when provider truth differs from the
     /// requested/catalog context window.
@@ -53,20 +53,15 @@ pub(super) enum PostSwitchContextConfirmation {
     SelectionCompatiblePair,
 }
 
-/// Deliberately not provider-neutral. Codex app-server and Claude stream-json
-/// have demonstrated the cached-pair ingress; Claude PTY statusLine, OpenCode,
-/// Pi, and Copilot have not.
+/// Deliberately not provider-neutral: each adapter states its own policy
+/// (`ProviderAdapter::post_switch_context_confirmation`). Codex app-server and
+/// Claude stream-json have demonstrated the cached-pair ingress; Claude PTY
+/// statusLine, OpenCode, Pi, Copilot and Antigravity have not.
 pub(super) fn post_switch_context_confirmation_policy(
-    provider: &str,
-    transport: Transport,
+    provider: &Provider,
+    transport: &Transport,
 ) -> Option<PostSwitchContextConfirmation> {
-    match (provider, transport) {
-        ("codex", _) => Some(PostSwitchContextConfirmation::AnyFreshPair),
-        ("claude", Transport::Stream) => {
-            Some(PostSwitchContextConfirmation::SelectionCompatiblePair)
-        }
-        _ => None,
-    }
+    crate::providers::adapter::adapter_for(provider, transport).post_switch_context_confirmation()
 }
 
 /// Keep asynchronous provider telemetry on the epoch it can prove. A frame
@@ -150,7 +145,7 @@ pub(super) fn reconcile_context_health(session: &mut SessionState, status: &mut 
     // runtime pair arrives. Billing counters remain untouched.
     if session.context_display_confirmation_pending {
         let confirms_successor =
-            match post_switch_context_confirmation_policy(&session.provider, session.transport) {
+            match post_switch_context_confirmation_policy(&session.provider, &session.transport) {
                 Some(PostSwitchContextConfirmation::AnyFreshPair) => has_fresh_runtime_pair,
                 Some(PostSwitchContextConfirmation::SelectionCompatiblePair) => {
                     has_fresh_runtime_pair
@@ -281,7 +276,8 @@ impl SessionStore {
             // unbounded DISPLAY fence. See the helper for the explicit policy;
             // the bounded model-label fence above remains provider-neutral.
             entry.context_display_confirmation_pending =
-                post_switch_context_confirmation_policy(&entry.provider, entry.transport).is_some();
+                post_switch_context_confirmation_policy(&entry.provider, &entry.transport)
+                    .is_some();
             if let Some(status) = entry.status_line.as_mut() {
                 status.model_display = None;
                 status.context_window_size = None;

@@ -3,6 +3,7 @@ title: Claudemon Multi-Provider Adapters & PTY/Stream Transports
 tags: [claudemon, rust, providers, transports, control-protocol, codex, opencode, subagent, copilot, rollout, thread]
 related_paths:
   - "services/claudemon/src/providers/*.rs"
+  - "services/claudemon/src/providers/adapter.rs"
   - "services/claudemon/src/session/state.rs"
   - "services/claudemon/src/session/store.rs"
   - "services/claudemon/src/session/store/channels.rs"
@@ -62,6 +63,49 @@ store write happens only inside the pure translator or shared apply function.
 admission. It stamps transport before relevant events can arrive. The serde
 `Transport` default remains Pty for legacy snapshots; product-level default-to-
 stream policy is in config/launch construction, not that enum default.
+
+## Provider port (`providers/adapter.rs`)
+
+Provider-specific decisions outside the drivers go through one trait,
+`ProviderAdapter`, instead of `provider == "…"` string matches. Each driver
+owns a stateless `static ADAPTER` next to its code: `claude_pty.rs` (Claude
+PTY/hook path, plus the Claude-transcript helpers both Claude drivers share),
+`claude_stream/adapter.rs`, `codex/adapter.rs`, `copilot.rs`,
+`antigravity.rs`, `opencode.rs` and `pi.rs`. `UnknownAdapter` answers for a
+provider id this build does not know (all capabilities off).
+
+- **Lookup.** `adapter_for(&Provider, &Transport)` (or `session_adapter(state)`)
+  for an existing session: Claude resolves by transport (stream →
+  `ClaudeStreamAdapter`, otherwise `ClaudePtyAdapter`); the others ignore it.
+  `managed_adapter(&Provider)` is the `/sessions/spawn-managed` and
+  `/providers/:provider/models` admission: `None` means 400, and a managed
+  Claude launch is always the stream driver.
+- **Launch.** `spawn(ManagedLaunch)`, `prepare_spawn` (Codex's fresh-life
+  context window), `claims_generation_at_spawn` (Codex publishes its row and
+  claims the driver generation in one transaction), `honours_spawn_env` (the
+  executable preflight searches the spawn env's `PATH`),
+  `bills_claude_account` (config-root stamp), `lists_models`/`list_models`,
+  `fork_plan` (Claude and Codex), and the PTY argv dialect
+  (`pty_argv_model`, `set_pty_argv_model`, `set_pty_argv_context_window`,
+  `tails_pty_rollout`).
+- **Capabilities.** `interrupt_receipts` and `stamps_message_uuids` (Claude
+  stream), `pty_model_command` (Claude PTY's `/model` fallback),
+  `image_use`, `post_switch_context_confirmation`, `stops_when_idle`.
+- **Conversation.** `writes_claude_transcript`, `source_transcript` and
+  `replay_transcript` (history copy and replay), `subagent_conversation`
+  (Claude, Codex, Antigravity; Codex replies carry no `first_seq`).
+
+Controls that depend on a *registered channel* (permission mode, model
+confirmation, Codex extras) still check the channel, not the adapter: a
+channel exists only while its driver is live. The `adapter.rs` tests pin the
+capability table against the name branches it replaced. Identity checks that
+are really about Claude itself (account usage, Claude hooks and subagent
+enrichment) use `Provider::is_claude()`.
+
+`SessionState.provider` is the kernel `Provider`, and `Transport` is the
+kernel enum re-exported; both serialize exactly as the strings they replaced.
+Claudemon keeps its own `Copy` `SessionMode` and converts to the kernel's at
+the boundary.
 
 ## Model catalogs and registered controls
 

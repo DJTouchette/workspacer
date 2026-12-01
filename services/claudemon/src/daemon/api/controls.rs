@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::protocol::WrapperMessage;
+use crate::providers::adapter::session_adapter;
 use crate::session::{MessageOutcome, PermissionMode, PermissionSwitchError};
 
 #[derive(Debug, Deserialize)]
@@ -82,10 +83,10 @@ pub(super) const INTERRUPT_RECEIPT_TIMEOUT: Duration = Duration::from_secs(5);
 /// such driver; the caller then takes the plain interrupt path.
 pub(super) async fn interrupt_with_receipt(store: &SessionStore, id: &str) -> Option<Response> {
     use crate::session::provider_status::StatusControl;
-    let claude_stream = store.get(id).is_some_and(|state| {
-        state.provider == "claude" && state.transport == crate::session::Transport::Stream
-    });
-    if !claude_stream || !store.has_status_control(id) {
+    let receipts = store
+        .get(id)
+        .is_some_and(|state| session_adapter(&state).interrupt_receipts());
+    if !receipts || !store.has_status_control(id) {
         return None;
     }
     let (reply, receipt) = tokio::sync::oneshot::channel();
@@ -454,9 +455,8 @@ pub(super) async fn post_model(
         )
             .into_response();
     };
-    let provider = state.provider;
     let persisted_selection = match crate::session::windows::normalize_model_input(
-        &provider,
+        state.provider.as_str(),
         payload.model.as_deref(),
         payload.model_identity.as_deref(),
         payload.context_window,
@@ -507,9 +507,7 @@ pub(super) async fn post_model(
             .set_managed_model(&id, switch)
             .map(|()| false)
             .map_err(|err| (StatusCode::CONFLICT, err.to_string()))
-    } else if state.transport != crate::session::Transport::Pty
-        || !provider.eq_ignore_ascii_case("claude")
-    {
+    } else if !session_adapter(&state).pty_model_command() {
         Err((
             StatusCode::CONFLICT,
             "only Claude PTY sessions support compatibility model switching".to_string(),

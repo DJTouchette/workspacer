@@ -161,29 +161,9 @@ async fn copy_worker(db: Db, mut rx: mpsc::Receiver<SessionState>) {
 /// The provider's transcript for a session, confined to where that provider
 /// writes. `None` for providers without a file transcript.
 pub(crate) async fn source_transcript(state: &SessionState) -> Option<PathBuf> {
-    match state.provider.as_str() {
-        "claude" => {
-            let path = match state.transcript_path.clone() {
-                Some(path) => path,
-                None => crate::session::claude_subagents::discover_parent(state).await?,
-            };
-            let path = PathBuf::from(path);
-            crate::session::transcript::path_is_allowed(&path).then_some(path)
-        }
-        "codex" => {
-            let id = state.session_id.clone();
-            tokio::task::spawn_blocking(move || {
-                let thread = crate::providers::codex_rollout::thread_for(&id)?;
-                let path = crate::providers::codex_rollout::rollout_for_thread(&thread)?;
-                let home = crate::providers::codex_rollout::codex_home()?;
-                path.starts_with(home.join("sessions")).then_some(path)
-            })
-            .await
-            .ok()
-            .flatten()
-        }
-        _ => None,
-    }
+    crate::providers::adapter::session_adapter(state)
+        .source_transcript(state)
+        .await
 }
 
 async fn copy_one(db: &Db, state: &SessionState) -> anyhow::Result<()> {
@@ -193,12 +173,14 @@ async fn copy_one(db: &Db, state: &SessionState) -> anyhow::Result<()> {
     let db = db.clone();
     let id = state.session_id.clone();
     let provider = state.provider.clone();
-    let learned = state.transcript_path.is_none() && provider == "claude";
+    // Only a Claude transcript's path is a row field worth learning.
+    let learned = state.transcript_path.is_none()
+        && crate::providers::adapter::session_adapter(state).writes_claude_transcript();
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         if learned {
             db.note_transcript_path(&id, &path.to_string_lossy())?;
         }
-        history::copy_transcript(&db, &id, &provider, &path)?;
+        history::copy_transcript(&db, &id, provider.as_str(), &path)?;
         Ok(())
     })
     .await??;

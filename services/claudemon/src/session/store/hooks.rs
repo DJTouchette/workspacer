@@ -232,7 +232,7 @@ impl SessionStore {
         let state = {
             let mut entry = self.states.get_mut(&canonical)?;
             let session = entry.value_mut();
-            if session.provider == "claude" {
+            if session.provider.is_claude() {
                 let root = session.claude_config_root();
                 self.patch_rate_limits(&mut status, &root);
             }
@@ -259,7 +259,7 @@ impl SessionStore {
     ) -> Option<SessionState> {
         let state = {
             let mut entry = self.states.get_mut(session_id)?;
-            if entry.provider == "claude" {
+            if entry.provider.is_claude() {
                 let root = entry.claude_config_root();
                 self.patch_rate_limits(&mut status, &root);
             }

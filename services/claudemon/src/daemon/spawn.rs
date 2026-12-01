@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::protocol::WrapperMessage;
 use crate::session::store::WrapperHandle;
-use crate::session::{windows::normalize_model_input, ConversationStore, SessionStore};
+use crate::session::{windows::normalize_model_input, ConversationStore, Provider, SessionStore};
 use crate::wrapper::pty;
 
 #[cfg(any(windows, test))]
@@ -91,44 +91,16 @@ pub struct SpawnPayload {
 /// whether this session runs a 1M window (`opus[1m]`), so read it off argv
 /// rather than lose it.
 fn model_from_argv(argv: &[String], provider: &str) -> Option<String> {
-    let mut model = None;
-    match provider.to_ascii_lowercase().as_str() {
-        "claude" => {
-            for (index, arg) in argv.iter().enumerate() {
-                if let Some(value) = arg.strip_prefix("--model=") {
-                    let value = value.trim();
-                    if !value.is_empty() {
-                        model = Some(value.to_string());
-                    }
-                } else if arg == "--model" {
-                    let value = argv.get(index + 1).map(String::as_str).unwrap_or("");
-                    let value = value.trim();
-                    if !value.is_empty() && !value.starts_with('-') {
-                        model = Some(value.to_string());
-                    }
-                }
-            }
-        }
-        "codex" => {
-            for pair in argv.windows(2) {
-                if pair[0] != "-c" {
-                    continue;
-                }
-                let Some(value) = pair[1].trim().strip_prefix("model=") else {
-                    continue;
-                };
-                let value = value.trim();
-                if value.is_empty() {
-                    continue;
-                }
-                model = serde_json::from_str::<String>(value)
-                    .ok()
-                    .or_else(|| Some(value.to_string()));
-            }
-        }
-        _ => {}
-    }
-    model
+    pty_adapter(provider).pty_argv_model(argv)
+}
+
+/// The adapter for a PTY spawn's provider spelling (`rollout_provider`, or
+/// Claude), matched case-insensitively as the argv helpers always were.
+fn pty_adapter(provider: &str) -> &'static dyn crate::providers::adapter::ProviderAdapter {
+    crate::providers::adapter::adapter_for(
+        &Provider::from(provider.to_ascii_lowercase()),
+        &crate::session::Transport::Pty,
+    )
 }
 
 /// Make the executable argv agree with the validated wire. This is required
@@ -136,79 +108,13 @@ fn model_from_argv(argv: &[String], provider: &str) -> Option<String> {
 /// provider process still consumes its own executable spelling (`--model` for
 /// Claude, `-c model=...` for the Codex rollout TUI).
 fn set_model_in_argv(argv: &mut Vec<String>, provider: &str, model: &str) {
-    let mut out = Vec::with_capacity(argv.len() + 2);
-    let mut index = 0;
-    match provider.to_ascii_lowercase().as_str() {
-        "claude" => {
-            while index < argv.len() {
-                let arg = &argv[index];
-                if arg == "--model" {
-                    // Remove its value only when it really has one. A malformed
-                    // `--model --verbose` must not eat the unrelated flag.
-                    if argv
-                        .get(index + 1)
-                        .is_some_and(|value| !value.starts_with('-'))
-                    {
-                        index += 1;
-                    }
-                } else if !arg.starts_with("--model=") {
-                    out.push(arg.clone());
-                }
-                index += 1;
-            }
-            out.extend(["--model".to_string(), model.to_string()]);
-        }
-        "codex" => {
-            while index < argv.len() {
-                if argv[index] == "-c"
-                    && argv
-                        .get(index + 1)
-                        .is_some_and(|value| value.trim().starts_with("model="))
-                {
-                    index += 2;
-                    continue;
-                }
-                out.push(argv[index].clone());
-                index += 1;
-            }
-            out.extend([
-                "-c".to_string(),
-                format!(
-                    "model={}",
-                    serde_json::to_string(model).expect("serializing a string cannot fail")
-                ),
-            ]);
-        }
-        // No other provider currently uses the PTY rollout route. Most
-        // importantly, never inject Claude's flag into an opaque provider.
-        _ => return,
-    }
-    *argv = out;
+    // An opaque provider's argv is left alone: never inject Claude's flag.
+    pty_adapter(provider).set_pty_argv_model(argv, model);
 }
 
 /// Make Codex's documented spawn-time context override agree with the wire.
 fn set_context_window_in_argv(argv: &mut Vec<String>, provider: &str, window: Option<u64>) {
-    if !provider.eq_ignore_ascii_case("codex") {
-        return;
-    }
-    let mut out = Vec::with_capacity(argv.len() + usize::from(window.is_some()) * 2);
-    let mut index = 0;
-    while index < argv.len() {
-        if argv[index] == "-c"
-            && argv
-                .get(index + 1)
-                .is_some_and(|value| value.trim().starts_with("model_context_window="))
-        {
-            index += 2;
-            continue;
-        }
-        out.push(argv[index].clone());
-        index += 1;
-    }
-    if let Some(window) = window {
-        out.extend(["-c".to_string(), format!("model_context_window={window}")]);
-    }
-    *argv = out;
+    pty_adapter(provider).set_pty_argv_context_window(argv, window);
 }
 
 fn context_window_for_spawn(requested: Option<u64>, persisted: Option<u64>) -> Option<u64> {
@@ -219,7 +125,7 @@ fn context_window_for_spawn(requested: Option<u64>, persisted: Option<u64>) -> O
 /// omit both model and contextWindow, and still need the contract's fresh-life
 /// request. A resume is intentionally excluded; a pre-feature session has no
 /// persisted request and must stay on the provider's own default.
-fn managed_codex_context_window_for_spawn(
+pub(crate) fn managed_codex_context_window_for_spawn(
     requested: Option<u64>,
     persisted: Option<u64>,
     is_resume: bool,
@@ -286,7 +192,10 @@ pub async fn handle(
         Err(err) => return (StatusCode::CONFLICT, format!("Worktree maintenance or another launch is in progress, or its admission lock is unavailable; retry the spawn after it finishes: {err}")).into_response(),
     };
 
-    let input_provider = payload.rollout_provider.as_deref().unwrap_or("claude");
+    let input_provider = payload
+        .rollout_provider
+        .as_deref()
+        .unwrap_or(Provider::Claude.as_str());
     let argv_model = model_from_argv(&payload.argv, input_provider);
     let legacy_model = payload
         .model
@@ -580,7 +489,15 @@ pub(crate) fn start_native_pty(
     // Hybrid agents (e.g. Codex): the PTY above is the agent's own TUI (the Term
     // view); additionally tail its rollout transcript so the GUI conversation
     // view is populated from the same live session.
-    if payload.rollout_provider.as_deref() == Some("codex") {
+    if payload
+        .rollout_provider
+        .as_deref()
+        .map(Provider::from)
+        .is_some_and(|provider| {
+            crate::providers::adapter::adapter_for(&provider, &crate::session::Transport::Pty)
+                .tails_pty_rollout()
+        })
+    {
         crate::providers::codex_rollout::spawn_tailer(
             store.clone(),
             conv.clone(),
@@ -612,7 +529,8 @@ pub(crate) fn start_native_pty(
 pub struct SpawnManagedPayload {
     /// Provider backend: `opencode`, `codex`, `pi`, or `claude` (the headless
     /// stream-json transport — the PTY path stays on `/sessions/spawn`).
-    pub provider: String,
+    /// Any string parses; one with no managed adapter is refused with 400.
+    pub provider: crate::session::state::Provider,
     /// Working directory for the agent.
     pub cwd: String,
     /// Optional model override (provider-specific id).
@@ -754,16 +672,13 @@ pub async fn handle_managed(
     State(db): State<crate::store::Db>,
     Json(mut payload): Json<SpawnManagedPayload>,
 ) -> impl IntoResponse {
-    if !matches!(
-        payload.provider.as_str(),
-        "opencode" | "codex" | "copilot" | "pi" | "claude" | "antigravity"
-    ) {
+    let Some(adapter) = crate::providers::adapter::managed_adapter(&payload.provider) else {
         return (
             StatusCode::BAD_REQUEST,
             format!("unsupported managed provider: {}", payload.provider),
         )
             .into_response();
-    }
+    };
     // Before the session id is minted and registered: the 200 below is not a
     // statement that the agent started, so an unusable cwd has to be refused
     // here or it becomes a card nobody can talk to.
@@ -774,18 +689,11 @@ pub async fn handle_managed(
         Ok(guard) => guard,
         Err(err) => return (StatusCode::CONFLICT, format!("Worktree maintenance or another launch is in progress, or its admission lock is unavailable; retry the spawn after it finishes: {err}")).into_response(),
     };
-    // Default before normalization/persistence so direct, model-less managed
-    // Codex callers receive the same request as desktop and hub callers.
-    // `normalize_model_input` permits this Codex-only model-less pair.
-    if payload.provider == "codex" {
-        payload.context_window = managed_codex_context_window_for_spawn(
-            payload.context_window,
-            None,
-            payload.resume.is_some(),
-        );
-    }
+    // Provider defaults (Codex's fresh-life context window) apply before the
+    // selection is normalized and persisted.
+    adapter.prepare_spawn(&mut payload);
     let persisted_selection = match normalize_model_input(
-        &payload.provider,
+        payload.provider.as_str(),
         payload.model.as_deref(),
         payload.model_identity.as_deref(),
         payload.context_window,
@@ -836,7 +744,7 @@ pub async fn handle_managed(
         .clone()
         // The hub always sends the launcher it resolved; a caller that omits
         // it gets the same rule the hub would have used.
-        .unwrap_or_else(|| resolve_provider_bin(&payload.provider));
+        .unwrap_or_else(|| resolve_provider_bin(payload.provider.as_str()));
     // Same as the PTY path: a profile config dir relocates the transcript root.
     crate::session::transcript::allow_spawn_env(&payload.env);
 
@@ -911,9 +819,6 @@ async fn resolve_fork(
     conv: &ConversationStore,
     payload: &SpawnManagedPayload,
 ) -> Result<ForkPlan, (StatusCode, String)> {
-    use crate::session::conversation::{
-        items_before_user, replay_transcript, transcript_parent_of,
-    };
     let bad = |status: StatusCode, problem: &str| (status, problem.to_string());
     let source = payload.resume.as_deref().ok_or_else(|| {
         bad(
@@ -925,137 +830,171 @@ async fn resolve_fork(
         return Err(bad(StatusCode::BAD_REQUEST, "invalid source session id"));
     }
     let before = payload.fork_before.as_deref().filter(|b| !b.is_empty());
-    let live = conv
-        .snapshot(source)
+    let plan = crate::providers::adapter::managed_adapter(&payload.provider)
+        .and_then(|adapter| adapter.fork_plan(store, conv, payload, source, before));
+    match plan {
+        Some(plan) => plan.await,
+        None => Err((
+            StatusCode::BAD_REQUEST,
+            format!("forking is not supported for {} sessions", payload.provider),
+        )),
+    }
+}
+
+/// The source's live conversation log, the history a fork starts from when
+/// the provider has nothing better.
+fn fork_live_log(
+    conv: &ConversationStore,
+    source: &str,
+) -> Vec<crate::session::conversation::ConversationItem> {
+    conv.snapshot(source)
         .map(|(_, items)| items)
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Claude's fork: `--resume-session-at` the transcript entry before the fork
+/// point, seeded from the live log or the transcript. The Claude stream
+/// adapter's `fork_plan`.
+pub(crate) async fn claude_fork_plan(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    payload: &SpawnManagedPayload,
+    source: &str,
+    before: Option<&str>,
+) -> Result<ForkPlan, (StatusCode, String)> {
+    use crate::session::conversation::{
+        items_before_user, replay_transcript, transcript_parent_of,
+    };
+    let bad = |status: StatusCode, problem: &str| (status, problem.to_string());
+    let live = fork_live_log(conv, source);
     let mut plan = ForkPlan::default();
-    match payload.provider.as_str() {
-        "claude" => {
-            let state = store.get(source).unwrap_or_else(|| {
-                let mut state = crate::session::SessionState::new(
-                    source.to_string(),
-                    Some(payload.cwd.clone()),
-                );
-                state.provider = "claude".into();
-                state
-            });
-            let path = match state.transcript_path.clone() {
-                Some(path) => Some(path),
-                None => crate::session::claude_subagents::discover_parent(&state).await,
-            };
-            if let Some(before) = before {
-                let path = path.as_deref().ok_or_else(|| {
-                    bad(
-                        StatusCode::CONFLICT,
-                        "the source session's transcript was not found",
-                    )
-                })?;
-                match transcript_parent_of(path, before).await {
-                    Ok(Some(Some(parent))) => plan.resume_at = Some(parent),
-                    Ok(Some(None)) => {
-                        return Err(bad(
-                            StatusCode::BAD_REQUEST,
-                            "nothing comes before that message: start a fresh session instead",
-                        ))
-                    }
-                    Ok(None) => {
-                        return Err(bad(
-                            StatusCode::NOT_FOUND,
-                            "no message with that id in the source transcript",
-                        ))
-                    }
-                    Err(err) => return Err((StatusCode::CONFLICT, err.to_string())),
-                }
-            }
-            let replayed = || async {
-                match &path {
-                    Some(path) => replay_transcript(path).await.unwrap_or_default(),
-                    None => Vec::new(),
-                }
-            };
-            plan.seed = match before {
-                // The live log first, then the transcript (whose rows carry
-                // their own uuids). A fork point neither shows is refused
-                // rather than seeding an empty history.
-                Some(before) => match items_before_user(&live, before) {
-                    Some(seed) => seed,
-                    None => items_before_user(&replayed().await, before).ok_or_else(|| {
-                        bad(
-                            StatusCode::CONFLICT,
-                            "that message is not in the source's visible history",
-                        )
-                    })?,
-                },
-                None if live.is_empty() => replayed().await,
-                None => live,
-            };
-        }
-        "codex" => {
-            plan.thread = crate::providers::codex_rollout::thread_for(source);
-            if plan.thread.is_none() {
+    let state = store.get(source).unwrap_or_else(|| {
+        let mut state =
+            crate::session::SessionState::new(source.to_string(), Some(payload.cwd.clone()));
+        state.provider = Provider::Claude;
+        state
+    });
+    let path = match state.transcript_path.clone() {
+        Some(path) => Some(path),
+        None => crate::session::claude_subagents::discover_parent(&state).await,
+    };
+    if let Some(before) = before {
+        let path = path.as_deref().ok_or_else(|| {
+            bad(
+                StatusCode::CONFLICT,
+                "the source session's transcript was not found",
+            )
+        })?;
+        match transcript_parent_of(path, before).await {
+            Ok(Some(Some(parent))) => plan.resume_at = Some(parent),
+            Ok(Some(None)) => {
                 return Err(bad(
+                    StatusCode::BAD_REQUEST,
+                    "nothing comes before that message: start a fresh session instead",
+                ))
+            }
+            Ok(None) => {
+                return Err(bad(
+                    StatusCode::NOT_FOUND,
+                    "no message with that id in the source transcript",
+                ))
+            }
+            Err(err) => return Err((StatusCode::CONFLICT, err.to_string())),
+        }
+    }
+    let replayed = || async {
+        match &path {
+            Some(path) => replay_transcript(path).await.unwrap_or_default(),
+            None => Vec::new(),
+        }
+    };
+    plan.seed = match before {
+        // The live log first, then the transcript (whose rows carry
+        // their own uuids). A fork point neither shows is refused
+        // rather than seeding an empty history.
+        Some(before) => match items_before_user(&live, before) {
+            Some(seed) => seed,
+            None => items_before_user(&replayed().await, before).ok_or_else(|| {
+                bad(
                     StatusCode::CONFLICT,
-                    "no codex thread is recorded for the source session",
-                ));
+                    "that message is not in the source's visible history",
+                )
+            })?,
+        },
+        None if live.is_empty() => replayed().await,
+        None => live,
+    };
+    Ok(plan)
+}
+
+/// Codex's fork: `thread/fork` from the source's recorded thread, cut at the
+/// turn its live driver names. The Codex adapter's `fork_plan`.
+pub(crate) async fn codex_fork_plan(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    source: &str,
+    before: Option<&str>,
+) -> Result<ForkPlan, (StatusCode, String)> {
+    use crate::session::conversation::items_before_user;
+    let bad = |status: StatusCode, problem: &str| (status, problem.to_string());
+    let live = fork_live_log(conv, source);
+    let mut plan = ForkPlan {
+        thread: crate::providers::codex_rollout::thread_for(source),
+        ..ForkPlan::default()
+    };
+    if plan.thread.is_none() {
+        return Err(bad(
+            StatusCode::CONFLICT,
+            "no codex thread is recorded for the source session",
+        ));
+    }
+    if let Some(before) = before {
+        let control = store.managed_session_control(source).ok_or_else(|| {
+            bad(
+                StatusCode::CONFLICT,
+                "forking a Codex session from a message needs the source session running",
+            )
+        })?;
+        let (reply, verdict) = tokio::sync::oneshot::channel();
+        control
+            .send(crate::session::store::ManagedSessionControl {
+                action: crate::session::store::SessionControlAction::ForkPoint {
+                    user_message_id: before.to_string(),
+                },
+                reply,
+            })
+            .map_err(|_| bad(StatusCode::GONE, "the source session's driver is gone"))?;
+        let point = match tokio::time::timeout(FORK_POINT_TIMEOUT, verdict).await {
+            Ok(Ok(Ok(point))) => point,
+            Ok(Ok(Err(problem))) => return Err((StatusCode::CONFLICT, problem)),
+            Ok(Err(_)) => return Err(bad(StatusCode::GONE, "the source session's driver is gone")),
+            Err(_) => {
+                return Err(bad(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "the source session did not name a fork point",
+                ))
             }
-            if let Some(before) = before {
-                let control = store.managed_session_control(source).ok_or_else(|| {
-                    bad(
-                        StatusCode::CONFLICT,
-                        "forking a Codex session from a message needs the source session running",
-                    )
-                })?;
-                let (reply, verdict) = tokio::sync::oneshot::channel();
-                control
-                    .send(crate::session::store::ManagedSessionControl {
-                        action: crate::session::store::SessionControlAction::ForkPoint {
-                            user_message_id: before.to_string(),
-                        },
-                        reply,
-                    })
-                    .map_err(|_| bad(StatusCode::GONE, "the source session's driver is gone"))?;
-                let point = match tokio::time::timeout(FORK_POINT_TIMEOUT, verdict).await {
-                    Ok(Ok(Ok(point))) => point,
-                    Ok(Ok(Err(problem))) => return Err((StatusCode::CONFLICT, problem)),
-                    Ok(Err(_)) => {
-                        return Err(bad(StatusCode::GONE, "the source session's driver is gone"))
-                    }
-                    Err(_) => {
-                        return Err(bad(
-                            StatusCode::GATEWAY_TIMEOUT,
-                            "the source session did not name a fork point",
-                        ))
-                    }
-                };
-                plan.last_turn_id = point
-                    .get("lastTurnId")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                plan.seed = items_before_user(&live, before).ok_or_else(|| {
-                    bad(
-                        StatusCode::CONFLICT,
-                        "that message is not in the source's visible history",
-                    )
-                })?;
-            } else if live.is_empty() {
-                if let Some(path) = plan
-                    .thread
-                    .as_deref()
-                    .and_then(crate::providers::codex_rollout::rollout_for_thread)
-                {
-                    plan.seed = crate::providers::codex_rollout::replay_conversation(&path);
-                }
-            } else {
-                plan.seed = live;
-            }
+        };
+        plan.last_turn_id = point
+            .get("lastTurnId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        plan.seed = items_before_user(&live, before).ok_or_else(|| {
+            bad(
+                StatusCode::CONFLICT,
+                "that message is not in the source's visible history",
+            )
+        })?;
+    } else if live.is_empty() {
+        if let Some(path) = plan
+            .thread
+            .as_deref()
+            .and_then(crate::providers::codex_rollout::rollout_for_thread)
+        {
+            plan.seed = crate::providers::codex_rollout::replay_conversation(&path);
         }
-        other => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                format!("forking is not supported for {other} sessions"),
-            ))
-        }
+    } else {
+        plan.seed = live;
     }
     Ok(plan)
 }
@@ -1072,15 +1011,14 @@ pub(crate) fn start_native_managed(
     persisted_selection: Option<crate::session::windows::PersistedModelSelection>,
 ) -> bool {
     let session_id = session_id.to_string();
-    // Codex row publication and driver ownership are one transaction. Other
-    // providers retain their existing claim points and lifecycle behavior.
-    let is_codex = payload.provider == "codex";
-    let register_and_spawn = |codex_generation: Option<u64>| {
-        store.register_managed(&session_id, &payload.cwd, &payload.provider);
+    let adapter = crate::providers::adapter::managed_adapter(&payload.provider)
+        .expect("handle_managed admits only providers with a managed adapter");
+    let register_and_spawn = |generation: Option<u64>| {
+        store.register_managed(&session_id, &payload.cwd, payload.provider.clone());
         // Same attribution stamp as the PTY path, and for the same reason. Only
         // Claude has per-config-root accounts, so recording it for a codex/copilot
         // session would assert something that has no meaning there.
-        if payload.provider == "claude" {
+        if adapter.bills_claude_account() {
             store.set_config_root(
                 &session_id,
                 &crate::session::account_usage::root_from_spawn_env(&payload.env),
@@ -1116,178 +1054,21 @@ pub(crate) fn start_native_managed(
                 conv.push(&session_id, plan.seed.clone());
             }
         }
-        match payload.provider.as_str() {
-            // Claude over the headless stream-json transport (2nd claude
-            // transport; the PTY path on `/sessions/spawn` is untouched). The
-            // transport is stamped *before* the driver starts so `ingest`'s hooks
-            // guard and the first snapshot already see it.
-            "claude" => {
-                store.set_transport(&session_id, crate::session::state::Transport::Stream);
-                crate::providers::claude_stream::spawn_session(
-                    store.clone(),
-                    conv.clone(),
-                    crate::providers::claude_stream::SpawnConfig {
-                        session_id: session_id.clone(),
-                        cwd: payload.cwd.clone(),
-                        bin,
-                        model: payload.model.clone(),
-                        effort: payload.effort.clone(),
-                        permission_mode: payload.permission_mode.clone(),
-                        resume: payload.resume.clone(),
-                        fork_session: fork.is_some(),
-                        resume_at: fork.as_ref().and_then(|plan| plan.resume_at.clone()),
-                        extra_args: payload.extra_args.clone(),
-                        env: payload.env.clone(),
-                        yolo: payload.yolo,
-                        facade,
-                    },
-                );
-            }
-            "opencode" => crate::providers::opencode::spawn_session(
-                store.clone(),
-                conv.clone(),
-                session_id.clone(),
-                payload.cwd.clone(),
-                payload.model.clone(),
-                bin,
-                payload.yolo,
-                facade,
-            ),
-            "codex" => {
-                // Resume: rejoin the prior life's app-server thread (persisted in
-                // the codex-threads sidecar) and pre-seed the conversation from its
-                // rollout, so the pane shows the history immediately. Resume is
-                // headless-only — the TUI can't rejoin an arbitrary thread — so it
-                // forces the stream transport.
-                // A fork opens a NEW thread from the source's (`thread/fork`)
-                // instead of rejoining it; the source thread is in the plan.
-                let resume_thread = payload
-                    .resume
-                    .as_deref()
-                    .filter(|_| fork.is_none())
-                    .and_then(crate::providers::codex_rollout::thread_for);
-                if payload.resume.is_some() && fork.is_none() && resume_thread.is_none() {
-                    tracing::warn!(session = %session_id, "codex resume requested but no thread recorded — starting fresh");
-                }
-                let codex_fork = fork.as_ref().and_then(|plan| {
-                    Some(crate::providers::codex::CodexFork {
-                        thread: plan.thread.clone()?,
-                        last_turn_id: plan.last_turn_id.clone(),
-                    })
-                });
-                let headless = payload.transport.as_deref() == Some("stream")
-                    || resume_thread.is_some()
-                    || codex_fork.is_some();
-                if headless {
-                    // Stamped before the driver starts (like claude-stream above)
-                    // so every snapshot/frame gates the pane GUI-only from the
-                    // session's first instant.
-                    store.set_transport(&session_id, crate::session::state::Transport::Stream);
-                }
-                if let Some(tid) = &resume_thread {
-                    // Seed only when the conversation isn't already resident (a
-                    // resume in the same daemon life would otherwise duplicate it).
-                    let empty = conv
-                        .snapshot(&session_id)
-                        .is_none_or(|(_, items)| items.is_empty());
-                    if empty {
-                        if let Some(path) = crate::providers::codex_rollout::rollout_for_thread(tid)
-                        {
-                            let items = crate::providers::codex_rollout::replay_conversation(&path);
-                            if !items.is_empty() {
-                                conv.push(&session_id, items);
-                            }
-                        }
-                    }
-                }
-                crate::providers::codex::spawn_session(
-                    store.clone(),
-                    conv.clone(),
-                    session_id.clone(),
-                    codex_generation.expect("Codex publication claims its generation"),
-                    payload.cwd.clone(),
-                    payload.model.clone(),
-                    payload.effort.clone(),
-                    managed_codex_context_window_for_spawn(
-                        payload.context_window,
-                        store
-                            .requested_model_selection(&session_id)
-                            .and_then(|selection| selection.selection.context_window),
-                        payload.resume.is_some(),
-                    ),
-                    bin,
-                    payload.yolo,
-                    headless,
-                    resume_thread,
-                    codex_fork,
-                    facade,
-                    crate::providers::SpawnExtras {
-                        env: payload.env.clone(),
-                        extra_args: payload.extra_args.clone(),
-                        skill_roots: payload.skill_roots.clone(),
-                        codex_experimental: payload.codex_experimental_api,
-                    },
-                )
-            }
-            // GitHub Copilot CLI. One `copilot -p` process per TURN (not per
-            // session): `--session-id <uuid>` both creates and resumes, so the
-            // conversation survives across processes and across daemon restarts
-            // without a sidecar. See providers/copilot.rs for why `-p` over `--acp`.
-            "copilot" => crate::providers::copilot::spawn_session(
-                store.clone(),
-                conv.clone(),
-                crate::providers::copilot::SpawnConfig {
-                    session_id: session_id.clone(),
-                    cwd: payload.cwd.clone(),
-                    bin,
-                    model: payload.model.clone(),
-                    effort: payload.effort.clone(),
-                    yolo: payload.yolo,
-                    facade,
-                    extras: crate::providers::SpawnExtras {
-                        env: payload.env.clone(),
-                        extra_args: payload.extra_args.clone(),
-                        skill_roots: payload.skill_roots.clone(),
-                        ..Default::default()
-                    },
-                },
-            ),
-            "antigravity" => {
-                store.set_transport(&session_id, crate::session::state::Transport::Stream);
-                crate::providers::antigravity::spawn_session(
-                    store.clone(),
-                    conv.clone(),
-                    crate::providers::antigravity::SpawnConfig {
-                        session_id: session_id.clone(),
-                        cwd: payload.cwd.clone(),
-                        bin,
-                        model: payload.model.clone(),
-                        effort: payload.effort.clone(),
-                        permission_mode: payload.permission_mode.clone(),
-                        resume: payload.resume.clone(),
-                        extra_args: payload.extra_args.clone(),
-                        skill_roots: payload.skill_roots.clone(),
-                        env: payload.env.clone(),
-                        yolo: payload.yolo,
-                        facade,
-                    },
-                );
-            }
-            "pi" => crate::providers::pi::spawn_session(
-                store.clone(),
-                conv.clone(),
-                session_id.clone(),
-                payload.cwd.clone(),
-                payload.model.clone(),
-                bin,
-                payload.yolo,
-                facade,
-            ),
-            _ => unreachable!(),
-        }
+        adapter.spawn(crate::providers::adapter::ManagedLaunch {
+            store,
+            conv,
+            session_id: &session_id,
+            payload: &payload,
+            bin,
+            fork: fork.as_ref(),
+            facade,
+            generation,
+        });
         first_message_queued
     };
-    if is_codex {
+    // Codex row publication and driver ownership are one transaction. Other
+    // providers retain their existing claim points and lifecycle behavior.
+    if adapter.claims_generation_at_spawn() {
         store.claim_generation_with(&session_id, |generation| {
             register_and_spawn(Some(generation))
         })
@@ -1371,28 +1152,22 @@ async fn provider_models(
 ) -> axum::response::Response {
     // Validate the provider *before* resolving anything: the name is a path
     // segment and feeds a PATH probe, so only the known ids get that far.
-    if !matches!(
-        provider.as_str(),
-        "opencode" | "codex" | "copilot" | "pi" | "antigravity"
-    ) {
+    let Some(adapter) =
+        crate::providers::adapter::managed_adapter(&Provider::from(provider.as_str()))
+            .filter(|adapter| adapter.lists_models())
+    else {
         return (
             StatusCode::BAD_REQUEST,
             format!("unsupported managed provider: {provider}"),
         )
             .into_response();
-    }
+    };
     if let Some(ignored) = q.bin.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
         tracing::debug!(%provider, ignored, "ignoring caller-supplied models binary");
     }
     let bin = resolve_provider_bin_with(&provider, host);
     let cwd = q.cwd.unwrap_or_else(|| ".".to_string());
-    let result = match provider.as_str() {
-        "opencode" => crate::providers::opencode::list_models(&bin, &cwd).await,
-        "codex" => crate::providers::codex::list_models(&bin, &cwd).await,
-        "copilot" => crate::providers::copilot::list_models(&bin, &cwd).await,
-        "antigravity" => crate::providers::antigravity::list_models(&bin, &cwd).await,
-        _ => crate::providers::pi::list_models(&bin, &cwd).await,
-    };
+    let result = adapter.list_models(&bin, &cwd).await;
     match result {
         Ok(models) => Json(json!({ "models": models })).into_response(),
         Err(err) => {
