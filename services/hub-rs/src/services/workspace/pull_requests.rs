@@ -13,8 +13,9 @@
 //! - `pr.reply {url, threadId, body}`, `pr.comment {url, body}`,
 //!   `pr.resolve {url, threadId, resolved}`
 //!
-//! Linking a session (`pr.link`, `pr.unlink`) lives with the session service,
-//! which republishes the session's snapshot with its `pullRequest`.
+//! Linking a session (`sessions.linkPullRequest`,
+//! `sessions.unlinkPullRequest`) lives with the session service, which
+//! republishes the session's snapshot with its `pullRequest`.
 pub(crate) mod azure;
 pub(crate) mod credentials;
 pub(crate) mod github;

@@ -185,16 +185,16 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FEDERATION_RESUME_PEER,
     methods::FS_COMPARE_WRITE,
     methods::PR_COMMENT,
-    methods::PR_LINK,
+    methods::SESSIONS_LINK_PULL_REQUEST,
     methods::PR_REPLY,
     methods::PR_RESOLVE,
-    methods::PR_UNLINK,
+    methods::SESSIONS_UNLINK_PULL_REQUEST,
     methods::USAGE_REFRESH,
     methods::PR_DETECT,
     methods::PR_FOR_BRANCH,
     methods::PR_GET,
     methods::PR_PROVIDERS,
-    methods::PR_SESSION,
+    methods::SESSIONS_PULL_REQUEST,
     methods::PR_THREADS,
 ];
 
@@ -600,14 +600,14 @@ pub mod methods {
     pub const FS_COMPARE_WRITE: &str = "fs.compareWrite";
     /// `pr.comment`
     pub const PR_COMMENT: &str = "pr.comment";
-    /// `pr.link`
-    pub const PR_LINK: &str = "pr.link";
+    /// `sessions.linkPullRequest`
+    pub const SESSIONS_LINK_PULL_REQUEST: &str = "sessions.linkPullRequest";
     /// `pr.reply`
     pub const PR_REPLY: &str = "pr.reply";
     /// `pr.resolve`
     pub const PR_RESOLVE: &str = "pr.resolve";
-    /// `pr.unlink`
-    pub const PR_UNLINK: &str = "pr.unlink";
+    /// `sessions.unlinkPullRequest`
+    pub const SESSIONS_UNLINK_PULL_REQUEST: &str = "sessions.unlinkPullRequest";
     /// `usage.refresh`
     pub const USAGE_REFRESH: &str = "usage.refresh";
     /// `pr.detect`
@@ -618,8 +618,8 @@ pub mod methods {
     pub const PR_GET: &str = "pr.get";
     /// `pr.providers`
     pub const PR_PROVIDERS: &str = "pr.providers";
-    /// `pr.session`
-    pub const PR_SESSION: &str = "pr.session";
+    /// `sessions.pullRequest`
+    pub const SESSIONS_PULL_REQUEST: &str = "sessions.pullRequest";
     /// `pr.threads`
     pub const PR_THREADS: &str = "pr.threads";
 }

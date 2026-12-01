@@ -123,10 +123,10 @@
     "federation.resumePeer",
     "fs.compareWrite",
     "pr.comment",
-    "pr.link",
+    "sessions.linkPullRequest",
     "pr.reply",
     "pr.resolve",
-    "pr.unlink",
+    "sessions.unlinkPullRequest",
     "usage.refresh"
   ],
   "inert": [
@@ -159,7 +159,7 @@
     "pr.forBranch",
     "pr.get",
     "pr.providers",
-    "pr.session",
+    "sessions.pullRequest",
     "pr.threads",
     "projectGroups.list",
     "projectLinks.matrix",

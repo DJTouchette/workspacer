@@ -894,11 +894,10 @@ fn route<P, F, Fut>(
     let service = service.clone();
     registrar.typed(method, move |_, params| handler(service.clone(), params));
 }
-pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::services::Services) {
-    let Some(engine) = services.host.engine.clone() else {
-        return;
-    };
-    let service = Arc::new(Controls {
+/// The live controls over the shared services, on a hub with an engine.
+fn controls(services: &crate::services::Services) -> Option<Arc<Controls>> {
+    let engine = services.host.engine.clone()?;
+    Some(Arc::new(Controls {
         engine,
         confirmed: services.confirmed_controls.clone(),
         lifecycle: services.lifecycle.clone(),
@@ -908,25 +907,17 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
         home: services.host.home_dir.clone().unwrap_or_default(),
         config: services.host.config_dir.clone().unwrap_or_default(),
         utilities: services.provider_utilities.clone(),
-    });
-    route(
-        registrar,
-        methods::SESSIONS_SET_MODEL,
-        &service,
-        |s, p| async move { s.set_model(p).await },
-    );
-    route(
-        registrar,
-        methods::SESSIONS_SET_EFFORT,
-        &service,
-        |s, p| async move { s.set_effort(p).await },
-    );
-    route(
-        registrar,
-        methods::SESSIONS_SET_PERMISSION_MODE,
-        &service,
-        |s, p| async move { s.set_permission_mode(p).await },
-    );
+    }))
+}
+/// Registers the handoff briefs, which are Launch's (`launch::install`
+/// calls this inside its context) but composed here from the live session.
+pub(crate) fn install_handoff_briefs(
+    registrar: &mut crate::Registrar,
+    services: &crate::services::Services,
+) {
+    let Some(service) = controls(services) else {
+        return;
+    };
     route(
         registrar,
         methods::LAUNCH_HANDOFF_BRIEF,
@@ -944,6 +935,29 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
         methods::LAUNCH_HANDOFF_SUMMARY_BRIEF,
         &service,
         |s, p| async move { s.handoff_summary_brief(p).await },
+    );
+}
+pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::services::Services) {
+    let Some(service) = controls(services) else {
+        return;
+    };
+    route(
+        registrar,
+        methods::SESSIONS_SET_MODEL,
+        &service,
+        |s, p| async move { s.set_model(p).await },
+    );
+    route(
+        registrar,
+        methods::SESSIONS_SET_EFFORT,
+        &service,
+        |s, p| async move { s.set_effort(p).await },
+    );
+    route(
+        registrar,
+        methods::SESSIONS_SET_PERMISSION_MODE,
+        &service,
+        |s, p| async move { s.set_permission_mode(p).await },
     );
     route(
         registrar,

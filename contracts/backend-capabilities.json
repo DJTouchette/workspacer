@@ -149,14 +149,14 @@
     "pr.detect",
     "pr.forBranch",
     "pr.get",
-    "pr.link",
+    "sessions.linkPullRequest",
     "pr.providers",
     "pr.reply",
     "pr.resolve",
-    "pr.session",
+    "sessions.pullRequest",
     "usage.refresh",
     "pr.threads",
-    "pr.unlink",
+    "sessions.unlinkPullRequest",
     "launch.providers",
     "launch.models",
     "search.project",
@@ -424,17 +424,17 @@
       "authority": "git.push",
       "reason": "Rust pull-request thread resolve/unresolve: an external state change as the signed-in user, comparable to git.push. url is parsed, threadId selects a thread on that pull request and resolved is a strict boolean. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote."
     },
-    "pr.link": {
+    "sessions.linkPullRequest": {
       "authority": "sessions.rename",
-      "reason": "Rust session pull-request link: like sessions.rename, a hub-owned session-state mutation. sessionId is validated as one segment and must name a local session; url must parse as a GitHub or Azure DevOps pull request URL; source is the closed enum user|agent and an agent cannot replace a user's choice. The link is persisted in the hub's own pr-links.json and the session's agent.snapshot is republished with pullRequest; one read-only provider fetch fills in details."
+      "reason": "Rust session pull-request link: like sessions.rename, a hub-owned session-state mutation. sessionId is validated as one segment and must name a local session; url must parse as a GitHub or Azure DevOps pull request URL; source is the closed enum user|agent and an agent cannot replace a user's choice. The link is persisted in the hub's own pr-links.json and the session's sessions.snapshot is republished with pullRequest; one read-only provider fetch fills in details."
     },
-    "pr.unlink": {
+    "sessions.unlinkPullRequest": {
       "authority": "sessions.rename",
-      "reason": "Rust session pull-request unlink: like sessions.rename, a hub-owned session-state mutation. sessionId is validated as one segment; the hub records an explicit unlink in its own pr-links.json and republishes that session's agent.snapshot. No path, argv, URL or provider access."
+      "reason": "Rust session pull-request unlink: like sessions.rename, a hub-owned session-state mutation. sessionId is validated as one segment; the hub records an explicit unlink in its own pr-links.json and republishes that session's sessions.snapshot. No path, argv, URL or provider access."
     },
-    "pr.session": {
+    "sessions.pullRequest": {
       "authority": "sessions.snapshot",
-      "reason": "Rust session pull-request read: sessionId is validated as one segment and the hub returns that session's stored link from its own pr-links.json, the same pullRequest value the agent.snapshot feed already carries. No path, network or process access."
+      "reason": "Rust session pull-request read: sessionId is validated as one segment and the hub returns that session's stored link from its own pr-links.json, the same pullRequest value the sessions.snapshot feed already carries. No path, network or process access."
     },
     "usage.refresh": {
       "authority": "launch.providers",
@@ -480,6 +480,9 @@
     "claude.setPermissionMode": "sessions.setPermissionMode",
     "claude.signal": "sessions.signal",
     "fleetWorkflows.request": "workflows.request",
+    "pr.link": "sessions.linkPullRequest",
+    "pr.session": "sessions.pullRequest",
+    "pr.unlink": "sessions.unlinkPullRequest",
     "projects.linkMatrix": "projectLinks.matrix",
     "projects.links": "projectLinks.list",
     "projects.removeLink": "projectLinks.remove",

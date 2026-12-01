@@ -1,5 +1,5 @@
-//! Linking a session to a pull request: `pr.link {sessionId, url, source?}`,
-//! `pr.unlink {sessionId}` and `pr.session {sessionId}`. A change republishes
+//! Linking a session to a pull request: `sessions.linkPullRequest {sessionId, url, source?}`,
+//! `sessions.unlinkPullRequest {sessionId}` and `sessions.pullRequest {sessionId}`. A change republishes
 //! the session's snapshot, whose `pullRequest` field carries the link.
 use super::Sessions;
 use super::handlers::{Target, session};
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use workspacer_kernel::SessionId;
 
-/// `pr.link { sessionId, url, source?, provider? }`.
+/// `sessions.linkPullRequest { sessionId, url, source?, provider? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct LinkPullRequest {
@@ -50,7 +50,7 @@ impl Sessions {
         Ok((service, id))
     }
 
-    /// `pr.session`.
+    /// `sessions.pullRequest`.
     pub(super) async fn pull_request_link(self: Arc<Self>, params: Target) -> Result<Value> {
         let (service, id) = self.pull_request_session(&params.session_id)?;
         let existing = service.links.get(&id);
@@ -60,7 +60,7 @@ impl Sessions {
         }))
     }
 
-    /// `pr.unlink`.
+    /// `sessions.unlinkPullRequest`.
     pub(super) async fn unlink_pull_request(self: Arc<Self>, params: Target) -> Result<Value> {
         let (service, id) = self.pull_request_session(&params.session_id)?;
         service.links.set(&id, Link::unlinked())?;
@@ -68,7 +68,7 @@ impl Sessions {
         Ok(json!({"ok": true}))
     }
 
-    /// `pr.link`.
+    /// `sessions.linkPullRequest`.
     pub(super) async fn link_pull_request(
         self: Arc<Self>,
         params: LinkPullRequest,

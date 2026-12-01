@@ -7,9 +7,8 @@
 //! see `scheduling::work_queue::install_project_links`).
 //!
 //! Bus namespaces: `projects.*`, `projectGroups.*`, `projectLinks.*`, `fs.*`,
-//! `git.*`, `worktrees.*`, `pr.*`, `library.*`, `search.*`. Today
-//! `pr.link`/`pr.session`/`pr.unlink` are registered by Sessions (see
-//! `namespaces`).
+//! `git.*`, `worktrees.*`, `pr.*`, `library.*`, `search.*`. A session's link
+//! to a pull request is Sessions' (`sessions.linkPullRequest`).
 pub mod files;
 pub mod filewatch;
 pub mod git;

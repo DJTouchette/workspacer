@@ -121,11 +121,6 @@ pub const OWNERS: &[(&str, Context)] = &[
 /// Only the standalone composition is checked: `fleet.selectDispatchModel`,
 /// which Topology registers with a workers-only pairing, is not listed.
 pub const EXCEPTIONS: &[(&str, Context)] = &[
-    // Handoff briefs are Launch, but the session live controls compose
-    // them from the live session (target: move the composition into Launch).
-    ("launch.handoffAgentBrief", Sessions),
-    ("launch.handoffBrief", Sessions),
-    ("launch.handoffSummaryBrief", Sessions),
     // Remote dispatch to paired workers is Topology.
     ("agents.dispatchPrepare", Topology),
     ("agents.dispatchReplay", Topology),
@@ -134,10 +129,6 @@ pub const EXCEPTIONS: &[(&str, Context)] = &[
     ("fleet.dispatchCapabilities", Topology),
     ("fleet.dispatchTargets", Topology),
     ("fleet.quiescence", Topology),
-    // A session's pull request link is held by the session service.
-    ("pr.link", Sessions),
-    ("pr.session", Sessions),
-    ("pr.unlink", Sessions),
     // The work queue's admission gate reads host resources.
     ("host.resources", Scheduling),
     // `desktop.*` (no owner; section 8: no `desktop.*` namespace).

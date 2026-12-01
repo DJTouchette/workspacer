@@ -92,11 +92,15 @@ pub(crate) fn remote_execution(
     readiness::Native::new(config, engine, spawn)
 }
 
-/// Registers Launch on a configured hub: the spawn coordinator's
-/// `launch.spawn` and `launch.fork` (when its inputs exist), the model
-/// catalog, and the Provider CLI paths the engine shares.
+/// Registers Launch: the handoff briefs on a hub with an engine and, on a
+/// configured hub, the spawn coordinator's `launch.spawn` and `launch.fork`
+/// (when its inputs exist), the model catalog, and the Provider CLI paths
+/// the engine shares.
 pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     registrar.enter(Context::Launch);
+    // The handoff briefs read the live session, so the session live controls
+    // compose them; they register here, in Launch.
+    crate::services::sessions::live_controls::install_handoff_briefs(registrar, services);
     let (Some(_), Some(config)) = (services.configured_dir(), services.config.clone()) else {
         registrar.leave();
         return;

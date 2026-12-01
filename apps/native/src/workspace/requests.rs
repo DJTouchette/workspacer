@@ -171,8 +171,8 @@ pub enum Request {
     PrForBranch {
         cwd: String,
     },
-    /// Link a session to a pull request (`pr.link`), or unlink it
-    /// (`pr.unlink`, `url: None`). The session's snapshot carries the result.
+    /// Link a session to a pull request (`sessions.linkPullRequest`), or unlink it
+    /// (`sessions.unlinkPullRequest`, `url: None`). The session's snapshot carries the result.
     PrLink {
         session: String,
         url: Option<String>,
@@ -298,8 +298,8 @@ impl Policy for Request {
         match self {
             Self::PrThreads { .. } => Some(methods::PR_THREADS),
             Self::PrForBranch { .. } => Some(methods::PR_FOR_BRANCH),
-            Self::PrLink { url: Some(_), .. } => Some(methods::PR_LINK),
-            Self::PrLink { url: None, .. } => Some(methods::PR_UNLINK),
+            Self::PrLink { url: Some(_), .. } => Some(methods::SESSIONS_LINK_PULL_REQUEST),
+            Self::PrLink { url: None, .. } => Some(methods::SESSIONS_UNLINK_PULL_REQUEST),
             Self::PrAction(PrAction::Reply { .. }) => Some(methods::PR_REPLY),
             Self::PrAction(PrAction::Comment { .. }) => Some(methods::PR_COMMENT),
             Self::PrAction(PrAction::Resolve { .. }) => Some(methods::PR_RESOLVE),
@@ -440,7 +440,7 @@ impl Request {
                 Some(url) => {
                     let value = backend
                         .call(
-                            methods::PR_LINK,
+                            methods::SESSIONS_LINK_PULL_REQUEST,
                             json!({"sessionId":session,"url":url.trim()}),
                         )
                         .await?;
@@ -455,7 +455,7 @@ impl Request {
                 }
                 None => {
                     backend
-                        .call(methods::PR_UNLINK, json!({"sessionId":session}))
+                        .call(methods::SESSIONS_UNLINK_PULL_REQUEST, json!({"sessionId":session}))
                         .await
                 }
             },

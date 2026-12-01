@@ -20,7 +20,7 @@ pub(super) fn handles(name: &str) -> bool {
 pub(super) fn method(name: &str) -> Option<&'static str> {
     Some(match name {
         "pull_request" => "pr.threads",
-        "link_pull_request" => "pr.link",
+        "link_pull_request" => "sessions.linkPullRequest",
         "reply_pull_request" => "pr.reply",
         "resolve_pull_request_thread" => "pr.resolve",
         "comment_pull_request" => "pr.comment",
@@ -38,7 +38,10 @@ fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
 
 async fn linked(client: &Client, session: &str) -> Result<Option<Value>> {
     let reply = client
-        .call(methods::PR_SESSION, json!({"sessionId": session}))
+        .call(
+            methods::SESSIONS_PULL_REQUEST,
+            json!({"sessionId": session}),
+        )
         .await?;
     Ok(Some(reply["pullRequest"].clone()).filter(|link| link["url"].is_string()))
 }
@@ -115,7 +118,7 @@ pub(super) async fn call(
         "link_pull_request" => {
             client
                 .call(
-                    "pr.link",
+                    "sessions.linkPullRequest",
                     json!({"sessionId": session, "url": text(&params, "url")?, "source": "agent"}),
                 )
                 .await

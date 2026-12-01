@@ -9,10 +9,11 @@
 //! sets. `service` is the session service itself (the `sessions.*` calls
 //! against the engine).
 //!
-//! Bus namespaces: `sessions.*`, `sessionOpen.*`, `sessionSeen.*`,
-//! `sessionArchive.*`, `terminals.*`, `files.*` (uploads). Today also
-//! `pr.link`/`pr.session`/`pr.unlink` and the `launch.handoff*Brief` methods
-//! the live controls compose (see `services::namespaces`).
+//! Bus namespaces: `sessions.*` (including a session's pull request link,
+//! `sessions.linkPullRequest`, `sessions.unlinkPullRequest` and
+//! `sessions.pullRequest`), `sessionOpen.*`, `sessionSeen.*`,
+//! `sessionArchive.*`, `terminals.*`, `files.*` (uploads). The live controls
+//! also compose Launch's `launch.handoff*Brief`, which Launch registers.
 pub mod agent_ops;
 pub mod discovery;
 pub mod external_claudemon;

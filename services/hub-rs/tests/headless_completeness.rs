@@ -230,7 +230,7 @@ fn dropped_methods() -> BTreeSet<String> {
 
 fn declared_brief_methods() -> BTreeSet<String> {
     let binding =
-        regex::Regex::new(r#""(brief_[a-zA-Z_]+)"\s*=>\s*"(brief\.[a-zA-Z.]+)""#).unwrap();
+        regex::Regex::new(r#""(brief_[a-zA-Z_]+)"\s*=>\s*"(briefs\.[a-zA-Z.]+)""#).unwrap();
     let bindings: std::collections::BTreeMap<_, _> = binding
         .captures_iter(include_str!("../src/mcp.rs"))
         .map(|capture| (capture[1].to_owned(), capture[2].to_owned()))
