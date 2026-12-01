@@ -532,6 +532,129 @@ pub fn resolve(
     })
 }
 
+impl Plan {
+    /// Make sure this launch carries `contract`, exactly once, through the
+    /// channel it really reads. A Claude PTY launch (`/sessions/spawn`) never
+    /// reads `instructions`: its contracts ride the argv's one
+    /// `--append-system-prompt`, composed as `session_facade` composes it.
+    /// Every managed launch reads `instructions` (Claude stream as its system
+    /// prompt, the others prepended to the first turn).
+    pub fn require_contract(&mut self, contract: &str) -> Result<()> {
+        if self.endpoint == "/sessions/spawn" {
+            let argv = self.request["argv"]
+                .as_array_mut()
+                .ok_or_else(|| anyhow!("invalid provider arguments"))?;
+            crate::services::launch::session_facade::compose_instructions(argv)?;
+            let carried = argv.windows(2).any(|pair| {
+                pair[0] == "--append-system-prompt"
+                    && pair[1]
+                        .as_str()
+                        .is_some_and(|prompt| prompt.contains(contract))
+            });
+            if !carried {
+                argv.extend([json!("--append-system-prompt"), json!(contract)]);
+                crate::services::launch::session_facade::compose_instructions(argv)?;
+            }
+            return Ok(());
+        }
+        let mut instructions = self.request["instructions"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        if !instructions.contains(contract) {
+            if !instructions.is_empty() {
+                instructions.push_str("\n\n");
+            }
+            instructions.push_str(contract);
+        }
+        self.request["instructions"] = json!(instructions);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod contract_delivery_tests {
+    use super::resolve;
+    use crate::services::accounts::profiles::Profile;
+    use crate::services::launch::result_contracts::ESCALATION_CONTRACT;
+    use serde_json::json;
+
+    fn prompts(argv: &serde_json::Value) -> Vec<String> {
+        let argv = argv.as_array().unwrap();
+        argv.windows(2)
+            .filter(|pair| pair[0] == "--append-system-prompt")
+            .map(|pair| pair[1].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// A remote-lease worker's escalation contract reaches a Claude PTY
+    /// launch through its argv, once, beside the profile's prompt; a stream
+    /// or other-provider launch keeps getting it in `instructions`.
+    #[test]
+    fn a_required_contract_rides_the_channel_the_launch_reads_once() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = Profile {
+            extra_args: vec!["--append-system-prompt".into(), "PROFILE".into()],
+            ..Default::default()
+        };
+        let plan = |provider: &str, transport: &str, parent: bool| {
+            let mut params = json!({"provider":provider,"transport":transport,"cwd":root.path()});
+            if parent {
+                params["parentSessionId"] = json!("manager");
+            }
+            resolve(
+                &params,
+                &json!({}),
+                Some(&profile),
+                root.path(),
+                "worker",
+                false,
+            )
+            .unwrap()
+        };
+
+        for parent in [false, true] {
+            let mut pty = plan("claude", "pty", parent);
+            assert_eq!(pty.endpoint, "/sessions/spawn");
+            pty.require_contract(ESCALATION_CONTRACT).unwrap();
+            pty.require_contract(ESCALATION_CONTRACT).unwrap();
+            let prompts = prompts(&pty.request["argv"]);
+            assert_eq!(prompts.len(), 1, "{prompts:?}");
+            assert_eq!(prompts[0].matches(ESCALATION_CONTRACT).count(), 1);
+            assert!(prompts[0].starts_with("PROFILE\n\n"));
+            assert!(pty.request.get("instructions").is_none());
+        }
+
+        for (provider, transport) in [
+            ("claude", "stream"),
+            ("codex", "stream"),
+            ("opencode", "stream"),
+        ] {
+            let mut managed = plan(provider, transport, false);
+            assert_eq!(managed.endpoint, "/sessions/spawn-managed");
+            let argv_before = managed.request["extra_args"].clone();
+            managed.require_contract(ESCALATION_CONTRACT).unwrap();
+            managed.require_contract(ESCALATION_CONTRACT).unwrap();
+            assert_eq!(
+                managed.request["instructions"], ESCALATION_CONTRACT,
+                "{provider}"
+            );
+            assert_eq!(managed.request["extra_args"], argv_before, "{provider}");
+            // Beside an existing contract, joined once with the separator.
+            let mut worker = plan(provider, transport, true);
+            let existing = worker.request["instructions"].as_str().unwrap().to_owned();
+            assert!(existing.contains(ESCALATION_CONTRACT));
+            worker.require_contract(ESCALATION_CONTRACT).unwrap();
+            assert_eq!(worker.request["instructions"], existing.as_str());
+            worker.require_contract("OTHER").unwrap();
+            assert_eq!(
+                worker.request["instructions"],
+                format!("{existing}\n\nOTHER")
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod codex_experimental_tests {
     use super::resolve;
