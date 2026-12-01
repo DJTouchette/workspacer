@@ -793,60 +793,74 @@ fn awaiting_proof(tasks: &[background_tasks::BackgroundTask]) -> bool {
         })
 }
 
-/// Sessions with a proof retry in flight: a burst of task frames starts one.
-static PROOF_RETRIES: std::sync::Mutex<std::collections::BTreeSet<String>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
-
 /// How long after a task frame its shell's process keeps being looked for.
 const PROOF_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Re-run the proof with a short backoff until every running shell is proven,
-/// the session or task goes, or [`PROOF_RETRY_WINDOW`] passes. The proof
-/// itself is unchanged: this only gives the shell time to reach its redirect.
+/// the session or task goes, or [`PROOF_RETRY_WINDOW`] has passed since the
+/// last task frame that left a shell unproven. A burst of frames runs one
+/// retry per session (held by the store); each later frame moves its
+/// deadline out. The proof itself is unchanged: this only gives the shell
+/// time to reach its redirect.
 fn retry_task_proofs(store: &SessionStore, session_id: &str) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
-    if !PROOF_RETRIES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(session_id.to_owned())
-    {
+    let deadline = tokio::time::Instant::now() + PROOF_RETRY_WINDOW;
+    if !store.proof_retries().begin_or_extend(session_id, deadline) {
         return;
     }
-    // Released however the task ends, a runtime shutdown included.
-    struct InFlight(String);
-    impl Drop for InFlight {
-        fn drop(&mut self) {
-            PROOF_RETRIES
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&self.0);
+    // Released however the task ends, a runtime shutdown included, unless
+    // the loop already finished it (a later retry may own the slot then).
+    struct InFlight {
+        store: SessionStore,
+        session_id: String,
+        finished: bool,
+    }
+    impl InFlight {
+        fn finished(mut self) {
+            self.finished = true;
         }
     }
-    let store = store.clone();
-    let in_flight = InFlight(session_id.to_owned());
+    impl Drop for InFlight {
+        fn drop(&mut self) {
+            if !self.finished {
+                self.store.proof_retries().abandon(&self.session_id);
+            }
+        }
+    }
+    let in_flight = InFlight {
+        store: store.clone(),
+        session_id: session_id.to_owned(),
+        finished: false,
+    };
     runtime.spawn(async move {
-        let session_id = &in_flight.0;
-        let deadline = tokio::time::Instant::now() + PROOF_RETRY_WINDOW;
+        let store = in_flight.store.clone();
+        let session_id = in_flight.session_id.clone();
         let mut delay = std::time::Duration::from_millis(20);
         loop {
             tokio::time::sleep(delay).await;
             delay = (delay * 2).min(std::time::Duration::from_millis(500));
+            let Some(deadline) = store.proof_retries().deadline(&session_id) else {
+                break;
+            };
             let Some(pid) = store
-                .managed_task_control(session_id)
+                .managed_task_control(&session_id)
                 .and_then(|c| c.provider_pid)
             else {
                 break;
             };
             let mut unproven = false;
-            store.update_background_task_list(session_id, |tasks| {
+            store.update_background_task_list(&session_id, |tasks| {
                 let changed = prove_task_processes(pid, tasks);
                 unproven = awaiting_proof(tasks);
                 changed
             });
-            if !unproven || tokio::time::Instant::now() >= deadline {
-                break;
+            if (!unproven || tokio::time::Instant::now() >= deadline)
+                && store.proof_retries().finish(&session_id, deadline)
+            {
+                in_flight.finished();
+                return;
             }
         }
     });

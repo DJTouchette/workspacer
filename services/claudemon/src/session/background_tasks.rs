@@ -1332,9 +1332,78 @@ pub fn sample_process(
     }
 }
 
+/// The pid-proof retries in flight, one per session, each with the instant
+/// it gives up (see the Claude stream driver's `retry_task_proofs`). A task
+/// frame that arrives while one runs moves its deadline out instead of
+/// starting another, so a shell announced late in a window still gets the
+/// whole window to reach its redirect. Held per [`super::SessionStore`].
+#[derive(Default)]
+pub struct ProofRetries(dashmap::DashMap<String, tokio::time::Instant>);
+
+impl ProofRetries {
+    /// Give `session` until at least `deadline`. True when no retry was in
+    /// flight, so the caller starts one; false when the running one now
+    /// lasts until `deadline` (or later).
+    pub fn begin_or_extend(&self, session: &str, deadline: tokio::time::Instant) -> bool {
+        match self.0.entry(session.to_owned()) {
+            dashmap::Entry::Occupied(mut entry) => {
+                if *entry.get() < deadline {
+                    entry.insert(deadline);
+                }
+                false
+            }
+            dashmap::Entry::Vacant(entry) => {
+                entry.insert(deadline);
+                true
+            }
+        }
+    }
+    /// The running retry's deadline for `session`.
+    pub fn deadline(&self, session: &str) -> Option<tokio::time::Instant> {
+        self.0.get(session).map(|d| *d)
+    }
+    /// End `session`'s retry if its deadline is still `seen`. False when a
+    /// newer frame moved it meanwhile: the retry keeps going.
+    pub fn finish(&self, session: &str, seen: tokio::time::Instant) -> bool {
+        self.0
+            .remove_if(session, |_, deadline| *deadline == seen)
+            .is_some()
+    }
+    /// End `session`'s retry whatever its deadline (its task was dropped).
+    pub fn abandon(&self, session: &str) {
+        self.0.remove(session);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A task announced late in a retry's window extends it: the shell that
+    /// reaches its redirect after the first window closed is still proven.
+    #[test]
+    fn a_later_task_frame_extends_the_running_proof_retry() {
+        let retries = ProofRetries::default();
+        let start = tokio::time::Instant::now();
+        let window = std::time::Duration::from_secs(10);
+        assert!(retries.begin_or_extend("s", start + window));
+        let late = start + std::time::Duration::from_millis(9_900);
+        assert!(
+            !retries.begin_or_extend("s", late + window),
+            "one retry per session"
+        );
+        assert_eq!(retries.deadline("s"), Some(late + window));
+        // The retry that read the first deadline may not end it now.
+        assert!(!retries.finish("s", start + window));
+        assert!(retries.finish("s", late + window));
+        assert_eq!(retries.deadline("s"), None);
+        // An earlier deadline never shortens a running retry.
+        assert!(retries.begin_or_extend("s", late + window));
+        assert!(!retries.begin_or_extend("s", start + window));
+        assert_eq!(retries.deadline("s"), Some(late + window));
+        retries.abandon("s");
+        assert!(retries.begin_or_extend("s", start));
+    }
     use serde_json::json;
 
     /// An absolute CLI-layout tasks dir on every platform.
