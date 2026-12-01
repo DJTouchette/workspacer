@@ -439,3 +439,24 @@ fn registration_helpers_and_typed_handlers_bind_their_parameter_types() {
         "{report:?}"
     );
 }
+#[test]
+fn a_constant_that_resolves_back_to_itself_reads_as_unknown_instead_of_recursing() {
+    // `workspacer_kernel::protocol` is not indexed, so suffix resolution of
+    // the kernel path finds this same constant.
+    let report = fixture(
+        r#"
+    pub const HUB_PROTOCOL: u32 = workspacer_kernel::HUB_PROTOCOL;
+    struct Request { cwd: String }
+    fn install(options:Options){options.handler("sessions.terminalInput",|_,params|async move {
+       let protocol = HUB_PROTOCOL;
+       let request: Request = serde_json::from_value(params)?;
+       Ok(request)
+    });}
+    "#,
+    );
+    let bound = &report.methods["sessions.terminalInput"];
+    assert_eq!(
+        bound.fields.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["cwd"]
+    );
+}

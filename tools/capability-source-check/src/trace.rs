@@ -62,6 +62,11 @@ struct Trace<'a> {
     next_block_id: usize,
     /// Reading a typed handler's parameter struct (see [`Trace::settle`]).
     typed_payload: bool,
+    /// Constants being evaluated, innermost last. A constant whose
+    /// expression resolves back to itself (`pub const X = other::X;` where
+    /// `other` is not indexed and suffix resolution finds this `X`) reads as
+    /// unknown instead of recursing without end.
+    constants: Vec<String>,
 }
 pub(super) fn scan(index: &Index) -> Report {
     let mut report = Report {
@@ -83,6 +88,7 @@ pub(super) fn scan(index: &Index) -> Report {
             lexical_blocks: Vec::new(),
             next_block_id: 0,
             typed_payload: false,
+            constants: Vec::new(),
         };
         let mut env = Env::new();
         let params = vec![
@@ -581,6 +587,7 @@ impl Trace<'_> {
             lexical_blocks: self.lexical_blocks.clone(),
             next_block_id: self.next_block_id,
             typed_payload: false,
+            constants: Vec::new(),
         };
         if let Some(callback) = callback {
             let mut env = env.clone();
@@ -613,15 +620,17 @@ impl Trace<'_> {
         match expr {
             Expr::Path(p) => {
                 let name = path_name(&p.path);
+                let constant = self.index.resolve(&self.module, &name);
                 if let Some(value) = env.get(&name) {
                     value.clone()
-                } else if let Some(value) = self
-                    .index
-                    .constants
-                    .get(&self.index.resolve(&self.module, &name))
-                    .cloned()
-                {
-                    self.expr(&value, env, expected)
+                } else if let Some(value) = self.index.constants.get(&constant).cloned() {
+                    if self.constants.contains(&constant) {
+                        return Value::default();
+                    }
+                    self.constants.push(constant);
+                    let value = self.expr(&value, env, expected);
+                    self.constants.pop();
+                    value
                 } else if matches!(
                     name.as_str(),
                     "None"
